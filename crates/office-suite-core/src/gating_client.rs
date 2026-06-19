@@ -379,7 +379,7 @@ pub fn snapshot_from_license_row(
     LicenseSnapshot {
         license_id: row.license_id.clone(),
         organization_id: row
-            .organization_id
+            .org_no
             .clone()
             .unwrap_or_else(|| cfg.organization_id.clone()),
         plan_id,
@@ -586,7 +586,7 @@ mod tests {
         RootCommercialLicenseRow {
             license_id: "lic-1".into(),
             entitlement_id: "ent-1".into(),
-            organization_id: Some("org-acme".into()),
+            org_no: Some("org-acme".into()),
             status: "active".into(),
             seat_limit: Some(10),
             license_payload: json!({
