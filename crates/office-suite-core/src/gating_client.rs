@@ -506,7 +506,7 @@ impl GatingClient for EosThinLayerGatingClient {
     /// `ORG_MEMBERSHIP`/`ROOT_AUTHORIZE` 的具体 body 字段待 backend 收缩端点时对齐。
     async fn activate(&self) -> Result<LicenseSnapshot, GatingError> {
         let body = serde_json::json!({
-            "organization_id": self.cfg.organization_id,
+            "org_no": self.cfg.organization_id,
             "deployment_fingerprint_hash": self.cfg.deployment_fingerprint_hash,
         });
         let raw = self.signed_post(EosContract::RootEntitlement, body).await?;
@@ -525,7 +525,7 @@ impl GatingClient for EosThinLayerGatingClient {
 
     /// 后台静默续期：`ROOT_LICENSE_LIFECYCLE_REFRESH` 续 license（拉回 Active）。
     ///
-    /// body 按 [`RootLicenseLifecycleRefreshRequest`] 契约字段形状（organization_id /
+    /// body 按 [`RootLicenseLifecycleRefreshRequest`] 契约字段形状（org_no /
     /// license_id / recorded_by）拼装；响应按薄层回带的 [`RootCommercialLicenseRow`]
     /// 反序列化（[`LicenseRefreshWire`]），把回带的 license 行刷进本地。
     /// 无本地 license（未激活）则先报 NotActivated。
@@ -546,7 +546,7 @@ impl GatingClient for EosThinLayerGatingClient {
             PrincipalType::System,
         );
         let body = serde_json::json!({
-            "organization_id": current.organization_id,
+            "org_no": current.organization_id,
             "license_id": current.license_id,
             "recorded_by": recorded_by,
         });

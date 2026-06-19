@@ -435,7 +435,7 @@ impl DeliveryManager {
             &request_id,
             &self.profile.as_ref().unwrap().agin,
             serde_json::json!({
-                "organization_id": config.organization_id,
+                "org_no": config.organization_id,
                 "fleet_id": config.fleet_id,
                 "task_poll_interval_ms": config.task_poll_interval_ms,
                 "command_endpoint": config.command_endpoint,
@@ -450,7 +450,7 @@ impl DeliveryManager {
         let remote_context = handoff.remote_context.clone();
         let binding = handoff.binding;
         let context = Some(serde_json::json!({
-            "organization_id": config.organization_id,
+            "org_no": config.organization_id,
             "fleet_id": config.fleet_id,
             "role": format!("{:?}", config.role),
             "credential_ref": binding.credential_ref,
@@ -525,7 +525,7 @@ impl DeliveryManager {
             &request_id,
             &self.profile.as_ref().unwrap().agin,
             serde_json::json!({
-                "organization_id": config.organization_id,
+                "org_no": config.organization_id,
                 "user_id": config.user_id,
                 "presence_mode": format!("{:?}", config.presence_mode),
                 "message_endpoint": config.message_endpoint,
@@ -539,7 +539,7 @@ impl DeliveryManager {
         let remote_context = handoff.remote_context.clone();
         let binding = handoff.binding;
         let context = Some(serde_json::json!({
-            "organization_id": config.organization_id,
+            "org_no": config.organization_id,
             "user_id": config.user_id,
             "presence_mode": format!("{:?}", config.presence_mode),
             "credential_ref": binding.credential_ref,
