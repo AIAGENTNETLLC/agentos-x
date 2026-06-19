@@ -5,20 +5,17 @@ pub const SMTP_SUBMISSION_STARTTLS_PORT: u16 = 587;
 pub const SMTP_SUBMISSION_TLS_PORT: u16 = 465;
 pub const SMTP_MTA_PORT: u16 = 25;
 pub const IMAPS_PORT: u16 = 993;
-pub const TEMPLATE_CATALOG_JSON: &str = include_str!("../../../templates/catalog.json");
-pub const MAIL_API_V1_CONTRACT_JSON: &str = include_str!("../../../contracts/mail-api.v1.json");
-pub const MAIL_API_OPENAPI_JSON: &str = include_str!("../../../contracts/mail-api.openapi.json");
-pub const MAIL_CLIENT_UI_CONTRACT_JSON: &str =
-    include_str!("../../../contracts/mail-client-ui.v1alpha.json");
+// vendored 资产：模板放本 crate 内 templates/（独立仓自包含）。
+// 注：MAIL 的 contracts/*.json（mail-api 契约）+ migration SQL 在 AgentOS X 不被引用，
+// 且属内部契约不外暴露 → 已移除其常量（原 MAIL_API_*_CONTRACT_JSON / *_MIGRATION_SQL）。
+pub const TEMPLATE_CATALOG_JSON: &str = include_str!("../templates/catalog.json");
 pub const ACTION_REQUIRED_LAYOUT_HTML: &str =
-    include_str!("../../../templates/layouts/action_required.html");
-pub const RECEIPT_LAYOUT_HTML: &str = include_str!("../../../templates/layouts/receipt.html");
-pub const NOTICE_LAYOUT_HTML: &str = include_str!("../../../templates/layouts/notice.html");
+    include_str!("../templates/layouts/action_required.html");
+pub const RECEIPT_LAYOUT_HTML: &str = include_str!("../templates/layouts/receipt.html");
+pub const NOTICE_LAYOUT_HTML: &str = include_str!("../templates/layouts/notice.html");
 pub const CONVERSATION_LAYOUT_HTML: &str =
-    include_str!("../../../templates/layouts/conversation.html");
-pub const DIGEST_LAYOUT_HTML: &str = include_str!("../../../templates/layouts/digest.html");
-pub const MAIL_PRODUCT_PERSISTENCE_MIGRATION_SQL: &str =
-    include_str!("../../../migrations/0002_mail_product_persistence.sql");
+    include_str!("../templates/layouts/conversation.html");
+pub const DIGEST_LAYOUT_HTML: &str = include_str!("../templates/layouts/digest.html");
 pub const INVOICE_ATTACHMENT_CONTENT_TYPE: &str = "application/pdf";
 pub const INVOICE_ATTACHMENT_DISPOSITION: &str = "attachment";
 pub const INVOICE_ATTACHMENT_FILENAME_PREFIX: &str = "agentnet-invoice";
@@ -2303,28 +2300,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn consumer_protocol_doc_mentions_stable_mail_api_shapes() {
-        let protocol = include_str!("../../../../文档/CONSUMER_PROTOCOL.md");
-        for required in [
-            "MAIL 是独立产品线",
-            "MAIL 不负责改 WEBSITE、IM、EOS、ECC、AgentX 的业务代码",
-            "不要传裸字符串邮箱",
-            "`params` 必须是数组",
-            "`POST /mail/v1/payment-success`",
-            "PDF 发票生成失败时，MAIL 不得发送无附件支付成功邮件",
-            "`GET /mail/v1/events`",
-            "`GET /mail/v1/templates`",
-            "成熟邮件平台对照口径",
-            "x-agentnet-signature",
-            "事件是事实，不是命令",
-        ] {
-            assert!(
-                protocol.contains(required),
-                "consumer protocol missing {required}"
-            );
-        }
-    }
+    // 注：原 consumer_protocol_doc_mentions_stable_mail_api_shapes 测试引用 MAIL 内部
+    // 文档 CONSUMER_PROTOCOL.md（不进独立公开仓）→ 已移除（test-only·不影响 release/功能）。
 
     #[test]
     fn template_layout_html_assets_cover_contract_sections() {

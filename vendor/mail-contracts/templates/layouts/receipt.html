@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="{{locale}}">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{subject}}</title>
+  </head>
+  <body style="margin:0; padding:0; background:#f7f7f5; color:#1f2933; font-family:Arial, Helvetica, sans-serif;">
+    <div style="display:none; max-height:0; overflow:hidden; opacity:0;">{{preheader}}</div>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f7f7f5; width:100%;">
+      <tr>
+        <td align="center" style="padding:32px 16px;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px; background:#ffffff; border:1px solid #dadde1;">
+            <tr data-section="brand_header">
+              <td style="padding:34px 40px 10px;">
+                <div style="font-size:14px; font-weight:700; color:#111827;">AgentNet Billing</div>
+              </td>
+            </tr>
+            <tr data-section="receipt_result">
+              <td style="padding:4px 40px 0;">
+                <h1 style="margin:0 0 18px; font-size:24px; line-height:32px; font-weight:700; color:#111827;">{{headline}}</h1>
+                <div style="font-size:15px; line-height:23px; color:#4b5563;">{{lead_copy}}</div>
+              </td>
+            </tr>
+            <tr data-section="total_status_card">
+              <td style="padding:24px 40px 0;">
+                <div style="font-size:36px; line-height:44px; font-weight:700; color:#111827;">{{total}}</div>
+                <div style="padding-top:6px; font-size:14px; line-height:21px; color:#4b5563;">{{status_label}} · {{issue_date}}</div>
+              </td>
+            </tr>
+            <tr data-section="primary_cta">
+              <td style="padding:24px 40px 8px;">
+                <a href="{{view_url}}" style="display:inline-block; background:#111827; color:#ffffff; font-size:14px; line-height:20px; font-weight:700; text-decoration:none; padding:11px 16px;">{{primary_cta_label}}</a>
+                <div style="padding-top:12px; font-size:13px; line-height:20px; color:#6b7280;">{{invoice_attachment_note}}</div>
+              </td>
+            </tr>
+            <tr data-section="receipt_details">
+              <td style="padding:22px 40px 0;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; border-top:1px solid #e5e7eb;">
+                  <tr><td style="padding:11px 0 6px; font-size:13px; color:#6b7280;">{{receipt_number_label}}</td><td align="right" style="padding:11px 0 6px; font-size:13px; color:#111827;">{{receipt_number}}</td></tr>
+                  <tr><td style="padding:6px 0; font-size:13px; color:#6b7280;">{{invoice_number_label}}</td><td align="right" style="padding:6px 0; font-size:13px; color:#111827;">{{invoice_number}}</td></tr>
+                  <tr><td style="padding:6px 0; font-size:13px; color:#6b7280;">{{customer_label}}</td><td align="right" style="padding:6px 0; font-size:13px; color:#111827;">{{customer_email}}</td></tr>
+                  <tr><td style="padding:6px 0 11px; font-size:13px; color:#6b7280;">{{payment_method_label}}</td><td align="right" style="padding:6px 0 11px; font-size:13px; color:#111827;">{{payment_method_summary}}</td></tr>
+                </table>
+              </td>
+            </tr>
+            <tr data-section="itemized_summary">
+              <td style="padding:18px 40px 0;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse; border-top:1px solid #e5e7eb;">
+                  {{line_items_html}}
+                  <tr><td style="padding:12px 0 5px; border-top:1px solid #e5e7eb; font-size:14px; color:#6b7280;">{{subtotal_label}}</td><td align="right" style="padding:12px 0 5px; border-top:1px solid #e5e7eb; font-size:14px; color:#111827;">{{subtotal}}</td></tr>
+                  <tr><td style="padding:5px 0; font-size:14px; color:#6b7280;">{{tax_label}}</td><td align="right" style="padding:5px 0; font-size:14px; color:#111827;">{{tax}}</td></tr>
+                  <tr><td style="padding:12px 0 0; font-size:16px; font-weight:700; color:#111827;">{{total_label}}</td><td align="right" style="padding:12px 0 0; font-size:16px; font-weight:700; color:#111827;">{{total}}</td></tr>
+                </table>
+              </td>
+            </tr>
+            <tr data-section="security_note">
+              <td style="padding:22px 40px 0; font-size:13px; line-height:21px; color:#4b5563;">{{security_note}}</td>
+            </tr>
+            <tr data-section="support_footer">
+              <td style="padding:24px 40px 34px; font-size:12px; line-height:19px; color:#6b7280;">
+                {{support_footer}}
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

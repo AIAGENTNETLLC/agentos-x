@@ -1,0 +1,479 @@
+{
+  "version": "0.1.0",
+  "updated_at": "2026-06-07",
+  "product": "MAIL",
+  "domain": "aiagentnet.cloud",
+  "body_forbidden_fields": [
+    "smtp_host",
+    "smtp_password",
+    "mailcow_api_token",
+    "dkim_private_key",
+    "hysteria_password",
+    "internal_path",
+    "relayhost",
+    "debug_dump",
+    "full_card_number",
+    "card_expiration",
+    "verification_token_raw"
+  ],
+  "layouts": {
+    "action_required": [
+      "brand_header",
+      "single_action_message",
+      "primary_cta",
+      "request_details",
+      "security_note",
+      "support_footer"
+    ],
+    "receipt": [
+      "brand_header",
+      "receipt_result",
+      "total_status_card",
+      "primary_cta",
+      "receipt_details",
+      "itemized_summary",
+      "security_note",
+      "support_footer"
+    ],
+    "notice": [
+      "brand_header",
+      "notice_result",
+      "details_table",
+      "optional_primary_cta",
+      "security_or_next_step_note",
+      "support_footer"
+    ],
+    "conversation": [
+      "brand_header",
+      "conversation_acknowledgement",
+      "case_or_inquiry_details",
+      "next_step_timeline",
+      "reply_guidance",
+      "support_footer"
+    ],
+    "digest": [
+      "brand_header",
+      "digest_summary",
+      "health_status_table",
+      "action_items",
+      "evidence_links",
+      "support_footer"
+    ]
+  },
+  "layout_assets": {
+    "action_required": "layouts/action_required.html",
+    "receipt": "layouts/receipt.html",
+    "notice": "layouts/notice.html",
+    "conversation": "layouts/conversation.html",
+    "digest": "layouts/digest.html"
+  },
+  "templates": [
+    {
+      "id": "account.email_verification",
+      "category": "account_auth",
+      "sender_role": "noreply",
+      "required": true,
+      "layout": "action_required",
+      "subject": {
+        "zh": "验证您的 AgentNet 账号",
+        "en": "Verify your AgentNet account"
+      },
+      "preheader": {
+        "zh": "请在 15 分钟内完成邮箱验证。",
+        "en": "Verify your email within 15 minutes."
+      },
+      "status_label": "action_required",
+      "primary_cta": {
+        "zh": "验证邮箱",
+        "en": "Verify email"
+      },
+      "required_fields": [
+        "recipient_name",
+        "account_email",
+        "action_url",
+        "expires_minutes",
+        "request_id"
+      ],
+      "body_contract": {
+        "lead": "One clear account verification instruction.",
+        "details": [
+          "account_email",
+          "expires_minutes",
+          "request_id"
+        ],
+        "security_note": "If you did not request this email, ignore it or contact support."
+      }
+    },
+    {
+      "id": "account.login_verification",
+      "category": "account_auth",
+      "sender_role": "noreply",
+      "required": true,
+      "layout": "action_required",
+      "subject": {
+        "zh": "验证您的 AgentNet 登录",
+        "en": "Verify your AgentNet sign-in"
+      },
+      "preheader": {
+        "zh": "使用这个安全链接完成登录确认。",
+        "en": "Use this secure link to finish signing in."
+      },
+      "status_label": "action_required",
+      "primary_cta": {
+        "zh": "确认登录",
+        "en": "Confirm sign-in"
+      },
+      "required_fields": [
+        "recipient_name",
+        "account_email",
+        "action_url",
+        "expires_minutes",
+        "request_id"
+      ],
+      "body_contract": {
+        "lead": "One clear sign-in confirmation instruction.",
+        "details": [
+          "account_email",
+          "expires_minutes",
+          "request_id"
+        ],
+        "security_note": "If this sign-in was not you, do not open the link and contact support."
+      }
+    },
+    {
+      "id": "account.password_reset",
+      "category": "account_security",
+      "sender_role": "noreply",
+      "required": true,
+      "layout": "action_required",
+      "subject": {
+        "zh": "重置您的 AgentNet 密码",
+        "en": "Reset your AgentNet password"
+      },
+      "preheader": {
+        "zh": "请在 15 分钟内设置新密码。",
+        "en": "Choose a new password within 15 minutes."
+      },
+      "status_label": "action_required",
+      "primary_cta": {
+        "zh": "重置密码",
+        "en": "Reset password"
+      },
+      "required_fields": [
+        "recipient_name",
+        "account_email",
+        "action_url",
+        "expires_minutes",
+        "request_id"
+      ],
+      "body_contract": {
+        "lead": "One clear password reset instruction.",
+        "details": [
+          "account_email",
+          "expires_minutes",
+          "request_id"
+        ],
+        "security_note": "If you did not request a password reset, do not open the link and contact support."
+      }
+    },
+    {
+      "id": "account.security_notice",
+      "category": "account_security",
+      "sender_role": "noreply",
+      "required": true,
+      "layout": "notice",
+      "subject": {
+        "zh": "AgentNet 安全提醒",
+        "en": "AgentNet security notice"
+      },
+      "preheader": {
+        "zh": "您的账号发生了一次安全相关操作。",
+        "en": "A security-related action occurred on your account."
+      },
+      "status_label": "security_notice",
+      "primary_cta": {
+        "zh": "查看账号安全",
+        "en": "Review account security"
+      },
+      "required_fields": [
+        "recipient_name",
+        "account_email",
+        "event_name",
+        "event_time",
+        "request_id",
+        "support_email"
+      ],
+      "body_contract": {
+        "lead": "State the security event in plain language.",
+        "details": [
+          "event_name",
+          "event_time",
+          "account_email",
+          "request_id"
+        ],
+        "security_note": "If this was not you, contact support immediately."
+      }
+    },
+    {
+      "id": "billing.invoice_ready",
+      "category": "billing",
+      "sender_role": "noreply",
+      "required": true,
+      "layout": "receipt",
+      "subject": {
+        "zh": "AgentNet 收据：{{total}}",
+        "en": "AgentNet receipt: {{total}}"
+      },
+      "preheader": {
+        "zh": "您的 AgentNet 账单凭证已可查看。",
+        "en": "Your AgentNet billing receipt is ready."
+      },
+      "status_label": "paid_or_preview",
+      "primary_cta": {
+        "zh": "查看订单与发票",
+        "en": "View order and invoice"
+      },
+      "required_fields": [
+        "recipient_name",
+        "customer_email",
+        "receipt_number",
+        "invoice_number",
+        "issue_date",
+        "payment_method_summary",
+        "currency",
+        "line_items",
+        "subtotal",
+        "tax",
+        "total",
+        "view_url",
+        "invoice_pdf_attachment"
+      ],
+      "attachment_contract": {
+        "required_when": "payment_success",
+        "filename": "agentnet-invoice-{{invoice_number}}.pdf",
+        "content_type": "application/pdf",
+        "disposition": "attachment",
+        "generator": "first_party_mail_invoice_generator",
+        "reference_model": "formal one-page billing document: seller, bill_to, amount status, line items, tax totals, payment history"
+      },
+      "body_contract": {
+        "lead": "State the paid or due status and keep the email body as a receipt summary.",
+        "details": [
+          "receipt_number",
+          "invoice_number",
+          "issue_date",
+          "customer_email",
+          "payment_method_summary"
+        ],
+        "itemized_summary": [
+          "line_items",
+          "subtotal",
+          "tax",
+          "total"
+        ],
+        "security_note": "Never display full payment card data or credential material; put the formal billing document in the PDF attachment."
+      }
+    },
+    {
+      "id": "system.transactional_notice",
+      "category": "system",
+      "sender_role": "noreply",
+      "required": true,
+      "layout": "notice",
+      "subject": {
+        "zh": "AgentNet 通知：{{notice_title}}",
+        "en": "AgentNet notice: {{notice_title}}"
+      },
+      "preheader": {
+        "zh": "您请求的操作已有更新。",
+        "en": "There is an update for your requested operation."
+      },
+      "status_label": "completed_or_action_required",
+      "primary_cta": {
+        "zh": "查看详情",
+        "en": "View details"
+      },
+      "required_fields": [
+        "recipient_name",
+        "notice_title",
+        "notice_body",
+        "reference_id",
+        "occurred_at",
+        "support_email"
+      ],
+      "body_contract": {
+        "lead": "Summarize one business result or required action.",
+        "details": [
+          "reference_id",
+          "occurred_at"
+        ],
+        "security_note": "Do not include internal hostnames, raw tokens, or debug dumps."
+      }
+    },
+    {
+      "id": "support.case_acknowledged",
+      "category": "support",
+      "sender_role": "support",
+      "required": true,
+      "layout": "conversation",
+      "subject": {
+        "zh": "我们已收到您的请求：{{case_id}}",
+        "en": "We received your request: {{case_id}}"
+      },
+      "preheader": {
+        "zh": "AgentNet 支持团队会在同一邮件线程中跟进。",
+        "en": "AgentNet Support will follow up in this email thread."
+      },
+      "status_label": "received",
+      "primary_cta": {
+        "zh": "查看请求",
+        "en": "View request"
+      },
+      "required_fields": [
+        "recipient_name",
+        "requester_email",
+        "case_id",
+        "case_subject",
+        "case_summary",
+        "next_response_sla",
+        "support_email"
+      ],
+      "body_contract": {
+        "lead": "Acknowledge receipt and set expectations.",
+        "details": [
+          "case_id",
+          "case_subject",
+          "requester_email"
+        ],
+        "reply_guidance": "The recipient may reply directly to continue the support thread."
+      }
+    },
+    {
+      "id": "sales.inquiry_acknowledged",
+      "category": "sales",
+      "sender_role": "sales",
+      "required": false,
+      "layout": "conversation",
+      "subject": {
+        "zh": "我们已收到您的 AgentNet 咨询",
+        "en": "We received your AgentNet inquiry"
+      },
+      "preheader": {
+        "zh": "销售团队会根据您的需求继续跟进。",
+        "en": "Our sales team will follow up based on your request."
+      },
+      "status_label": "received",
+      "primary_cta": {
+        "zh": "补充需求",
+        "en": "Add details"
+      },
+      "required_fields": [
+        "recipient_name",
+        "requester_email",
+        "inquiry_id",
+        "company",
+        "team_size",
+        "inquiry_summary",
+        "next_response_sla",
+        "sales_email"
+      ],
+      "body_contract": {
+        "lead": "Acknowledge the inquiry and describe the next sales step.",
+        "details": [
+          "inquiry_id",
+          "company",
+          "team_size"
+        ],
+        "reply_guidance": "The recipient may reply directly to add context."
+      }
+    },
+    {
+      "id": "ops.mail_health_digest",
+      "category": "operations",
+      "sender_role": "support",
+      "required": false,
+      "layout": "digest",
+      "subject": {
+        "zh": "AgentNet 邮件健康报告：{{report_period}}",
+        "en": "AgentNet mail health digest: {{report_period}}"
+      },
+      "preheader": {
+        "zh": "SPF、DKIM、DMARC、PTR、TLS、队列和信誉状态摘要。",
+        "en": "SPF, DKIM, DMARC, PTR, TLS, queue, and reputation summary."
+      },
+      "status_label": "digest",
+      "primary_cta": {
+        "zh": "查看运维记录",
+        "en": "View operations record"
+      },
+      "required_fields": [
+        "report_period",
+        "domain",
+        "spf_status",
+        "dkim_status",
+        "dmarc_status",
+        "ptr_status",
+        "tls_status",
+        "queue_status",
+        "reputation_status",
+        "action_items"
+      ],
+      "body_contract": {
+        "lead": "Summarize mail health in one readable status sentence.",
+        "details": [
+          "domain",
+          "report_period"
+        ],
+        "health_status_table": [
+          "spf_status",
+          "dkim_status",
+          "dmarc_status",
+          "ptr_status",
+          "tls_status",
+          "queue_status",
+          "reputation_status"
+        ]
+      }
+    },
+    {
+      "id": "product.invitation",
+      "category": "marketing",
+      "layout": "notice",
+      "required": false,
+      "status_label": "invitation",
+      "subject": {
+        "zh": "{{subject}}",
+        "en": "{{subject}}"
+      },
+      "preheader": {
+        "zh": "来自 AgentNet 的产品邀请。",
+        "en": "A product invitation from AgentNet."
+      },
+      "primary_cta": {
+        "zh": "立即体验",
+        "en": "Try it now"
+      },
+      "sender_role": "sales",
+      "required_fields": [
+        "recipient_name",
+        "subject",
+        "headline",
+        "body",
+        "cta_label",
+        "cta_url",
+        "support_email"
+      ],
+      "body_contract": {
+        "lead": "Invite a registered user to try an AgentNet product.",
+        "intro": [
+          "headline",
+          "body"
+        ],
+        "cta": [
+          "cta_label",
+          "cta_url"
+        ]
+      }
+    }
+  ]
+}

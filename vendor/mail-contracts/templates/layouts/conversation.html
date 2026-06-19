@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="{{locale}}">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{subject}}</title>
+  </head>
+  <body style="margin:0; padding:0; background:#f6f7f9; color:#111827; font-family:Arial, Helvetica, sans-serif;">
+    <div style="display:none; max-height:0; overflow:hidden; opacity:0;">{{preheader}}</div>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f6f7f9; width:100%;">
+      <tr>
+        <td align="center" style="padding:32px 16px;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px; background:#ffffff; border:1px solid #e5e7eb; border-radius:10px; overflow:hidden;">
+            <tr data-section="brand_header">
+              <td style="padding:28px 32px 12px;">
+                <div style="font-size:13px; font-weight:700; color:#0f7a45; text-transform:uppercase;">AgentNet</div>
+                <h1 style="margin:14px 0 0; font-size:24px; line-height:32px; font-weight:700; color:#111827;">{{headline}}</h1>
+              </td>
+            </tr>
+            <tr data-section="conversation_acknowledgement">
+              <td style="padding:8px 32px 0; font-size:16px; line-height:25px; color:#374151;">{{acknowledgement_copy}}</td>
+            </tr>
+            <tr data-section="case_or_inquiry_details">
+              <td style="padding:22px 32px 0;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f9fafb; border-radius:8px;">
+                  <tr><td style="padding:16px 18px 6px; font-size:13px; color:#6b7280;">Reference</td><td align="right" style="padding:16px 18px 6px; font-size:13px; color:#111827;">{{case_or_inquiry_id}}</td></tr>
+                  <tr><td style="padding:6px 18px; font-size:13px; color:#6b7280;">Subject</td><td align="right" style="padding:6px 18px; font-size:13px; color:#111827;">{{case_or_inquiry_subject}}</td></tr>
+                  <tr><td style="padding:6px 18px 16px; font-size:13px; color:#6b7280;">Requester</td><td align="right" style="padding:6px 18px 16px; font-size:13px; color:#111827;">{{requester_email}}</td></tr>
+                </table>
+              </td>
+            </tr>
+            <tr data-section="next_step_timeline">
+              <td style="padding:22px 32px 0; font-size:14px; line-height:22px; color:#374151;">{{next_response_sla}}</td>
+            </tr>
+            <tr data-section="reply_guidance">
+              <td style="padding:18px 32px 0; font-size:14px; line-height:22px; color:#4b5563;">{{reply_guidance}}</td>
+            </tr>
+            <tr data-section="support_footer">
+              <td style="padding:24px 32px 30px; font-size:12px; line-height:19px; color:#6b7280;">
+                You can reply directly to this email. AgentNet contact: {{reply_mailbox}}.
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

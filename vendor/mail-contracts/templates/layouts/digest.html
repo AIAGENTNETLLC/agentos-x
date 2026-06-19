@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="{{locale}}">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{subject}}</title>
+  </head>
+  <body style="margin:0; padding:0; background:#f6f7f9; color:#111827; font-family:Arial, Helvetica, sans-serif;">
+    <div style="display:none; max-height:0; overflow:hidden; opacity:0;">{{preheader}}</div>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f6f7f9; width:100%;">
+      <tr>
+        <td align="center" style="padding:32px 16px;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px; background:#ffffff; border:1px solid #e5e7eb; border-radius:10px; overflow:hidden;">
+            <tr data-section="brand_header">
+              <td style="padding:28px 32px 12px;">
+                <div style="font-size:13px; font-weight:700; color:#0f7a45; text-transform:uppercase;">AgentNet Operations</div>
+                <h1 style="margin:14px 0 0; font-size:24px; line-height:32px; font-weight:700; color:#111827;">{{headline}}</h1>
+              </td>
+            </tr>
+            <tr data-section="digest_summary">
+              <td style="padding:8px 32px 0; font-size:16px; line-height:25px; color:#374151;">{{digest_summary}}</td>
+            </tr>
+            <tr data-section="health_status_table">
+              <td style="padding:22px 32px 0;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f9fafb; border-radius:8px;">
+                  <tr><td style="padding:14px 18px 5px; font-size:13px; color:#6b7280;">SPF</td><td align="right" style="padding:14px 18px 5px; font-size:13px; color:#111827;">{{spf_status}}</td></tr>
+                  <tr><td style="padding:5px 18px; font-size:13px; color:#6b7280;">DKIM</td><td align="right" style="padding:5px 18px; font-size:13px; color:#111827;">{{dkim_status}}</td></tr>
+                  <tr><td style="padding:5px 18px; font-size:13px; color:#6b7280;">DMARC</td><td align="right" style="padding:5px 18px; font-size:13px; color:#111827;">{{dmarc_status}}</td></tr>
+                  <tr><td style="padding:5px 18px; font-size:13px; color:#6b7280;">PTR</td><td align="right" style="padding:5px 18px; font-size:13px; color:#111827;">{{ptr_status}}</td></tr>
+                  <tr><td style="padding:5px 18px; font-size:13px; color:#6b7280;">TLS</td><td align="right" style="padding:5px 18px; font-size:13px; color:#111827;">{{tls_status}}</td></tr>
+                  <tr><td style="padding:5px 18px; font-size:13px; color:#6b7280;">Queue</td><td align="right" style="padding:5px 18px; font-size:13px; color:#111827;">{{queue_status}}</td></tr>
+                  <tr><td style="padding:5px 18px 14px; font-size:13px; color:#6b7280;">Reputation</td><td align="right" style="padding:5px 18px 14px; font-size:13px; color:#111827;">{{reputation_status}}</td></tr>
+                </table>
+              </td>
+            </tr>
+            <tr data-section="action_items">
+              <td style="padding:22px 32px 0; font-size:14px; line-height:22px; color:#374151;">{{action_items_html}}</td>
+            </tr>
+            <tr data-section="evidence_links">
+              <td style="padding:18px 32px 0; font-size:14px; line-height:22px; color:#4b5563;">{{evidence_links_html}}</td>
+            </tr>
+            <tr data-section="support_footer">
+              <td style="padding:24px 32px 30px; font-size:12px; line-height:19px; color:#6b7280;">
+                Internal AgentNet MAIL operations digest for {{domain}}.
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>
