@@ -577,7 +577,7 @@ fn draw_topbar(
         &RoundedRect::new(sb.x0, sb.y0, sb.x1, sb.y1, DASH_BTN_RADIUS),
     );
     text.draw_text_in_box_w(
-        scene, "设置",
+        scene, t(MsgKey::SettingsOpen, state.locale),
         sb.x0, sb.y0, sb.x1, sb.y1,
         12.0, TEXT_PRIMARY, HAlign::Center, FontWeight::Semibold,
     );

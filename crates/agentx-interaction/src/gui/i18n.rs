@@ -158,6 +158,8 @@ pub enum MsgKey {
     DashboardBack,
     DashboardOpen,
     DashboardValueUnknown,
+    /// 对话顶栏【设置】入口按钮（点击重开首配向导·重配网络/模型/身份）。
+    SettingsOpen,
 }
 
 // ─── 字符串表（编译期静态）─────────────────────────────────────────────────
@@ -267,6 +269,7 @@ static TABLE: &[Entry] = &[
     Entry { key: MsgKey::DashboardBack, zh_cn: "← 返回对话", en: Some("← Back to chat") },
     Entry { key: MsgKey::DashboardOpen, zh_cn: "系统健康", en: Some("System Health") },
     Entry { key: MsgKey::DashboardValueUnknown, zh_cn: "未知", en: Some("Unknown") },
+    Entry { key: MsgKey::SettingsOpen, zh_cn: "设置", en: Some("Settings") },
 ];
 
 // ─── 取文案 ───────────────────────────────────────────────────────────────
@@ -381,6 +384,7 @@ fn missing_key_fallback(key: MsgKey) -> &'static str {
         MsgKey::DashboardBack => "DashboardBack",
         MsgKey::DashboardOpen => "DashboardOpen",
         MsgKey::DashboardValueUnknown => "DashboardValueUnknown",
+        MsgKey::SettingsOpen => "SettingsOpen",
     }
 }
 
