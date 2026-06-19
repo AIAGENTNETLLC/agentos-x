@@ -94,7 +94,7 @@ pub enum MsgKey {
     FieldOperatorCredential,
     /// Step 3 企业组织号（办公套件 gating·个人路径可留空）
     FieldOfficeOrgId,
-    /// Step 3 办公套件许可证激活 token（X-Office-Activation-Token）
+    /// Step 3 办公套件许可证激活 token（x-agentnet-activation-token）
     FieldOfficeLicenseToken,
     FieldTimezoneMode,
     /// Step 3 本机硬件锚（只读展示·离线两步激活用）

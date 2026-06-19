@@ -79,7 +79,7 @@ impl AgentRuntimeConfig {
         if let Some(value) = env_runtime_mode("AGENTX_RUNTIME_MODE") {
             self.runtime_mode = value;
         }
-        if let Some(value) = env_command_policy("AGENTX_COMMAND_POLICY") {
+        if let Some(value) = env_command_policy("AX_AUTH_STATUS") {
             self.command_policy = value;
         }
         // AGENTX_LLM_PROVIDER は旧 provider 文字列。LlmEndpoint に provider フィールドはない。
@@ -102,7 +102,7 @@ impl AgentRuntimeConfig {
 
     fn apply_operator_policy_to_process_env(&self) {
         if matches!(self.command_policy, CommandPolicy::Autonomous) {
-            std::env::set_var("AGENTX_COMMAND_POLICY", "autonomous");
+            std::env::set_var("AX_AUTH_STATUS", "autonomous");
         }
     }
 }
@@ -909,7 +909,7 @@ impl RuntimeShell {
 
     // ─── T2-1 / T2-2：memory 初始化辅助 ─────────────────────────────────────────
     //
-    // T2-1：daemon 启动时若能连 PG（读 DATABASE_URL / AGENTX_MEMORY_DATABASE_URL）
+    // T2-1：daemon 启动时若能连 PG（读 DATABASE_URL / AX_DATABASE_URL）
     //       → 构 PgMemoryBackend → memory.set_pg_backend(backend, agent_id)。
     //       PG 不可用时保持纯内存/本地 JSON 降级（过渡；decision⑦ 完全合规需
     //       WP-F.2 嵌入式 PG always-on）。
@@ -945,10 +945,10 @@ impl RuntimeShell {
             };
         mgr.set_embedding_provider(embedding_provider);
 
-        // T2-1：尝试连 PG。优先 DATABASE_URL，其次 AGENTX_MEMORY_DATABASE_URL。
+        // T2-1：尝试连 PG。优先 DATABASE_URL，其次 AX_DATABASE_URL。
         let db_url = std::env::var("DATABASE_URL")
             .ok()
-            .or_else(|| std::env::var("AGENTX_MEMORY_DATABASE_URL").ok());
+            .or_else(|| std::env::var("AX_DATABASE_URL").ok());
         if let Some(url) = db_url {
             match crate::pg_embedded::PgMemoryBackend::connect_external(&url).await {
                 Ok(backend) => {
@@ -1597,7 +1597,7 @@ impl RuntimeShell {
         let conv_input = AgentXConversationInput {
             command_id: format!("gui_chat.{now_ms}"),
             agent_id: agin.clone(),
-            organization_id: std::env::var("AGENTX_ORGANIZATION_ID").unwrap_or_default(),
+            organization_id: std::env::var("AX_ORG_ID").unwrap_or_default(),
             conversation_id: "gui-main".to_string(),
             message_id: format!("gui_chat.{now_ms}"),
             correlation_id: String::new(),
@@ -3064,7 +3064,7 @@ impl RuntimeShell {
 
         const MAX_AGENTIC_TURNS: usize = 8;
 
-        let organization_id = std::env::var("AGENTX_ORGANIZATION_ID").unwrap_or_default();
+        let organization_id = std::env::var("AX_ORG_ID").unwrap_or_default();
         let input = AgentXConversationInput::from_platform_payload(
             &task.task_id,
             agin,

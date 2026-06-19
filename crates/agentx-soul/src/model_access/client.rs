@@ -555,7 +555,7 @@ impl LlmClient {
                 headers.push(("authorization".into(), format!("Bearer {api_key}")))
             }
             AuthKind::AnthropicApiKey => {
-                headers.push(("x-api-key".into(), api_key));
+                headers.push(("x-agentnet-api-key".into(), api_key));
                 headers.push(("anthropic-version".into(), ANTHROPIC_VERSION.to_string()));
             }
         }

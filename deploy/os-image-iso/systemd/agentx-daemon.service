@@ -40,10 +40,10 @@ Environment=AGENTX_OPERATOR_ALLOWED_TOOLS=*
 #                                       （DNS-only 子域·grey-cloud 直连腾讯 origin·不走 CF·
 #                                       公网 activate+refresh 双 200 验过·2026-06-17）。
 #                                       客户端自动拼 /eos/thin/v1/entitlement | /auth-verify。
-#   OFFICE_EOS_THIN_HMAC_SECRET       — HMAC 共享密钥（装机激活时写入 /opt/agentx/eos-creds）。
+#   EOS_AUTH_KEY       — HMAC 共享密钥（装机激活时写入 /opt/agentx/eos-creds）。
 #                                       🔴 待 backend 协调后由激活脚本注入，不硬编在此。
 #   OFFICE_EOS_THIN_HMAC_KEY_ID       — HMAC key id（默认 office-eos-thin-v1，通常无需改）。
-#   OFFICE_INSTANCE_ORGANIZATION_ID   — 本实例组织号（装机激活时由 firstboot 写入）。
+#   AX_ORG_ID   — 本实例组织号（装机激活时由 firstboot 写入）。
 #   OFFICE_INSTANCE_FINGERPRINT_HASH  — 部署指纹哈希（由 firstboot 或激活脚本生成写入）。
 #   OFFICE_EOS_THIN_TIMEOUT_MS        — 请求超时毫秒（默认 5000）。
 #
@@ -53,21 +53,21 @@ Environment=AGENTX_OPERATOR_ALLOWED_TOOLS=*
 # 🔴 禁止在此文件硬编任何真密钥；密钥通过 EnvironmentFile 或 systemd override 注入。
 Environment=ROOT_EOS_URL=https://eos-gating.aiagentnet.cloud
 Environment=OFFICE_EOS_THIN_HMAC_KEY_ID=office-eos-thin-v1
-Environment=OFFICE_INSTANCE_ORGANIZATION_ID=
+Environment=AX_ORG_ID=
 Environment=OFFICE_INSTANCE_FINGERPRINT_HASH=
 Environment=OFFICE_EOS_THIN_TIMEOUT_MS=5000
-# OFFICE_EOS_THIN_HMAC_SECRET 不在此处设置（密钥禁入 unit 文件）。
-# 装机激活后通过 EnvironmentFile=/etc/agentx/eos.env（含 OFFICE_EOS_THIN_HMAC_SECRET=）注入。
+# EOS_AUTH_KEY 不在此处设置（密钥禁入 unit 文件）。
+# 装机激活后通过 EnvironmentFile=/etc/agentx/eos.env（含 EOS_AUTH_KEY=）注入。
 #
 # EnvironmentFile（per-instance office gating 凭据注入）
 # ─────────────────────────────────────────────────────────────────────────────
 # 首配激活（firstboot_apply::write_office_gating_env）会向此文件写入三个 per-instance 值：
-#   OFFICE_INSTANCE_ORGANIZATION_ID=<org_id>          — 企业组织号
+#   AX_ORG_ID=<org_id>          — 企业组织号
 #   OFFICE_INSTANCE_FINGERPRINT_HASH=<sha256_hex>     — 部署指纹（/etc/machine-id sha256）
-#   OFFICE_EOS_THIN_HMAC_SECRET=<secret>              — gating HMAC 共享密钥（待 backend 协调）
+#   EOS_AUTH_KEY=<secret>              — gating HMAC 共享密钥（待 backend 协调）
 #
 # systemd 语义：EnvironmentFile 在 Environment 行之后处理，同名变量后定义覆盖先定义，
-# 因此 eos.env 里的值会覆盖上面 OFFICE_INSTANCE_ORGANIZATION_ID= 和 FINGERPRINT_HASH= 的空占位。
+# 因此 eos.env 里的值会覆盖上面 AX_ORG_ID= 和 FINGERPRINT_HASH= 的空占位。
 #
 # `-` 前缀：文件不存在时不报错（免费/个人路径不写 eos.env 时 daemon 正常启动，
 # 办公 gating 客户端的 EosThinLayerGatingClient 读不到 org_id 则退化为未激活状态）。

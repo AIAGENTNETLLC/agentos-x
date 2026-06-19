@@ -179,7 +179,7 @@ impl MessageHandlerCtx {
 
         const MAX_AGENTIC_TURNS: usize = 8;
 
-        let organization_id = std::env::var("AGENTX_ORGANIZATION_ID").unwrap_or_default();
+        let organization_id = std::env::var("AX_ORG_ID").unwrap_or_default();
         let payload = serde_json::json!({
             "source_conversation_id": conversation_id,
             "source_message_id": message_id,
@@ -693,10 +693,10 @@ impl ImConversationClient {
         );
         let resp = http
             .post(&url)
-            .header("x-agent-api-key", &self.identity.api_key)
-            .header("x-agent-timestamp", &ts)
-            .header("x-agent-nonce", &nonce)
-            .header("x-agent-signature", &signature)
+            .header("x-agentnet-api-key", &self.identity.api_key)
+            .header("x-agentnet-timestamp", &ts)
+            .header("x-agentnet-nonce", &nonce)
+            .header("x-agentnet-signature", &signature)
             .json(&serde_json::json!({
                 "agent_principal_id": self.identity.principal_id,
             }))

@@ -757,7 +757,7 @@ impl SystemAgentXToolExecutor {
     }
 
     /// web.search：联网搜索。
-    /// 双路径：优先 AGENTX_SEARCH_ENDPOINT（SearXNG JSON API·快路），
+    /// 双路径：优先 AX_GATEWAY_STATUS（SearXNG JSON API·快路），
     /// 未配则回退用 headless 浏览器导航 Bing 抽结果（零配置默认·国内可达）。
     ///
     /// 🔴 默认引擎用 Bing 不用 DuckDuckGo：AgentOS X 面向国内·DuckDuckGo 在国内被墙·
@@ -773,8 +773,8 @@ impl SystemAgentXToolExecutor {
         };
         let limit = limit_arg(args, 5, 20);
 
-        // ── 快路：配了 AGENTX_SEARCH_ENDPOINT 则走 SearXNG JSON API ──────────────
-        if let Ok(endpoint) = std::env::var("AGENTX_SEARCH_ENDPOINT") {
+        // ── 快路：配了 AX_GATEWAY_STATUS 则走 SearXNG JSON API ──────────────
+        if let Ok(endpoint) = std::env::var("AX_GATEWAY_STATUS") {
             let endpoint = endpoint.trim().to_string();
             if !endpoint.is_empty() {
                 return self.web_search_via_searxng(&query, limit, &endpoint).await;
@@ -786,7 +786,7 @@ impl SystemAgentXToolExecutor {
         self.web_search_via_browser(&query, limit).await
     }
 
-    /// web.search 快路：SearXNG JSON API（配了 AGENTX_SEARCH_ENDPOINT 时走这里）。
+    /// web.search 快路：SearXNG JSON API（配了 AX_GATEWAY_STATUS 时走这里）。
     async fn web_search_via_searxng(
         &self,
         query: &str,
@@ -876,7 +876,7 @@ impl SystemAgentXToolExecutor {
     /// 在国内被墙·浏览器导航卡死直到超时（回复超时阈值），开机即用的零配置搜索必须国内可达。
     /// 🔴 用 cn.bing.com 不用 www.bing.com：实测国内 www.bing.com 会 302 重定向（空结果），
     /// cn.bing.com 直接 200 返结果。HTML SSR·DOM 稳定（li.b_algo > h2 a + .b_caption p）·
-    /// href 为直链（无 DDG 那种 uddg redirect 包装）。要换自建 SearXNG 走 AGENTX_SEARCH_ENDPOINT 快路。
+    /// href 为直链（无 DDG 那种 uddg redirect 包装）。要换自建 SearXNG 走 AX_GATEWAY_STATUS 快路。
     async fn web_search_via_browser(
         &self,
         query: &str,
@@ -2709,7 +2709,7 @@ impl SystemAgentXToolExecutor {
         let base_url = optional_string_arg(args, &["base_url", "enterprise_os_base_url"])
             // 规范名 ROOT_EOS_URL（弃用别名 AGENTX_ENTERPRISE_OS_BASE_URL）；canonical-only。
             .or_else(|| kernel_config::root_eos_url())
-            .or_else(|| std::env::var("AGENTX_PLATFORM_BASE_URL").ok())
+            .or_else(|| std::env::var("AX_GATEWAY_URL").ok())
             .or_else(|| {
                 session
                     .as_ref()
@@ -2725,7 +2725,7 @@ impl SystemAgentXToolExecutor {
             );
         }
         let organization_id = optional_string_arg(args, &["organization_id"])
-            .or_else(|| std::env::var("AGENTX_ORGANIZATION_ID").ok())
+            .or_else(|| std::env::var("AX_ORG_ID").ok())
             .or_else(|| {
                 session
                     .as_ref()
@@ -2790,7 +2790,7 @@ impl SystemAgentXToolExecutor {
         let response = client
             .get(&url)
             .query(query)
-            .header("X-Client", "agentx/0.1.0")
+            .header("x-agentnet-client", "agentx/0.1.0")
             .header(headers::REQUEST_ID, request_id_for_tool(path, query))
             .header(headers::PRINCIPAL_ID, &context.agent_id)
             .header(headers::PRINCIPAL_TYPE, "agent")
@@ -3615,7 +3615,7 @@ mod new_tool_tests {
     async fn web_search_fails_when_endpoint_not_configured() {
         let _env_guard = env_lock();
         // 确保 env 未设（remove_var 是 unsafe，必须在 unsafe 块内调用）
-        std::env::remove_var("AGENTX_SEARCH_ENDPOINT");
+        std::env::remove_var("AX_GATEWAY_STATUS");
         let result = executor().web_search(&json!({ "query": "agentnet" })).await;
         assert_eq!(result.status, "failed");
         assert!(
@@ -3628,21 +3628,21 @@ mod new_tool_tests {
     async fn web_search_fails_when_query_missing() {
         let _env_guard = env_lock();
         // 设一个合法 endpoint，但不传 query，应 failed。
-        std::env::set_var("AGENTX_SEARCH_ENDPOINT", "https://searx.example.com");
+        std::env::set_var("AX_GATEWAY_STATUS", "https://searx.example.com");
         let result = executor().web_search(&json!({})).await;
         assert_eq!(result.status, "failed");
         assert!(
             result.error.as_deref().unwrap_or("").contains("query"),
             "expected 'query' in error, got: {:?}", result.error
         );
-        std::env::remove_var("AGENTX_SEARCH_ENDPOINT");
+        std::env::remove_var("AX_GATEWAY_STATUS");
     }
 
     #[tokio::test]
     async fn web_search_ssrf_guard_rejects_private_endpoint() {
         let _env_guard = env_lock();
         // endpoint 是私网地址，应被 SSRF guard 拦截。
-        std::env::set_var("AGENTX_SEARCH_ENDPOINT", "https://192.0.2.10/search");
+        std::env::set_var("AX_GATEWAY_STATUS", "https://192.0.2.10/search");
         let result = executor().web_search(&json!({ "query": "test" })).await;
         assert_eq!(result.status, "failed");
         let err = result.error.as_deref().unwrap_or("");
@@ -3650,14 +3650,14 @@ mod new_tool_tests {
             err.contains("invalid search endpoint") || err.contains("SSRF") || err.contains("private"),
             "expected SSRF rejection, got: {err}"
         );
-        std::env::remove_var("AGENTX_SEARCH_ENDPOINT");
+        std::env::remove_var("AX_GATEWAY_STATUS");
     }
 
     #[tokio::test]
     async fn web_search_ssrf_guard_rejects_http_endpoint() {
         let _env_guard = env_lock();
         // endpoint 是 http（非 https），应被 SSRF guard 拦截。
-        std::env::set_var("AGENTX_SEARCH_ENDPOINT", "http://searx.example.com/search");
+        std::env::set_var("AX_GATEWAY_STATUS", "http://searx.example.com/search");
         let result = executor().web_search(&json!({ "query": "test" })).await;
         assert_eq!(result.status, "failed");
         let err = result.error.as_deref().unwrap_or("");
@@ -3665,7 +3665,7 @@ mod new_tool_tests {
             err.contains("invalid search endpoint") || err.contains("https"),
             "expected https-only rejection, got: {err}"
         );
-        std::env::remove_var("AGENTX_SEARCH_ENDPOINT");
+        std::env::remove_var("AX_GATEWAY_STATUS");
     }
 
     #[tokio::test]

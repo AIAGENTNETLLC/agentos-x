@@ -88,10 +88,10 @@ mod tests {
     /// DATABASE_URL 未设时自动跳过（graceful skip），不标 ignore。宇 Linux 真测。
     #[tokio::test]
     async fn integration_connect_and_ensure_schema() {
-        let url = match std::env::var("OFFICE_DATABASE_URL") {
+        let url = match std::env::var("AX_DATABASE_URL") {
             Ok(u) => u,
             Err(_) => {
-                eprintln!("[integration_connect_and_ensure_schema] OFFICE_DATABASE_URL not set — skipping");
+                eprintln!("[integration_connect_and_ensure_schema] AX_DATABASE_URL not set — skipping");
                 return;
             }
         };

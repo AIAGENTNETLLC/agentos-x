@@ -4,7 +4,7 @@
 //! - Root EOS `apps/root-control-plane-api/src/agentid/issue.rs` 是 AGIN 签发权威,
 //!   持 master_key (`ROOT_AGENT_ID_SIGNING_KEY_PRIMARY`, PKCS#8/PKCS#1,
 //!   prod fail-fast 拒 ephemeral);
-//! - daemon `agent_id::self_register` POST `/api/v1/root-commercial/agent-id/issue` 申领;
+//! - daemon `agent_id::self_register` POST `/authn/v1/agent-id/issue` 申领;
 //! - 验签端 `kernel-agentid::TrustedJwks` 从 Root JWKS 拉信任源,按 kid 验,不信 card 内嵌公钥
 //!   (lead G2 防伪造自签)。
 //!
@@ -40,7 +40,7 @@ fn daemon_production_code_does_not_self_sign_agin() {
             panic!(
                 "WP3 governance violation: daemon production code at line {line_no} \
                  contains `{tok}` which would mean self-signing AGIN. AGIN signing is \
-                 collapsed to Root EOS /api/v1/root-commercial/agent-id/issue; daemon \
+                 collapsed to Root EOS /authn/v1/agent-id/issue; daemon \
                  MUST only申领 via `self_register`. If you need this symbol for a test, \
                  move it under `#[cfg(test)] mod tests`."
             );
@@ -57,7 +57,7 @@ fn daemon_retains_self_register_to_root_issue_endpoint() {
         "daemon agent_id.rs must reference AGENT_ID_ISSUE_PATH (Root issue endpoint)"
     );
     assert!(
-        src.contains("/api/v1/root-commercial/agent-id/issue"),
+        src.contains("/authn/v1/agent-id/issue"),
         "AGENT_ID_ISSUE_PATH must point to Root EOS issue endpoint"
     );
     assert!(

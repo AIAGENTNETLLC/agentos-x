@@ -2,7 +2,7 @@
 //!
 //! # Policy
 //! 需要 `agentx.fleet.deployment.install` 能力。执行委托给 agentx-api（不在此层执行真实 I/O）。
-//! Handler 返回 `Err("DELEGATED_TO_AGENTX_API: POST /api/v1/agentx/runtimes")`，调用方必须转发。
+//! Handler 返回 `Err("DELEGATED_TO_AGENTX_API: POST /api/v1/ax/runtimes")`，调用方必须转发。
 
 use serde::{Deserialize, Serialize};
 

@@ -56,7 +56,7 @@ pub enum Binding {
 pub struct ExecutionDelegation {
     /// 目标产品（owner）：eos / ecc / agentx / mail / im …。
     pub product: String,
-    /// 委托指针（人读 + 机器可路由），如 `POST /api/v1/agentx/runtimes`。
+    /// 委托指针（人读 + 机器可路由），如 `POST /api/v1/ax/runtimes`。
     pub target: String,
 }
 
@@ -317,12 +317,12 @@ mod tests {
         .with_policy("agentx.fleet.deployment.install")
         .with_binding(Binding::Http {
             method: "POST".into(),
-            path: "/api/v1/agentx/runtimes".into(),
+            path: "/api/v1/ax/runtimes".into(),
         })
         .with_binding(Binding::Mcp {
             name: "agentx.runtime.register".into(),
         })
-        .with_delegation("agentx", "POST /api/v1/agentx/runtimes");
+        .with_delegation("agentx", "POST /api/v1/ax/runtimes");
         let json = serde_json::to_string(&r).unwrap();
         let back: CapabilityRecord = serde_json::from_str(&json).unwrap();
         assert_eq!(back, r);

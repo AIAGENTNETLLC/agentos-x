@@ -38,28 +38,28 @@ fn bind_addr_from_env() -> SocketAddr {
 fn agentx_router(service: AgentXApiService) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route("/api/v1/agentx/templates", get(list_templates))
-        .route("/api/v1/agentx/ota/updates", get(agentx_ota_updates))
-        .route("/api/v1/agentx/agents", post(create_agent))
-        .route("/api/v1/agentx/agents/{agent_id}/bind", post(bind_agent))
+        .route("/api/v1/ax/templates", get(list_templates))
+        .route("/api/v1/ax/ota/updates", get(agentx_ota_updates))
+        .route("/api/v1/ax/agents", post(create_agent))
+        .route("/api/v1/ax/agents/{agent_id}/bind", post(bind_agent))
         .route(
-            "/api/v1/agentx/agents/{agent_id}/test-run",
+            "/api/v1/ax/agents/{agent_id}/test-run",
             post(test_run_agent),
         )
         .route(
-            "/api/v1/agentx/runtimes",
+            "/api/v1/ax/runtimes",
             get(list_runtimes).post(register_runtime),
         )
         .route(
-            "/api/v1/agentx/runtimes/{runtime_id}/heartbeat",
+            "/api/v1/ax/runtimes/{runtime_id}/heartbeat",
             post(record_heartbeat),
         )
         .route(
-            "/api/v1/agentx/runtimes/{runtime_id}/evidence",
+            "/api/v1/ax/runtimes/{runtime_id}/evidence",
             get(runtime_evidence).post(record_runtime_evidence),
         )
-        .route("/api/v1/agentx/runs", post(create_run))
-        .route("/api/v1/agentx/runs/{run_id}", get(get_run))
+        .route("/api/v1/ax/runs", post(create_run))
+        .route("/api/v1/ax/runs/{run_id}", get(get_run))
         .with_state(service)
 }
 
@@ -275,9 +275,9 @@ mod tests {
         let app = agentx_router(AgentXApiService::new());
         for path in [
             "/health",
-            "/api/v1/agentx/templates",
-            "/api/v1/agentx/ota/updates?product=agentx-runtime&current_build=0",
-            "/api/v1/agentx/runtimes",
+            "/api/v1/ax/templates",
+            "/api/v1/ax/ota/updates?product=agentx-runtime&current_build=0",
+            "/api/v1/ax/runtimes",
         ] {
             let response = app
                 .clone()

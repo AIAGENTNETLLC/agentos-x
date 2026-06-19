@@ -671,9 +671,9 @@ impl UpgradeExecutor {
             return Ok(());
         }
 
-        let base_url = std::env::var("AGENTX_RELEASE_BASE_URL").map_err(|_| {
+        let base_url = std::env::var("AX_DELIVERY_URL").map_err(|_| {
             UpgradeError::DownloadFailed(
-                "AGENTX_RELEASE_BASE_URL or AGENTX_UPGRADE_PACKAGE must be set; refusing placeholder release host".to_string(),
+                "AX_DELIVERY_URL or AGENTX_UPGRADE_PACKAGE must be set; refusing placeholder release host".to_string(),
             )
         })?;
         let expected_sha256 = std::env::var("AGENTX_UPGRADE_SHA256").map_err(|_| {
@@ -1337,7 +1337,7 @@ mod tests {
         fn capture() -> Self {
             Self {
                 package: std::env::var("AGENTX_UPGRADE_PACKAGE").ok(),
-                base_url: std::env::var("AGENTX_RELEASE_BASE_URL").ok(),
+                base_url: std::env::var("AX_DELIVERY_URL").ok(),
                 sha256: std::env::var("AGENTX_UPGRADE_SHA256").ok(),
             }
         }
@@ -1346,7 +1346,7 @@ mod tests {
     impl Drop for UpgradeEnvRestore {
         fn drop(&mut self) {
             restore_env("AGENTX_UPGRADE_PACKAGE", self.package.as_deref());
-            restore_env("AGENTX_RELEASE_BASE_URL", self.base_url.as_deref());
+            restore_env("AX_DELIVERY_URL", self.base_url.as_deref());
             restore_env("AGENTX_UPGRADE_SHA256", self.sha256.as_deref());
         }
     }
@@ -1418,7 +1418,7 @@ mod tests {
         let _guard = UPGRADE_ENV_LOCK.lock().unwrap();
         let _env_restore = UpgradeEnvRestore::capture();
         std::env::remove_var("AGENTX_UPGRADE_PACKAGE");
-        std::env::remove_var("AGENTX_RELEASE_BASE_URL");
+        std::env::remove_var("AX_DELIVERY_URL");
         std::env::remove_var("AGENTX_UPGRADE_SHA256");
         let dir = tempfile::tempdir().unwrap();
         let mut executor = UpgradeExecutor::new(dir.path().to_path_buf());

@@ -6,7 +6,7 @@
 //! (AX-1/AX-2)；调 Root issue endpoint + 存 vault 在 `registration.rs` (AX-4)，
 //! RS256 离线验签在 AX-5。
 //!
-//! 契约对齐：WU-da99527e WM-3d34c239 (G1 定稿) `POST /api/v1/root-commercial/agent-id/issue`。
+//! 契约对齐：WU-da99527e WM-3d34c239 (G1 定稿) `POST /authn/v1/agent-id/issue`。
 //! 关键约束（lead 裁定 + backend 写死）：
 //! - 幂等主锚 = `board_serial`（不是 runtime uuid）；uuid 只作 AGIN 双边熵，**不进幂等键**。
 //!   重装后 vault 清、uuid 重生，靠 board_serial dedup 命中返回同一 AGIN，不铸孤儿证。
@@ -199,7 +199,7 @@ pub struct RootPublicKeyJwk {
     pub e: String,
 }
 
-/// `POST /api/v1/root-commercial/agent-id/issue` 响应（契约 resp 全字段，WM-3d34c239）。
+/// `POST /authn/v1/agent-id/issue` 响应（契约 resp 全字段，WM-3d34c239）。
 ///
 /// 终态（基石权威）：响应卡体携带签发时的 `canonical` 串 + `signature`（RS256 detached over
 /// SHA256(canonical)）。验签方一律对卡携带串验签，不从 DTO 字段重建 canonical。
@@ -319,7 +319,7 @@ impl StoredAgentIdCard {
 }
 
 /// Root EOS AGIN 签发 endpoint 路径（契约 WM-3d34c239）。
-pub const AGENT_ID_ISSUE_PATH: &str = "/api/v1/root-commercial/agent-id/issue";
+pub const AGENT_ID_ISSUE_PATH: &str = "/authn/v1/agent-id/issue";
 
 /// AX-4 首启自注册结果。**领证失败不返回 Err** —— A3「领证失败不阻断出生」。
 #[derive(Debug, Clone)]

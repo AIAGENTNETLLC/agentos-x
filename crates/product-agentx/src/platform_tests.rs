@@ -111,9 +111,9 @@ fn read_http_request(stream: &mut TcpStream) -> Option<RecordedRequest> {
         let value = value.trim().to_string();
         match name.as_str() {
             "content-length" => content_length = value.parse().unwrap_or(0),
-            "x-request-id" => request_id = Some(value),
-            "x-tenant-id" => tenant_id = Some(value),
-            "x-actor-source" => actor_source = Some(value),
+            "x-agentnet-request-id" => request_id = Some(value),
+            "x-agentnet-org-no" => tenant_id = Some(value),
+            "x-agentnet-source" => actor_source = Some(value),
             _ => {}
         }
     }
@@ -675,12 +675,12 @@ fn test_authenticate_requires_register_login_me_and_heartbeat() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = env_lock();
     let _restore = EnvRestore::capture(&[
-        "AGENTX_AGENT_API_SECRET",
-        "AGENTX_ORGANIZATION_ID",
+        "AX_AUTH_TOKEN",
+        "AX_ORG_ID",
         "AX_ORG_STATUS",
     ]);
-    std::env::set_var("AGENTX_AGENT_API_SECRET", "test-secret");
-    std::env::set_var("AGENTX_ORGANIZATION_ID", "org-1");
+    std::env::set_var("AX_AUTH_TOKEN", "test-secret");
+    std::env::set_var("AX_ORG_ID", "org-1");
     std::env::set_var("AX_ORG_STATUS", "fleet-1");
 
     let mut client = PlatformClient::new(dir.path().to_path_buf()).with_retry_strategy(
@@ -786,12 +786,12 @@ fn test_ack_command_http_redacts_raw_output_before_remote_receipt_post() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = env_lock();
     let _restore = EnvRestore::capture(&[
-        "AGENTX_AGENT_API_SECRET",
-        "AGENTX_ORGANIZATION_ID",
+        "AX_AUTH_TOKEN",
+        "AX_ORG_ID",
         "AX_ORG_STATUS",
     ]);
-    std::env::set_var("AGENTX_AGENT_API_SECRET", "test-secret");
-    std::env::set_var("AGENTX_ORGANIZATION_ID", "org-1");
+    std::env::set_var("AX_AUTH_TOKEN", "test-secret");
+    std::env::set_var("AX_ORG_ID", "org-1");
     std::env::set_var("AX_ORG_STATUS", "fleet-1");
 
     let mut client = PlatformClient::new(dir.path().to_path_buf()).with_retry_strategy(
@@ -869,12 +869,12 @@ fn test_authenticate_rejects_missing_registered_fleet_when_requested() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = env_lock();
     let _restore = EnvRestore::capture(&[
-        "AGENTX_AGENT_API_SECRET",
-        "AGENTX_ORGANIZATION_ID",
+        "AX_AUTH_TOKEN",
+        "AX_ORG_ID",
         "AX_ORG_STATUS",
     ]);
-    std::env::set_var("AGENTX_AGENT_API_SECRET", "test-secret");
-    std::env::set_var("AGENTX_ORGANIZATION_ID", "org-1");
+    std::env::set_var("AX_AUTH_TOKEN", "test-secret");
+    std::env::set_var("AX_ORG_ID", "org-1");
     std::env::set_var("AX_ORG_STATUS", "fleet-1");
 
     let mut client = PlatformClient::new(dir.path().to_path_buf()).with_retry_strategy(
@@ -924,12 +924,12 @@ fn test_authenticate_retries_register_without_connected_success_on_failure() {
     let dir = tempfile::tempdir().unwrap();
     let _guard = env_lock();
     let _restore = EnvRestore::capture(&[
-        "AGENTX_AGENT_API_SECRET",
-        "AGENTX_ORGANIZATION_ID",
+        "AX_AUTH_TOKEN",
+        "AX_ORG_ID",
         "AX_ORG_STATUS",
     ]);
-    std::env::set_var("AGENTX_AGENT_API_SECRET", "test-secret");
-    std::env::set_var("AGENTX_ORGANIZATION_ID", "org-1");
+    std::env::set_var("AX_AUTH_TOKEN", "test-secret");
+    std::env::set_var("AX_ORG_ID", "org-1");
     std::env::set_var("AX_ORG_STATUS", "fleet-1");
 
     let mut client = PlatformClient::new(dir.path().to_path_buf()).with_retry_strategy(

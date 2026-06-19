@@ -18,11 +18,11 @@
 //!
 //! ```text
 //! 1. 能力总目录（纯逻辑）+ InstanceContext 构造
-//! 2. [若 OFFICE_DATABASE_URL 显式设定] → 直接用该 URL 连 PG（开发/测试兜底）
+//! 2. [若 AX_DATABASE_URL 显式设定] → 直接用该 URL 连 PG（开发/测试兜底）
 //!    [否则走加密 PG 路径]：
 //!      a. 读 /etc/agentx/office/license.dat        fail → backend=None·503
 //!      b. 验签（pubkeys + machine anchor + time anchor） fail → backend=None·503
-//!      c. 派生 data-key（OFFICE_EOS_THIN_HMAC_SECRET）fail → backend=None·503
+//!      c. 派生 data-key（EOS_AUTH_KEY）fail → backend=None·503
 //!      d. init_and_mount gocryptfs vault            fail → backend=None·503
 //!      e. spawn_embedded_postgres（mount_dir/office-data）fail → backend=None·503
 //!      f. OfficePgBackend::connect + ensure_schema（全 office 表）
@@ -79,7 +79,7 @@ struct AppState {
     gating: Arc<dyn GatingClient>,
     /// 内置 PG 后端（dispatch 时构造各 store 用）。有 DB 时 Some，无 DB 时 None（dispatch 返错）。
     backend: Option<Arc<OfficePgBackend>>,
-    /// 实例上下文（单租户·由 OFFICE_INSTANCE_ORGANIZATION_ID + OFFICE_INSTANCE_ID 构造）。
+    /// 实例上下文（单租户·由 AX_ORG_ID + OFFICE_INSTANCE_ID 构造）。
     instance_ctx: Arc<InstanceContext>,
 }
 
@@ -98,7 +98,7 @@ async fn main() {
 
     // 实例上下文（单租户·org_id + inst_id 从 env 读·空 org_id 时 dispatch 被拒绝）。
     let instance_ctx = Arc::new({
-        let org_id = std::env::var("OFFICE_INSTANCE_ORGANIZATION_ID")
+        let org_id = std::env::var("AX_ORG_ID")
             .unwrap_or_else(|_| "agentos-x-local".into());
         let inst_id = std::env::var("AX_IDENTITY_ID")
             .unwrap_or_else(|_| "office-suite-api".into());
@@ -111,7 +111,7 @@ async fn main() {
 
     // ── 启动序列（重排·fail-closed·2026-06-17）──────────────────────────────────────
     //
-    // 优先检查 OFFICE_DATABASE_URL（显式设定 = 开发/测试兜底，直接连·不起加密 PG）。
+    // 优先检查 AX_DATABASE_URL（显式设定 = 开发/测试兜底，直接连·不起加密 PG）。
     // 未设定 → 走完整加密 PG 路径：license 验签 → data-key → vault → embedded PG。
     // 任一步 fail → backend=None + 503 fail-closed·进程不崩。
     //
@@ -123,10 +123,10 @@ async fn main() {
     let _mounted_vault: Option<office_suite_core::MountedVault>;
     let _embedded_pg_handle: Option<Arc<office_suite_core::EmbeddedPgHandle>>;
 
-    let (maybe_pool, maybe_backend) = if let Ok(url) = std::env::var("OFFICE_DATABASE_URL") {
+    let (maybe_pool, maybe_backend) = if let Ok(url) = std::env::var("AX_DATABASE_URL") {
         // ── 兜底路径（开发/测试） ──────────────────────────────────────────────────
         tracing::info!(
-            "[office-suite-api] OFFICE_DATABASE_URL 已设·跳过加密 PG·直接连 external PG"
+            "[office-suite-api] AX_DATABASE_URL 已设·跳过加密 PG·直接连 external PG"
         );
         _mounted_vault = None;
         _embedded_pg_handle = None;
@@ -313,8 +313,8 @@ async fn encrypted_pg_startup() -> Result<
     tracing::info!("[office-suite-api] license 验签通过: license_id={license_id}");
 
     // ── 步骤 3：派生 data-key ────────────────────────────────────────────────────
-    let machine_secret = std::env::var("OFFICE_EOS_THIN_HMAC_SECRET")
-        .map_err(|_| "OFFICE_EOS_THIN_HMAC_SECRET 未设·fail-closed".to_string())?;
+    let machine_secret = std::env::var("EOS_AUTH_KEY")
+        .map_err(|_| "EOS_AUTH_KEY 未设·fail-closed".to_string())?;
     let data_key = office_suite_core::derive_office_data_key(
         machine_secret.as_bytes(),
         license_id,
@@ -396,7 +396,7 @@ fn build_capability_registry(
 
 /// 启动编排：用已有 database_url 连 PG → 各 store ensure_schema。
 ///
-/// 开发/测试兜底路径（OFFICE_DATABASE_URL 显式设定）使用此函数。
+/// 开发/测试兜底路径（AX_DATABASE_URL 显式设定）使用此函数。
 async fn bootstrap(database_url: &str) -> Result<OfficePgBackend, BootstrapError> {
     let backend = OfficePgBackend::connect(database_url).await?;
     backend.ensure_schema().await?;

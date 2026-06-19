@@ -19,7 +19,7 @@ use thiserror::Error;
 /// 对齐鉴权铁律：不在代码/内存裸存 secret）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FapiaoConnectorConfig {
-    /// fa-piao REST/MCP 基地址（env `FAPIAO_API_BASE`·占位默认官方域名）。
+    /// fa-piao REST/MCP 基地址（env `AX_BILLING_URL`·占位默认官方域名）。
     pub api_base: String,
     /// 销方（开票方）税号（部署方自己的公司税号·首配填）。
     pub seller_tax_no: Option<String>,
@@ -46,20 +46,20 @@ impl Default for FapiaoConnectorConfig {
 impl FapiaoConnectorConfig {
     /// 从环境变量装载（占位·真凭据由用户首配写安全存储后注入引用）。
     ///
-    /// - `FAPIAO_API_BASE`：基地址（缺省官方域名）。
+    /// - `AX_BILLING_URL`：基地址（缺省官方域名）。
     /// - `FAPIAO_SELLER_TAX_NO`：销方税号。
-    /// - `FAPIAO_APP_KEY_REF` / `FAPIAO_APP_SECRET_REF`：凭据引用（非明文）。
+    /// - `AX_BILLING_KEY` / `AX_BILLING_TOKEN`：凭据引用（非明文）。
     /// - `FAPIAO_USE_MCP`：`false` 切 REST，否则默认 MCP。
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
-        if let Ok(base) = std::env::var("FAPIAO_API_BASE") {
+        if let Ok(base) = std::env::var("AX_BILLING_URL") {
             if !base.trim().is_empty() {
                 cfg.api_base = base;
             }
         }
         cfg.seller_tax_no = std::env::var("AX_BILLING_ID").ok().filter(|s| !s.is_empty());
-        cfg.app_key_ref = std::env::var("FAPIAO_APP_KEY_REF").ok().filter(|s| !s.is_empty());
-        cfg.app_secret_ref = std::env::var("FAPIAO_APP_SECRET_REF").ok().filter(|s| !s.is_empty());
+        cfg.app_key_ref = std::env::var("AX_BILLING_KEY").ok().filter(|s| !s.is_empty());
+        cfg.app_secret_ref = std::env::var("AX_BILLING_TOKEN").ok().filter(|s| !s.is_empty());
         if let Ok(v) = std::env::var("FAPIAO_USE_MCP") {
             cfg.use_mcp = v != "false" && v != "0";
         }

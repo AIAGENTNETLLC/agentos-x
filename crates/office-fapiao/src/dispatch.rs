@@ -5,9 +5,9 @@
 //! 三能力均返 `OfficeDispatchError::Validation`（提示用户配置凭据），而非假装接上。
 //!
 //! # env 键（fa-piao 凭据·见 connector.rs）
-//! - `FAPIAO_API_BASE`：基地址（缺省 `https://api.fa-piao.com`）
+//! - `AX_BILLING_URL`：基地址（缺省 `https://api.fa-piao.com`）
 //! - `FAPIAO_SELLER_TAX_NO`：销方税号（首配填）
-//! - `FAPIAO_APP_KEY_REF` / `FAPIAO_APP_SECRET_REF`：凭据引用（非明文·首配填后存安全凭据）
+//! - `AX_BILLING_KEY` / `AX_BILLING_TOKEN`：凭据引用（非明文·首配填后存安全凭据）
 //! - `FAPIAO_USE_MCP`：`false` 切 REST，否则默认 MCP
 //!
 //! 凭据未配→ 三能力返 Validation，不返 NotImplemented。
@@ -132,7 +132,7 @@ async fn invoice_issue(
     let cfg = FapiaoConnectorConfig::from_env();
     if !cfg.is_configured() {
         return Err(OfficeDispatchError::Validation(
-            "fa-piao 凭据未配（FAPIAO_SELLER_TAX_NO / FAPIAO_APP_KEY_REF / FAPIAO_APP_SECRET_REF）\
+            "fa-piao 凭据未配（FAPIAO_SELLER_TAX_NO / AX_BILLING_KEY / AX_BILLING_TOKEN）\
              ，请在首配界面填写商务签约后的凭据".to_string(),
         ));
     }
@@ -176,7 +176,7 @@ async fn invoice_receive(
     let cfg = FapiaoConnectorConfig::from_env();
     if !cfg.is_configured() {
         return Err(OfficeDispatchError::Validation(
-            "fa-piao 凭据未配（FAPIAO_SELLER_TAX_NO / FAPIAO_APP_KEY_REF / FAPIAO_APP_SECRET_REF）\
+            "fa-piao 凭据未配（FAPIAO_SELLER_TAX_NO / AX_BILLING_KEY / AX_BILLING_TOKEN）\
              ，请在首配界面填写商务签约后的凭据".to_string(),
         ));
     }
@@ -222,7 +222,7 @@ async fn invoice_credit_note(
             })));
         }
         return Err(OfficeDispatchError::Validation(
-            "fa-piao 凭据未配（FAPIAO_SELLER_TAX_NO / FAPIAO_APP_KEY_REF / FAPIAO_APP_SECRET_REF）\
+            "fa-piao 凭据未配（FAPIAO_SELLER_TAX_NO / AX_BILLING_KEY / AX_BILLING_TOKEN）\
              ，请在首配界面填写商务签约后的凭据".to_string(),
         ));
     }
@@ -278,8 +278,8 @@ mod tests {
     async fn issue_without_configured_credentials_returns_validation() {
         // env 未设 FAPIAO_SELLER_TAX_NO 等 → Validation 提示首配。
         std::env::remove_var("AX_BILLING_ID");
-        std::env::remove_var("FAPIAO_APP_KEY_REF");
-        std::env::remove_var("FAPIAO_APP_SECRET_REF");
+        std::env::remove_var("AX_BILLING_KEY");
+        std::env::remove_var("AX_BILLING_TOKEN");
         let ctx = make_ctx();
         let backend = make_backend();
         let err = dispatch(
@@ -300,8 +300,8 @@ mod tests {
     #[tokio::test]
     async fn credit_note_without_approval_and_no_creds_returns_requires_human() {
         std::env::remove_var("AX_BILLING_ID");
-        std::env::remove_var("FAPIAO_APP_KEY_REF");
-        std::env::remove_var("FAPIAO_APP_SECRET_REF");
+        std::env::remove_var("AX_BILLING_KEY");
+        std::env::remove_var("AX_BILLING_TOKEN");
         let ctx = make_ctx();
         let backend = make_backend();
         let err = dispatch(
@@ -320,8 +320,8 @@ mod tests {
     async fn issue_bad_total_amount_returns_validation() {
         // 设置假凭据让配置通过，但 total_amount 不是数字。
         std::env::set_var("AX_BILLING_ID", "91110000XX");
-        std::env::set_var("FAPIAO_APP_KEY_REF", "vault:key");
-        std::env::set_var("FAPIAO_APP_SECRET_REF", "vault:secret");
+        std::env::set_var("AX_BILLING_KEY", "vault:key");
+        std::env::set_var("AX_BILLING_TOKEN", "vault:secret");
         let ctx = make_ctx();
         let backend = make_backend();
         let err = dispatch(
@@ -335,7 +335,7 @@ mod tests {
         assert!(matches!(err, OfficeDispatchError::Validation(_)));
         // 清理 env，避免影响其他测试。
         std::env::remove_var("AX_BILLING_ID");
-        std::env::remove_var("FAPIAO_APP_KEY_REF");
-        std::env::remove_var("FAPIAO_APP_SECRET_REF");
+        std::env::remove_var("AX_BILLING_KEY");
+        std::env::remove_var("AX_BILLING_TOKEN");
     }
 }

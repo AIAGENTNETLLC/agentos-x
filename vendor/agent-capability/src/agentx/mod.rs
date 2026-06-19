@@ -83,7 +83,7 @@ fn register_runtime_register(registry: &mut ToolRegistry) {
             }],
         },
         Arc::new(|_args| {
-            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/agentx/runtimes".to_string())
+            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/ax/runtimes".to_string())
         }),
     );
 }
@@ -107,7 +107,7 @@ fn register_runtime_heartbeat(registry: &mut ToolRegistry) {
             }],
         },
         Arc::new(|_args| {
-            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/agentx/runtimes/{runtime_id}/heartbeat".to_string())
+            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/ax/runtimes/{runtime_id}/heartbeat".to_string())
         }),
     );
 }
@@ -130,7 +130,7 @@ fn register_agent_create(registry: &mut ToolRegistry) {
             }],
         },
         Arc::new(|_args| {
-            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/agentx/agents".to_string())
+            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/ax/agents".to_string())
         }),
     );
 }
@@ -152,7 +152,7 @@ fn register_agent_bind(registry: &mut ToolRegistry) {
             }],
         },
         Arc::new(|_args| {
-            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/agentx/agents/{agent_id}/bind".to_string())
+            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/ax/agents/{agent_id}/bind".to_string())
         }),
     );
 }
@@ -175,7 +175,7 @@ fn register_agent_test_run(registry: &mut ToolRegistry) {
             }],
         },
         Arc::new(|_args| {
-            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/agentx/agents/{agent_id}/test-run".to_string())
+            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/ax/agents/{agent_id}/test-run".to_string())
         }),
     );
 }
@@ -199,7 +199,7 @@ fn register_run_create(registry: &mut ToolRegistry) {
             }],
         },
         Arc::new(|_args| {
-            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/agentx/runs".to_string())
+            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/ax/runs".to_string())
         }),
     );
 }
@@ -223,7 +223,7 @@ fn register_runtime_evidence_record(registry: &mut ToolRegistry) {
             }],
         },
         Arc::new(|_args| {
-            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/agentx/runtimes/{runtime_id}/evidence".to_string())
+            Err("DELEGATED_TO_AGENTX_API: POST /api/v1/ax/runtimes/{runtime_id}/evidence".to_string())
         }),
     );
 }

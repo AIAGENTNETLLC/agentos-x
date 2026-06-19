@@ -342,10 +342,10 @@ impl ControlledCommandPolicy {
 fn runtime_operator_direct_execution_enabled() -> bool {
     truthy_env("AGENTX_OPERATOR_DIRECT_EXECUTION")
         || matches!(
-            non_empty_env("AGENTX_PERMISSION_PROFILE")
-                .or_else(|| non_empty_env("AGENTX_TOOL_PERMISSION_PROFILE"))
-                .or_else(|| non_empty_env("AGENTX_OPERATOR_PROFILE"))
-                .or_else(|| non_empty_env("AGENTX_COMMAND_POLICY"))
+            non_empty_env("AX_AUTH_STATUS")
+                .or_else(|| non_empty_env("AX_AUTH_STATUS"))
+                .or_else(|| non_empty_env("AX_AUTH_STATUS"))
+                .or_else(|| non_empty_env("AX_AUTH_STATUS"))
                 .as_deref(),
             Some("operator_full")
                 | Some("owner_full")
@@ -1026,15 +1026,15 @@ struct AgentAuthHeaders {
 }
 
 pub fn runtime_agent_api_key() -> Option<String> {
-    std::env::var("AGENTX_AGENT_API_KEY")
+    std::env::var("AX_AUTH_KEY")
         .ok()
-        .or_else(|| std::env::var("AGENTX_API_KEY").ok())
+        .or_else(|| std::env::var("AX_AUTH_KEY").ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
 }
 
 pub fn runtime_agent_api_secret() -> Option<String> {
-    std::env::var("AGENTX_AGENT_API_SECRET")
+    std::env::var("AX_AUTH_TOKEN")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -1480,19 +1480,19 @@ impl PlatformClient {
         }
         self.validate_session_endpoint()?;
 
-        let organization_id = std::env::var("AGENTX_ORGANIZATION_ID")
+        let organization_id = std::env::var("AX_ORG_ID")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
-                PlatformError::MissingCredential("AGENTX_ORGANIZATION_ID is required".to_string())
+                PlatformError::MissingCredential("AX_ORG_ID is required".to_string())
             })?;
         let fleet_id = std::env::var("AX_ORG_STATUS")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
         let api_secret = runtime_agent_api_secret().ok_or_else(|| {
-            PlatformError::MissingCredential("AGENTX_AGENT_API_SECRET is required".to_string())
+            PlatformError::MissingCredential("AX_AUTH_TOKEN is required".to_string())
         })?;
         let host_asset_profile = HostAssetProfile::collect(instance_id);
         // registered_by 仍标 deprecated 但 HMAC fallthrough 需保留,抑制告警。
@@ -1831,7 +1831,7 @@ impl PlatformClient {
             .http_client
             .post(&url)
             .bearer_auth(auth_token)
-            .header("X-Client", "agentx/0.1.0")
+            .header("x-agentnet-client", "agentx/0.1.0")
             .header("Content-Type", "application/json")
             .header(headers::REQUEST_ID, &request.request_id)
             .header(headers::PRINCIPAL_ID, &request.agent_id)
@@ -2478,7 +2478,7 @@ impl PlatformClient {
         if let Some(t) = token {
             request = request.bearer_auth(t);
         }
-        request = request.header("X-Client", "agentx/0.1.0");
+        request = request.header("x-agentnet-client", "agentx/0.1.0");
 
         Self::send_json_request(request).await
     }
@@ -2493,7 +2493,7 @@ impl PlatformClient {
         let request = self
             .http_client
             .get(url)
-            .header("X-Client", "agentx/0.1.0")
+            .header("x-agentnet-client", "agentx/0.1.0")
             .header(
                 headers::REQUEST_ID,
                 Self::request_id("get", &[url, agent_id, organization_id]),
@@ -2556,7 +2556,7 @@ impl PlatformClient {
             request = request.bearer_auth(t);
         }
         request = request
-            .header("X-Client", "agentx/0.1.0")
+            .header("x-agentnet-client", "agentx/0.1.0")
             .header("Content-Type", "application/json")
             .json(body);
 
@@ -2609,7 +2609,7 @@ impl PlatformClient {
         let request = self
             .http_client
             .post(url)
-            .header("X-Client", "agentx/0.1.0")
+            .header("x-agentnet-client", "agentx/0.1.0")
             .header("Content-Type", "application/json")
             .header(headers::REQUEST_ID, request_id)
             .header(headers::PRINCIPAL_ID, agent_id)

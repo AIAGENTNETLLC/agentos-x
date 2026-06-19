@@ -125,7 +125,7 @@ impl ConversationContext {
 
     /// 获取（或初始化）进程级共享 `Arc<PgPool>`，ensure_schema 只在首次建池时执行一次。
     ///
-    /// - 环境变量 `DATABASE_URL` 或 `AGENTX_MEMORY_DATABASE_URL` 未设 → 返回 `None`（降级）。
+    /// - 环境变量 `DATABASE_URL` 或 `AX_DATABASE_URL` 未设 → 返回 `None`（降级）。
     /// - 连接失败 → warn 日志后返回 `None`（降级：单轮无历史）。
     /// - 首次调用成功后，后续调用 O(1) 返回已有 Arc，无 IO，无锁（OnceLock::get 只读）。
     pub async fn shared_pool_from_env() -> Option<Arc<PgPool>> {
@@ -138,7 +138,7 @@ impl ConversationContext {
         // 注意：OnceLock::get_or_init 是同步的，不能直接传 async 闭包。
         // 策略：直接执行 async 建池，建成后尝试 set；若其他并发路径已 set，丢弃刚建的池。
         let url = std::env::var("DATABASE_URL")
-            .or_else(|_| std::env::var("AGENTX_MEMORY_DATABASE_URL"))
+            .or_else(|_| std::env::var("AX_DATABASE_URL"))
             .ok()?;
 
         // 建池（max_connections=5，进程唯一）。
@@ -199,7 +199,7 @@ impl ConversationContext {
         SHARED_POOL.get().cloned()
     }
 
-    /// 从环境变量 `DATABASE_URL` 或 `AGENTX_MEMORY_DATABASE_URL` 尝试连接。
+    /// 从环境变量 `DATABASE_URL` 或 `AX_DATABASE_URL` 尝试连接。
     ///
     /// 两者都不存在时返回 `None`（调用方优雅降级：无历史单轮回复）。
     ///
@@ -207,7 +207,7 @@ impl ConversationContext {
     /// 消息路径请用 `shared_pool_from_env()` + `from_shared_pool()`。
     pub async fn from_env() -> Option<Self> {
         let url = std::env::var("DATABASE_URL")
-            .or_else(|_| std::env::var("AGENTX_MEMORY_DATABASE_URL"))
+            .or_else(|_| std::env::var("AX_DATABASE_URL"))
             .ok()?;
         match Self::connect_external(&url).await {
             Ok(ctx) => Some(ctx),
@@ -1008,9 +1008,9 @@ mod tests {
             );
             return;
         }
-        // 如果 DATABASE_URL / AGENTX_MEMORY_DATABASE_URL 都没设，预期返回 None。
+        // 如果 DATABASE_URL / AX_DATABASE_URL 都没设，预期返回 None。
         if std::env::var("DATABASE_URL").is_err()
-            && std::env::var("AGENTX_MEMORY_DATABASE_URL").is_err()
+            && std::env::var("AX_DATABASE_URL").is_err()
         {
             let result = ConversationContext::shared_pool_from_env().await;
             assert!(

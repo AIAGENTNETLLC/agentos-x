@@ -7,9 +7,9 @@
 //! # env 键（全部可选·缺省回落到生产 base URL + 空凭据）
 //! - `MAIL_API_BASE_URL`：MAIL Mail API base（规范名·见 kernel-config `mail_api_base_url()`·默认 `https://mail.aiagentnet.cloud`·弃用别名 OFFICE_MAIL_API_BASE_URL/IM_MAIL_API_BASE/AGENTNET_MAIL_API_ENDPOINT/MAIL_API_ENDPOINT）。
 //! - `MAIL_API_TOKEN`：Bearer token（`Authorization: Bearer <token>`·见 CONSUMER_PROTOCOL §3.1）（规范名·弃用别名 OFFICE_MAIL_API_TOKEN）。
-//! - `OFFICE_MAIL_PRINCIPAL_ID`：调用方 principal（`x-agentnet-principal-id`·如 `agent:<uuid>`）。
-//! - `OFFICE_MAIL_PRINCIPAL_ROLE`：principal role（`x-agentnet-principal-role`·如 `agent`）。
-//! - `OFFICE_MAIL_ORGANIZATION_ID`：组织范围（`x-agentnet-organization-id`·可选）。
+//! - `MAIL_IDENTITY_ID`：调用方 principal（`x-agentnet-principal-id`·如 `agent:<uuid>`）。
+//! - `MAIL_IDENTITY_STATUS`：principal role（`x-agentnet-principal-role`·如 `agent`）。
+//! - `MAIL_ORG_ID`：组织范围（`x-agentnet-organization-id`·可选）。
 
 /// MAIL 消费端配置（端点 + 鉴权材料·env 可配·凭据可空待联调）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,9 +59,9 @@ impl MailClientConfig {
                 .unwrap_or_else(|| DEFAULT_MAIL_API_BASE_URL.to_string()),
             // 规范名 MAIL_API_TOKEN（弃用别名 OFFICE_MAIL_API_TOKEN）。
             api_token: kernel_config::mail_api_token(),
-            principal_id: read("OFFICE_MAIL_PRINCIPAL_ID"),
-            principal_role: read("OFFICE_MAIL_PRINCIPAL_ROLE"),
-            organization_id: read("OFFICE_MAIL_ORGANIZATION_ID"),
+            principal_id: read("MAIL_IDENTITY_ID"),
+            principal_role: read("MAIL_IDENTITY_STATUS"),
+            organization_id: read("MAIL_ORG_ID"),
         }
     }
 

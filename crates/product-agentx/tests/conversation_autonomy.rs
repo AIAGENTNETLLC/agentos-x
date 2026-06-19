@@ -113,9 +113,9 @@ async fn enterprise_os_read_only_tools_cover_knowledge_business_and_workflow() {
     let (base_url, requests, handle) = start_enterprise_os_mock(3);
     // 规范名 ROOT_EOS_URL（弃用别名 AGENTX_ENTERPRISE_OS_BASE_URL）。
     std::env::set_var("ROOT_EOS_URL", &base_url);
-    std::env::set_var("AGENTX_ORGANIZATION_ID", "org-1");
-    std::env::set_var("AGENTX_AGENT_API_KEY", "test-key");
-    std::env::set_var("AGENTX_AGENT_API_SECRET", "test-secret");
+    std::env::set_var("AX_ORG_ID", "org-1");
+    std::env::set_var("AX_AUTH_KEY", "test-key");
+    std::env::set_var("AX_AUTH_TOKEN", "test-secret");
     let temp = tempfile::tempdir().unwrap();
     let executor = SystemAgentXToolExecutor::new("agent-1", temp.path().to_path_buf());
     let output = AgentXConversationModelOutput::parse(
@@ -140,9 +140,9 @@ async fn enterprise_os_read_only_tools_cover_knowledge_business_and_workflow() {
 
     handle.join().unwrap();
     std::env::remove_var("ROOT_EOS_URL");
-    std::env::remove_var("AGENTX_ORGANIZATION_ID");
-    std::env::remove_var("AGENTX_AGENT_API_KEY");
-    std::env::remove_var("AGENTX_AGENT_API_SECRET");
+    std::env::remove_var("AX_ORG_ID");
+    std::env::remove_var("AX_AUTH_KEY");
+    std::env::remove_var("AX_AUTH_TOKEN");
     assert_eq!(receipt.risk_level, "low");
     assert!(!receipt.approval_required);
     assert_eq!(receipt.error_code, None);
@@ -164,10 +164,10 @@ async fn enterprise_os_read_only_tools_cover_knowledge_business_and_workflow() {
     for request in requests.iter() {
         let lowered = request.to_ascii_lowercase();
         assert!(lowered.contains("x-principal-id: agent-1"));
-        assert!(lowered.contains("x-principal-type: agent"));
-        assert!(lowered.contains("x-tenant-id: org-1"));
-        assert!(lowered.contains("x-agent-api-key: test-key"));
-        assert!(lowered.contains("x-agent-signature:"));
+        assert!(lowered.contains("x-agentnet-principal-type: agent"));
+        assert!(lowered.contains("x-agentnet-org-no: org-1"));
+        assert!(lowered.contains("x-agentnet-api-key: test-key"));
+        assert!(lowered.contains("x-agentnet-signature:"));
     }
     assert!(requests
         .iter()
@@ -534,9 +534,9 @@ async fn t1_2_execute_tool_calls_in_tokio_context_does_not_panic() {
     let _env_guard = ENV_LOCK.lock().unwrap();
     // 规范名 ROOT_EOS_URL（弃用别名 AGENTX_ENTERPRISE_OS_BASE_URL）。
     std::env::set_var("ROOT_EOS_URL", &base_url);
-    std::env::set_var("AGENTX_ORGANIZATION_ID", "org-t1-2");
-    std::env::set_var("AGENTX_AGENT_API_KEY", "test-key-t1-2");
-    std::env::set_var("AGENTX_AGENT_API_SECRET", "test-secret-t1-2");
+    std::env::set_var("AX_ORG_ID", "org-t1-2");
+    std::env::set_var("AX_AUTH_KEY", "test-key-t1-2");
+    std::env::set_var("AX_AUTH_TOKEN", "test-secret-t1-2");
 
     let temp = tempfile::tempdir().unwrap();
     let storage_path = temp.path().to_path_buf();
@@ -563,9 +563,9 @@ async fn t1_2_execute_tool_calls_in_tokio_context_does_not_panic() {
 
     // 清理环境变量（在 ENV_LOCK 持有期间清理）。
     std::env::remove_var("ROOT_EOS_URL");
-    std::env::remove_var("AGENTX_ORGANIZATION_ID");
-    std::env::remove_var("AGENTX_AGENT_API_KEY");
-    std::env::remove_var("AGENTX_AGENT_API_SECRET");
+    std::env::remove_var("AX_ORG_ID");
+    std::env::remove_var("AX_AUTH_KEY");
+    std::env::remove_var("AX_AUTH_TOKEN");
     drop(_env_guard); // 显式释放锁，让其他 env 测试继续
 
     mock_handle.join().unwrap();

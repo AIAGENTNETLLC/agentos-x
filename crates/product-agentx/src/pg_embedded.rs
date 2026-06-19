@@ -11,7 +11,7 @@
 //!   数据目录：`home/data/pgvector-db/`（initdb 幂等）
 //!   Socket：`home/run/pg/`（不监听 TCP，单进程独占）
 //!
-//!   降级路径（开发/测试有外部 PG 时）：设 `AGENTX_MEMORY_DATABASE_URL` 即走 external。
+//!   降级路径（开发/测试有外部 PG 时）：设 `AX_DATABASE_URL` 即走 external。
 //!
 //! # schema
 //!
@@ -68,7 +68,7 @@ pub enum PgBackendError {
     EmbeddedSocketTimeout(u64, String),
     #[error("embedded postgres initdb failed: {0}")]
     EmbeddedInitDbFailed(String),
-    #[error("missing database url: set AGENTX_MEMORY_DATABASE_URL or provide explicit url")]
+    #[error("missing database url: set AX_DATABASE_URL or provide explicit url")]
     MissingDatabaseUrl,
 }
 
@@ -161,7 +161,7 @@ impl PgMemoryBackend {
     ///
     /// # 执行流程
     ///
-    /// 1. **降级路径**（开发/测试）：若 `AGENTX_MEMORY_DATABASE_URL` 存在，直接 connect_external。
+    /// 1. **降级路径**（开发/测试）：若 `AX_DATABASE_URL` 存在，直接 connect_external。
     /// 2. 定位包内 PG 二进制：`home/runtime/pg/bin/{initdb,postgres,pg_ctl}`；缺失时给出
     ///    清晰指引（运行 `scripts/package-pg-runtime.sh` 打包）。
     /// 3. `initdb`：初始化 `home/data/pgvector-db/`（幂等：已有 `PG_VERSION` 文件则跳过）。
@@ -176,9 +176,9 @@ impl PgMemoryBackend {
     /// `home` 是 agentx home 目录（二进制打包 + 数据目录根）。
     pub async fn connect_embedded(home: &Path) -> Result<Self, PgBackendError> {
         // ─── 降级路径（开发/测试有外部 PG） ─────────────────────────────────────
-        if let Ok(url) = std::env::var("AGENTX_MEMORY_DATABASE_URL") {
+        if let Ok(url) = std::env::var("AX_DATABASE_URL") {
             tracing::info!(
-                "[embedded-pg] AGENTX_MEMORY_DATABASE_URL set, using external PG: {}",
+                "[embedded-pg] AX_DATABASE_URL set, using external PG: {}",
                 url
             );
             return Self::connect_external(&url).await;
@@ -196,7 +196,7 @@ impl PgMemoryBackend {
                     "cannot find `{}` at `{}`; \
                      run `AGENT X/scripts/package-pg-runtime.sh` on the build host \
                      and ensure `home/runtime/pg/` is included in the release tarball.\n\
-                     Alternatively set AGENTX_MEMORY_DATABASE_URL to use an external PG instance.",
+                     Alternatively set AX_DATABASE_URL to use an external PG instance.",
                     name,
                     path.display()
                 )));
@@ -720,7 +720,7 @@ mod tests {
     #[test]
     fn connect_embedded_without_binaries_returns_binary_missing() {
         // 确保没有降级路径
-        std::env::remove_var("AGENTX_MEMORY_DATABASE_URL");
+        std::env::remove_var("AX_DATABASE_URL");
         // 使用一个肯定没有 runtime/pg/bin/ 的 home 目录
         let rt = tokio::runtime::Runtime::new().unwrap();
         let result = rt.block_on(PgMemoryBackend::connect_embedded(
@@ -733,7 +733,7 @@ mod tests {
         );
     }
 
-    /// WP-F.2：设置 AGENTX_MEMORY_DATABASE_URL 时走 external 降级路径。
+    /// WP-F.2：设置 AX_DATABASE_URL 时走 external 降级路径。
     ///
     /// 不真正连接（URL 不可达），只验证路径走到了 external 连接（返回 Connection 错误，
     /// 而非 EmbeddedBinaryMissing）。
@@ -741,7 +741,7 @@ mod tests {
     fn connect_embedded_with_env_url_falls_back_to_external() {
         // 设置一个不可达的外部 PG URL（触发降级路径，连接会失败但错误类型不同）
         std::env::set_var(
-            "AGENTX_MEMORY_DATABASE_URL",
+            "AX_DATABASE_URL",
             "postgres://postgres:invalid@127.0.0.1:19999/agentx_test_unreachable",
         );
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -755,7 +755,7 @@ mod tests {
             result
         );
         // 清理
-        std::env::remove_var("AGENTX_MEMORY_DATABASE_URL");
+        std::env::remove_var("AX_DATABASE_URL");
     }
 
     /// DATABASE_URL 未设时自动跳过（graceful skip），不标 ignore。

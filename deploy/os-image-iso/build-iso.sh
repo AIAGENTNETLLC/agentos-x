@@ -12,7 +12,7 @@
 #   6. headless Chromium headless_shell（playwright 烤入·browser.* 工具 + web.search 零配置搜索）
 #      → /opt/agentx/browsers/chromium_headless_shell-<rev>/chrome-headless-shell-linux64/chrome-headless-shell
 #      原理：browser_state.rs BrowserState 单例 lazy init 进程·首次调用 browser.* 工具或 web.search 时启动；
-#      web.search 双路：配了 AGENTX_SEARCH_ENDPOINT 走 SearXNG JSON API（快路），未配走 headless 浏览器
+#      web.search 双路：配了 AX_GATEWAY_STATUS 走 SearXNG JSON API（快路），未配走 headless 浏览器
 #      导航 DuckDuckGo HTML lite（https://html.duckduckgo.com/html/·纯 SSR·无 JS 依赖·零配置默认）。
 #   7. 系统使用指南（agent 自知·file.read 回答"怎么用"）→ /opt/agentx/docs/AgentOS_X_使用指南.md
 #   8. 开机欢迎横幅（agent-first OS 开机仪式·控制台/VNC boot 显示）→ /etc/issue + /etc/motd

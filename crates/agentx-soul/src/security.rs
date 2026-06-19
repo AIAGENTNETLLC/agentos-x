@@ -410,10 +410,10 @@ pub fn tool_requires_approval(tool_name: &str) -> bool {
 }
 
 pub fn operator_permission_profile() -> String {
-    std::env::var("AGENTX_PERMISSION_PROFILE")
-        .or_else(|_| std::env::var("AGENTX_TOOL_PERMISSION_PROFILE"))
-        .or_else(|_| std::env::var("AGENTX_OPERATOR_PROFILE"))
-        .or_else(|_| std::env::var("AGENTX_COMMAND_POLICY"))
+    std::env::var("AX_AUTH_STATUS")
+        .or_else(|_| std::env::var("AX_AUTH_STATUS"))
+        .or_else(|_| std::env::var("AX_AUTH_STATUS"))
+        .or_else(|_| std::env::var("AX_AUTH_STATUS"))
         .unwrap_or_else(|_| "default_guarded".to_string())
 }
 

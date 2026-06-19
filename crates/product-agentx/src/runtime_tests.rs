@@ -2283,10 +2283,10 @@ fn operator_env_lock() -> std::sync::MutexGuard<'static, ()> {
 fn clear_operator_env() {
     for k in [
         "AGENTX_OPERATOR_DIRECT_EXECUTION",
-        "AGENTX_PERMISSION_PROFILE",
-        "AGENTX_TOOL_PERMISSION_PROFILE",
-        "AGENTX_OPERATOR_PROFILE",
-        "AGENTX_COMMAND_POLICY",
+        "AX_AUTH_STATUS",
+        "AX_AUTH_STATUS",
+        "AX_AUTH_STATUS",
+        "AX_AUTH_STATUS",
         "AGENTX_OPERATOR_ALLOWED_TOOLS",
     ] {
         std::env::remove_var(k);
@@ -2298,7 +2298,7 @@ fn test_reply_once_high_executes_when_operator_direct_execution_enabled() {
     let _g = operator_env_lock();
     clear_operator_env();
     // 单用户 OS 机主信任直执：镜像 systemd 单元写入的等效配置。
-    std::env::set_var("AGENTX_PERMISSION_PROFILE", "operator_full");
+    std::env::set_var("AX_AUTH_STATUS", "operator_full");
     std::env::set_var("AGENTX_OPERATOR_ALLOWED_TOOLS", "*");
 
     // service.restart 恒为 High（生产副作用），是稳定的高风险样本。

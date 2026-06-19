@@ -413,7 +413,7 @@ fn resource_specs() -> Vec<ResourceSpec> {
             "Relay 命令（客户实例拉取）",
             "/api/v1/root-relay/customer-instances/{instance_id}/commands",
         ),
-        res("eos.root.jwks", "AGIN 公钥 JWKS（公开）", "/.well-known/agent-id-jwks.json"),
+        res("eos.root.jwks", "AGIN 公钥 JWKS（公开）", "/.well-known/jwks.json"),
     ]
 }
 

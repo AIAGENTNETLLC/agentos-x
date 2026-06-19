@@ -5,18 +5,18 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 pub mod headers {
-    pub const REQUEST_ID: &str = "x-request-id";
-    pub const PRINCIPAL_ID: &str = "x-principal-id";
-    pub const PRINCIPAL_TYPE: &str = "x-principal-type";
-    pub const TENANT_ID: &str = "x-tenant-id";
-    pub const ACTOR_SOURCE: &str = "x-actor-source";
-    pub const LEGACY_ACTOR_SOURCE: &str = "x-control-plane-source";
-    pub const AGENT_API_KEY: &str = "x-agent-api-key";
-    pub const AGENT_TIMESTAMP: &str = "x-agent-timestamp";
-    pub const AGENT_SIGNATURE: &str = "x-agent-signature";
+    pub const REQUEST_ID: &str = "x-agentnet-request-id";
+    pub const PRINCIPAL_ID: &str = "x-agentnet-principal-id";
+    pub const PRINCIPAL_TYPE: &str = "x-agentnet-principal-type";
+    pub const TENANT_ID: &str = "x-agentnet-org-no";
+    pub const ACTOR_SOURCE: &str = "x-agentnet-source";
+    pub const LEGACY_ACTOR_SOURCE: &str = "x-agentnet-source";
+    pub const AGENT_API_KEY: &str = "x-agentnet-api-key";
+    pub const AGENT_TIMESTAMP: &str = "x-agentnet-timestamp";
+    pub const AGENT_SIGNATURE: &str = "x-agentnet-signature";
     /// v5 A 终态透传头：daemon 发的 base64(core_anchors_canonical)，
     /// 产品透传给树根 /hmac/verify，树根据此绑锚校验。无头时树根走向后兼容路径。
-    pub const AGENT_CORE_ANCHORS: &str = "x-agent-core-anchors";
+    pub const AGENT_CORE_ANCHORS: &str = "x-agentnet-core-anchors";
 }
 
 pub mod error_codes {
@@ -1367,7 +1367,7 @@ pub mod runtime_hmac_payloads {
     /// v5 硬件锁 A 终态：把核心锁项 canonical 绑进已构造的 signed_payload（后缀追加·`|` 分隔）。
     ///
     /// daemon：`with_core_anchors(&base_signed_payload, &core_anchors_canonical(..))` 后再 HMAC 签名，
-    /// 同时发 `x-agent-core-anchors: base64(core_anchors_canonical)` header。
+    /// 同时发 `x-agentnet-core-anchors: base64(core_anchors_canonical)` header。
     /// 基石 verify：从 header 取 base64 decode 得 anchors_canonical 原串 → 同函数追加重建 signed_payload
     /// → HMAC 验签（**原样追加即可，不需解析字段** → 零字段序 drift）。验签过证明锁项未被篡改
     /// （因被签了），再 split 三锁项做 vs birth_anchor_set 绑定校验。

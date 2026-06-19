@@ -48,9 +48,9 @@ impl FinanceProvider {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinanceConnectorConfig {
     pub provider: FinanceProvider,
-    /// API 基地址（env `FINANCE_API_BASE`）。
+    /// API 基地址（env `AX_BILLING_URL`）。
     pub api_base: Option<String>,
-    /// 凭据引用（非明文·env `FINANCE_CREDENTIAL_REF`）。
+    /// 凭据引用（非明文·env `AX_BILLING_KEY`）。
     pub credential_ref: Option<String>,
 }
 
@@ -71,8 +71,8 @@ impl FinanceConnectorConfig {
             provider: std::env::var("FINANCE_PROVIDER")
                 .map(|s| FinanceProvider::parse(&s))
                 .unwrap_or(FinanceProvider::LocalOnly),
-            api_base: std::env::var("FINANCE_API_BASE").ok().filter(|s| !s.is_empty()),
-            credential_ref: std::env::var("FINANCE_CREDENTIAL_REF").ok().filter(|s| !s.is_empty()),
+            api_base: std::env::var("AX_BILLING_URL").ok().filter(|s| !s.is_empty()),
+            credential_ref: std::env::var("AX_BILLING_KEY").ok().filter(|s| !s.is_empty()),
         }
     }
 

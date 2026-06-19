@@ -186,9 +186,9 @@ enum Commands {
         action: LlmAction,
     },
     ContainerEntrypoint {
-        #[arg(long, env = "AGENTX_PLATFORM_ENDPOINT")]
+        #[arg(long, env = "AX_GATEWAY_URL")]
         endpoint: Option<String>,
-        #[arg(long, env = "AGENTX_ORGANIZATION_ID")]
+        #[arg(long, env = "AX_ORG_ID")]
         organization_id: Option<String>,
         #[arg(long, env = "AX_ORG_STATUS")]
         fleet_id: Option<String>,
@@ -655,8 +655,8 @@ impl ContainerEntrypointConfig {
         restart_policy: String,
         no_daemon: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let endpoint = Self::required_trimmed("AGENTX_PLATFORM_ENDPOINT", endpoint)?;
-        let organization_id = Self::required_trimmed("AGENTX_ORGANIZATION_ID", organization_id)?;
+        let endpoint = Self::required_trimmed("AX_GATEWAY_URL", endpoint)?;
+        let organization_id = Self::required_trimmed("AX_ORG_ID", organization_id)?;
         let fleet_id = fleet_id
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
@@ -1434,14 +1434,14 @@ fn build_four_product_delivery_report(
     ))
 }
 
-/// Read DEPLOY_REGISTER_TOKEN / AGENTX_PLATFORM_ENDPOINT env vars and return
+/// Read DEPLOY_REGISTER_TOKEN / AX_GATEWAY_URL env vars and return
 /// (register_token, platform_endpoint) when the deploy credential path is active.
 fn read_deploy_register_token_env() -> Option<(String, String)> {
     let register_token = std::env::var("DEPLOY_REGISTER_TOKEN")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())?;
-    let platform_endpoint = std::env::var("AGENTX_PLATFORM_ENDPOINT")
+    let platform_endpoint = std::env::var("AX_GATEWAY_URL")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -2283,7 +2283,7 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 // ── Phase B · AGIN 自注册路径（新身份层，SUB-1 D1 / kent GO WM-3bb2d98e）──
                 // 幂等守卫：已存在持久 system credentials 时同样跳过 self-register，
                 // fall through 到 cached 凭据复用路径——否则重启会走 self-register 且
-                // 因缺 AGENTX_ORGANIZATION_ID 失败、SYNCED=false，agent 无法用已有身份上线。
+                // 因缺 AX_ORG_ID 失败、SYNCED=false，agent 无法用已有身份上线。
                 // 采锚+CSPRNG uuid → Root /agent-id/issue → 离线 RS256 验签 → 存 vault。
                 // R1 Phase A 加法先行：保留 AGIN self-registration 手动/独立路径。
                 tracing::info!(
@@ -2485,7 +2485,7 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 );
 
                 // Restore env vars so the runtime loop can reach the platform.
-                std::env::set_var("AGENTX_ORGANIZATION_ID", &sys_creds.organization_id);
+                std::env::set_var("AX_ORG_ID", &sys_creds.organization_id);
                 if let Some(fleet_id) = sys_creds.fleet_id.as_deref() {
                     std::env::set_var("AX_ORG_STATUS", fleet_id);
                 }
@@ -3232,7 +3232,7 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 }
                 PlatformAction::Auth { agin } => {
                     let api_key = product_agentx::platform::runtime_agent_api_key()
-                        .ok_or("AGENTX_AGENT_API_KEY is required")?;
+                        .ok_or("AX_AUTH_KEY is required")?;
                     let identity_bootstrap = IdentityBootstrap::new(home.join("identity"));
                     let identity = identity_bootstrap.load()?;
                     client.load_session()?;
@@ -4299,9 +4299,9 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 restart_policy,
                 no_daemon,
             )?;
-            let api_key = require_trimmed_env("AGENTX_AGENT_API_KEY")?;
-            let _api_secret = require_trimmed_env("AGENTX_AGENT_API_SECRET")?;
-            std::env::set_var("AGENTX_ORGANIZATION_ID", &entrypoint.organization_id);
+            let api_key = require_trimmed_env("AX_AUTH_KEY")?;
+            let _api_secret = require_trimmed_env("AX_AUTH_TOKEN")?;
+            std::env::set_var("AX_ORG_ID", &entrypoint.organization_id);
             if let Some(fleet_id) = entrypoint.fleet_id.as_deref() {
                 std::env::set_var("AX_ORG_STATUS", fleet_id);
             } else {
@@ -4561,7 +4561,7 @@ mod tests {
     #[test]
     fn deploy_register_env_reads_token_and_default_endpoint() {
         std::env::set_var("DEPLOY_REGISTER_TOKEN", " dpc_test_token ");
-        std::env::remove_var("AGENTX_PLATFORM_ENDPOINT");
+        std::env::remove_var("AX_GATEWAY_URL");
 
         let (token, endpoint) = read_deploy_register_token_env()
             .expect("DEPLOY_REGISTER_TOKEN should activate deploy register path");
@@ -4585,7 +4585,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("AGENTX_PLATFORM_ENDPOINT"));
+        assert!(err.contains("AX_GATEWAY_URL"));
 
         let err = ContainerEntrypointConfig::from_args(
             Some("http://127.0.0.1:28082".to_string()),
@@ -4598,7 +4598,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("AGENTX_ORGANIZATION_ID"));
+        assert!(err.contains("AX_ORG_ID"));
     }
 
     #[test]
@@ -4641,13 +4641,13 @@ mod tests {
 
     #[test]
     fn require_trimmed_env_does_not_fall_back_to_legacy_agentx_api_key() {
-        std::env::remove_var("AGENTX_AGENT_API_KEY");
-        std::env::set_var("AGENTX_API_KEY", "legacy-key");
-        assert!(require_trimmed_env("AGENTX_AGENT_API_KEY")
+        std::env::remove_var("AX_AUTH_KEY");
+        std::env::set_var("AX_AUTH_KEY", "legacy-key");
+        assert!(require_trimmed_env("AX_AUTH_KEY")
             .unwrap_err()
             .to_string()
-            .contains("AGENTX_AGENT_API_KEY"));
-        std::env::remove_var("AGENTX_API_KEY");
+            .contains("AX_AUTH_KEY"));
+        std::env::remove_var("AX_AUTH_KEY");
     }
 
     #[tokio::test]

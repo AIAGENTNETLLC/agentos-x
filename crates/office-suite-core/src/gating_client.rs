@@ -105,8 +105,8 @@ impl EosThinLayerConfig {
     /// 从 env 装配（端点可配置·缺省给空 base_url = 仅本地模式）。
     ///
     /// - `ROOT_EOS_URL`（规范名；弃用别名 `OFFICE_EOS_THIN_BASE_URL`）
-    /// - `OFFICE_EOS_THIN_HMAC_SECRET` / `OFFICE_EOS_THIN_HMAC_KEY_ID`
-    /// - `OFFICE_INSTANCE_ORGANIZATION_ID`
+    /// - `EOS_AUTH_KEY` / `OFFICE_EOS_THIN_HMAC_KEY_ID`
+    /// - `AX_ORG_ID`
     /// - `OFFICE_INSTANCE_FINGERPRINT_HASH`
     /// - `OFFICE_EOS_THIN_TIMEOUT_MS`（默认 5000）
     pub fn from_env() -> Self {
@@ -120,7 +120,7 @@ impl EosThinLayerConfig {
             // 规范名 ROOT_EOS_URL（弃用别名 OFFICE_EOS_THIN_BASE_URL）；
             // None = 未配置 = 本地模式（is_endpoint_configured() 返 false·fail-closed·与空串语义一致）。
             base_url: kernel_config::root_eos_url().unwrap_or_default(),
-            hmac_secret: var("OFFICE_EOS_THIN_HMAC_SECRET"),
+            hmac_secret: var("EOS_AUTH_KEY"),
             hmac_key_id: {
                 let k = var("OFFICE_EOS_THIN_HMAC_KEY_ID");
                 if k.trim().is_empty() {
@@ -129,7 +129,7 @@ impl EosThinLayerConfig {
                     k
                 }
             },
-            organization_id: var("OFFICE_INSTANCE_ORGANIZATION_ID").trim().to_string(),
+            organization_id: var("AX_ORG_ID").trim().to_string(),
             deployment_fingerprint_hash: var("OFFICE_INSTANCE_FINGERPRINT_HASH")
                 .trim()
                 .to_string(),
@@ -141,11 +141,11 @@ impl EosThinLayerConfig {
 /// 一次薄层请求的签名头（HMAC over `timestamp.body`·agent 永不持 token）。
 #[derive(Debug, Clone)]
 pub struct SignedRequestHeaders {
-    /// `X-Office-Timestamp`（RFC3339）。
+    /// `x-agentnet-timestamp`（RFC3339）。
     pub timestamp: String,
-    /// `X-Office-Signature`（hex(HMAC-SHA256(timestamp.body)))。
+    /// `x-agentnet-signature`（hex(HMAC-SHA256(timestamp.body)))。
     pub signature: String,
-    /// `X-Office-Key-Id`。
+    /// `x-agentnet-key-id`。
     pub key_id: String,
 }
 
@@ -212,10 +212,10 @@ impl EosThinLayerTransport for ReqwestTransport {
         let resp = self
             .client
             .post(url)
-            .header("X-Office-Timestamp", &headers.timestamp)
-            .header("X-Office-Signature", &headers.signature)
-            .header("X-Office-Key-Id", &headers.key_id)
-            .header("X-Office-Contract", contract.name())
+            .header("x-agentnet-timestamp", &headers.timestamp)
+            .header("x-agentnet-signature", &headers.signature)
+            .header("x-agentnet-key-id", &headers.key_id)
+            .header("x-agentnet-contract", contract.name())
             .json(&body)
             .send()
             .await

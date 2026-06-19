@@ -2,7 +2,7 @@
 //!
 //! # 诚实标注
 //! - **send_notice / send_meeting_invite**：接 `MailClient<ReqwestTransport>`，从 env 构造配置。
-//!   `MAIL_API_TOKEN`（规范名·弃用别名 OFFICE_MAIL_API_TOKEN）+ `OFFICE_MAIL_PRINCIPAL_ID` 未设时返 `Validation`（缺鉴权材料）。
+//!   `MAIL_API_TOKEN`（规范名·弃用别名 OFFICE_MAIL_API_TOKEN）+ `MAIL_IDENTITY_ID` 未设时返 `Validation`（缺鉴权材料）。
 //!   真链路待 MAIL 联调，本机调用 `ReqwestTransport` 会打 `https://mail.aiagentnet.cloud`；
 //!   若 MAIL 端未通则返 `Engine`（HTTP 错误）。
 //! - **list_inbox**：MAIL 入站索引 API（`GET /mail/v1/inbound/messages`）当前 `client.rs` 无专用方法，
@@ -13,9 +13,9 @@
 //! # env 键（见 config.rs）
 //! - `OFFICE_MAIL_API_BASE_URL`：MAIL Mail API base（默认 `https://mail.aiagentnet.cloud`）
 //! - `MAIL_API_TOKEN`：Bearer token（`Authorization: Bearer`）（规范名·弃用别名 OFFICE_MAIL_API_TOKEN）
-//! - `OFFICE_MAIL_PRINCIPAL_ID`：调用方 principal（`x-agentnet-principal-id`）
-//! - `OFFICE_MAIL_PRINCIPAL_ROLE`：principal role（`x-agentnet-principal-role`）
-//! - `OFFICE_MAIL_ORGANIZATION_ID`：组织范围（`x-agentnet-organization-id`）
+//! - `MAIL_IDENTITY_ID`：调用方 principal（`x-agentnet-principal-id`）
+//! - `MAIL_IDENTITY_STATUS`：principal role（`x-agentnet-principal-role`）
+//! - `MAIL_ORG_ID`：组织范围（`x-agentnet-organization-id`）
 
 use serde::Deserialize;
 
@@ -109,7 +109,7 @@ fn build_client() -> Result<MailClient<ReqwestTransport>, OfficeDispatchError> {
     let cfg = MailClientConfig::from_env();
     if !cfg.has_auth() {
         return Err(OfficeDispatchError::Validation(
-            "MAIL 鉴权材料未配（需设 MAIL_API_TOKEN + OFFICE_MAIL_PRINCIPAL_ID）".to_string(),
+            "MAIL 鉴权材料未配（需设 MAIL_API_TOKEN + MAIL_IDENTITY_ID）".to_string(),
         ));
     }
     Ok(MailClient::new(cfg, ReqwestTransport::default()))
@@ -219,7 +219,7 @@ async fn list_inbox(
     let cfg = MailClientConfig::from_env();
     if !cfg.has_auth() {
         return Err(OfficeDispatchError::Validation(
-            "MAIL 鉴权材料未配（需设 MAIL_API_TOKEN + OFFICE_MAIL_PRINCIPAL_ID）".to_string(),
+            "MAIL 鉴权材料未配（需设 MAIL_API_TOKEN + MAIL_IDENTITY_ID）".to_string(),
         ));
     }
     let token = cfg.api_token.as_deref().unwrap_or_default();
@@ -318,7 +318,7 @@ mod tests {
     async fn send_notice_without_auth_returns_validation() {
         // env 未设 MAIL_API_TOKEN（规范名）→ Validation。
         std::env::remove_var("MAIL_API_TOKEN");
-        std::env::remove_var("OFFICE_MAIL_PRINCIPAL_ID");
+        std::env::remove_var("MAIL_IDENTITY_ID");
         let ctx = make_ctx();
         let backend = make_backend();
         let err = dispatch(

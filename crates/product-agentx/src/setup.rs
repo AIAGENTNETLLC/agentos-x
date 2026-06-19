@@ -64,9 +64,9 @@ pub const EOS_ENV_PATH: &str = "/etc/agentx/eos.env";
 ///
 /// 格式（标准 systemd EnvironmentFile·每行 KEY=VALUE·无引号，无空格）：
 /// ```text
-/// OFFICE_INSTANCE_ORGANIZATION_ID=<org_id>
+/// AX_ORG_ID=<org_id>
 /// OFFICE_INSTANCE_FINGERPRINT_HASH=<sha256_hex>
-/// OFFICE_EOS_THIN_HMAC_SECRET=<secret>   # 仅当 secret 有值时
+/// EOS_AUTH_KEY=<secret>   # 仅当 secret 有值时
 /// OFFICE_EOS_THIN_HMAC_KEY_ID=<key_id>   # 仅当 key_id 有值时（覆盖 daemon 默认 office-eos-thin-v1）
 /// ```
 ///
@@ -94,12 +94,12 @@ pub fn write_office_gating_env(
     let mut content = String::new();
     content.push_str("# AgentOS X office gating 凭据（firstboot 激活写入·由 agentx-daemon.service EnvironmentFile 加载）\n");
     content.push_str("# 🔴 禁止手动修改；重新激活时由 firstboot 覆盖写入。\n");
-    content.push_str(&format!("OFFICE_INSTANCE_ORGANIZATION_ID={organization_id}\n"));
+    content.push_str(&format!("AX_ORG_ID={organization_id}\n"));
     content.push_str(&format!("OFFICE_INSTANCE_FINGERPRINT_HASH={fingerprint}\n"));
     // secret 由 provision 返回（唯一一次明文）；None 时省略（gating 客户端因 HMAC 缺失被拒——fail-closed）。
     if let Some(secret) = office_gating_secret {
         if !secret.is_empty() {
-            content.push_str(&format!("OFFICE_EOS_THIN_HMAC_SECRET={secret}\n"));
+            content.push_str(&format!("EOS_AUTH_KEY={secret}\n"));
         }
     }
     // key_id 由 provision 返回（per-instance 唯一·如 office-org0d325-testfppr-bd388144）；
@@ -193,7 +193,7 @@ pub struct SetupAnswers {
     pub command_policy: Option<String>,
     /// per-instance office gating HMAC 共享密钥（企业/付费路径·装机激活时由 backend provisioning 签发）。
     /// 来源：backend provisioning API（待实现）；本任务只建字段+写入机制，secret 由外部流程注入。
-    /// None 时不写 OFFICE_EOS_THIN_HMAC_SECRET 行（gating 客户端 fail-closed 拒绝 gating 请求）。
+    /// None 时不写 EOS_AUTH_KEY 行（gating 客户端 fail-closed 拒绝 gating 请求）。
     /// 🔴 禁止硬编真密钥：这是运行期注入的值，不进源码，不进单测，不进 ISO。
     #[serde(default)]
     pub office_gating_secret: Option<String>,
@@ -569,10 +569,10 @@ mod tests {
         .expect("write_office_gating_env 不应失败");
 
         let content = std::fs::read_to_string(&env_path).unwrap();
-        assert!(content.contains("OFFICE_INSTANCE_ORGANIZATION_ID=org-test-123"));
+        assert!(content.contains("AX_ORG_ID=org-test-123"));
         assert!(content.contains("OFFICE_INSTANCE_FINGERPRINT_HASH=aabbccdd1122"));
         // 🔴 secret 用占位符测试格式·绝不在源码写真密钥
-        assert!(content.contains("OFFICE_EOS_THIN_HMAC_SECRET="));
+        assert!(content.contains("EOS_AUTH_KEY="));
         // key_id 未传 → 不应有 KEY_ID 行。
         assert!(!content.contains("OFFICE_EOS_THIN_HMAC_KEY_ID="), "key_id=None 时不应写该行");
     }
@@ -609,8 +609,8 @@ mod tests {
         .expect("write_office_gating_env 不应失败");
 
         let content = std::fs::read_to_string(&env_path).unwrap();
-        assert!(content.contains("OFFICE_INSTANCE_ORGANIZATION_ID=org-test-456"));
-        assert!(!content.contains("OFFICE_EOS_THIN_HMAC_SECRET="), "secret=None 时不应写该行");
+        assert!(content.contains("AX_ORG_ID=org-test-456"));
+        assert!(!content.contains("EOS_AUTH_KEY="), "secret=None 时不应写该行");
         assert!(!content.contains("OFFICE_EOS_THIN_HMAC_KEY_ID="), "key_id=None 时不应写该行");
     }
 

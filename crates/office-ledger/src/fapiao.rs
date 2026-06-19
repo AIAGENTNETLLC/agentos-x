@@ -651,13 +651,13 @@ mod tests {
         assert!(!Issued.is_terminal());
     }
 
-    /// 集成 CRUD：FAPIAO_DATABASE_URL 未设时 graceful skip（不标 ignore·宇 Linux 真测）。
+    /// 集成 CRUD：AX_DATABASE_URL 未设时 graceful skip（不标 ignore·宇 Linux 真测）。
     #[tokio::test]
     async fn integration_create_get_transition_lines() {
-        let url = match std::env::var("FAPIAO_DATABASE_URL") {
+        let url = match std::env::var("AX_DATABASE_URL") {
             Ok(u) => u,
             Err(_) => {
-                eprintln!("[integration_create_get_transition_lines] FAPIAO_DATABASE_URL not set — skipping");
+                eprintln!("[integration_create_get_transition_lines] AX_DATABASE_URL not set — skipping");
                 return;
             }
         };

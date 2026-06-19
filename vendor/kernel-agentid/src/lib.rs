@@ -5,7 +5,7 @@
 //! signature_invalid 漂移（已废除的旧反验层栽的根因）。
 //!
 //! 🔴 安全点（lead G2 写死）：第三方验签者（Customer EOS）必须用**独立信任源**
-//! （从 Root `/.well-known/agent-id-jwks.json` 拉的 TrustedJwks，按 key_id 查公钥）验签，
+//! （从 Root `/.well-known/jwks.json` 拉的 TrustedJwks，按 key_id 查公钥）验签，
 //! **绝不用 card 内嵌的 root_public_key**——否则伪造者自签 AGIN + 附自己公钥即自洽通过。
 //! card 内嵌公钥只适合 agent 离线自验「自己存的证」。
 
@@ -41,7 +41,7 @@ pub struct TrustedJwks {
 }
 
 impl TrustedJwks {
-    /// 从 Root `/.well-known/agent-id-jwks.json` 的 JSON 构造。
+    /// 从 Root `/.well-known/jwks.json` 的 JSON 构造。
     ///
     /// 按 JWK `kty` 解析：`RSA`(n/e) → RS256；`OKP`+`crv=Ed25519`(x) → EdDSA。
     /// 双发布期两类并存（不同 kid）。未知 kty 的 key 跳过（前向兼容·不致整体失败）。

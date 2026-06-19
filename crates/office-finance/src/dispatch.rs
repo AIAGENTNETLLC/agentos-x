@@ -29,8 +29,8 @@
 //!
 //! # env 键（外部云财务·可选）
 //! - `FINANCE_PROVIDER`：`chanjet` / `kingdee` / `yonyou`（默认 `local_only`）
-//! - `FINANCE_API_BASE`：外部云财务 API 基地址
-//! - `FINANCE_CREDENTIAL_REF`：凭据引用（非明文·首配填安全凭据存储）
+//! - `AX_BILLING_URL`：外部云财务 API 基地址
+//! - `AX_BILLING_KEY`：凭据引用（非明文·首配填安全凭据存储）
 
 use rust_decimal::Decimal;
 use serde::Deserialize;

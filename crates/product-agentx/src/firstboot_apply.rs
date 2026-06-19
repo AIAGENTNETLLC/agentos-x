@@ -247,9 +247,9 @@ impl LocaleInput {
 /// office gating 凭据输入（首配激活时写 /etc/agentx/eos.env，由 agentx-daemon.service 加载）。
 ///
 /// 对应 agentx-daemon.service 的 EnvironmentFile=-/etc/agentx/eos.env 机制：
-///   - OFFICE_INSTANCE_ORGANIZATION_ID — 企业组织号（树根→EOS 一次性发放）
+///   - AX_ORG_ID — 企业组织号（树根→EOS 一次性发放）
 ///   - OFFICE_INSTANCE_FINGERPRINT_HASH — 部署指纹哈希（compute_deployment_fingerprint() 生成）
-///   - OFFICE_EOS_THIN_HMAC_SECRET — gating HMAC 密钥（backend provisioning 签发）
+///   - EOS_AUTH_KEY — gating HMAC 密钥（backend provisioning 签发）
 ///   - OFFICE_EOS_THIN_HMAC_KEY_ID — per-instance key_id（provisioning 返回·覆盖 daemon 默认值）
 ///
 /// ## 激活流程 A（新 provision 路径）
@@ -271,7 +271,7 @@ pub struct OfficeGatingInput {
     /// None = 无组织（免费/个人·跳过写 eos.env）。
     #[serde(default)]
     pub organization_id: Option<String>,
-    /// 许可证激活 token（X-Office-Activation-Token·绑定 org·首配 GUI 收集·运行期注入·不进源码）。
+    /// 许可证激活 token（x-agentnet-activation-token·绑定 org·首配 GUI 收集·运行期注入·不进源码）。
     /// Some → 触发 provision 调用铸 per-instance 凭证；None = 跳过（无企业许可/个人路径）。
     /// 🔴 禁止硬编：GUI 运行期收集后传入，不进 ISO，不进单测。
     #[serde(default)]
@@ -329,7 +329,7 @@ impl Default for FirstbootApplyInput {
 /// `key_id`   = per-instance 唯一 key（如 `office-org0d325-testfppr-bd388144`）；
 ///              daemon EnvironmentFile 里写入 OFFICE_EOS_THIN_HMAC_KEY_ID 覆盖默认值。
 /// `secret`   = 64-hex HMAC 密钥明文（此次 provision 唯一一次可见，不再出现）；
-///              落盘 OFFICE_EOS_THIN_HMAC_SECRET。
+///              落盘 EOS_AUTH_KEY。
 /// `plan_id`  = 订阅计划（如 `enterprise_custom`·仅日志/审计用·不写 eos.env）。
 #[derive(Debug, Clone, serde::Deserialize)]
 struct ProvisionedCredential {
@@ -344,7 +344,7 @@ struct ProvisionedCredential {
 /// # 参数
 /// - `base_url`          = EOS thin gating 基地址（默认 `https://eos-gating.aiagentnet.cloud`；
 ///                         可被 env `ROOT_EOS_URL` 覆盖·弃用别名 OFFICE_EOS_THIN_BASE_URL）。
-/// - `activation_token`  = 用户在首配 GUI 输入的许可证 token（X-Office-Activation-Token 请求头）。
+/// - `activation_token`  = 用户在首配 GUI 输入的许可证 token（x-agentnet-activation-token 请求头）。
 /// - `org`               = 企业组织号。
 /// - `fingerprint`       = 部署指纹哈希（`compute_deployment_fingerprint()` 生成）。
 ///
@@ -382,7 +382,7 @@ async fn provision_office_credential(
 
     let resp = client
         .post(&url)
-        .header("X-Office-Activation-Token", activation_token)
+        .header("x-agentnet-activation-token", activation_token)
         .json(&body)
         .send()
         .await
@@ -958,9 +958,9 @@ impl FirstbootApplier {
     ///
     /// 写入内容（systemd EnvironmentFile 格式·每行 KEY=VALUE）：
     /// ```text
-    /// OFFICE_INSTANCE_ORGANIZATION_ID=<org_id>
+    /// AX_ORG_ID=<org_id>
     /// OFFICE_INSTANCE_FINGERPRINT_HASH=<sha256 of /etc/machine-id[:dmi_serial]>
-    /// OFFICE_EOS_THIN_HMAC_SECRET=<secret>     # 有值时
+    /// EOS_AUTH_KEY=<secret>     # 有值时
     /// OFFICE_EOS_THIN_HMAC_KEY_ID=<key_id>     # provisioned_key_id 有值时
     /// ```
     ///
@@ -2047,9 +2047,9 @@ mod tests {
         let path = result.expect("应返回写入路径");
         assert!(path.starts_with(tmp.path()), "dry-run 路径应在临时目录下");
         let content = std::fs::read_to_string(&path).unwrap();
-        assert!(content.contains("OFFICE_INSTANCE_ORGANIZATION_ID=org-dry-run-test"));
+        assert!(content.contains("AX_ORG_ID=org-dry-run-test"));
         assert!(content.contains("OFFICE_INSTANCE_FINGERPRINT_HASH="));
-        assert!(content.contains("OFFICE_EOS_THIN_HMAC_SECRET=placeholder-test-only"));
+        assert!(content.contains("EOS_AUTH_KEY=placeholder-test-only"));
         // key_id 未传 → 不应有 KEY_ID 行。
         assert!(
             !content.contains("OFFICE_EOS_THIN_HMAC_KEY_ID="),
@@ -2073,8 +2073,8 @@ mod tests {
         let result = applier.write_office_gating_env(&gating, Some(key_id)).unwrap();
         let path = result.expect("应返回写入路径");
         let content = std::fs::read_to_string(&path).unwrap();
-        assert!(content.contains("OFFICE_INSTANCE_ORGANIZATION_ID=org-provision-test"));
-        assert!(content.contains("OFFICE_EOS_THIN_HMAC_SECRET=test-secret-placeholder"));
+        assert!(content.contains("AX_ORG_ID=org-provision-test"));
+        assert!(content.contains("EOS_AUTH_KEY=test-secret-placeholder"));
         assert!(
             content.contains(&format!("OFFICE_EOS_THIN_HMAC_KEY_ID={key_id}")),
             "provisioned_key_id 应写入 KEY_ID 行，content={content}"

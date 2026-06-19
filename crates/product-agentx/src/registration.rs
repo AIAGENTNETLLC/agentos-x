@@ -100,7 +100,7 @@ impl RegistrationFailureDetail {
         );
         let remediation = match kind {
             RegistrationFailureKind::MissingEndpoint => {
-                "Set AGENTX_PLATFORM_ENDPOINT or pass a platform endpoint before registration".to_string()
+                "Set AX_GATEWAY_URL or pass a platform endpoint before registration".to_string()
             }
             RegistrationFailureKind::InvalidConfig => {
                 "Use an https platform endpoint, loopback http endpoint, or explicit local dev override".to_string()
@@ -454,7 +454,7 @@ impl RegistrationFlow {
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
             .or_else(|| {
-                std::env::var("AGENTX_ORGANIZATION_ID")
+                std::env::var("AX_ORG_ID")
                     .ok()
                     .map(|value| value.trim().to_string())
                     .filter(|value| !value.is_empty())
@@ -475,7 +475,7 @@ impl RegistrationFlow {
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
             .or_else(|| {
-                std::env::var("AGENTX_PLATFORM_ENDPOINT")
+                std::env::var("AX_GATEWAY_URL")
                     .ok()
                     .map(|value| value.trim().to_string())
                     .filter(|value| !value.is_empty())
@@ -830,7 +830,7 @@ impl RegistrationFlow {
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
             .or_else(|| {
-                std::env::var("AGENTX_ORGANIZATION_ID")
+                std::env::var("AX_ORG_ID")
                     .ok()
                     .map(|value| value.trim().to_string())
                     .filter(|value| !value.is_empty())
@@ -963,10 +963,10 @@ impl RegistrationFlow {
             base_url.trim_end_matches('/')
         );
         // 新框架:org_id 应由 EOS 从 activation_grant 推断,不要求 daemon 自报。
-        // 若 deploy 向导已写 AGENTX_ORGANIZATION_ID 则传给 EOS;否则传空字符串,
+        // 若 deploy 向导已写 AX_ORG_ID 则传给 EOS;否则传空字符串,
         // EOS 从 activation_grant 中提取 org 关联。
-        // 注:deploy 向导必须在 agentx.env 中写 AGENTX_ORGANIZATION_ID(backend 待修)。
-        let organization_id = std::env::var("AGENTX_ORGANIZATION_ID")
+        // 注:deploy 向导必须在 agentx.env 中写 AX_ORG_ID(backend 待修)。
+        let organization_id = std::env::var("AX_ORG_ID")
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
@@ -1716,9 +1716,9 @@ mod tests {
             let value = value.trim().to_string();
             match name.as_str() {
                 "content-length" => content_length = value.parse().unwrap_or(0),
-                "x-request-id" => request_id = Some(value),
-                "x-tenant-id" => tenant_id = Some(value),
-                "x-actor-source" => actor_source = Some(value),
+                "x-agentnet-request-id" => request_id = Some(value),
+                "x-agentnet-org-no" => tenant_id = Some(value),
+                "x-agentnet-source" => actor_source = Some(value),
                 _ => {}
             }
         }

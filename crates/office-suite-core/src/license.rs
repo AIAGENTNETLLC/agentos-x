@@ -164,7 +164,7 @@ impl Default for OfficePublicKeySet {
 /// （machine_secret 不同）会派生出不同 key，加密的本地数据在别的机器上无法解开。
 ///
 /// `machine_secret` 来源：
-/// - office gating provision 下发的 `OFFICE_EOS_THIN_HMAC_SECRET`，或
+/// - office gating provision 下发的 `EOS_AUTH_KEY`，或
 /// - 后续 kernel-crypto `instance/<anchor>/hmac` 派生值（两者语义等价）。
 pub fn derive_office_data_key(machine_secret: &[u8], license_id: &str) -> [u8; 32] {
     let msg = format!("anlt/v1/office/data-key|{license_id}");

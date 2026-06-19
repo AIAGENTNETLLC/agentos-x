@@ -610,7 +610,7 @@ echo "$PRODUCT_NAME v$VERSION installed to $INSTALL_DIR/agentx"
     }
 
     fn artifact_download_url(&self, filename: &str) -> String {
-        let base = std::env::var("AGENTX_RELEASE_BASE_URL")
+        let base = std::env::var("AX_DELIVERY_URL")
             .unwrap_or_else(|_| "https://www.aiagentnet.cloud/api/download/agentx".to_string());
         format!("{}/{}", base.trim_end_matches('/'), filename)
     }

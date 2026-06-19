@@ -55,14 +55,14 @@ pub struct AgentRuntimeConfig {
 /// Agent 认证凭据契约。
 ///
 /// 终态铁律：agent 永不持 token（任何形式的 JWT/Bearer token 给 agent 都是反模式）。
-/// agent 认证唯一方式 = HMAC 逐请求签名（`x-agent-api-key` + `x-agent-timestamp` + `x-agent-signature`）。
+/// agent 认证唯一方式 = HMAC 逐请求签名（`x-agentnet-api-key` + `x-agentnet-timestamp` + `x-agentnet-signature`）。
 ///
-/// `api_key` 是公开标识符（`x-agent-api-key` header 明文传输）；
+/// `api_key` 是公开标识符（`x-agentnet-api-key` header 明文传输）；
 /// `api_secret` 是一次性签发的 HMAC 密钥（agent 存入本地 vault，永不在网络再次传输）；
 /// 认证路径：agent 用 `api_secret` 对每个请求做 HMAC-SHA256，树根验签（secret 永不出库）。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AgentCredentials {
-    /// 公开 API key 标识符，用于 `x-agent-api-key` header。
+    /// 公开 API key 标识符，用于 `x-agentnet-api-key` header。
     pub api_key: String,
     /// 一次性签发的 HMAC 密钥，仅在 provision 响应中返回一次，agent 本地 vault 存储。
     /// None 表示读取已存在凭据的只读摘要（secret 不重复暴露）。

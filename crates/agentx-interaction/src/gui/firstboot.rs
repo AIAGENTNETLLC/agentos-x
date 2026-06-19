@@ -206,7 +206,7 @@ pub enum IdentityConfig {
         operator_credential: String,
         /// 企业组织号（X-Office-Org-Id·办公套件 gating 路径·个人/免费路径留空）
         organization_id: String,
-        /// 办公套件许可证激活 token（X-Office-Activation-Token·办公套件 gating provision·留空跳过）
+        /// 办公套件许可证激活 token（x-agentnet-activation-token·办公套件 gating provision·留空跳过）
         office_license_token: String,
     },
     /// 离线模式（不注册·AGIN 功能不可用）
@@ -885,7 +885,7 @@ pub enum FieldId {
     OperatorCredential,
     /// Step 3 企业组织号（办公套件 gating·个人路径留空）
     OfficeOrgId,
-    /// Step 3 办公套件许可证激活 token（X-Office-Activation-Token·个人路径留空）
+    /// Step 3 办公套件许可证激活 token（x-agentnet-activation-token·个人路径留空）
     OfficeLicenseToken,
 }
 

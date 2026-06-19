@@ -1346,10 +1346,10 @@ impl CommandManager {
 fn operator_shell_execution_enabled() -> bool {
     truthy_env("AGENTX_OPERATOR_DIRECT_EXECUTION")
         || matches!(
-            env_string("AGENTX_PERMISSION_PROFILE")
-                .or_else(|| env_string("AGENTX_TOOL_PERMISSION_PROFILE"))
-                .or_else(|| env_string("AGENTX_OPERATOR_PROFILE"))
-                .or_else(|| env_string("AGENTX_COMMAND_POLICY"))
+            env_string("AX_AUTH_STATUS")
+                .or_else(|| env_string("AX_AUTH_STATUS"))
+                .or_else(|| env_string("AX_AUTH_STATUS"))
+                .or_else(|| env_string("AX_AUTH_STATUS"))
                 .as_deref(),
             Some("operator_full")
                 | Some("owner_full")
