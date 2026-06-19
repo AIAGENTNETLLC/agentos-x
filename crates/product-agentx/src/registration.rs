@@ -853,7 +853,7 @@ impl RegistrationFlow {
         // registered_by 仍标 deprecated(kernel-contracts)但 HMAC fallthrough 需保留,抑制告警。
         #[allow(deprecated)]
         let body = RegisterRuntimeAgentRequest {
-            org_no: org_no.clone(),
+            org_no: organization_id.clone(),
             fleet_id,
             agent_id: agin.to_string(),
             agent_name: agent_name.to_string(),
@@ -983,7 +983,7 @@ impl RegistrationFlow {
             .filter(|v| !v.is_empty());
         #[allow(deprecated)]
         let body = RegisterRuntimeAgentRequest {
-            org_no: org_no.clone(),
+            org_no: organization_id.clone(),
             fleet_id,
             agent_id: agin.to_string(),
             agent_name: agent_name.to_string(),

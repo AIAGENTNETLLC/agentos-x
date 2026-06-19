@@ -658,7 +658,7 @@ pub struct PlatformDeliveryHandoffRequest {
 impl PlatformDeliveryHandoffRequest {
     pub fn handshake_contract(&self) -> DeliveryHandshakeRequest {
         DeliveryHandshakeRequest {
-            org_no: self.org_no.clone(),
+            org_no: self.organization_id.clone(),
             product: self.product,
         }
     }
@@ -1498,7 +1498,7 @@ impl PlatformClient {
         // registered_by 仍标 deprecated 但 HMAC fallthrough 需保留,抑制告警。
         #[allow(deprecated)]
         let request = RegisterRuntimeAgentRequest {
-            org_no: org_no.clone(),
+            org_no: organization_id.clone(),
             fleet_id: fleet_id.clone(),
             agent_id: agin.to_string(),
             agent_name: agent_name.to_string(),
@@ -1924,7 +1924,7 @@ impl PlatformClient {
                 status: DeliveryBindingStatus::Bound,
                 binding_id,
                 credential_ref,
-                org_no,
+                org_no: organization_id,
                 product: request.product,
                 accepted_at,
                 context: remote_context,
@@ -1936,7 +1936,7 @@ impl PlatformClient {
                 "delivery handoff was not accepted as bound".to_string(),
             ));
         }
-        if binding.org_no != request.org_no {
+        if binding.org_no != request.organization_id {
             return Err(PlatformError::AuthenticationFailed(
                 "delivery handoff organization_id does not match request".to_string(),
             ));
@@ -2023,7 +2023,7 @@ impl PlatformClient {
         })?;
         let host_asset_profile = HostAssetProfile::collect(instance_id);
         let request = RuntimeHeartbeatRequest {
-            org_no,
+            org_no: organization_id,
             fleet_id: self.session.fleet_id.clone(),
             agent_id: agin.to_string(),
             status: match status {
@@ -2244,7 +2244,7 @@ impl PlatformClient {
         );
         let tool_call_refs = extract_tool_call_refs(&result);
         let ack = RuntimeReceiptRequest {
-            org_no: org_no.clone(),
+            org_no: organization_id.clone(),
             fleet_id,
             command_id: task_id.to_string(),
             agent_id: agin.to_string(),
@@ -2340,7 +2340,7 @@ impl PlatformClient {
         );
         let tool_call_refs = extract_tool_call_refs(&result);
         let ack = RuntimeReceiptRequest {
-            org_no: org_no.clone(),
+            org_no: organization_id.clone(),
             fleet_id: fleet_id.clone(),
             command_id: command_id.to_string(),
             agent_id: agin.to_string(),

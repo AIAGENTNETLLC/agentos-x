@@ -373,7 +373,7 @@ impl DeliveryManager {
                 reason: "handoff binding status is not bound".to_string(),
             });
         }
-        if binding.org_no != request.org_no {
+        if binding.org_no != request.organization_id {
             return Err(DeliveryError::BindingFailed {
                 product_label: product.label().to_string(),
                 reason: "handoff binding organization_id does not match request".to_string(),
