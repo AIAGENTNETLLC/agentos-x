@@ -72,7 +72,7 @@ pub struct RegistrationFailureDetail {
 pub struct RegistrationResult {
     pub status: RegistrationStatus,
     pub agin: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub fleet_id: Option<String>,
     pub environment: Option<String>,
     pub platform_endpoint: Option<String>,
@@ -144,7 +144,7 @@ impl RegistrationFailureDetail {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct OrgBinding {
-    pub organization_id: String,
+    pub org_no: String,
     pub organization_name: String,
     pub bound_at: DateTime<Utc>,
     pub role: AgentRole,
@@ -155,7 +155,7 @@ pub struct OrgBinding {
 pub struct FleetBinding {
     pub fleet_id: String,
     pub fleet_name: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub bound_at: DateTime<Utc>,
 }
 
@@ -197,7 +197,7 @@ impl AgentRole {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PlatformConnection {
     pub endpoint: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: Option<String>,
     pub credential_ref: String,
     pub connected_at: DateTime<Utc>,
@@ -254,8 +254,8 @@ pub struct RuntimeCredential {
     pub api_secret: String,
     /// 对外身份 = external_agin（与 register 请求的 agin 字段应一致）。
     pub agent_id: String,
-    /// 所属 organization_id。
-    pub organization_id: String,
+    /// 所属 org_no。
+    pub org_no: String,
 }
 
 impl RuntimeCredential {
@@ -279,12 +279,12 @@ impl RuntimeCredential {
         let api_key = rc.get("api_key")?.as_str()?.to_string();
         let api_secret = rc.get("api_secret")?.as_str()?.to_string();
         let agent_id = rc.get("agent_id")?.as_str()?.to_string();
-        let organization_id = rc.get("organization_id")?.as_str()?.to_string();
+        let org_no = rc.get("org_no")?.as_str()?.to_string();
         if credential_ref.is_empty()
             || api_key.is_empty()
             || api_secret.is_empty()
             || agent_id.is_empty()
-            || organization_id.is_empty()
+            || org_no.is_empty()
         {
             return None;
         }
@@ -293,7 +293,7 @@ impl RuntimeCredential {
             api_key,
             api_secret,
             agent_id,
-            organization_id,
+            org_no,
         })
     }
 }
@@ -418,7 +418,7 @@ impl RegistrationFlow {
         fingerprint: &str,
         mode: RuntimeConnectMode,
         platform_endpoint: Option<&str>,
-        organization_id: Option<&str>,
+        org_no: Option<&str>,
         fleet_id: Option<&str>,
     ) -> Result<RegistrationResult, RegistrationError> {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -432,7 +432,7 @@ impl RegistrationFlow {
             fingerprint,
             mode,
             platform_endpoint,
-            organization_id,
+            org_no,
             fleet_id,
         ))
     }
@@ -445,11 +445,11 @@ impl RegistrationFlow {
         fingerprint: &str,
         mode: RuntimeConnectMode,
         platform_endpoint: Option<&str>,
-        organization_id: Option<&str>,
+        org_no: Option<&str>,
         fleet_id: Option<&str>,
     ) -> Result<RegistrationResult, RegistrationError> {
         let existing = self.load_registration();
-        let requested_organization_id = organization_id
+        let requested_organization_id = org_no
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
@@ -487,7 +487,7 @@ impl RegistrationFlow {
                 && reg.platform_endpoint.as_deref() == endpoint.as_deref()
                 && requested_organization_id
                     .as_deref()
-                    .map(|requested| reg.organization_id.as_deref() == Some(requested))
+                    .map(|requested| reg.org_no.as_deref() == Some(requested))
                     .unwrap_or(true)
                 && requested_fleet_id
                     .as_deref()
@@ -519,7 +519,7 @@ impl RegistrationFlow {
                         fingerprint,
                         agin,
                         &mode,
-                        organization_id,
+                        org_no,
                         fleet_id,
                     )
                     .await
@@ -529,7 +529,7 @@ impl RegistrationFlow {
 
         let (
             status,
-            organization_id,
+            org_no,
             fleet_id,
             environment,
             receipt_id,
@@ -542,11 +542,11 @@ impl RegistrationFlow {
                 Ok(parsed) => {
                     if requested_organization_id
                         .as_deref()
-                        .is_some_and(|requested| parsed.organization_id != requested)
+                        .is_some_and(|requested| parsed.org_no != requested)
                     {
                         let detail = RegistrationFailureDetail::new(
                             RegistrationFailureKind::InvalidResponse,
-                            "registration response organization_id does not match requested organization_id"
+                            "registration response org_no does not match requested org_no"
                                 .to_string(),
                             endpoint.clone(),
                             None,
@@ -587,7 +587,7 @@ impl RegistrationFlow {
                     } else {
                         (
                             RegistrationStatus::Registered,
-                            Some(parsed.organization_id),
+                            Some(parsed.org_no),
                             parsed.fleet_id,
                             Some(parsed.environment),
                             Some(parsed.receipt_id),
@@ -632,7 +632,7 @@ impl RegistrationFlow {
         let result = RegistrationResult {
             status,
             agin: agin.to_string(),
-            organization_id,
+            org_no,
             fleet_id,
             environment,
             platform_endpoint: endpoint,
@@ -818,14 +818,14 @@ impl RegistrationFlow {
         fingerprint: &str,
         agin: &str,
         mode: &RuntimeConnectMode,
-        organization_id: Option<&str>,
+        org_no: Option<&str>,
         fleet_id: Option<&str>,
     ) -> Result<serde_json::Value, RegistrationError> {
         let url = format!(
             "{}/api/v1/runtime/agents/register",
             api_endpoint.trim_end_matches('/')
         );
-        let organization_id = organization_id
+        let org_no = org_no
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
@@ -837,7 +837,7 @@ impl RegistrationFlow {
             })
             .ok_or_else(|| {
                 RegistrationError::HandshakeFailed(
-                    "organization_id is required for runtime agent registration".to_string(),
+                    "org_no is required for runtime agent registration".to_string(),
                 )
             })?;
         let fleet_id = fleet_id
@@ -853,7 +853,7 @@ impl RegistrationFlow {
         // registered_by 仍标 deprecated(kernel-contracts)但 HMAC fallthrough 需保留,抑制告警。
         #[allow(deprecated)]
         let body = RegisterRuntimeAgentRequest {
-            organization_id: organization_id.clone(),
+            org_no: org_no.clone(),
             fleet_id,
             agent_id: agin.to_string(),
             agent_name: agent_name.to_string(),
@@ -888,11 +888,11 @@ impl RegistrationFlow {
             ..Default::default()
         };
         let signature_payload =
-            runtime_hmac_payloads::register_runtime_agent(&organization_id, agin);
+            runtime_hmac_payloads::register_runtime_agent(&org_no, agin);
         let api_key = crate::platform::runtime_agent_api_key();
         let api_secret = crate::platform::runtime_agent_api_secret();
         let timestamp = Utc::now().timestamp().to_string();
-        let request_id = Self::request_id("register", &[&organization_id, agin, fingerprint]);
+        let request_id = Self::request_id("register", &[&org_no, agin, fingerprint]);
         let signature = match (api_key.as_deref(), api_secret.as_deref()) {
             (Some(_), Some(secret)) => Some(Self::sign_agent_payload(
                 secret,
@@ -914,7 +914,7 @@ impl RegistrationFlow {
             .header(headers::REQUEST_ID, &request_id)
             .header(headers::PRINCIPAL_ID, agin)
             .header(headers::PRINCIPAL_TYPE, "agent")
-            .header(headers::TENANT_ID, &organization_id)
+            .header(headers::TENANT_ID, &org_no)
             .header(headers::ACTOR_SOURCE, "agentx");
         if let (Some(api_key), Some(signature)) = (api_key.as_deref(), signature.as_deref()) {
             request = request
@@ -962,11 +962,11 @@ impl RegistrationFlow {
             "{}/api/v1/runtime/agents/register",
             base_url.trim_end_matches('/')
         );
-        // 新框架:org_id 应由 EOS 从 activation_grant 推断,不要求 daemon 自报。
+        // 新框架:org_no 应由 EOS 从 activation_grant 推断,不要求 daemon 自报。
         // 若 deploy 向导已写 AX_ORG_ID 则传给 EOS;否则传空字符串,
         // EOS 从 activation_grant 中提取 org 关联。
         // 注:deploy 向导必须在 agentx.env 中写 AX_ORG_ID(backend 待修)。
-        let organization_id = std::env::var("AX_ORG_ID")
+        let org_no = std::env::var("AX_ORG_ID")
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
@@ -983,7 +983,7 @@ impl RegistrationFlow {
             .filter(|v| !v.is_empty());
         #[allow(deprecated)]
         let body = RegisterRuntimeAgentRequest {
-            organization_id: organization_id.clone(),
+            org_no: org_no.clone(),
             fleet_id,
             agent_id: agin.to_string(),
             agent_name: agent_name.to_string(),
@@ -1012,7 +1012,7 @@ impl RegistrationFlow {
             activation_grant,
             ..Default::default()
         };
-        let request_id = Self::request_id("register-agin", &[&organization_id, agin, host_fingerprint]);
+        let request_id = Self::request_id("register-agin", &[&org_no, agin, host_fingerprint]);
 
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(5))
@@ -1027,7 +1027,7 @@ impl RegistrationFlow {
             .header(headers::REQUEST_ID, &request_id)
             .header(headers::PRINCIPAL_ID, agin)
             .header(headers::PRINCIPAL_TYPE, "agent")
-            .header(headers::TENANT_ID, &organization_id)
+            .header(headers::TENANT_ID, &org_no)
             .header(headers::ACTOR_SOURCE, "agentx")
             .json(&body)
             .send()
@@ -1062,14 +1062,14 @@ impl RegistrationFlow {
         agin: &str,
         credential_ref: &str,
         platform_endpoint: &str,
-        organization_id: &str,
+        org_no: &str,
         fleet_id: Option<&str>,
     ) {
         let creds = serde_json::json!({
             "agin": agin,
             "credential_ref": credential_ref,
             "platform_endpoint": platform_endpoint,
-            "organization_id": organization_id,
+            "org_no": org_no,
             "fleet_id": fleet_id,
             "persisted_at": Utc::now().to_rfc3339(),
         });
@@ -1105,7 +1105,7 @@ impl RegistrationFlow {
     }
 
     /// Load cached credentials from /etc/agentnet/agentx.credentials.
-    /// Returns (agin, credential_ref, platform_endpoint, organization_id,
+    /// Returns (agin, credential_ref, platform_endpoint, org_no,
     ///          fleet_id) if the file is present and parseable.
     pub fn load_system_credentials() -> Option<SystemCredentials> {
         let path = std::path::Path::new("/etc/agentnet/agentx.credentials");
@@ -1120,8 +1120,8 @@ impl RegistrationFlow {
             .get("platform_endpoint")
             .and_then(|x| x.as_str())?
             .to_string();
-        let organization_id = v
-            .get("organization_id")
+        let org_no = v
+            .get("org_no")
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string();
@@ -1133,7 +1133,7 @@ impl RegistrationFlow {
             agin,
             credential_ref,
             platform_endpoint,
-            organization_id,
+            org_no,
             fleet_id,
         })
     }
@@ -1145,13 +1145,13 @@ pub struct SystemCredentials {
     pub agin: String,
     pub credential_ref: String,
     pub platform_endpoint: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: Option<String>,
 }
 
 #[derive(Debug)]
 struct ParsedRegistrationResponse {
-    organization_id: String,
+    org_no: String,
     fleet_id: Option<String>,
     environment: String,
     receipt_id: String,
@@ -1205,11 +1205,11 @@ impl RegistrationFlow {
                     "invalid response: missing registration receipt id".to_string(),
                 )
             })?;
-        let organization_id = Self::string_field(binding, &["organization_id", "org_id"])
-            .or_else(|| Self::string_field(Some(effective), &["organization_id", "org_id"]))
+        let org_no = Self::string_field(binding, &["org_no", "org_no"])
+            .or_else(|| Self::string_field(Some(effective), &["org_no", "org_no"]))
             .ok_or_else(|| {
                 RegistrationError::HandshakeFailed(
-                    "invalid response: missing binding organization_id".to_string(),
+                    "invalid response: missing binding org_no".to_string(),
                 )
             })?;
         let binding_id = Self::string_field(binding, &["binding_id"])
@@ -1233,7 +1233,7 @@ impl RegistrationFlow {
             .or_else(|| Self::string_field(Some(effective), &["fleet_id"]));
 
         Ok(ParsedRegistrationResponse {
-            organization_id,
+            org_no,
             fleet_id,
             environment,
             receipt_id,
@@ -1337,13 +1337,13 @@ impl RegistrationFlow {
 
     pub fn bind_organization(
         &self,
-        organization_id: &str,
+        org_no: &str,
         organization_name: &str,
         role: AgentRole,
         environment: &str,
     ) -> Result<OrgBinding, RegistrationError> {
         let binding = OrgBinding {
-            organization_id: organization_id.to_string(),
+            org_no: org_no.to_string(),
             organization_name: organization_name.to_string(),
             bound_at: Utc::now(),
             role,
@@ -1355,7 +1355,7 @@ impl RegistrationFlow {
         std::fs::write(self.binding_path(), data)?;
 
         let mut reg = self.load_registration()?;
-        reg.organization_id = Some(organization_id.to_string());
+        reg.org_no = Some(org_no.to_string());
         reg.environment = Some(environment.to_string());
         let data = serde_json::to_string_pretty(&reg)?;
         std::fs::write(self.registration_path(), data)?;
@@ -1367,12 +1367,12 @@ impl RegistrationFlow {
         &self,
         fleet_id: &str,
         fleet_name: &str,
-        organization_id: &str,
+        org_no: &str,
     ) -> Result<FleetBinding, RegistrationError> {
         let binding = FleetBinding {
             fleet_id: fleet_id.to_string(),
             fleet_name: fleet_name.to_string(),
-            organization_id: organization_id.to_string(),
+            org_no: org_no.to_string(),
             bound_at: Utc::now(),
         };
 
@@ -1387,7 +1387,7 @@ impl RegistrationFlow {
     pub fn connect_platform(
         &self,
         endpoint: &str,
-        organization_id: &str,
+        org_no: &str,
         fleet_id: Option<&str>,
         credential_ref: &str,
     ) -> Result<PlatformConnection, RegistrationError> {
@@ -1397,7 +1397,7 @@ impl RegistrationFlow {
         let now = Utc::now();
         let connection = PlatformConnection {
             endpoint: endpoint.to_string(),
-            organization_id: organization_id.to_string(),
+            org_no: org_no.to_string(),
             fleet_id: fleet_id.map(|s| s.to_string()),
             credential_ref: credential_ref.to_string(),
             connected_at: now,
@@ -1474,7 +1474,7 @@ mod tests {
         // 未写时 None。
         assert!(read_runtime_credential_plaintext(home).is_none());
         // 写 JSON blob 后能读回。
-        let payload = r#"{"credential_ref":"cref-001","api_key":"ak-test","api_secret":"as-test","agent_id":"agnt-XXXX","organization_id":"org-YY"}"#;
+        let payload = r#"{"credential_ref":"cref-001","api_key":"ak-test","api_secret":"as-test","agent_id":"agnt-XXXX","org_no":"org-YY"}"#;
         persist_runtime_credential_plaintext(home, payload);
         let got = read_runtime_credential_plaintext(home).expect("should read back");
         // 能解析为 JSON 且字段正确。
@@ -1528,7 +1528,7 @@ mod tests {
                 "api_key": "ak-flat",
                 "api_secret": "as-flat",
                 "agent_id": "agent:00000000-0000-0000-0000-000000000001",
-                "organization_id": "org-flat"
+                "org_no": "org-flat"
             }
         });
         let rc = RuntimeCredential::from_register_response(&flat);
@@ -1548,7 +1548,7 @@ mod tests {
                     "api_key": "ak-env",
                     "api_secret": "as-env",
                     "agent_id": "agent:00000000-0000-0000-0000-000000000002",
-                    "organization_id": "org-env"
+                    "org_no": "org-env"
                 }
             }
         });
@@ -1587,7 +1587,7 @@ mod tests {
             "data": {
                 "success": true,
                 "receipt_id": "r-env-abc",
-                "organization_id": "org-env-001",
+                "org_no": "org-env-001",
                 "binding_id": "bind-env-001",
                 "principal_id": "agent:00000000-0000-0000-0000-000000000003",
                 "agent_id": "agnt-ENV",
@@ -1608,7 +1608,7 @@ mod tests {
         let flat = serde_json::json!({
             "success": true,
             "receipt_id": "r-flat-abc",
-            "organization_id": "org-flat-001",
+            "org_no": "org-flat-001",
             "binding_id": "bind-flat-001",
             "agent_id": "agnt-FLAT",
             "credential_ref": "cref-flat-003"
@@ -1669,7 +1669,7 @@ mod tests {
     struct RecordedRequest {
         path: String,
         request_id: Option<String>,
-        tenant_id: Option<String>,
+        org_no: Option<String>,
         actor_source: Option<String>,
         body: String,
     }
@@ -1696,7 +1696,7 @@ mod tests {
         let _method = parts.next()?;
         let path = parts.next()?.to_string();
         let mut request_id = None;
-        let mut tenant_id = None;
+        let mut org_no = None;
         let mut actor_source = None;
         let mut content_length = 0usize;
         for line in lines {
@@ -1708,7 +1708,7 @@ mod tests {
             match name.as_str() {
                 "content-length" => content_length = value.parse().unwrap_or(0),
                 "x-agentnet-request-id" => request_id = Some(value),
-                "x-agentnet-org-no" => tenant_id = Some(value),
+                "x-agentnet-org-no" => org_no = Some(value),
                 "x-agentnet-source" => actor_source = Some(value),
                 _ => {}
             }
@@ -1725,7 +1725,7 @@ mod tests {
         Some(RecordedRequest {
             path,
             request_id,
-            tenant_id,
+            org_no,
             actor_source,
             body: String::from_utf8_lossy(&body).to_string(),
         })
@@ -1749,7 +1749,7 @@ mod tests {
         if success {
             start_registration_mock_with_response(
                 "200 OK",
-                r#"{"success":true,"registration":{"receipt_id":"receipt-1"},"binding":{"binding_id":"binding-1","organization_id":"org-1","fleet_id":"fleet-1","environment":"production"},"credential":{"credential_ref":"cred-1"}}"#,
+                r#"{"success":true,"registration":{"receipt_id":"receipt-1"},"binding":{"binding_id":"binding-1","org_no":"org-1","fleet_id":"fleet-1","environment":"production"},"credential":{"credential_ref":"cred-1"}}"#,
             )
         } else {
             start_registration_mock_with_response(
@@ -1870,18 +1870,18 @@ mod tests {
             "success": true,
             "status": "registered",
             "registration": {"receipt_id": "r-1"},
-            "binding": {"binding_id": "b-1", "organization_id": "org-1", "environment": "prod"},
+            "binding": {"binding_id": "b-1", "org_no": "org-1", "environment": "prod"},
             "credential": {"credential_ref": "cred-1"}
         });
         let parsed = RegistrationFlow::parse_registration_response(&response).unwrap();
-        assert_eq!(parsed.organization_id, "org-1");
+        assert_eq!(parsed.org_no, "org-1");
         assert_eq!(parsed.receipt_id, "r-1");
         assert_eq!(parsed.binding_id, "b-1");
         assert_eq!(parsed.credential_ref, "cred-1");
 
         let runtime_agent_summary = serde_json::json!({
             "id": "runtime-agent-1",
-            "organization_id": "org-1",
+            "org_no": "org-1",
             "fleet_id": "fleet-1",
             "agent_id": "agin-test",
             "agent_name": "test-agent",
@@ -1929,7 +1929,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result.status, RegistrationStatus::Registered);
-        assert_eq!(result.organization_id.as_deref(), Some("org-1"));
+        assert_eq!(result.org_no.as_deref(), Some("org-1"));
         assert_eq!(result.fleet_id.as_deref(), Some("fleet-1"));
         assert_eq!(result.credential_ref.as_deref(), Some("cred-1"));
         assert!(flow.load_registration().is_ok());
@@ -1942,7 +1942,7 @@ mod tests {
             .as_deref()
             .unwrap_or_default()
             .starts_with("agentx-register-"));
-        assert_eq!(request.tenant_id.as_deref(), Some("org-1"));
+        assert_eq!(request.org_no.as_deref(), Some("org-1"));
         assert_eq!(request.actor_source.as_deref(), Some("agentx"));
         assert!(request.body.contains("runtime_agent_register"));
     }
@@ -1951,7 +1951,7 @@ mod tests {
     fn test_registration_rejects_missing_requested_fleet_without_persisting_registered() {
         let (endpoint, _requests, handle) = start_registration_mock_with_response(
             "200 OK",
-            r#"{"success":true,"registration":{"receipt_id":"receipt-1"},"binding":{"binding_id":"binding-1","organization_id":"org-1","environment":"production"},"credential":{"credential_ref":"cred-1"}}"#,
+            r#"{"success":true,"registration":{"receipt_id":"receipt-1"},"binding":{"binding_id":"binding-1","org_no":"org-1","environment":"production"},"credential":{"credential_ref":"cred-1"}}"#,
         );
         let dir = tempfile::tempdir().unwrap();
         let mut flow = RegistrationFlow::new(dir.path().to_path_buf());
@@ -2031,7 +2031,7 @@ mod tests {
         let existing = RegistrationResult {
             status: RegistrationStatus::Registered,
             agin: "agin-test".to_string(),
-            organization_id: Some("org-1".to_string()),
+            org_no: Some("org-1".to_string()),
             fleet_id: Some("fleet-1".to_string()),
             environment: Some("production".to_string()),
             platform_endpoint: Some("https://platform.example".to_string()),
@@ -2070,7 +2070,7 @@ mod tests {
         let existing = RegistrationResult {
             status: RegistrationStatus::Registered,
             agin: "agin-test".to_string(),
-            organization_id: None,
+            org_no: None,
             fleet_id: None,
             environment: None,
             platform_endpoint: None,
@@ -2123,7 +2123,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(connection.status, ConnectionStatus::RegistrationBound);
-        assert_eq!(connection.organization_id, "org-1");
+        assert_eq!(connection.org_no, "org-1");
         assert_eq!(connection.fleet_id.as_deref(), Some("fleet-1"));
         assert_eq!(connection.credential_ref, "cred-123");
         assert!(flow.load_connection().is_ok());
@@ -2185,7 +2185,7 @@ mod tests {
         let reg = RegistrationResult {
             status: RegistrationStatus::Registered,
             agin: "agin-test".to_string(),
-            organization_id: None,
+            org_no: None,
             fleet_id: None,
             environment: None,
             platform_endpoint: None,

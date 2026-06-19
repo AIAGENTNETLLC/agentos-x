@@ -58,7 +58,7 @@ impl Default for RuntimeMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PlatformBinding {
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: Option<String>,
     pub environment: String,
     pub bound_at: DateTime<Utc>,
@@ -68,7 +68,7 @@ pub struct PlatformBinding {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EntitlementSubject {
-    pub organization_id: String,
+    pub org_no: String,
     pub environment: String,
     pub product_line: String,
     pub fleet_id: Option<String>,
@@ -269,7 +269,7 @@ pub struct AgentCredentials {
     pub api_secret: Option<String>,
     pub token: Option<String>,
     pub refresh_token: Option<String>,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub fleet_id: Option<String>,
     pub issued_at: DateTime<Utc>,
     pub expires_at: Option<DateTime<Utc>>,
@@ -383,7 +383,7 @@ impl ConfigStore {
         if entitlement.deploy_token_ref.trim().is_empty() {
             failures.push(EntitlementFailureKind::MissingDeployTokenRef);
         }
-        if entitlement.subject.organization_id.trim().is_empty() {
+        if entitlement.subject.org_no.trim().is_empty() {
             failures.push(EntitlementFailureKind::MissingOrganizationId);
         }
         if entitlement.subject.environment.trim().is_empty() {
@@ -550,7 +550,7 @@ mod tests {
         let store = ConfigStore::new(dir.path().to_path_buf());
         let mut config = store.init_default("test-agent", "agin-test").unwrap();
         config.platform_binding = Some(PlatformBinding {
-            organization_id: "org-1".to_string(),
+            org_no: "org-1".to_string(),
             fleet_id: None,
             environment: "production".to_string(),
             bound_at: Utc::now(),
@@ -627,7 +627,7 @@ mod tests {
             entitlement_id: "ent-test".to_string(),
             deploy_token_ref: "vault:deploy-token".to_string(),
             subject: EntitlementSubject {
-                organization_id: "org-1".to_string(),
+                org_no: "org-1".to_string(),
                 environment: "production".to_string(),
                 product_line: "ENTERPRISE_OS".to_string(),
                 fleet_id: Some("fleet-1".to_string()),
@@ -649,7 +649,7 @@ mod tests {
             entitlement_id: "ent-test".to_string(),
             deploy_token_ref: String::new(),
             subject: EntitlementSubject {
-                organization_id: "org-1".to_string(),
+                org_no: "org-1".to_string(),
                 environment: "production".to_string(),
                 product_line: "ENTERPRISE_OS".to_string(),
                 fleet_id: None,

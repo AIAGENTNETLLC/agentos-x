@@ -59,12 +59,12 @@ pub const EOS_ENV_PATH: &str = "/etc/agentx/eos.env";
 
 /// 把 per-instance office gating 凭据原子写入 `/etc/agentx/eos.env`（0600）。
 ///
-/// 仅当 `organization_id` 有值时调用（付费/企业路径）；免费/个人路径 org_id 为 None 则跳过。
+/// 仅当 `org_no` 有值时调用（付费/企业路径）；免费/个人路径 org_no 为 None 则跳过。
 /// 写失败不 panic，返回错误字符串（调用方把它追加进 SetupResult.errors，不阻断主流程）。
 ///
 /// 格式（标准 systemd EnvironmentFile·每行 KEY=VALUE·无引号，无空格）：
 /// ```text
-/// AX_ORG_ID=<org_id>
+/// AX_ORG_ID=<org_no>
 /// OFFICE_INSTANCE_FINGERPRINT_HASH=<sha256_hex>
 /// EOS_AUTH_KEY=<secret>   # 仅当 secret 有值时
 /// OFFICE_EOS_THIN_HMAC_KEY_ID=<key_id>   # 仅当 key_id 有值时（覆盖 daemon 默认 office-eos-thin-v1）
@@ -74,10 +74,10 @@ pub const EOS_ENV_PATH: &str = "/etc/agentx/eos.env";
 /// 有值时写入 OFFICE_EOS_THIN_HMAC_KEY_ID 覆盖 agentx-daemon.service 内置默认值 `office-eos-thin-v1`；
 /// None 时省略（daemon 走默认·向后兼容旧 provision 路径）。
 ///
-/// 覆盖写（截断+重写）：激活器可在同一台机器上重新激活，写入新 org_id / secret / key_id。
+/// 覆盖写（截断+重写）：激活器可在同一台机器上重新激活，写入新 org_no / secret / key_id。
 /// 目录 /etc/agentx 不存在时自动 create_dir_all（首次激活场景）。
 pub fn write_office_gating_env(
-    organization_id: &str,
+    org_no: &str,
     fingerprint: &str,
     office_gating_secret: Option<&str>,
     // per-instance key_id（provisioning 签发·有值时写 OFFICE_EOS_THIN_HMAC_KEY_ID 覆盖 daemon 默认 office-eos-thin-v1）。
@@ -94,7 +94,7 @@ pub fn write_office_gating_env(
     let mut content = String::new();
     content.push_str("# AgentOS X office gating 凭据（firstboot 激活写入·由 agentx-daemon.service EnvironmentFile 加载）\n");
     content.push_str("# 🔴 禁止手动修改；重新激活时由 firstboot 覆盖写入。\n");
-    content.push_str(&format!("AX_ORG_ID={organization_id}\n"));
+    content.push_str(&format!("AX_ORG_ID={org_no}\n"));
     content.push_str(&format!("OFFICE_INSTANCE_FINGERPRINT_HASH={fingerprint}\n"));
     // secret 由 provision 返回（唯一一次明文）；None 时省略（gating 客户端因 HMAC 缺失被拒——fail-closed）。
     if let Some(secret) = office_gating_secret {
@@ -182,7 +182,7 @@ pub struct SetupAnswers {
     pub version: String,
     pub runtime_mode: RuntimeMode,
     pub platform_endpoint: Option<String>,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub fleet_id: Option<String>,
     pub api_key: Option<String>,
     pub llm_provider: Option<String>,
@@ -206,7 +206,7 @@ impl Default for SetupAnswers {
             version: "0.1.0".to_string(),
             runtime_mode: RuntimeMode::Standalone,
             platform_endpoint: None,
-            organization_id: None,
+            org_no: None,
             fleet_id: None,
             api_key: None,
             llm_provider: None,
@@ -327,12 +327,12 @@ impl SetupWizard {
     pub fn set_platform_config(
         &mut self,
         endpoint: &str,
-        org_id: &str,
+        org_no: &str,
         fleet_id: Option<&str>,
         api_key: &str,
     ) {
         self.state.answers.platform_endpoint = Some(endpoint.to_string());
-        self.state.answers.organization_id = Some(org_id.to_string());
+        self.state.answers.org_no = Some(org_no.to_string());
         self.state.answers.fleet_id = fleet_id.map(|s| s.to_string());
         self.state.answers.api_key = Some(api_key.to_string());
     }
@@ -380,15 +380,15 @@ impl SetupWizard {
         steps_completed.push(SetupStep::PlatformConfig);
 
         // ── office gating 凭据写 /etc/agentx/eos.env ─────────────────────────
-        // 仅付费/企业路径（organization_id 有值）写入；个人/免费路径跳过（gating client 退化 fail-closed）。
+        // 仅付费/企业路径（org_no 有值）写入；个人/免费路径跳过（gating client 退化 fail-closed）。
         // 写失败不崩（gating 是子系统·主流程继续），错误追加 errors 供调用方感知。
         // 注：office_gating_secret 来源 = backend provisioning（待对接）；
         //     本任务建好字段+写入机制，secret 流入即自动生效，无需再改此处。
-        if let Some(ref org_id) = self.state.answers.organization_id {
+        if let Some(ref org_no) = self.state.answers.org_no {
             let fingerprint = compute_deployment_fingerprint();
             let env_path = std::path::Path::new(EOS_ENV_PATH);
             let secret_ref = self.state.answers.office_gating_secret.as_deref();
-            if let Err(e) = write_office_gating_env(org_id, &fingerprint, secret_ref, None, env_path) {
+            if let Err(e) = write_office_gating_env(org_no, &fingerprint, secret_ref, None, env_path) {
                 // 🔴 写失败仅 warn·**不进 success 判定**（success=errors.is_empty()）：
                 //   办公 gating 是子系统·写 eos.env 失败(如 /etc 无写权/磁盘)≠ 首配主流程(身份/LLM/平台)失败。
                 //   gating 客户端读不到凭据自然降级 fail-closed(办公套件用不了但系统正常起)·符合设计。

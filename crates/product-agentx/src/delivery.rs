@@ -47,7 +47,7 @@ pub struct DeliveryEndpoint {
     pub api_base_url: String,
     pub auth_type: DeliveryAuthType,
     pub credential_ref: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub fleet_id: Option<String>,
     pub environment: DeliveryEnvironment,
     pub bound_at: DateTime<Utc>,
@@ -112,7 +112,7 @@ pub enum DeliveryMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EnterpriseOSDeliveryConfig {
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: Option<String>,
     pub api_endpoint: String,
     pub auth_token_ref: String,
@@ -128,7 +128,7 @@ pub type EnterpriseAgentRole = AgentRole;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct IMDeliveryConfig {
-    pub organization_id: String,
+    pub org_no: String,
     pub user_id: Option<String>,
     pub api_endpoint: String,
     pub auth_token_ref: String,
@@ -184,7 +184,7 @@ pub struct LocalDeliveryHandoffReceipt {
     pub request_id: String,
     pub receipt_id: String,
     pub binding_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     #[serde(default)]
     pub fleet_id: Option<String>,
     pub api_endpoint: String,
@@ -315,7 +315,7 @@ impl DeliveryManager {
         api_endpoint: &str,
         auth_token_ref: &str,
         product: ProductLine,
-        organization_id: &str,
+        org_no: &str,
         request_id: &str,
         agent_id: &str,
         metadata: serde_json::Value,
@@ -330,7 +330,7 @@ impl DeliveryManager {
         })?;
         let request = PlatformDeliveryHandoffRequest {
             request_id: request_id.to_string(),
-            organization_id: organization_id.to_string(),
+            org_no: org_no.to_string(),
             product: product.sellable_product_line(),
             agent_id: agent_id.to_string(),
             credential_ref: auth_token_ref.to_string(),
@@ -373,10 +373,10 @@ impl DeliveryManager {
                 reason: "handoff binding status is not bound".to_string(),
             });
         }
-        if binding.organization_id != request.organization_id {
+        if binding.org_no != request.org_no {
             return Err(DeliveryError::BindingFailed {
                 product_label: product.label().to_string(),
-                reason: "handoff binding organization_id does not match request".to_string(),
+                reason: "handoff binding org_no does not match request".to_string(),
             });
         }
         if binding.product != request.product {
@@ -431,11 +431,11 @@ impl DeliveryManager {
             &config.api_endpoint,
             &config.auth_token_ref,
             ProductLine::EnterpriseOS,
-            &config.organization_id,
+            &config.org_no,
             &request_id,
             &self.profile.as_ref().unwrap().agin,
             serde_json::json!({
-                "organization_id": config.organization_id,
+                "org_no": config.org_no,
                 "fleet_id": config.fleet_id,
                 "task_poll_interval_ms": config.task_poll_interval_ms,
                 "command_endpoint": config.command_endpoint,
@@ -450,7 +450,7 @@ impl DeliveryManager {
         let remote_context = handoff.remote_context.clone();
         let binding = handoff.binding;
         let context = Some(serde_json::json!({
-            "organization_id": config.organization_id,
+            "org_no": config.org_no,
             "fleet_id": config.fleet_id,
             "role": format!("{:?}", config.role),
             "credential_ref": binding.credential_ref,
@@ -465,7 +465,7 @@ impl DeliveryManager {
             api_base_url: config.api_endpoint.clone(),
             auth_type: DeliveryAuthType::Token,
             credential_ref: cred_for_endpoint,
-            organization_id: Some(config.organization_id.clone()),
+            org_no: Some(config.org_no.clone()),
             fleet_id: config.fleet_id.clone(),
             environment: DeliveryEnvironment::Production,
             bound_at: Utc::now(),
@@ -521,11 +521,11 @@ impl DeliveryManager {
             &config.api_endpoint,
             &config.auth_token_ref,
             ProductLine::IM,
-            &config.organization_id,
+            &config.org_no,
             &request_id,
             &self.profile.as_ref().unwrap().agin,
             serde_json::json!({
-                "organization_id": config.organization_id,
+                "org_no": config.org_no,
                 "user_id": config.user_id,
                 "presence_mode": format!("{:?}", config.presence_mode),
                 "message_endpoint": config.message_endpoint,
@@ -539,7 +539,7 @@ impl DeliveryManager {
         let remote_context = handoff.remote_context.clone();
         let binding = handoff.binding;
         let context = Some(serde_json::json!({
-            "organization_id": config.organization_id,
+            "org_no": config.org_no,
             "user_id": config.user_id,
             "presence_mode": format!("{:?}", config.presence_mode),
             "credential_ref": binding.credential_ref,
@@ -554,7 +554,7 @@ impl DeliveryManager {
             api_base_url: config.api_endpoint.clone(),
             auth_type: DeliveryAuthType::Token,
             credential_ref: cred_for_endpoint,
-            organization_id: Some(config.organization_id.clone()),
+            org_no: Some(config.org_no.clone()),
             fleet_id: None,
             environment: DeliveryEnvironment::Production,
             bound_at: Utc::now(),
@@ -615,12 +615,12 @@ impl DeliveryManager {
         if receipt.request_id.trim().is_empty()
             || receipt.receipt_id.trim().is_empty()
             || receipt.binding_id.trim().is_empty()
-            || receipt.organization_id.trim().is_empty()
+            || receipt.org_no.trim().is_empty()
             || receipt.api_endpoint.trim().is_empty()
             || receipt.credential_ref.trim().is_empty()
         {
             return Err(DeliveryError::InvalidConfig(
-                "local handoff receipt must include request_id, receipt_id, binding_id, organization_id, api_endpoint, and credential_ref".to_string(),
+                "local handoff receipt must include request_id, receipt_id, binding_id, org_no, api_endpoint, and credential_ref".to_string(),
             ));
         }
 
@@ -629,7 +629,7 @@ impl DeliveryManager {
             api_base_url: receipt.api_endpoint.clone(),
             auth_type: DeliveryAuthType::Token,
             credential_ref: receipt.credential_ref.clone(),
-            organization_id: Some(receipt.organization_id.clone()),
+            org_no: Some(receipt.org_no.clone()),
             fleet_id: receipt.fleet_id.clone(),
             environment: DeliveryEnvironment::Production,
             bound_at: Utc::now(),
@@ -712,7 +712,7 @@ impl DeliveryManager {
             api_base_url: config.api_endpoint.clone(),
             auth_type: DeliveryAuthType::Token,
             credential_ref: cred_for_endpoint,
-            organization_id: Some(config.merchant_id.clone()),
+            org_no: Some(config.merchant_id.clone()),
             fleet_id: config.platform_id.clone(),
             environment: DeliveryEnvironment::Production,
             bound_at: Utc::now(),
@@ -920,7 +920,7 @@ mod tests {
                         .response_credential_ref
                         .clone()
                         .unwrap_or_else(|| request.credential_ref.clone()),
-                    organization_id: request.organization_id.clone(),
+                    org_no: request.org_no.clone(),
                     product: request.product,
                     accepted_at: Utc::now(),
                     context: serde_json::json!({"target":"mock-platform"}),
@@ -965,7 +965,7 @@ mod tests {
             .unwrap();
 
         let result = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-            organization_id: "org-1".to_string(),
+            org_no: "org-1".to_string(),
             fleet_id: Some("fleet-1".to_string()),
             api_endpoint: "https://unreachable.invalid.example.com".to_string(),
             auth_token_ref: "".to_string(),
@@ -988,7 +988,7 @@ mod tests {
 
         let result = mgr
             .bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-                organization_id: "org-1".to_string(),
+                org_no: "org-1".to_string(),
                 fleet_id: Some("fleet-1".to_string()),
                 api_endpoint: "https://eos.example.com".to_string(),
                 auth_token_ref: auth_token_ref.clone(),
@@ -1006,7 +1006,7 @@ mod tests {
         );
         assert_eq!(calls.lock().unwrap().len(), 1);
         let call = calls.lock().unwrap()[0].clone();
-        assert_eq!(call.organization_id, "org-1");
+        assert_eq!(call.org_no, "org-1");
         assert_eq!(call.agent_id, "agin-test");
         assert_eq!(call.credential_ref, auth_token_ref);
         assert_eq!(call.product, SellableProductLine::EnterpriseOs);
@@ -1034,7 +1034,7 @@ mod tests {
 
         let result = mgr
             .bind_im(&IMDeliveryConfig {
-                organization_id: "org-1".to_string(),
+                org_no: "org-1".to_string(),
                 user_id: Some("user-1".to_string()),
                 api_endpoint: "https://im.example.com".to_string(),
                 auth_token_ref: auth_token_ref.clone(),
@@ -1065,7 +1065,7 @@ mod tests {
                 request_id: "handoff-local-eos".to_string(),
                 receipt_id: "receipt-local-eos".to_string(),
                 binding_id: "binding-local-eos".to_string(),
-                organization_id: "org-1".to_string(),
+                org_no: "org-1".to_string(),
                 fleet_id: Some("fleet-1".to_string()),
                 api_endpoint: "https://enterprise.example.com".to_string(),
                 credential_ref: "vault:eos".to_string(),
@@ -1095,7 +1095,7 @@ mod tests {
             request_id: "handoff-local-im".to_string(),
             receipt_id: "receipt-local-im".to_string(),
             binding_id: "binding-local-im".to_string(),
-            organization_id: "org-1".to_string(),
+            org_no: "org-1".to_string(),
             fleet_id: None,
             api_endpoint: "https://im.example.com".to_string(),
             credential_ref: "vault:im".to_string(),
@@ -1130,7 +1130,7 @@ mod tests {
         assert!(result.success);
         let call = calls.lock().unwrap()[0].clone();
         assert_eq!(call.product, SellableProductLine::Ecomm);
-        assert_eq!(call.organization_id, "merchant-1");
+        assert_eq!(call.org_no, "merchant-1");
         assert_eq!(call.credential_ref, auth_token_ref);
         assert_eq!(mgr.list_bindings().len(), 1);
     }
@@ -1144,7 +1144,7 @@ mod tests {
             .unwrap();
 
         let r1 = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-            organization_id: "org-1".to_string(),
+            org_no: "org-1".to_string(),
             fleet_id: None,
             api_endpoint: "https://eos.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
@@ -1156,7 +1156,7 @@ mod tests {
         assert!(r1.is_err());
 
         let r2 = mgr.bind_im(&IMDeliveryConfig {
-            organization_id: "org-1".to_string(),
+            org_no: "org-1".to_string(),
             user_id: None,
             api_endpoint: "https://im.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
@@ -1181,7 +1181,7 @@ mod tests {
             .unwrap();
 
         let result = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-            organization_id: "org-1".to_string(),
+            org_no: "org-1".to_string(),
             fleet_id: None,
             api_endpoint: "https://eos.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
@@ -1204,7 +1204,7 @@ mod tests {
             .unwrap();
 
         let result = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-            organization_id: "org-1".to_string(),
+            org_no: "org-1".to_string(),
             fleet_id: None,
             api_endpoint: "https://eos.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
@@ -1226,7 +1226,7 @@ mod tests {
         mgr.create_profile("agin-test", "0.1.0", DeliveryMode::MultiProduct)
             .unwrap();
         let result = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-            organization_id: "org-1".to_string(),
+            org_no: "org-1".to_string(),
             fleet_id: None,
             api_endpoint: "https://eos.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
@@ -1249,7 +1249,7 @@ mod tests {
         mgr.create_profile("agin-test", "0.1.0", DeliveryMode::MultiProduct)
             .unwrap();
         let _ = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-            organization_id: "org-1".to_string(),
+            org_no: "org-1".to_string(),
             fleet_id: None,
             api_endpoint: "https://eos.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
@@ -1260,7 +1260,7 @@ mod tests {
         });
 
         let result = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-            organization_id: "org-2".to_string(),
+            org_no: "org-2".to_string(),
             fleet_id: None,
             api_endpoint: "https://eos2.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token-2"),
@@ -1283,7 +1283,7 @@ mod tests {
             mgr.create_profile("agin-test", "0.1.0", DeliveryMode::MultiProduct)
                 .unwrap();
             mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-                organization_id: "org-1".to_string(),
+                org_no: "org-1".to_string(),
                 fleet_id: None,
                 api_endpoint: "https://eos.example.com".to_string(),
                 auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
