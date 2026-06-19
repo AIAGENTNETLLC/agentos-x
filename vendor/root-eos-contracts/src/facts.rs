@@ -54,7 +54,7 @@ pub struct RootCommercialFactsSnapshot {
 #[derive(Debug, Clone, Serialize, JsonSchema, ToSchema)]
 pub struct RootCommercialFactsMutationResult {
     pub account_id: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub entitlement_count: usize,
     pub license_count: usize,
     pub seat_count: usize,

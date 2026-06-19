@@ -156,7 +156,7 @@ pub struct IssueDeliveryTokenRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct DeliveryHandshakeRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub product: SellableProductLine,
 }
 
@@ -165,7 +165,7 @@ pub struct DeliveryHandshakeResponse {
     pub status: DeliveryBindingStatus,
     pub binding_id: String,
     pub credential_ref: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub product: SellableProductLine,
     pub accepted_at: DateTime<Utc>,
     pub context: serde_json::Value,

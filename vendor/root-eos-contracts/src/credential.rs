@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RootOauthClientRow {
     pub oauth_client_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub customer_instance_id: Option<String>,
     pub client_name: String,
     pub client_id_hash: String,
@@ -29,7 +29,7 @@ pub struct RootOauthClientRow {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RootCredentialRefRow {
     pub credential_ref_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub customer_instance_id: Option<String>,
     pub credential_ref: String,
     pub credential_kind: String,

@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 pub struct RootCommercialEntitlementRow {
     pub entitlement_id: String,
     pub account_id: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub product_line: String,
     pub plan_id: String,
     pub status: String,
@@ -27,7 +27,7 @@ pub struct RootCommercialEntitlementRow {
 pub struct RootCommercialLicenseRow {
     pub license_id: String,
     pub entitlement_id: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub status: String,
     pub seat_limit: Option<i32>,
     pub license_payload: Value,
@@ -44,7 +44,7 @@ pub struct RootCommercialLicenseRow {
 pub struct RootCommercialSeatRow {
     pub seat_id: String,
     pub license_id: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub principal_id: String,
     pub principal_type: String,
     pub status: String,
@@ -57,7 +57,7 @@ pub struct RootCommercialSeatRow {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema, ToSchema)]
 pub struct RootLicenseLifecycleRefreshRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub license_id: String,
     pub recorded_by: PrincipalRef,
 }

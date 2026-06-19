@@ -5,7 +5,7 @@ pub trait AuditStore: Send + Sync {
     fn append(&self, entry: &AuditLogEntry) -> Result<(), AuditStoreError>;
     fn query(
         &self,
-        organization_id: Option<&str>,
+        org_no: Option<&str>,
         limit: usize,
     ) -> Result<Vec<AuditLogEntry>, AuditStoreError>;
 }
@@ -57,14 +57,14 @@ impl AuditStore for InMemoryAuditStore {
 
     fn query(
         &self,
-        organization_id: Option<&str>,
+        org_no: Option<&str>,
         limit: usize,
     ) -> Result<Vec<AuditLogEntry>, AuditStoreError> {
         let trail = self
             .trail
             .lock()
             .map_err(|e| AuditStoreError::Storage(e.to_string()))?;
-        let mut entries = trail.list(organization_id);
+        let mut entries = trail.list(org_no);
         entries.truncate(limit);
         Ok(entries)
     }

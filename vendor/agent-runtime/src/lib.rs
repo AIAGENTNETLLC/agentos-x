@@ -48,7 +48,7 @@ pub struct AgentRuntimeConfig {
     pub task_poll_interval_ms: u64,
     pub command_policy: String,
     pub enable_legacy_websocket: bool,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub fleet_id: Option<String>,
 }
 
@@ -67,7 +67,7 @@ pub struct AgentCredentials {
     /// 一次性签发的 HMAC 密钥，仅在 provision 响应中返回一次，agent 本地 vault 存储。
     /// None 表示读取已存在凭据的只读摘要（secret 不重复暴露）。
     pub api_secret: Option<String>,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub fleet_id: Option<String>,
 }
 
@@ -140,7 +140,7 @@ pub struct AgentMetrics {
 pub struct AgentHeartbeat {
     pub agent_id: String,
     pub agin: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub fleet_id: Option<String>,
     pub metrics: AgentMetrics,
     pub emitted_at: DateTime<Utc>,
@@ -150,7 +150,7 @@ pub struct AgentHeartbeat {
 pub struct AgentRuntimeContext {
     pub agent_id: String,
     pub agin: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub fleet_id: Option<String>,
 }
 
@@ -189,7 +189,7 @@ mod tests {
             task_poll_interval_ms: 30,
             command_policy: "strict".to_string(),
             enable_legacy_websocket: false,
-            organization_id: None,
+            org_no: None,
             fleet_id: None,
         };
         assert_eq!(seconds.normalized_task_poll_interval_ms(), 30_000);
@@ -200,7 +200,7 @@ mod tests {
         let heartbeat = AgentHeartbeat {
             agent_id: "agent-1".to_string(),
             agin: "AGIN-CN-AUT-20260423-AAAAAA".to_string(),
-            organization_id: None,
+            org_no: None,
             fleet_id: None,
             metrics: AgentMetrics {
                 cpu_usage: 12.0,

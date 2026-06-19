@@ -20,7 +20,7 @@ pub struct RootCommercialAccountRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RootCommercialOrganizationRow {
-    pub organization_id: String,
+    pub org_no: String,
     pub account_id: String,
     pub name: String,
     pub tier: String,

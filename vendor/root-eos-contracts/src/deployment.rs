@@ -9,7 +9,7 @@ use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RootDeploymentAuthorizationIssueRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub license_id: String,
     pub customer_instance_id: Option<String>,
     pub scope: Option<Value>,
@@ -22,7 +22,7 @@ pub struct RootDeploymentAuthorizationIssueRequest {
 pub struct RootDeploymentAuthorizationIssueResponse {
     pub deployment_authorization_id: String,
     pub install_session_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub customer_instance_id: Option<String>,
     pub license_id: String,
     pub scope: Value,

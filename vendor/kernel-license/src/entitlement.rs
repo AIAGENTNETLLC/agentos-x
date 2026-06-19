@@ -279,10 +279,10 @@ pub enum EntitlementSubject {
         principal: PrincipalRef,
     },
     Organization {
-        organization_id: String,
+        org_no: String,
     },
     Agent {
-        organization_id: Option<String>,
+        org_no: Option<String>,
         agent_id: String,
     },
 }
@@ -293,17 +293,17 @@ impl EntitlementSubject {
             EntitlementSubject::Principal { principal } => principal
                 .validate()
                 .map_err(|_| EntitlementContractError::InvalidPrincipal),
-            EntitlementSubject::Organization { organization_id } => validate_required_id(
-                organization_id,
+            EntitlementSubject::Organization { org_no } => validate_required_id(
+                org_no,
                 EntitlementContractError::EmptyOrganizationId,
             ),
             EntitlementSubject::Agent {
-                organization_id,
+                org_no,
                 agent_id,
             } => {
-                if organization_id
+                if org_no
                     .as_deref()
-                    .is_some_and(|organization_id| organization_id.trim().is_empty())
+                    .is_some_and(|org_no| org_no.trim().is_empty())
                 {
                     return Err(EntitlementContractError::EmptyOrganizationId);
                 }

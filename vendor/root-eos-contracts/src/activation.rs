@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RootCustomerInstanceRow {
     pub customer_instance_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub license_id: Option<String>,
     pub deployment_id: Option<String>,
     pub instance_id: Option<String>,
@@ -28,7 +28,7 @@ pub struct RootActivationSessionRow {
     pub activation_session_id: String,
     pub customer_instance_id: Option<String>,
     pub license_id: Option<String>,
-    pub organization_id: String,
+    pub org_no: String,
     pub status: String,
     pub activation_token_hash: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
@@ -42,7 +42,7 @@ pub struct RootActivationSessionRow {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema, ToSchema)]
 pub struct RootCustomerActivationTokenIssueRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub license_id: String,
     pub customer_instance_id: Option<String>,
     pub deployment_id: Option<String>,

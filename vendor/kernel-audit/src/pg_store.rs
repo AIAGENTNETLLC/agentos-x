@@ -5,7 +5,7 @@
 //! 表结构（来自 EOS migrations/0001_control_plane.sql:54-66）：
 //!   id TEXT PK, action TEXT, severity TEXT, actor_principal_id TEXT,
 //!   actor_principal_type TEXT, actor_source TEXT, resource_type TEXT,
-//!   resource_id TEXT, organization_id TEXT NULL, metadata JSONB, created_at TIMESTAMPTZ
+//!   resource_id TEXT, org_no TEXT NULL, metadata JSONB, created_at TIMESTAMPTZ
 
 use kernel_contracts::{AuditActor, AuditLogEntry, PrincipalRef};
 use serde::Serialize;
@@ -46,7 +46,7 @@ impl PgAuditStore {
             r#"
             INSERT INTO enterprise_audit_logs
             (id, action, severity, actor_principal_id, actor_principal_type, actor_source,
-             resource_type, resource_id, organization_id, metadata, created_at)
+             resource_type, resource_id, org_no, metadata, created_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             ON CONFLICT (id) DO NOTHING
             "#,
@@ -59,7 +59,7 @@ impl PgAuditStore {
         .bind(&entry.actor.source)
         .bind(encode_enum(&entry.resource_type))
         .bind(&entry.resource_id)
-        .bind(&entry.organization_id)
+        .bind(&entry.org_no)
         .bind(&entry.metadata)
         .bind(entry.created_at)
         .execute(&self.pool)
@@ -70,22 +70,22 @@ impl PgAuditStore {
 
     pub async fn query_async(
         &self,
-        organization_id: Option<&str>,
+        org_no: Option<&str>,
         limit: usize,
     ) -> Result<Vec<AuditLogEntry>, AuditStoreError> {
-        let rows = match organization_id {
-            Some(org_id) => sqlx::query(
+        let rows = match org_no {
+            Some(org_no) => sqlx::query(
                 r#"
                 SELECT id, action, severity, actor_principal_id, actor_principal_type,
-                       actor_source, resource_type, resource_id, organization_id,
+                       actor_source, resource_type, resource_id, org_no,
                        metadata, created_at
                 FROM enterprise_audit_logs
-                WHERE organization_id = $1
+                WHERE org_no = $1
                 ORDER BY created_at DESC
                 LIMIT $2
                 "#,
             )
-            .bind(org_id)
+            .bind(org_no)
             .bind(limit as i64)
             .fetch_all(&self.pool)
             .await
@@ -94,7 +94,7 @@ impl PgAuditStore {
             None => sqlx::query(
                 r#"
                 SELECT id, action, severity, actor_principal_id, actor_principal_type,
-                       actor_source, resource_type, resource_id, organization_id,
+                       actor_source, resource_type, resource_id, org_no,
                        metadata, created_at
                 FROM enterprise_audit_logs
                 ORDER BY created_at DESC
@@ -124,7 +124,7 @@ impl PgAuditStore {
                     },
                     resource_type: decode_enum(&row.get::<String, _>("resource_type")),
                     resource_id: row.get("resource_id"),
-                    organization_id: row.get("organization_id"),
+                    org_no: row.get("org_no"),
                     metadata: row.get("metadata"),
                     created_at: row.get("created_at"),
                 })
@@ -143,11 +143,11 @@ impl AuditStore for PgAuditStore {
 
     fn query(
         &self,
-        organization_id: Option<&str>,
+        org_no: Option<&str>,
         limit: usize,
     ) -> Result<Vec<AuditLogEntry>, AuditStoreError> {
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(self.query_async(organization_id, limit))
+            tokio::runtime::Handle::current().block_on(self.query_async(org_no, limit))
         })
     }
 }

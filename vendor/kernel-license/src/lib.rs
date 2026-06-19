@@ -103,7 +103,7 @@ mod tests {
         let summary = EntitlementSummary {
             entitlement_id: "ent_001".to_string(),
             subject: EntitlementSubject::Organization {
-                organization_id: "org_001".to_string(),
+                org_no: "org_001".to_string(),
             },
             product: sample_product(),
             plan: sample_plan(),
@@ -133,7 +133,7 @@ mod tests {
     fn license_seat_usage_validate() {
         let usage = LicenseSeatUsage {
             license_id: "lic_001".to_string(),
-            organization_id: "org_001".to_string(),
+            org_no: "org_001".to_string(),
             seat_limit: 10,
             active_members: 3,
             pending_invitations: 2,

@@ -161,7 +161,7 @@ mod tests {
                 signed_at: Utc::now(),
             },
             license_payload: serde_json::json!({"product": "enterprise_os"}),
-            organization_id: "org_001".to_string(),
+            org_no: "org_001".to_string(),
             deployment_fingerprint_hash: "fp_001".to_string(),
             activated_by: PrincipalRef::new("ops_001", PrincipalType::Human),
             observed_revision: Some(1),
@@ -285,17 +285,17 @@ mod tests {
     fn license_payload_string_camel_then_snake() {
         let v = serde_json::json!({"organizationId": "org_001"});
         assert_eq!(
-            license_payload_string(&v, "organizationId", "organization_id"),
+            license_payload_string(&v, "organizationId", "org_no"),
             Some("org_001".to_string())
         );
-        let v = serde_json::json!({"organization_id": "  org_002  "});
+        let v = serde_json::json!({"org_no": "  org_002  "});
         assert_eq!(
-            license_payload_string(&v, "organizationId", "organization_id"),
+            license_payload_string(&v, "organizationId", "org_no"),
             Some("org_002".to_string())
         );
         let v = serde_json::json!({});
         assert_eq!(
-            license_payload_string(&v, "organizationId", "organization_id"),
+            license_payload_string(&v, "organizationId", "org_no"),
             None
         );
     }

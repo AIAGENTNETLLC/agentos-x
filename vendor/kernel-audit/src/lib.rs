@@ -48,7 +48,7 @@ impl AuditTrail {
         actor: AuditActor,
         resource_type: AuditResource,
         resource_id: impl Into<String>,
-        organization_id: Option<String>,
+        org_no: Option<String>,
         metadata: serde_json::Value,
     ) -> AuditLogEntry {
         self.record_with_severity(
@@ -57,7 +57,7 @@ impl AuditTrail {
             severity_for(action),
             resource_type,
             resource_id,
-            organization_id,
+            org_no,
             metadata,
         )
     }
@@ -69,7 +69,7 @@ impl AuditTrail {
         severity: AuditSeverity,
         resource_type: AuditResource,
         resource_id: impl Into<String>,
-        organization_id: Option<String>,
+        org_no: Option<String>,
         metadata: serde_json::Value,
     ) -> AuditLogEntry {
         let entry = AuditLogEntry {
@@ -79,7 +79,7 @@ impl AuditTrail {
             actor,
             resource_type,
             resource_id: resource_id.into(),
-            organization_id,
+            org_no,
             metadata,
             created_at: Utc::now(),
         };
@@ -96,11 +96,11 @@ impl AuditTrail {
         event
     }
 
-    pub fn list_events(&self, organization_id: Option<&str>) -> Vec<AuditEvent> {
+    pub fn list_events(&self, org_no: Option<&str>) -> Vec<AuditEvent> {
         self.events
             .iter()
-            .filter(|event| match organization_id {
-                Some(organization_id) => event.organization_id.as_deref() == Some(organization_id),
+            .filter(|event| match org_no {
+                Some(org_no) => event.org_no.as_deref() == Some(org_no),
                 None => true,
             })
             .cloned()
@@ -115,24 +115,24 @@ impl AuditTrail {
         }
     }
 
-    pub fn list(&self, organization_id: Option<&str>) -> Vec<AuditLogEntry> {
+    pub fn list(&self, org_no: Option<&str>) -> Vec<AuditLogEntry> {
         self.entries
             .iter()
-            .filter(|entry| match organization_id {
-                Some(organization_id) => entry.organization_id.as_deref() == Some(organization_id),
+            .filter(|entry| match org_no {
+                Some(org_no) => entry.org_no.as_deref() == Some(org_no),
                 None => true,
             })
             .cloned()
             .collect()
     }
 
-    pub fn stats(&self, organization_id: Option<&str>) -> AuditLogStats {
-        let entries = self.list(organization_id);
+    pub fn stats(&self, org_no: Option<&str>) -> AuditLogStats {
+        let entries = self.list(org_no);
         stats_for_entries(&entries)
     }
 
-    pub fn wire_stats(&self, organization_id: Option<&str>) -> AuditLogStats {
-        let entries = self.list(organization_id);
+    pub fn wire_stats(&self, org_no: Option<&str>) -> AuditLogStats {
+        let entries = self.list(org_no);
         wire_stats_for_entries(&entries)
     }
 
@@ -529,7 +529,7 @@ mod tests {
         assert_eq!(entry.actor.principal.principal_id, "agent-1");
         assert_eq!(entry.actor.principal.principal_type, PrincipalType::Agent);
         assert_eq!(entry.actor.source, kernel_contracts::DEFAULT_AUDIT_SOURCE);
-        assert_eq!(entry.organization_id.as_deref(), Some("org-1"));
+        assert_eq!(entry.org_no.as_deref(), Some("org-1"));
     }
 
     #[test]
@@ -545,7 +545,7 @@ mod tests {
             reason: Some("license.expired".to_string()),
             request_id: Some("req-1".to_string()),
             trace_id: Some("trace-1".to_string()),
-            organization_id: Some("org-1".to_string()),
+            org_no: Some("org-1".to_string()),
             occurred_at: Utc::now(),
             metadata: serde_json::json!({"source": "policy"}),
         };
@@ -732,7 +732,7 @@ mod pg_store_tests {
         assert!(results.iter().any(|e| e.id == id), "插入的 entry 应能查回");
 
         // 清理：避免测试数据污染
-        sqlx::query("DELETE FROM enterprise_audit_logs WHERE organization_id = 'org-pg-test'")
+        sqlx::query("DELETE FROM enterprise_audit_logs WHERE org_no = 'org-pg-test'")
             .execute(store.pool())
             .await
             .unwrap();

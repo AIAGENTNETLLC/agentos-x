@@ -129,7 +129,7 @@ impl LicenseSignatureEnvelope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct LicenseDeploymentBinding {
-    pub organization_id: String,
+    pub org_no: String,
     pub deployment_fingerprint_hash: String,
     pub activated_by: PrincipalRef,
     pub activated_at: DateTime<Utc>,
@@ -138,7 +138,7 @@ pub struct LicenseDeploymentBinding {
 impl LicenseDeploymentBinding {
     pub fn validate(&self) -> Result<(), EntitlementContractError> {
         validate_required_id(
-            &self.organization_id,
+            &self.org_no,
             EntitlementContractError::EmptyOrganizationId,
         )?;
         validate_required_id(
@@ -186,7 +186,7 @@ impl LicenseDenialCode {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct LicenseSeatUsage {
     pub license_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub seat_limit: u32,
     pub active_members: u32,
     pub pending_invitations: u32,
@@ -197,7 +197,7 @@ impl LicenseSeatUsage {
     pub fn validate(&self) -> Result<(), EntitlementContractError> {
         validate_required_id(&self.license_id, EntitlementContractError::EmptyLicenseId)?;
         validate_required_id(
-            &self.organization_id,
+            &self.org_no,
             EntitlementContractError::EmptyOrganizationId,
         )?;
         if self.seat_limit == 0 {
@@ -330,7 +330,7 @@ pub struct ActivateLicenseRequest {
     pub license_id: String,
     pub signed_license: LicenseSignatureEnvelope,
     pub license_payload: serde_json::Value,
-    pub organization_id: String,
+    pub org_no: String,
     pub deployment_fingerprint_hash: String,
     pub activated_by: PrincipalRef,
     pub observed_revision: Option<u64>,
@@ -342,7 +342,7 @@ impl ActivateLicenseRequest {
         validate_required_id(&self.license_id, EntitlementContractError::EmptyLicenseId)?;
         self.signed_license.validate()?;
         validate_required_id(
-            &self.organization_id,
+            &self.org_no,
             EntitlementContractError::EmptyOrganizationId,
         )?;
         validate_required_id(
@@ -357,7 +357,7 @@ impl ActivateLicenseRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RevokeLicenseRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub license_id: String,
     pub revoked_by: PrincipalRef,
     pub reason: Option<String>,
@@ -366,7 +366,7 @@ pub struct RevokeLicenseRequest {
 impl RevokeLicenseRequest {
     pub fn validate(&self) -> Result<(), EntitlementContractError> {
         validate_required_id(
-            &self.organization_id,
+            &self.org_no,
             EntitlementContractError::EmptyOrganizationId,
         )?;
         validate_required_id(&self.license_id, EntitlementContractError::EmptyLicenseId)?;
@@ -379,7 +379,7 @@ impl RevokeLicenseRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct LicenseActivationResult {
     pub license_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub status: LicenseStatus,
     pub seat_limit: Option<u32>,
     pub binding: Option<LicenseDeploymentBinding>,
@@ -392,7 +392,7 @@ impl LicenseActivationResult {
     pub fn validate(&self) -> Result<(), EntitlementContractError> {
         validate_required_id(&self.license_id, EntitlementContractError::EmptyLicenseId)?;
         validate_required_id(
-            &self.organization_id,
+            &self.org_no,
             EntitlementContractError::EmptyOrganizationId,
         )?;
         if self.seat_limit.is_some_and(|seat_limit| seat_limit == 0) {

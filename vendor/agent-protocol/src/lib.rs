@@ -65,7 +65,7 @@ pub struct FleetCommand {
     pub issued_by: String,
     pub issued_at: DateTime<Utc>,
     pub timeout_ms: Option<u64>,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub fleet_id: Option<String>,
     pub task_id: Option<String>,
 }
@@ -80,7 +80,7 @@ pub struct AgentTaskEnvelope {
     pub action: String,
     pub microtask: Option<String>,
     pub agent_hint: Option<String>,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub fleet_id: Option<String>,
     pub payload: Value,
 }
@@ -105,7 +105,7 @@ pub struct DecisionResolution {
 pub struct RealtimeEnvelope {
     pub event_type: RealtimeEventType,
     pub source: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub fleet_id: Option<String>,
     pub agent_id: Option<String>,
     pub agin: Option<String>,

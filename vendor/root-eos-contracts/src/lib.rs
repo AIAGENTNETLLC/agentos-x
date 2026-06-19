@@ -79,7 +79,7 @@ mod tests {
             activation_session_id: "as_001".into(),
             customer_instance_id: Some("ci_001".into()),
             license_id: Some("lic_001".into()),
-            organization_id: "org_001".into(),
+            org_no: "org_001".into(),
             status: "issued".into(),
             activation_token_hash: Some("deadbeef".into()),
             expires_at: Some(now),
@@ -92,7 +92,7 @@ mod tests {
         };
         let instance = RootCustomerInstanceRow {
             customer_instance_id: "ci_001".into(),
-            organization_id: "org_001".into(),
+            org_no: "org_001".into(),
             license_id: Some("lic_001".into()),
             deployment_id: None,
             instance_id: None,
@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn deployment_authorization_request_validates_payload_shape() {
         let req = RootDeploymentAuthorizationIssueRequest {
-            organization_id: "org_001".into(),
+            org_no: "org_001".into(),
             license_id: "lic_001".into(),
             customer_instance_id: Some("ci_001".into()),
             scope: Some(json!({"actions": ["install", "upgrade"]})),
@@ -126,7 +126,7 @@ mod tests {
             recorded_by: sample_principal(),
         };
         let s = serde_json::to_string(&req).unwrap();
-        assert!(s.contains("\"organization_id\":\"org_001\""));
+        assert!(s.contains("\"org_no\":\"org_001\""));
         assert!(s.contains("\"license_id\":\"lic_001\""));
     }
 
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn audit_evidence_query_defaults_all_optional() {
         let q = RootAuditEvidenceQuery::default();
-        assert!(q.organization_id.is_none());
+        assert!(q.org_no.is_none());
         assert!(q.resource_type.is_none());
         assert!(q.limit.is_none());
     }
