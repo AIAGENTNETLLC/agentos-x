@@ -51,6 +51,10 @@ pub mod dashboard;
 /// 多窗口 / 工作区数据模型（E-6·窗口集合 + z 序 + 浮动/平铺布局·纯几何·零图形依赖）
 pub mod window;
 
+/// 窗口合成器（compositor·按 z 序合成多窗口装饰 + 命中分发 + 标题栏拖动·依赖 vello/style/text·Linux-only）
+#[cfg(target_os = "linux")]
+pub mod compositor;
+
 /// 剪贴板数据模型（E-1·wl-clipboard 语义 copy/paste 双选区·进程内缓冲·零图形依赖）
 pub mod clipboard;
 
