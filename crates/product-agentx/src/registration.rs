@@ -1205,8 +1205,8 @@ impl RegistrationFlow {
                     "invalid response: missing registration receipt id".to_string(),
                 )
             })?;
-        let organization_id = Self::string_field(binding, &["organization_id", "org_id"])
-            .or_else(|| Self::string_field(Some(effective), &["organization_id", "org_id"]))
+        let organization_id = Self::string_field(binding, &["org_no", "organization_id", "org_id"])
+            .or_else(|| Self::string_field(Some(effective), &["org_no", "organization_id", "org_id"]))
             .ok_or_else(|| {
                 RegistrationError::HandshakeFailed(
                     "invalid response: missing binding organization_id".to_string(),
