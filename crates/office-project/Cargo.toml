@@ -1,0 +1,27 @@
+[package]
+name = "office-project"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 项目 / OKR / 绩效（A-14 重写搬）。
+# 项目（里程碑 / 工作项 / 状态机）+ OKR（目标-关键结果·进度自下而上聚合·父子对齐）+
+# KPI / 绩效评审（周期 period·评分·1on1·状态机）。
+# 提取源（只读）：EOS control-plane migration 0023(projects) / 0028(work_items/milestones/okr)
+# / 0083(performance kpi/review/one_on_one)。EOS 这几域薄 / 未生产验证 ——
+# **重写为单机单租户第一性设计为主、非照搬**：删多租户 org 外键与 WHERE 过滤、
+# 把 OKR 进度聚合 / 项目状态机 / 绩效周期状态机抽成纯函数引擎可单测。
+# 复用 office-suite-core 的 InstanceContext（organization_id 实例级常量）+ 内置 PG
+# （project schema·sqlx::query 运行时检查·禁 query! 宏）+ capability（agent 自知）。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

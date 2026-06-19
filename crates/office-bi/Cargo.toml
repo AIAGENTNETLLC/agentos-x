@@ -1,0 +1,28 @@
+[package]
+name = "office-bi"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · BI / 报表（A-16 最小重写·单租户）。
+# 单机本地 BI 价值有限 → 只做轻骨架：
+#   数据集定义（查内置 PG 各 office schema 的视图·只读 SQL 模板）
+#   + 指标定义（聚合定义：count/sum/avg/min/max·指向数据集列）
+#   + 仪表板（卡片布局·引用指标）+ 公告（重塑 EOS 0021 announcements）。
+# 提取自 EOS control-plane BI 领域（migration 0021 announcements_reports / 0085 bi_reporting_closure·
+# EOS 源最薄·BI 几乎无独立 migration·重写为主非照搬）·删多租户 org 外壳 + 删 datasource/掩码/
+# 导出审批等重壳（单机本地不做跨库联邦/掩码/导出审批）·重塑成单机单租户：
+# 复用 office-suite-core 的 InstanceContext（organization_id 实例级常量）+ 内置 PG（bi schema·
+# query 运行时检查·禁 query! 宏）+ capability。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

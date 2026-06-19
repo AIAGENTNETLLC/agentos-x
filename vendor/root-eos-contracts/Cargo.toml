@@ -1,0 +1,14 @@
+[package]
+name = "root-eos-contracts"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+schemars = { version = "0.8", features = ["chrono"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+utoipa = { version = "5", features = ["chrono"] }
+thiserror = "1"
+kernel-contracts = { path = "../kernel-contracts" }
+kernel-license = { path = "../kernel-license" }

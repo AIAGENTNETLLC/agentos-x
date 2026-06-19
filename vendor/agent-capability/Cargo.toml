@@ -1,0 +1,18 @@
+[package]
+name = "agent-capability"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+agent-skill = { path = "../agent-skill" }
+# share 活索引 pull 模型：EOS/ECC 四象限声明经 CapabilityProvider 载入（AX 对接要求①）
+capability-registry = { path = "../capability-registry" }
+chrono = { version = "0.4", features = ["serde"] }
+# 事件象限事件码编译期对齐 EventType 目录，禁裸字符串
+kernel-event-catalog = { path = "../kernel-event-catalog" }
+kernel-mail-contracts = { path = "../kernel-mail-contracts" }
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+utoipa = "5"

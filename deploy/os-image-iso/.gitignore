@@ -1,0 +1,3 @@
+# 构建临时文件（不入 git）
+agentx          # 临时拷贝的 musl 静态二进制（build-iso.sh 构建后清理）
+output/         # mkosi 产出目录（ISO 文件，体积大）

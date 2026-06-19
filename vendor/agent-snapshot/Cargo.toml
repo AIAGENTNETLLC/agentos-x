@@ -1,0 +1,12 @@
+[package]
+name = "agent-snapshot"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+agent-memory = { path = "../agent-memory" }
+agent-skill = { path = "../agent-skill" }
+chrono = { version = "0.4", features = ["serde"] }
+schemars = { version = "0.8", features = ["chrono"] }
+serde = { version = "1", features = ["derive"] }
+utoipa = { version = "5", features = ["chrono"] }

@@ -1,0 +1,9 @@
+{
+  "_comment": "Office 许可证验签公钥集（统一密钥派生·offline verify）。公钥非机密，可入库。来源 = 横切 GET /authn/v1/derived-pubkey?path=anlt/v1/office/license/sign/v1（树根从 kent 离线冷根 master 按固定路径派生·确定性·稳定不变）。轮换 = 升 v<n> 路径并新增条目，旧条目保留作宽限。build-iso.sh [4e3/9] 默认烤入本文件，可用 OFFICE_LICENSE_PUBKEYS_FILE 覆盖。",
+  "keys": [
+    {
+      "key_id": "anlt/v1/office/license/sign/v1",
+      "pubkey_b64": "Jsgj4Q63G/cABqB6ZRNJQpu3EWrRX+qoKq5lJ8Sq1fg="
+    }
+  ]
+}

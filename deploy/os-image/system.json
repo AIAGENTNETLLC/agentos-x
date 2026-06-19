@@ -1,0 +1,16 @@
+{
+  "services": [
+    {
+      "name": "heartbeat",
+      "exec": "/bin/sh",
+      "args": ["-c", "i=0; while true; do i=$((i+1)); echo \"[heartbeat] tick $i — managed by agentx PID1\"; sleep 3; done"],
+      "restart": "always"
+    },
+    {
+      "name": "oneshot-crash",
+      "exec": "/bin/sh",
+      "args": ["-c", "echo '[oneshot-crash] running, will exit 1 to test on_failure restart'; sleep 2; exit 1"],
+      "restart": "on_failure"
+    }
+  ]
+}

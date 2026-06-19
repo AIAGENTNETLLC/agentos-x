@@ -1,0 +1,27 @@
+# AgentOS X installed 系统 · 预装件 A-1 · Forge V2 API（Rust axum·任务协作事实源）
+#
+# forge-api binary（宇 host 编·glibc 2.39 noble↔noble 直跑）烤入 /opt/agentx/localsvc/bin/forge-api。
+# 连本机 localsvc-pg（127.0.0.1:15432·db forgeforge）；首启自跑 include_str! 9 migration **建空表**
+# （lib.rs::run_postgres_migrations·0001..0009·空库出厂·无任何任务数据）。
+# 绑 127.0.0.1:18120（与生产 Forge V2 同端口约定·仅本机·default-deny 防火墙下不对外）。
+#
+# 🔴 出厂空库：DB 由 localsvc-pg-init 全新建·forge-api 只建表结构·不导 AgentNet 自有任务/正文/附件。
+[Unit]
+Description=AgentOS X preinstalled Forge V2 API (task collaboration, 127.0.0.1:18120)
+After=agentx-localsvc-pg.service
+Requires=agentx-localsvc-pg.service
+
+[Service]
+Type=simple
+User=agentx-svc
+Group=agentx-svc
+Environment=AGENT_FORGE_BIND=127.0.0.1:18120
+Environment=AGENT_FORGE_DATABASE_URL=postgres://forge:forge_local@127.0.0.1:15432/forgeforge
+ExecStart=/opt/agentx/localsvc/bin/forge-api
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=agentx.target

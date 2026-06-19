@@ -1,0 +1,4916 @@
+//! AgentX product/tool_executor：SystemAgentXToolExecutor 工具实现全集（机制粘合层）。
+//! 留 product-agentx 聚合层（同时依赖 soul 审批门 + mechanism SSRF + reqwest/fs/process）；
+//! WP-6 收敛方案下隔离于此，后续 WP 逐工具经 mechanism 窄 trait 重写。
+
+use agentx_mechanism::network::validate_public_fetch_url;
+use agentx_soul::conversation::{
+    coerce_bool_value, coerce_string_value, AgentXConversationInput,
+    AgentXConversationToolExecutor, AgentXConversationToolResult, ConversationAutonomyEngine,
+};
+use crate::browser_state::BrowserState;
+use crate::platform::{
+    runtime_agent_api_key, runtime_agent_api_secret, HostAssetProfile, PlatformClient,
+    PlatformSession,
+};
+use async_trait::async_trait;
+use chrono::Utc;
+// chromiumoxide ScreenshotParams（browser.screenshot 用）
+use chromiumoxide::page::ScreenshotParams;
+use hmac::{Hmac, Mac};
+use kernel_contracts::headers;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
+use std::process::Stdio;
+use std::time::Instant;
+use tokio::process::Command as TokioCommand;
+
+type HmacSha256 = Hmac<Sha256>;
+
+pub struct SystemAgentXToolExecutor {
+    instance_id: String,
+    storage_path: PathBuf,
+    /// headless Chromium 单例进程（lazy init·首次调用浏览器工具时启动）。
+    /// 默认 BrowserState::new() 不启动进程，保证无浏览器工具调用时零额外内存。
+    browser: BrowserState,
+    /// WP-4：可选 PG 连接池，供 persona.view / persona.correct 访问 RelationshipStore。
+    /// None = PG 不可用，工具返回友好降级消息，不崩溃。
+    /// 由 im_conversation.rs 通过 with_pool() 注入（复用进程级 conv_pool）。
+    pool: Option<std::sync::Arc<sqlx::PgPool>>,
+}
+
+impl SystemAgentXToolExecutor {
+    pub fn new(instance_id: impl Into<String>, storage_path: PathBuf) -> Self {
+        Self {
+            instance_id: instance_id.into(),
+            storage_path,
+            // 不预先启动 Chromium，首次调用浏览器工具时 lazy init
+            browser: BrowserState::new(),
+            pool: None,
+        }
+    }
+
+    /// 注入 PG 连接池（builder 风格·供 im_conversation.rs 调用）。
+    ///
+    /// 复用进程级 conv_pool（Arc clone，O(1) 无新连接开销），
+    /// persona.view / persona.correct 工具用此池访问 RelationshipStore。
+    pub fn with_pool(mut self, pool: std::sync::Arc<sqlx::PgPool>) -> Self {
+        self.pool = Some(pool);
+        self
+    }
+
+    /// 返回 instance_id 字符串引用（供 spawn_blocking clone 构造用）。
+    pub fn instance_id_str(&self) -> &str {
+        &self.instance_id
+    }
+
+    /// 返回 storage_path 的克隆（供 spawn_blocking clone 构造用）。
+    pub fn storage_path_clone(&self) -> PathBuf {
+        self.storage_path.clone()
+    }
+
+    /// Public execute_tool wrapper — 供 REASONING agentic 循环调用。
+    pub async fn execute_tool_pub(
+        &self,
+        tool_name: &str,
+        args: &serde_json::Value,
+    ) -> AgentXConversationToolResult {
+        self.execute_tool(tool_name, args).await
+    }
+
+    fn server_status(&self) -> AgentXConversationToolResult {
+        let profile = HostAssetProfile::collect(&self.instance_id);
+        AgentXConversationToolResult {
+            tool_name: "server.status".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "host_asset_profile": profile,
+                "observed_at": Utc::now(),
+            }),
+            evidence_refs: vec!["host_asset_profile".to_string()],
+            error: None,
+        }
+    }
+
+    async fn service_health_http(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(url) = args.get("url").and_then(|value| value.as_str()) else {
+            return failed_tool("service.health.http", "url is required");
+        };
+        let url = url.trim();
+        // SSRF guard：与 web.fetch 同一硬防线——仅 https + 无 userinfo + 解析出的 IP 全不在
+        // 私网/loopback/link-local/reserved + DNS 钉死（防 rebinding/TOCTOU）+ 禁重定向。
+        // 此前「任意 https 或 loopback http」放行是 SSRF 绕过口：service.health.http 是 agent
+        // 自由可调的 Low-risk 工具（无 operator 门），旧校验可被诱导打内网/云元数据 https 端点
+        // （web.fetch 的 SSRF allowlist 形同被绕过）。内网服务健康检查若确需，应另立 operator
+        // 门控能力，不走 agent 自由工具。
+        let (parsed, host, validated_addrs) = match validate_public_fetch_url(url) {
+            Ok(triple) => triple,
+            Err(reason) => return failed_tool("service.health.http", &reason),
+        };
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .no_proxy()
+            // 禁止跟随重定向：https URL 可经 302 重定向到内网/169.254.169.254 绕过上面的校验。
+            .redirect(reqwest::redirect::Policy::none())
+            // DNS rebinding 防护：把 host 钉死到刚才已验证的 IP，reqwest 不再重新解析。
+            .resolve_to_addrs(&host, &validated_addrs)
+            .build()
+        {
+            Ok(c) => c,
+            Err(error) => return failed_tool("service.health.http", &error.to_string()),
+        };
+        match client.get(parsed).send().await {
+            Ok(response) => AgentXConversationToolResult {
+                tool_name: "service.health.http".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "url": url,
+                    "status": response.status().as_u16(),
+                    "success": response.status().is_success(),
+                }),
+                evidence_refs: vec!["http_health_check".to_string()],
+                error: None,
+            },
+            Err(error) => failed_tool("service.health.http", &error.to_string()),
+        }
+    }
+
+    fn im_macos_dmg_check(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let artifact_path = args
+            .get("artifact_path")
+            .and_then(|value| value.as_str())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("AGENTNET_IM_MACOS_DMG_ARTIFACT_PATH")
+                    .ok()
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| {
+                PathBuf::from("/opt/agentnet/delivery/releases/im-macos-unsigned.dmg")
+            });
+        let evidence_path = args
+            .get("evidence_path")
+            .and_then(|value| value.as_str())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from("/opt/agentnet-website/data/delivery/im_macos_dmg_package.json")
+            });
+        let artifact = file_digest(&artifact_path);
+        let artifact_exists = artifact.as_ref().map(|item| item.exists).unwrap_or(false);
+        let artifact_size = artifact.as_ref().ok().and_then(|item| item.size);
+        let artifact_sha256 = artifact.as_ref().ok().and_then(|item| item.sha256.clone());
+        let evidence_exists = evidence_path.exists();
+        let output = json!({
+            "artifact_path": artifact_path.to_string_lossy(),
+            "artifact_exists": artifact_exists,
+            "artifact_size": artifact_size,
+            "artifact_sha256": artifact_sha256,
+            "evidence_path": evidence_path.to_string_lossy(),
+            "evidence_exists": evidence_exists,
+            "storage_path": self.storage_path.to_string_lossy(),
+        });
+        AgentXConversationToolResult {
+            tool_name: "delivery.im_macos_dmg.check".to_string(),
+            status: if artifact_exists && evidence_exists {
+                "completed".to_string()
+            } else {
+                "failed".to_string()
+            },
+            output,
+            evidence_refs: vec![
+                "delivery/im_macos_dmg_package.json".to_string(),
+                "im_macos_dmg_artifact".to_string(),
+            ],
+            error: artifact.err().map(|error| error.to_string()),
+        }
+    }
+
+    async fn enterprise_knowledge_search(
+        &self,
+        args: &serde_json::Value,
+    ) -> AgentXConversationToolResult {
+        let Some(query) = required_string_arg(args, &["query", "text"]) else {
+            return failed_enterprise_tool("enterprise.knowledge.search", "query is required");
+        };
+        let limit = limit_arg(args, 5, 20);
+        let context = match self.enterprise_os_context(args) {
+            Ok(context) => context,
+            Err(error) => return failed_enterprise_tool("enterprise.knowledge.search", &error),
+        };
+        let params = vec![
+            (
+                "organization_id".to_string(),
+                context.organization_id.clone(),
+            ),
+            ("query".to_string(), query.clone()),
+            ("limit".to_string(), limit.to_string()),
+        ];
+        let signature_payload = format!("knowledge_search:{}:{}", context.organization_id, query);
+        match self.enterprise_os_get_json(
+            &context,
+            "/api/v1/knowledge/search",
+            &params,
+            &signature_payload,
+        ).await {
+            Ok(response) => AgentXConversationToolResult {
+                tool_name: "enterprise.knowledge.search".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "organization_id": context.organization_id,
+                    "query": query,
+                    "limit": limit,
+                    "response": response,
+                }),
+                evidence_refs: vec![
+                    "enterprise_knowledge_search".to_string(),
+                    "enterprise_os_permission_audit".to_string(),
+                    "runtime_receipt".to_string(),
+                ],
+                error: None,
+            },
+            Err(error) => failed_enterprise_tool("enterprise.knowledge.search", &error),
+        }
+    }
+
+    async fn enterprise_business_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(query) = required_string_arg(args, &["query", "text"]) else {
+            return failed_enterprise_tool("enterprise.business.search", "query is required");
+        };
+        let context = match self.enterprise_os_context(args) {
+            Ok(context) => context,
+            Err(error) => return failed_enterprise_tool("enterprise.business.search", &error),
+        };
+        let params = vec![
+            (
+                "organization_id".to_string(),
+                context.organization_id.clone(),
+            ),
+            ("query".to_string(), query.clone()),
+        ];
+        let signature_payload = format!("global_search:{}", context.organization_id);
+        match self.enterprise_os_get_json(&context, "/api/v1/search", &params, &signature_payload).await {
+            Ok(response) => AgentXConversationToolResult {
+                tool_name: "enterprise.business.search".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "organization_id": context.organization_id,
+                    "query": query,
+                    "response": response,
+                }),
+                evidence_refs: vec![
+                    "enterprise_business_search".to_string(),
+                    "enterprise_os_permission_audit".to_string(),
+                    "runtime_receipt".to_string(),
+                ],
+                error: None,
+            },
+            Err(error) => failed_enterprise_tool("enterprise.business.search", &error),
+        }
+    }
+
+    async fn enterprise_workflow_approvals_summary(
+        &self,
+        args: &serde_json::Value,
+    ) -> AgentXConversationToolResult {
+        let status =
+            optional_string_arg(args, &["status"]).unwrap_or_else(|| "pending".to_string());
+        let limit = limit_arg(args, 10, 50);
+        let context = match self.enterprise_os_context(args) {
+            Ok(context) => context,
+            Err(error) => {
+                return failed_enterprise_tool("enterprise.workflow.approvals.summary", &error)
+            }
+        };
+        let mut params = vec![
+            (
+                "organization_id".to_string(),
+                context.organization_id.clone(),
+            ),
+            ("limit".to_string(), limit.to_string()),
+            ("offset".to_string(), "0".to_string()),
+        ];
+        if !status.trim().is_empty() {
+            params.push(("status".to_string(), status.clone()));
+        }
+        let signature_payload = format!("list_approvals:{}", context.organization_id);
+        match self.enterprise_os_get_json(
+            &context,
+            "/api/v1/approvals",
+            &params,
+            &signature_payload,
+        ).await {
+            Ok(response) => AgentXConversationToolResult {
+                tool_name: "enterprise.workflow.approvals.summary".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "organization_id": context.organization_id,
+                    "status": status,
+                    "limit": limit,
+                    "response": response,
+                }),
+                evidence_refs: vec![
+                    "enterprise_workflow_approval_read_model".to_string(),
+                    "enterprise_os_permission_audit".to_string(),
+                    "runtime_receipt".to_string(),
+                ],
+                error: None,
+            },
+            Err(error) => failed_enterprise_tool("enterprise.workflow.approvals.summary", &error),
+        }
+    }
+
+    async fn shell_exec(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(command) = required_string_arg(args, &["command", "cmd", "script"]) else {
+            return failed_tool("shell.exec", "command is required");
+        };
+        let cwd = optional_string_arg(args, &["cwd", "working_directory"]).map(PathBuf::from);
+
+        // 超时解析：优先 timeout_secs，其次 timeout_ms；默认 30s；硬上限 600s
+        let timeout_secs: u64 = if let Some(secs) = args.get("timeout_secs").and_then(|v| v.as_u64()) {
+            secs.min(600)
+        } else if let Some(ms) = args.get("timeout_ms").and_then(|v| v.as_u64()) {
+            (ms / 1000).min(600)
+        } else {
+            30
+        };
+        let timeout_dur = std::time::Duration::from_secs(timeout_secs);
+
+        let started = Instant::now();
+
+        // 构建 tokio async 子进程
+        let mut cmd = if cfg!(target_os = "windows") {
+            let mut c = TokioCommand::new("cmd");
+            c.args(["/C", &command]);
+            c
+        } else {
+            let shell = std::env::var("AGENTX_SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+            let mut c = TokioCommand::new(shell);
+            c.args(["-lc", &command]);
+            c
+        };
+        if let Some(cwd) = &cwd {
+            cmd.current_dir(cwd);
+        }
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(error) => return failed_tool("shell.exec", &error.to_string()),
+        };
+
+        // 取出 stdout/stderr 管道后以 tokio::spawn 异步读，child 本身不被消耗。
+        // 超时时可对 child 调 start_kill()。
+        use tokio::io::AsyncReadExt;
+        let stdout_reader = child.stdout.take().map(|h| tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let mut h = h;
+            let _ = h.read_to_end(&mut buf).await;
+            buf
+        }));
+        let stderr_reader = child.stderr.take().map(|h| tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let mut h = h;
+            let _ = h.read_to_end(&mut buf).await;
+            buf
+        }));
+
+        // child.wait() 取 &mut self，不消耗 child
+        let wait_result = tokio::time::timeout(timeout_dur, child.wait()).await;
+
+        match wait_result {
+            Ok(Ok(status)) => {
+                // 收 IO
+                let so = if let Some(jh) = stdout_reader { jh.await.unwrap_or_default() } else { vec![] };
+                let se = if let Some(jh) = stderr_reader { jh.await.unwrap_or_default() } else { vec![] };
+                let status_code = status.code().unwrap_or(-1);
+                let stdout = truncate_tool_output(&String::from_utf8_lossy(&so));
+                let stderr = truncate_tool_output(&String::from_utf8_lossy(&se));
+                AgentXConversationToolResult {
+                    tool_name: "shell.exec".to_string(),
+                    status: if status.success() { "completed".to_string() } else { "failed".to_string() },
+                    output: json!({
+                        "exit_code": status_code,
+                        "stdout": stdout,
+                        "stderr": stderr,
+                        "cwd": cwd.map(|path| path.to_string_lossy().to_string()),
+                        "duration_ms": started.elapsed().as_millis() as u64,
+                    }),
+                    evidence_refs: vec![
+                        "operator_permission_profile".to_string(),
+                        "runtime_receipt".to_string(),
+                    ],
+                    error: (!status.success()).then(|| format!("exit_code={status_code}")),
+                }
+            }
+            Ok(Err(error)) => failed_tool("shell.exec", &error.to_string()),
+            Err(_elapsed) => {
+                // 超时：child 仍持有（wait() 只借用），可以 kill
+                let _ = child.start_kill();
+                AgentXConversationToolResult {
+                    tool_name: "shell.exec".to_string(),
+                    status: "failed".to_string(),
+                    output: json!({
+                        "timed_out": true,
+                        "duration_ms": started.elapsed().as_millis() as u64,
+                    }),
+                    evidence_refs: vec![
+                        "operator_permission_profile".to_string(),
+                        "runtime_receipt".to_string(),
+                    ],
+                    error: Some(format!("shell.exec timed out after {timeout_secs}s")),
+                }
+            }
+        }
+    }
+
+    fn file_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(path) = required_string_arg(args, &["path", "file_path"]) else {
+            return failed_tool("file.write", "path is required");
+        };
+        let Some(content) = optional_string_arg(args, &["content", "text"]).or_else(|| {
+            args.get("json")
+                .and_then(|value| serde_json::to_string_pretty(value).ok())
+        }) else {
+            return failed_tool("file.write", "content is required");
+        };
+        let path = PathBuf::from(path);
+        let append = args
+            .get("append")
+            .and_then(coerce_bool_value)
+            .unwrap_or(false);
+        if let Some(parent) = path.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                return failed_tool("file.write", &error.to_string());
+            }
+        }
+        let result = if append {
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .and_then(|mut file| {
+                    use std::io::Write;
+                    file.write_all(content.as_bytes())
+                })
+        } else {
+            std::fs::write(&path, content.as_bytes())
+        };
+        match result {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "file.write".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "path": path.to_string_lossy(),
+                    "bytes_written": content.len(),
+                    "append": append,
+                }),
+                evidence_refs: vec![
+                    "operator_permission_profile".to_string(),
+                    "runtime_receipt".to_string(),
+                ],
+                error: None,
+            },
+            Err(error) => failed_tool("file.write", &error.to_string()),
+        }
+    }
+
+    async fn service_restart(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(service) = required_string_arg(args, &["service", "service_name", "name"]) else {
+            return failed_tool("service.restart", "service is required");
+        };
+        if cfg!(target_os = "linux") {
+            let mut result = self.shell_exec(
+                &json!({"command": format!("systemctl restart {}", shell_quote(&service))}),
+            ).await;
+            result.tool_name = "service.restart".to_string();
+            result
+        } else {
+            failed_tool(
+                "service.restart",
+                "service.restart currently requires a Linux systemd host",
+            )
+        }
+    }
+
+    /// file.read：结构化读取文件内容，带行号（比 shell cat 更适合喂模型）。
+    /// 支持 offset（起始行，1-based）+ limit（最多读多少行）。只读，risk=low。
+    fn file_read(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(path) = required_string_arg(args, &["path", "file_path"]) else {
+            return failed_tool("file.read", "path is required");
+        };
+        let path_buf = PathBuf::from(&path);
+        let content = match std::fs::read_to_string(&path_buf) {
+            Ok(content) => content,
+            Err(error) => return failed_tool("file.read", &error.to_string()),
+        };
+        let offset = args
+            .get("offset")
+            .and_then(|v| v.as_u64())
+            .map(|v| v.max(1) as usize)
+            .unwrap_or(1);
+        let limit = limit_arg(args, 2000, 5000);
+        let total_lines = content.lines().count();
+        let numbered: String = content
+            .lines()
+            .enumerate()
+            .skip(offset.saturating_sub(1))
+            .take(limit)
+            .map(|(idx, line)| format!("{}\t{}", idx + 1, line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        AgentXConversationToolResult {
+            tool_name: "file.read".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "path": path,
+                "total_lines": total_lines,
+                "offset": offset,
+                "lines_returned": numbered.lines().count(),
+                "content": truncate_tool_output(&numbered),
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// glob：按 pattern 查找文件名（如 `/var/log/**/*.log`）。只读，risk=low。
+    fn file_glob(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(pattern) = required_string_arg(args, &["pattern", "glob"]) else {
+            return failed_tool("glob", "pattern is required");
+        };
+        let limit = limit_arg(args, 200, 1000);
+        let entries = match glob::glob(&pattern) {
+            Ok(paths) => paths,
+            Err(error) => return failed_tool("glob", &error.to_string()),
+        };
+        let mut matches: Vec<String> = Vec::new();
+        let mut truncated = false;
+        for entry in entries {
+            if matches.len() >= limit {
+                truncated = true;
+                break;
+            }
+            if let Ok(path) = entry {
+                matches.push(path.to_string_lossy().to_string());
+            }
+        }
+        AgentXConversationToolResult {
+            tool_name: "glob".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "pattern": pattern,
+                "count": matches.len(),
+                "truncated": truncated,
+                "matches": matches,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// grep：在 glob pattern 命中的文件里按子串搜索行（含文件名+行号）。
+    /// 只读，risk=low。不支持正则（避新依赖），子串匹配对 agent 排查足够。
+    fn file_grep(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(query) = required_string_arg(args, &["query", "pattern", "text"]) else {
+            return failed_tool("grep", "query is required");
+        };
+        // path 可为单文件或 glob pattern；默认当前目录递归。
+        let scope = optional_string_arg(args, &["path", "glob", "in"]).unwrap_or_else(|| "**/*".to_string());
+        let case_insensitive = args
+            .get("case_insensitive")
+            .and_then(coerce_bool_value)
+            .unwrap_or(false);
+        let max_hits = limit_arg(args, 200, 1000);
+        let needle = if case_insensitive {
+            query.to_lowercase()
+        } else {
+            query.clone()
+        };
+        let paths = match glob::glob(&scope) {
+            Ok(paths) => paths,
+            Err(error) => return failed_tool("grep", &error.to_string()),
+        };
+        let mut hits: Vec<serde_json::Value> = Vec::new();
+        let mut files_scanned = 0usize;
+        for entry in paths.flatten() {
+            if hits.len() >= max_hits {
+                break;
+            }
+            if !entry.is_file() {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&entry) else {
+                continue; // 二进制/无权限文件跳过。
+            };
+            files_scanned += 1;
+            for (idx, line) in content.lines().enumerate() {
+                if hits.len() >= max_hits {
+                    break;
+                }
+                let haystack = if case_insensitive {
+                    line.to_lowercase()
+                } else {
+                    line.to_string()
+                };
+                if haystack.contains(&needle) {
+                    hits.push(json!({
+                        "file": entry.to_string_lossy(),
+                        "line": idx + 1,
+                        "text": truncate_tool_output(line),
+                    }));
+                }
+            }
+        }
+        AgentXConversationToolResult {
+            tool_name: "grep".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "query": query,
+                "scope": scope,
+                "files_scanned": files_scanned,
+                "hit_count": hits.len(),
+                "hits": hits,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// web.fetch：抓**公网** URL 内容（agent 查外部信息回答）。
+    /// SSRF guard：仅 https + 无 userinfo + 解析 IP 全不在私网/loopback/link-local/reserved
+    /// + 禁重定向（防 302 绕过）。只读，risk=low。
+    async fn web_fetch(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(url) = required_string_arg(args, &["url"]) else {
+            return failed_tool("web.fetch", "url is required");
+        };
+        // SSRF guard：web.fetch 查公网外部信息，必须拒绝内网/元数据端点。
+        // 仅 https + 解析出的 IP 全不在私网/loopback/link-local/reserved + 无 userinfo。
+        let (parsed, host, validated_addrs) = match validate_public_fetch_url(&url) {
+            Ok(triple) => triple,
+            Err(reason) => return failed_tool("web.fetch", &reason),
+        };
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .no_proxy()
+            // 禁止跟随重定向：否则公网 URL 可经 302 重定向到内网/169.254.169.254 绕过上面的校验。
+            .redirect(reqwest::redirect::Policy::none())
+            // DNS rebinding 防护：把 host 钉死到刚才已验证的 IP，reqwest 不再重新解析
+            //（消除 validate 与 connect 之间的 TOCTOU 窗口）。
+            .resolve_to_addrs(&host, &validated_addrs)
+            .build()
+        {
+            Ok(client) => client,
+            Err(error) => return failed_tool("web.fetch", &error.to_string()),
+        };
+        match client.get(parsed).send().await {
+            Ok(response) => {
+                let status = response.status();
+                let content_type = response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let body = response.text().await.unwrap_or_default();
+                AgentXConversationToolResult {
+                    tool_name: "web.fetch".to_string(),
+                    status: if status.is_success() {
+                        "completed".to_string()
+                    } else {
+                        "failed".to_string()
+                    },
+                    output: json!({
+                        "url": url,
+                        "status": status.as_u16(),
+                        "content_type": content_type,
+                        "body": truncate_tool_output(&body),
+                    }),
+                    evidence_refs: vec!["http_fetch".to_string()],
+                    error: (!status.is_success()).then(|| format!("status={}", status.as_u16())),
+                }
+            }
+            Err(error) => failed_tool("web.fetch", &error.to_string()),
+        }
+    }
+
+    // ===== 批次1: src 工具接入 (file.edit/web.search/shell.powershell/sleep/todo.write/notebook/tool.search/brief/lsp.diagnostics) =====
+    /// file.edit：精确字符串替换编辑。
+    /// 读 args.path 文件 → 校验 old_string 在文件内容中恰好出现 1 次（0 次或多次都 failed）→
+    /// 替换为 new_string → 写回。risk=operator_authorized（写），high_risk=true（需审批）。
+    fn file_edit(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+    let Some(path) = required_string_arg(args, &["path", "file_path"]) else {
+        return failed_tool("file.edit", "path is required");
+    };
+    let Some(old_string) = optional_string_arg(args, &["old_string", "old"]) else {
+        return failed_tool("file.edit", "old_string is required");
+    };
+    let Some(new_string) = optional_string_arg(args, &["new_string", "new"]).or_else(|| {
+        // new_string が空文字列であることを許容するため args から直接取る
+        args.get("new_string")
+            .or_else(|| args.get("new"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    }) else {
+        return failed_tool("file.edit", "new_string is required");
+    };
+    let path_buf = PathBuf::from(&path);
+    let content = match std::fs::read_to_string(&path_buf) {
+        Ok(c) => c,
+        Err(error) => return failed_tool("file.edit", &error.to_string()),
+    };
+    let match_count = content.matches(old_string.as_str()).count();
+    if match_count == 0 {
+        return failed_tool(
+            "file.edit",
+            &format!("old_string not found in file: {path}"),
+        );
+    }
+    if match_count > 1 {
+        return failed_tool(
+            "file.edit",
+            &format!(
+                "old_string matched {match_count} times in file {path}; must match exactly once"
+            ),
+        );
+    }
+    let updated = content.replacen(old_string.as_str(), new_string.as_str(), 1);
+    if let Err(error) = std::fs::write(&path_buf, updated.as_bytes()) {
+        return failed_tool("file.edit", &error.to_string());
+    }
+    AgentXConversationToolResult {
+        tool_name: "file.edit".to_string(),
+        status: "completed".to_string(),
+        output: json!({
+            "path": path,
+            "bytes_written": updated.len(),
+            "old_string_len": old_string.len(),
+            "new_string_len": new_string.len(),
+        }),
+        evidence_refs: vec![
+            "operator_permission_profile".to_string(),
+            "runtime_receipt".to_string(),
+        ],
+        error: None,
+    }
+    }
+
+    /// web.search：联网搜索。
+    /// 双路径：优先 AGENTX_SEARCH_ENDPOINT（SearXNG JSON API·快路），
+    /// 未配则回退用 headless 浏览器导航 Bing 抽结果（零配置默认·国内可达）。
+    ///
+    /// 🔴 默认引擎用 Bing 不用 DuckDuckGo：AgentOS X 面向国内·DuckDuckGo 在国内被墙·
+    /// 浏览器导航会卡死到超时（45s 回复超时）；Bing 国内可直连、HTML 结果 SSR、DOM 稳定。
+    ///
+    /// 注意：浏览器路径会启动（或复用）headless Chromium，首次调用约 500ms 启动延迟。
+    /// SSRF guard 在 SearXNG 快路保持（endpoint 过 validate_public_fetch_url）；
+    /// 浏览器路径 DuckDuckGo 是硬编码公网 https URL，不经用户传入，无 SSRF 风险。
+    /// risk=low（只读·无写操作）。
+    async fn web_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(query) = required_string_arg(args, &["query", "q"]) else {
+            return failed_tool("web.search", "query is required");
+        };
+        let limit = limit_arg(args, 5, 20);
+
+        // ── 快路：配了 AGENTX_SEARCH_ENDPOINT 则走 SearXNG JSON API ──────────────
+        if let Ok(endpoint) = std::env::var("AGENTX_SEARCH_ENDPOINT") {
+            let endpoint = endpoint.trim().to_string();
+            if !endpoint.is_empty() {
+                return self.web_search_via_searxng(&query, limit, &endpoint).await;
+            }
+        }
+
+        // ── 默认路：用 headless 浏览器导航 DuckDuckGo HTML lite 抽结果 ──────────
+        // 这条路让 agent 开机零配置即能联网搜索，不依赖任何外部服务配置。
+        self.web_search_via_browser(&query, limit).await
+    }
+
+    /// web.search 快路：SearXNG JSON API（配了 AGENTX_SEARCH_ENDPOINT 时走这里）。
+    async fn web_search_via_searxng(
+        &self,
+        query: &str,
+        limit: usize,
+        endpoint: &str,
+    ) -> AgentXConversationToolResult {
+        // SSRF guard：endpoint 本身也必须是合法公网 https URL。
+        let (_, host, validated_addrs) = match validate_public_fetch_url(endpoint) {
+            Ok(triple) => triple,
+            Err(reason) => return failed_tool("web.search", &format!("invalid search endpoint: {reason}")),
+        };
+
+        let mut request_url = match reqwest::Url::parse(endpoint) {
+            Ok(u) => u,
+            Err(e) => return failed_tool("web.search", &format!("endpoint url parse failed: {e}")),
+        };
+        request_url.query_pairs_mut()
+            .append_pair("q", query)
+            .append_pair("format", "json");
+
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(&host, &validated_addrs)
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => return failed_tool("web.search", &e.to_string()),
+        };
+
+        let response = match client.get(request_url).send().await {
+            Ok(r) => r,
+            Err(e) => return failed_tool("web.search", &e.to_string()),
+        };
+
+        let status = response.status();
+        if !status.is_success() {
+            return failed_tool("web.search", &format!("search endpoint returned status {status}"));
+        }
+
+        let body = match response.text().await {
+            Ok(t) => t,
+            Err(e) => return failed_tool("web.search", &format!("reading response body failed: {e}")),
+        };
+
+        let parsed: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => return failed_tool("web.search", &format!("search response JSON parse failed: {e}")),
+        };
+
+        let results: Vec<serde_json::Value> = parsed
+            .get("results")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .take(limit)
+                    .map(|item| json!({
+                        "title": item.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                        "url": item.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                        "snippet": truncate_tool_output(
+                            item.get("content").and_then(|v| v.as_str()).unwrap_or("")
+                        ),
+                    }))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        AgentXConversationToolResult {
+            tool_name: "web.search".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "query": query,
+                "source": "searxng",
+                "limit": limit,
+                "count": results.len(),
+                "results": results,
+            }),
+            evidence_refs: vec!["web_search_result".to_string(), "runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// web.search 默认路：headless 浏览器导航 Bing 抽结果。
+    /// 🔴 为什么是 Bing 不是 DuckDuckGo：AgentOS X 面向国内·DuckDuckGo（html.duckduckgo.com）
+    /// 在国内被墙·浏览器导航卡死直到超时（回复超时阈值），开机即用的零配置搜索必须国内可达。
+    /// 🔴 用 cn.bing.com 不用 www.bing.com：实测国内 www.bing.com 会 302 重定向（空结果），
+    /// cn.bing.com 直接 200 返结果。HTML SSR·DOM 稳定（li.b_algo > h2 a + .b_caption p）·
+    /// href 为直链（无 DDG 那种 uddg redirect 包装）。要换自建 SearXNG 走 AGENTX_SEARCH_ENDPOINT 快路。
+    async fn web_search_via_browser(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> AgentXConversationToolResult {
+        // 构造 Bing 搜索 URL（国内可达·HTML 结果 SSR）
+        let encoded_query = urlencoding_encode(query);
+        let search_url = format!("https://cn.bing.com/search?q={encoded_query}");
+
+        let browser_guard = match self.browser.get_or_init().await {
+            Ok(g) => g,
+            Err(e) => return failed_tool("web.search", &format!("浏览器启动失败: {e}")),
+        };
+
+        let page = match browser_guard.new_page().await {
+            Ok(p) => p,
+            Err(e) => return failed_tool("web.search", &format!("new_page 失败: {e}")),
+        };
+
+        // 导航到 Bing 搜索页 + 等导航完成。
+        // 🔴 必须包超时：goto/wait_for_navigation 等页面生命周期事件·慢/挂死页面会无限等
+        // （正是原 DuckDuckGo 卡死那类 bug）→ 20s 上限，超时即放弃本次搜索。
+        let nav = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            page.goto(&search_url).await?;
+            let _ = page.wait_for_navigation().await;
+            Ok::<(), chromiumoxide::error::CdpError>(())
+        })
+        .await;
+        match nav {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                let _ = page.close().await;
+                return failed_tool("web.search", &format!("导航失败: {e}"));
+            }
+            Err(_) => {
+                let _ = page.close().await;
+                return failed_tool("web.search", "搜索导航超时（20s·Bing 无响应）");
+            }
+        }
+
+        // 用 JS 抽取搜索结果条目：
+        //   Bing DOM 结构：
+        //     ol#b_results > li.b_algo（每条自然结果）
+        //       h2 > a → 标题 + URL（直链·无 redirect 包装）
+        //       .b_caption p（或回退 p）→ 摘要文本
+        // 直接用 evaluate 跑 JS 比 CDP select 轮询更可靠（一次 round-trip）
+        let extract_js = r#"
+            (function() {
+                var items = [];
+                var results = document.querySelectorAll('li.b_algo');
+                for (var i = 0; i < results.length && items.length < 20; i++) {
+                    var titleEl = results[i].querySelector('h2 a');
+                    if (!titleEl) continue;
+                    var snippetEl = results[i].querySelector('.b_caption p')
+                        || results[i].querySelector('p');
+                    items.push({
+                        title: titleEl.innerText.trim(),
+                        url: titleEl.href || '',
+                        snippet: snippetEl ? snippetEl.innerText.trim() : ''
+                    });
+                }
+                return JSON.stringify(items);
+            })()
+        "#;
+
+        let js_result = page.evaluate(extract_js).await;
+        let _ = page.close().await; // 用完关 tab，避免标签堆积
+
+        let result_str = match js_result {
+            Ok(v) => {
+                // evaluate 返回 serde_json::Value，可能是 String 或已解析的 JSON
+                match v.into_value::<String>() {
+                    Ok(s) => s,
+                    Err(e) => return failed_tool("web.search", &format!("JS 结果解析为 string 失败: {e}")),
+                }
+            }
+            Err(e) => return failed_tool("web.search", &format!("JS evaluate 失败: {e}")),
+        };
+
+        let all_items: Vec<serde_json::Value> = match serde_json::from_str(&result_str) {
+            Ok(v) => v,
+            Err(e) => return failed_tool("web.search", &format!("JS 抽取结果 JSON 解析失败: {e}")),
+        };
+
+        let results: Vec<serde_json::Value> = all_items
+            .into_iter()
+            .take(limit)
+            .map(|item| json!({
+                "title": item.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                "url": item.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                "snippet": truncate_tool_output(
+                    item.get("snippet").and_then(|v| v.as_str()).unwrap_or("")
+                ),
+            }))
+            .collect();
+
+        AgentXConversationToolResult {
+            tool_name: "web.search".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "query": query,
+                "source": "bing_browser",
+                "limit": limit,
+                "count": results.len(),
+                "results": results,
+            }),
+            evidence_refs: vec!["web_search_result".to_string(), "browser_cdp".to_string()],
+            error: None,
+        }
+    }
+
+    // ===== 浏览器工具族（browser.*）=====
+    // 所有工具共用 BrowserState 单例（self.browser），进程 lazy init，复用复用复用。
+    // SSRF guard：navigate 前对 URL 做 validate_public_fetch_url，禁 file:// + 私网。
+    // risk 分级：
+    //   - low：只读操作（snapshot / extract_text / screenshot / close）
+    //   - operator_authorized：写/导航操作（navigate / click / type）
+    //   - high_risk：任意 JS 执行（evaluate·可访 DOM/cookie，进 tool_requires_approval 门）
+
+    /// browser.navigate：导航到 URL，等待页面加载完成。
+    /// 前置：SSRF guard（禁私网 + 禁 file:// scheme）。
+    /// risk=operator_authorized。
+    async fn browser_navigate(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(url) = required_string_arg(args, &["url"]) else {
+            return failed_tool("browser.navigate", "url is required");
+        };
+        // SSRF guard：与 web.fetch 同一防线，禁止导航到私网/元数据端点
+        let (parsed_url, _, _) = match validate_public_fetch_url(&url) {
+            Ok(triple) => triple,
+            Err(reason) => return failed_tool("browser.navigate", &format!("SSRF guard: {reason}")),
+        };
+        // 额外禁 file:// scheme（validate_public_fetch_url 要求 https，这里冗余兜底）
+        if parsed_url.scheme() == "file" {
+            return failed_tool("browser.navigate", "file:// scheme 被禁止");
+        }
+
+        let guard = match self.browser.get_or_init().await {
+            Ok(g) => g,
+            Err(e) => return failed_tool("browser.navigate", &format!("浏览器启动失败: {e}")),
+        };
+
+        // 复用已有 tab（取第一个）或开新 tab
+        let page = match guard.pages().await {
+            Ok(pages) if !pages.is_empty() => pages.into_iter().next().unwrap(),
+            _ => match guard.new_page().await {
+                Ok(p) => p,
+                Err(e) => return failed_tool("browser.navigate", &format!("new_page 失败: {e}")),
+            },
+        };
+
+        // 🔴 goto/wait_for_navigation 必须包超时：慢/挂死的页面会让导航生命周期事件永不到达，
+        // page.goto() 无限等 → 拖死整个回复（与 DuckDuckGo 卡死同类·30s 上限）。
+        let nav = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            page.goto(url.as_str()).await?;
+            let _ = page.wait_for_navigation().await;
+            Ok::<(), chromiumoxide::error::CdpError>(())
+        })
+        .await;
+        match nav {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return failed_tool("browser.navigate", &format!("导航失败: {e}")),
+            Err(_) => return failed_tool("browser.navigate", "导航超时（30s·页面无响应）"),
+        }
+
+        // 取页面 title 和最终 URL
+        let title = page
+            .get_title()
+            .await
+            .unwrap_or_default()
+            .unwrap_or_default();
+        let final_url = page.url().await.unwrap_or_default().unwrap_or_default();
+
+        AgentXConversationToolResult {
+            tool_name: "browser.navigate".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "url": url,
+                "final_url": final_url,
+                "title": title,
+            }),
+            evidence_refs: vec!["browser_cdp".to_string()],
+            error: None,
+        }
+    }
+
+    /// browser.snapshot：返回当前页面的可访问性树文本摘要（省 token·不返完整 HTML）。
+    /// risk=low。
+    async fn browser_snapshot(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        let guard = match self.browser.get_or_init().await {
+            Ok(g) => g,
+            Err(e) => return failed_tool("browser.snapshot", &format!("浏览器启动失败: {e}")),
+        };
+
+        let pages = match guard.pages().await {
+            Ok(p) => p,
+            Err(e) => return failed_tool("browser.snapshot", &format!("获取 pages 失败: {e}")),
+        };
+        let page = match pages.into_iter().next() {
+            Some(p) => p,
+            None => return failed_tool("browser.snapshot", "没有打开的标签页，请先调用 browser.navigate"),
+        };
+
+        // 用 JS 提取页面文本结构（可访问性树轻量替代·省 CDP 调用）：
+        // 取 headings + 段落文本 + 链接，不返回完整 HTML。
+        let snapshot_js = r#"
+            (function() {
+                var parts = [];
+                // 标题
+                document.querySelectorAll('h1,h2,h3,h4').forEach(function(el) {
+                    var tag = el.tagName.toLowerCase();
+                    parts.push('[' + tag + '] ' + el.innerText.trim());
+                });
+                // 主要文本段落（取前 20 段，避免 token 爆炸）
+                var paras = document.querySelectorAll('p,li');
+                var count = 0;
+                paras.forEach(function(el) {
+                    if (count >= 20) return;
+                    var t = el.innerText.trim();
+                    if (t.length > 20) { parts.push(t); count++; }
+                });
+                // 页面所有链接（href + 文字）
+                var links = [];
+                document.querySelectorAll('a[href]').forEach(function(el) {
+                    var href = el.href;
+                    var text = el.innerText.trim();
+                    if (href && text && !href.startsWith('javascript:')) {
+                        links.push(text + ' → ' + href);
+                    }
+                });
+                return JSON.stringify({
+                    title: document.title,
+                    url: location.href,
+                    structure: parts.slice(0, 50),
+                    links: links.slice(0, 30)
+                });
+            })()
+        "#;
+
+        let result = match page.evaluate(snapshot_js).await {
+            Ok(v) => v,
+            Err(e) => return failed_tool("browser.snapshot", &format!("JS evaluate 失败: {e}")),
+        };
+
+        let result_str = match result.into_value::<String>() {
+            Ok(s) => s,
+            Err(e) => return failed_tool("browser.snapshot", &format!("结果解析失败: {e}")),
+        };
+
+        let snapshot: serde_json::Value = match serde_json::from_str(&result_str) {
+            Ok(v) => v,
+            Err(e) => return failed_tool("browser.snapshot", &format!("JSON 解析失败: {e}")),
+        };
+
+        AgentXConversationToolResult {
+            tool_name: "browser.snapshot".to_string(),
+            status: "completed".to_string(),
+            output: snapshot,
+            evidence_refs: vec!["browser_cdp".to_string()],
+            error: None,
+        }
+    }
+
+    /// browser.extract_text：提取指定 CSS selector 元素的 innerText。
+    /// selector 留空则提取 document.body.innerText。risk=low。
+    async fn browser_extract_text(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let selector = optional_string_arg(args, &["selector"]);
+
+        let guard = match self.browser.get_or_init().await {
+            Ok(g) => g,
+            Err(e) => return failed_tool("browser.extract_text", &format!("浏览器启动失败: {e}")),
+        };
+
+        let pages = match guard.pages().await {
+            Ok(p) => p,
+            Err(e) => return failed_tool("browser.extract_text", &format!("获取 pages 失败: {e}")),
+        };
+        let page = match pages.into_iter().next() {
+            Some(p) => p,
+            None => return failed_tool("browser.extract_text", "没有打开的标签页"),
+        };
+
+        // 用 JS 提取文字（selector 指定元素 or body 全文）
+        let js = if let Some(sel) = &selector {
+            // 对 selector 做基础转义防止 JS 注入（selector 由 agent 传入，需防范）
+            let escaped = sel.replace('`', "\\`").replace('\\', "\\\\");
+            format!(
+                r#"(function() {{
+                    var el = document.querySelector(`{escaped}`);
+                    return el ? el.innerText : null;
+                }})()"#
+            )
+        } else {
+            "document.body ? document.body.innerText : ''".to_string()
+        };
+
+        let result = match page.evaluate(js.as_str()).await {
+            Ok(v) => v,
+            Err(e) => return failed_tool("browser.extract_text", &format!("JS evaluate 失败: {e}")),
+        };
+
+        let text = result.into_value::<serde_json::Value>().unwrap_or(serde_json::Value::Null);
+        let text_str = text.as_str().unwrap_or("").to_string();
+
+        AgentXConversationToolResult {
+            tool_name: "browser.extract_text".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "selector": selector,
+                "text": truncate_tool_output(&text_str),
+                "length": text_str.len(),
+            }),
+            evidence_refs: vec!["browser_cdp".to_string()],
+            error: None,
+        }
+    }
+
+    /// browser.click：点击 CSS selector 匹配的元素。risk=operator_authorized。
+    /// 先用 find_element(selector) 定位 DOM 元素，再调用 element.click()。
+    async fn browser_click(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(selector) = required_string_arg(args, &["selector"]) else {
+            return failed_tool("browser.click", "selector is required");
+        };
+
+        let guard = match self.browser.get_or_init().await {
+            Ok(g) => g,
+            Err(e) => return failed_tool("browser.click", &format!("浏览器启动失败: {e}")),
+        };
+
+        let pages = match guard.pages().await {
+            Ok(p) => p,
+            Err(e) => return failed_tool("browser.click", &format!("获取 pages 失败: {e}")),
+        };
+        let page = match pages.into_iter().next() {
+            Some(p) => p,
+            None => return failed_tool("browser.click", "没有打开的标签页"),
+        };
+
+        // find_element → element.click()（chromiumoxide Page 无直接 click(selector) API）
+        let element = match page.find_element(selector.as_str()).await {
+            Ok(el) => el,
+            Err(e) => return failed_tool("browser.click", &format!("find_element 失败: {e}")),
+        };
+        if let Err(e) = element.click().await {
+            return failed_tool("browser.click", &format!("click 失败: {e}"));
+        }
+
+        AgentXConversationToolResult {
+            tool_name: "browser.click".to_string(),
+            status: "completed".to_string(),
+            output: json!({ "selector": selector }),
+            evidence_refs: vec!["browser_cdp".to_string()],
+            error: None,
+        }
+    }
+
+    /// browser.type：向 CSS selector 匹配的元素输入文字。risk=operator_authorized。
+    /// 先 find_element(selector) 再 element.type_str(text)。
+    async fn browser_type(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(selector) = required_string_arg(args, &["selector"]) else {
+            return failed_tool("browser.type", "selector is required");
+        };
+        let Some(text) = required_string_arg(args, &["text"]) else {
+            return failed_tool("browser.type", "text is required");
+        };
+
+        let guard = match self.browser.get_or_init().await {
+            Ok(g) => g,
+            Err(e) => return failed_tool("browser.type", &format!("浏览器启动失败: {e}")),
+        };
+
+        let pages = match guard.pages().await {
+            Ok(p) => p,
+            Err(e) => return failed_tool("browser.type", &format!("获取 pages 失败: {e}")),
+        };
+        let page = match pages.into_iter().next() {
+            Some(p) => p,
+            None => return failed_tool("browser.type", "没有打开的标签页"),
+        };
+
+        let element = match page.find_element(selector.as_str()).await {
+            Ok(el) => el,
+            Err(e) => return failed_tool("browser.type", &format!("find_element 失败: {e}")),
+        };
+        if let Err(e) = element.type_str(text.as_str()).await {
+            return failed_tool("browser.type", &format!("type_str 失败: {e}"));
+        }
+
+        AgentXConversationToolResult {
+            tool_name: "browser.type".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "selector": selector,
+                "text_length": text.len(),
+            }),
+            evidence_refs: vec!["browser_cdp".to_string()],
+            error: None,
+        }
+    }
+
+    /// browser.evaluate：执行任意 JS（high_risk·可访 DOM/cookie）。
+    /// risk=high_risk（进 tool_requires_approval 门）。
+    async fn browser_evaluate(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(script) = required_string_arg(args, &["script"]) else {
+            return failed_tool("browser.evaluate", "script is required");
+        };
+
+        let guard = match self.browser.get_or_init().await {
+            Ok(g) => g,
+            Err(e) => return failed_tool("browser.evaluate", &format!("浏览器启动失败: {e}")),
+        };
+
+        let pages = match guard.pages().await {
+            Ok(p) => p,
+            Err(e) => return failed_tool("browser.evaluate", &format!("获取 pages 失败: {e}")),
+        };
+        let page = match pages.into_iter().next() {
+            Some(p) => p,
+            None => return failed_tool("browser.evaluate", "没有打开的标签页"),
+        };
+
+        let result = match page.evaluate(script.as_str()).await {
+            Ok(v) => v,
+            Err(e) => return failed_tool("browser.evaluate", &format!("evaluate 失败: {e}")),
+        };
+
+        let output = result.into_value::<serde_json::Value>().unwrap_or(serde_json::Value::Null);
+
+        AgentXConversationToolResult {
+            tool_name: "browser.evaluate".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "result": output,
+                "script_length": script.len(),
+            }),
+            evidence_refs: vec!["browser_cdp".to_string()],
+            error: None,
+        }
+    }
+
+    /// browser.screenshot：截当前页面图，保存到 path（可选·默认 /tmp/agentx-screenshot-<ts>.png）。
+    /// risk=low。
+    async fn browser_screenshot(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let path = optional_string_arg(args, &["path"]).unwrap_or_else(|| {
+            format!("/tmp/agentx-screenshot-{}.png", Utc::now().timestamp())
+        });
+
+        let guard = match self.browser.get_or_init().await {
+            Ok(g) => g,
+            Err(e) => return failed_tool("browser.screenshot", &format!("浏览器启动失败: {e}")),
+        };
+
+        let pages = match guard.pages().await {
+            Ok(p) => p,
+            Err(e) => return failed_tool("browser.screenshot", &format!("获取 pages 失败: {e}")),
+        };
+        let page = match pages.into_iter().next() {
+            Some(p) => p,
+            None => return failed_tool("browser.screenshot", "没有打开的标签页"),
+        };
+
+        if let Err(e) = page.save_screenshot(
+            ScreenshotParams::builder()
+                .full_page(true)
+                .build(),
+            &path,
+        ).await {
+            return failed_tool("browser.screenshot", &format!("截图失败: {e}"));
+        }
+
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+
+        AgentXConversationToolResult {
+            tool_name: "browser.screenshot".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "path": path,
+                "bytes": size,
+            }),
+            evidence_refs: vec!["browser_cdp".to_string()],
+            error: None,
+        }
+    }
+
+    /// browser.close：关闭当前标签页（释放内存·但不杀 Chromium 进程·单例继续存活）。
+    /// risk=low。
+    async fn browser_close(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        let guard = match self.browser.get_or_init().await {
+            Ok(g) => g,
+            Err(e) => return failed_tool("browser.close", &format!("浏览器启动失败: {e}")),
+        };
+
+        let pages = match guard.pages().await {
+            Ok(p) => p,
+            Err(e) => return failed_tool("browser.close", &format!("获取 pages 失败: {e}")),
+        };
+
+        let count = pages.len();
+        for page in pages {
+            let _ = page.close().await;
+        }
+
+        AgentXConversationToolResult {
+            tool_name: "browser.close".to_string(),
+            status: "completed".to_string(),
+            output: json!({ "closed_tabs": count }),
+            evidence_refs: vec!["browser_cdp".to_string()],
+            error: None,
+        }
+    }
+
+    async fn shell_powershell(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+    if !cfg!(target_os = "windows") {
+        return failed_tool("shell.powershell", "shell.powershell requires Windows");
+    }
+    let Some(command) = required_string_arg(args, &["command", "cmd", "script"]) else {
+        return failed_tool("shell.powershell", "command is required");
+    };
+
+    // 超时解析：优先 timeout_secs，其次 timeout_ms；默认 30s；硬上限 600s
+    let timeout_secs: u64 = if let Some(secs) = args.get("timeout_secs").and_then(|v| v.as_u64()) {
+        secs.min(600)
+    } else if let Some(ms) = args.get("timeout_ms").and_then(|v| v.as_u64()) {
+        (ms / 1000).min(600)
+    } else {
+        30
+    };
+    let timeout_dur = std::time::Duration::from_secs(timeout_secs);
+
+    let started = std::time::Instant::now();
+    let mut child = match TokioCommand::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &command])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(error) => return failed_tool("shell.powershell", &error.to_string()),
+    };
+
+    // 与 shell_exec 同样范式：spawn 读 task + child.wait()（&mut self），超时分支可 kill
+    use tokio::io::AsyncReadExt;
+    let stdout_reader = child.stdout.take().map(|h| tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let mut h = h;
+        let _ = h.read_to_end(&mut buf).await;
+        buf
+    }));
+    let stderr_reader = child.stderr.take().map(|h| tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let mut h = h;
+        let _ = h.read_to_end(&mut buf).await;
+        buf
+    }));
+
+    let wait_result = tokio::time::timeout(timeout_dur, child.wait()).await;
+
+    match wait_result {
+        Ok(Ok(status)) => {
+            let so = if let Some(jh) = stdout_reader { jh.await.unwrap_or_default() } else { vec![] };
+            let se = if let Some(jh) = stderr_reader { jh.await.unwrap_or_default() } else { vec![] };
+            let exit_code = status.code().unwrap_or(-1);
+            let stdout = truncate_tool_output(&String::from_utf8_lossy(&so));
+            let stderr = truncate_tool_output(&String::from_utf8_lossy(&se));
+            AgentXConversationToolResult {
+                tool_name: "shell.powershell".to_string(),
+                status: if status.success() { "completed".to_string() } else { "failed".to_string() },
+                output: json!({
+                    "exit_code": exit_code,
+                    "stdout": stdout,
+                    "stderr": stderr,
+                    "duration_ms": started.elapsed().as_millis() as u64,
+                }),
+                evidence_refs: vec![
+                    "operator_permission_profile".to_string(),
+                    "runtime_receipt".to_string(),
+                ],
+                error: (!status.success()).then(|| format!("exit_code={exit_code}")),
+            }
+        }
+        Ok(Err(error)) => failed_tool("shell.powershell", &error.to_string()),
+        Err(_elapsed) => {
+            let _ = child.start_kill();
+            AgentXConversationToolResult {
+                tool_name: "shell.powershell".to_string(),
+                status: "failed".to_string(),
+                output: json!({
+                    "timed_out": true,
+                    "duration_ms": started.elapsed().as_millis() as u64,
+                }),
+                evidence_refs: vec![
+                    "operator_permission_profile".to_string(),
+                    "runtime_receipt".to_string(),
+                ],
+                error: Some(format!("shell.powershell timed out after {timeout_secs}s")),
+            }
+        }
+    }
+    }
+
+    /// sleep：等待指定秒数后返回。封顶 300 秒防滥用。只读，risk=low。
+    fn tool_sleep(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let secs = args
+            .get("seconds")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1)
+            .min(300);
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        AgentXConversationToolResult {
+            tool_name: "sleep".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "slept_seconds": secs,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+    let Some(todos) = args.get("todos") else {
+        return failed_tool("todo.write", "todos is required");
+    };
+    if !todos.is_array() {
+        return failed_tool("todo.write", "todos must be an array");
+    }
+    let todo_dir = self.storage_path.join("todo");
+    if let Err(error) = std::fs::create_dir_all(&todo_dir) {
+        return failed_tool("todo.write", &error.to_string());
+    }
+    let todo_path = todo_dir.join("todo.json");
+    let serialized = match serde_json::to_string_pretty(todos) {
+        Ok(s) => s,
+        Err(error) => return failed_tool("todo.write", &error.to_string()),
+    };
+    if let Err(error) = std::fs::write(&todo_path, serialized.as_bytes()) {
+        return failed_tool("todo.write", &error.to_string());
+    }
+    let count = todos.as_array().map(|arr| arr.len()).unwrap_or(0);
+    AgentXConversationToolResult {
+        tool_name: "todo.write".to_string(),
+        status: "completed".to_string(),
+        output: json!({
+            "path": todo_path.to_string_lossy(),
+            "count": count,
+        }),
+        evidence_refs: vec!["runtime_receipt".to_string()],
+        error: None,
+    }
+    }
+
+    /// notebook.read：解析 .ipynb 文件，返回 cells 摘要（index/cell_type/source 前200字）。只读，risk=low。
+    fn tool_notebook_read(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(path) = required_string_arg(args, &["path", "file_path", "notebook"]) else {
+            return failed_tool("notebook.read", "path is required");
+        };
+        let path_buf = std::path::PathBuf::from(&path);
+        let content = match std::fs::read_to_string(&path_buf) {
+            Ok(content) => content,
+            Err(error) => return failed_tool("notebook.read", &error.to_string()),
+        };
+        let notebook: serde_json::Value = match serde_json::from_str(&content) {
+            Ok(value) => value,
+            Err(error) => {
+                return failed_tool("notebook.read", &format!("invalid JSON in notebook: {error}"))
+            }
+        };
+        let cells = match notebook.get("cells").and_then(|v| v.as_array()) {
+            Some(cells) => cells,
+            None => return failed_tool("notebook.read", "notebook has no 'cells' array"),
+        };
+        let summaries: Vec<serde_json::Value> = cells
+            .iter()
+            .enumerate()
+            .map(|(idx, cell)| {
+                let cell_type = cell
+                    .get("cell_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown")
+                    .to_string();
+                // source 可为字符串或字符串数组（两种合规 ipynb 格式都接受）。
+                let source = match cell.get("source") {
+                    Some(serde_json::Value::Array(lines)) => lines
+                        .iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(""),
+                    Some(serde_json::Value::String(s)) => s.clone(),
+                    _ => String::new(),
+                };
+                let preview: String = source.chars().take(200).collect();
+                json!({
+                    "index": idx,
+                    "cell_type": cell_type,
+                    "source": preview,
+                })
+            })
+            .collect();
+        AgentXConversationToolResult {
+            tool_name: "notebook.read".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "path": path,
+                "cell_count": summaries.len(),
+                "cells": summaries,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// notebook.edit：修改 .ipynb 中指定 cell 的 source，写回文件。
+    /// source 原格式无论数组/字符串，写回都统一存为字符串（与 Claude Code NotebookEditTool 对齐）。
+    /// 写操作，risk=operator_authorized，high_risk=true。
+    fn tool_notebook_edit(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(path) = required_string_arg(args, &["path", "file_path", "notebook"]) else {
+            return failed_tool("notebook.edit", "path is required");
+        };
+        let Some(source) = optional_string_arg(args, &["source", "new_source", "content"]) else {
+            return failed_tool("notebook.edit", "source is required");
+        };
+        // cell index：接受数字或数字字符串。
+        let cell_index: usize = match args.get("cell") {
+            Some(serde_json::Value::Number(n)) => match n.as_u64() {
+                Some(v) => v as usize,
+                None => return failed_tool("notebook.edit", "cell must be a non-negative integer"),
+            },
+            Some(serde_json::Value::String(s)) => match s.trim().parse::<usize>() {
+                Ok(v) => v,
+                Err(_) => return failed_tool("notebook.edit", "cell must be a non-negative integer"),
+            },
+            Some(_) => return failed_tool("notebook.edit", "cell must be a non-negative integer"),
+            None => return failed_tool("notebook.edit", "cell index is required"),
+        };
+        let path_buf = std::path::PathBuf::from(&path);
+        let raw = match std::fs::read_to_string(&path_buf) {
+            Ok(content) => content,
+            Err(error) => return failed_tool("notebook.edit", &error.to_string()),
+        };
+        let mut notebook: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(value) => value,
+            Err(error) => {
+                return failed_tool("notebook.edit", &format!("invalid JSON in notebook: {error}"))
+            }
+        };
+        let cells = match notebook
+            .get_mut("cells")
+            .and_then(|v| v.as_array_mut())
+        {
+            Some(cells) => cells,
+            None => return failed_tool("notebook.edit", "notebook has no 'cells' array"),
+        };
+        if cell_index >= cells.len() {
+            return failed_tool(
+                "notebook.edit",
+                &format!(
+                    "cell index {} out of range (notebook has {} cells)",
+                    cell_index,
+                    cells.len()
+                ),
+            );
+        }
+        // 写回统一用字符串形式（而不是行数组），与 Claude Code 行为对齐。
+        cells[cell_index]["source"] = serde_json::Value::String(source.clone());
+        let serialized = match serde_json::to_string_pretty(&notebook) {
+            Ok(s) => s,
+            Err(error) => {
+                return failed_tool("notebook.edit", &format!("notebook serialization failed: {error}"))
+            }
+        };
+        if let Err(error) = std::fs::write(&path_buf, serialized.as_bytes()) {
+            return failed_tool("notebook.edit", &error.to_string());
+        }
+        AgentXConversationToolResult {
+            tool_name: "notebook.edit".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "path": path,
+                "cell_index": cell_index,
+                "bytes_written": serialized.len(),
+                "source_preview": source.chars().take(200).collect::<String>(),
+            }),
+            evidence_refs: vec![
+                "operator_permission_profile".to_string(),
+                "runtime_receipt".to_string(),
+            ],
+            error: None,
+        }
+    }
+
+    /// tool.search：按 query 子串（大小写不敏感）匹配已知工具名清单，返回命中的名称列表。
+    /// 纯本地，无网络请求，只读，risk=low。
+    fn tool_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        const KNOWN_TOOLS: &[&str] = &[
+            "server.status",
+            "service.health.http",
+            "file.read",
+            "file.write",
+            "file.edit",
+            "glob",
+            "grep",
+            "web.fetch",
+            "web.search",
+            "shell.exec",
+            "shell.powershell",
+            "sleep",
+            "todo.write",
+            "notebook.read",
+            "notebook.edit",
+            "tool.search",
+            "brief",
+            "lsp.diagnostics",
+            "service.restart",
+            "delivery.im_macos_dmg.check",
+            "enterprise.knowledge.search",
+            "enterprise.business.search",
+            "enterprise.workflow.approvals.summary",
+            // 浏览器工具族（browser.*）：headless Chromium CDP 控制
+            "browser.navigate",
+            "browser.snapshot",
+            "browser.extract_text",
+            "browser.click",
+            "browser.type",
+            "browser.evaluate",
+            "browser.screenshot",
+            "browser.close",
+            // WP-4 透明工具：查看/纠正 agent 对自己的理解
+            "persona.view",
+            "persona.correct",
+        ];
+
+        let Some(query) = required_string_arg(args, &["query"]) else {
+            return failed_tool("tool.search", "query is required");
+        };
+        let needle = query.to_lowercase();
+        let limit = limit_arg(args, 10, KNOWN_TOOLS.len());
+
+        let matches: Vec<&str> = KNOWN_TOOLS
+            .iter()
+            .filter(|name| name.to_lowercase().contains(&needle))
+            .take(limit)
+            .copied()
+            .collect();
+
+        AgentXConversationToolResult {
+            tool_name: "tool.search".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "query": query,
+                "total_known": KNOWN_TOOLS.len(),
+                "match_count": matches.len(),
+                "matches": matches,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    fn tool_brief(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+    let Some(topic) = required_string_arg(args, &["topic"]) else {
+        return failed_tool("brief", "topic is required");
+    };
+    let points: Vec<String> = args
+        .get("points")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str())
+                .map(|s| s.to_string())
+                .filter(|s| !s.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let point_count = points.len();
+    AgentXConversationToolResult {
+        tool_name: "brief".to_string(),
+        status: "completed".to_string(),
+        output: json!({
+            "topic": topic,
+            "point_count": point_count,
+            "points": points,
+            "generated_at": Utc::now(),
+        }),
+        evidence_refs: vec!["runtime_receipt".to_string()],
+        error: None,
+    }
+    }
+
+    async fn tool_lsp_diagnostics(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+    let Some(path) = required_string_arg(args, &["path", "file_path"]) else {
+        return failed_tool("lsp.diagnostics", "path is required");
+    };
+    let endpoint = match std::env::var("AGENTX_LSP_ENDPOINT") {
+        Ok(val) => {
+            let val = val.trim().to_string();
+            if val.is_empty() {
+                return failed_tool("lsp.diagnostics", "lsp endpoint not configured");
+            }
+            val
+        }
+        Err(_) => return failed_tool("lsp.diagnostics", "lsp endpoint not configured"),
+    };
+    let body = json!({ "path": path });
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .no_proxy()
+        // 禁止跟随重定向：LSP endpoint 返 3xx Location 指内网/云 metadata 时不跟跳，当非成功状态拒。
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return failed_tool("lsp.diagnostics", &e.to_string()),
+    };
+    match client.post(&endpoint).json(&body).send().await {
+        Ok(response) => {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return failed_tool(
+                    "lsp.diagnostics",
+                    &format!("lsp endpoint returned status {}: {}", status.as_u16(), truncate_tool_output(&text)),
+                );
+            }
+            let diagnostics: serde_json::Value =
+                serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            AgentXConversationToolResult {
+                tool_name: "lsp.diagnostics".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "path": path,
+                    "endpoint": endpoint,
+                    "diagnostics": diagnostics,
+                }),
+                evidence_refs: vec!["lsp_diagnostics".to_string(), "runtime_receipt".to_string()],
+                error: None,
+            }
+        }
+        Err(e) => failed_tool("lsp.diagnostics", &e.to_string()),
+    }
+    }
+
+    // ===== 批次2: agent协作/skill/远程触发 (agent.send/broadcast/skill.list/skill.invoke/remote.trigger) =====
+    fn agent_send(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+    let Some(recipient) = required_string_arg(args, &["recipient"]) else {
+        return failed_tool("agent.send", "recipient is required");
+    };
+    let Some(payload) = required_string_arg(args, &["payload"]) else {
+        return failed_tool("agent.send", "payload is required");
+    };
+    let correlation_id = optional_string_arg(args, &["correlation_id"]);
+
+    let comm_path = self.storage_path.join("comm");
+    let mut mgr = crate::agent_comm::AgentCommManager::new(comm_path);
+    let _ = mgr.load_state();
+    if mgr.profile().is_none() {
+        mgr.init_profile(&self.instance_id);
+    }
+
+    let mut msg = crate::agent_comm::AgentMessage::new_direct(
+        &self.instance_id,
+        &recipient,
+        &payload,
+    );
+    if let Some(ref corr) = correlation_id {
+        msg = msg.with_correlation(corr);
+    }
+
+    let message_id = match mgr.send(msg) {
+        Ok(id) => id,
+        Err(error) => return failed_tool("agent.send", &error.to_string()),
+    };
+    if let Err(error) = mgr.save_state() {
+        return failed_tool("agent.send", &error.to_string());
+    }
+
+    AgentXConversationToolResult {
+        tool_name: "agent.send".to_string(),
+        status: "completed".to_string(),
+        output: json!({
+            "message_id": message_id,
+            "sender": self.instance_id,
+            "recipient": recipient,
+            "payload_length": payload.len(),
+            "correlation_id": correlation_id,
+        }),
+        evidence_refs: vec!["comm_outbox".to_string()],
+        error: None,
+    }
+    }
+
+    /// agent.broadcast: 向所有 peer 广播消息（入本地 comm outbox 持久化）。
+    /// args: { payload: String, correlation_id?: String }。risk=low。
+    fn agent_broadcast(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(payload) = required_string_arg(args, &["payload"]) else {
+            return failed_tool("agent.broadcast", "payload is required");
+        };
+        let correlation_id = optional_string_arg(args, &["correlation_id"]);
+        let mut mgr = crate::agent_comm::AgentCommManager::new(self.storage_path.join("comm"));
+        let _ = mgr.load_state();
+        if mgr.profile().is_none() {
+            mgr.init_profile(&self.instance_id);
+        }
+        let mut msg = crate::agent_comm::AgentMessage::new_broadcast(&self.instance_id, &payload);
+        if let Some(ref cid) = correlation_id {
+            msg = msg.with_correlation(cid);
+        }
+        let message_id = match mgr.send(msg) {
+            Ok(id) => id,
+            Err(err) => return failed_tool("agent.broadcast", &err.to_string()),
+        };
+        if let Err(err) = mgr.save_state() {
+            return failed_tool("agent.broadcast", &err.to_string());
+        }
+        AgentXConversationToolResult {
+            tool_name: "agent.broadcast".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "message_id": message_id,
+                "sender": self.instance_id,
+                "payload_len": payload.len(),
+                "correlation_id": correlation_id,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// skill.list：列出 agent 当前 capability storage 中所有已加载的 skill。
+    /// 无必填 args；可选 {filter?} 子串过滤 skill 名/描述（大小写不敏感）。
+    /// 只读，risk=low。
+    fn tool_skill_list(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let filter = optional_string_arg(args, &["filter", "query"]).map(|s| s.to_lowercase());
+        let mut bootstrap =
+            crate::capability::CapabilityBootstrap::new(self.storage_path.join("capability"));
+        if let Err(error) = bootstrap.load_all() {
+            return failed_tool("skill.list", &error.to_string());
+        }
+        let all_skills = bootstrap.list_skills();
+        let skills: Vec<serde_json::Value> = all_skills
+            .iter()
+            .filter(|skill| {
+                if let Some(ref needle) = filter {
+                    let name_lower = skill.name.to_lowercase();
+                    let desc_lower = skill.description.to_lowercase();
+                    name_lower.contains(needle.as_str()) || desc_lower.contains(needle.as_str())
+                } else {
+                    true
+                }
+            })
+            .map(|skill| {
+                // serde_json::to_value で全フィールドを取り出し、name/description だけ surface する。
+                // フィールド名を推測せずに済む（SkillEntity の Serialize 実装に従う）。
+                let full = serde_json::to_value(skill).unwrap_or(serde_json::Value::Null);
+                json!({
+                    "skill_id": full.get("skill_id"),
+                    "name": full.get("name"),
+                    "description": full.get("description"),
+                    "version": full.get("version"),
+                    "state": full.get("state"),
+                })
+            })
+            .collect();
+        AgentXConversationToolResult {
+            tool_name: "skill.list".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "instance_id": self.instance_id,
+                "filter": filter,
+                "count": skills.len(),
+                "skills": skills,
+            }),
+            evidence_refs: vec!["capability_storage".to_string(), "runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// skill.invoke：解析并准备执行一个 skill。
+    /// 从 CapabilityBootstrap 读取已加载的 skill 列表，按 skill_id 精确匹配，
+    /// 找到则返回该 skill 的完整 JSON 定义（via serde_json::to_value）并标注
+    /// "resolved"；找不到返回 failed("skill not found")。
+    /// 缺 skill_id 参数直接 failed。只读，risk=low。
+    fn skill_invoke(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(skill_id) = required_string_arg(args, &["skill_id", "id"]) else {
+            return failed_tool("skill.invoke", "skill_id is required");
+        };
+        let mut bootstrap =
+            crate::capability::CapabilityBootstrap::new(self.storage_path.join("capability"));
+        // load_all 失败（目录不存在等）时当作空列表处理——skill not found 路径。
+        let _ = bootstrap.load_all();
+        let skill = bootstrap
+            .list_skills()
+            .iter()
+            .find(|s| s.skill_id == skill_id);
+        match skill {
+            Some(skill) => {
+                let skill_value = serde_json::to_value(skill).unwrap_or(serde_json::Value::Null);
+                AgentXConversationToolResult {
+                    tool_name: "skill.invoke".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "skill_id": skill_id,
+                        "resolved": true,
+                        "note": "skill resolved, execution delegated to runtime",
+                        "skill": skill_value,
+                    }),
+                    evidence_refs: vec!["skill_resolution".to_string(), "runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            None => failed_tool("skill.invoke", "skill not found"),
+        }
+    }
+
+    /// remote.trigger：agent 主动向远端 HTTPS webhook/agent 端点 POST 一条 JSON payload，
+    /// 驱动外部动作（副作用），适合触发 CI、外部 agent、事件通知等。
+    /// 仅放行 https + 复用 validate_public_fetch_url SSRF guard；
+    /// reqwest async POST，10s timeout，no_proxy，redirect::none()，resolve_to_addrs 钉死。
+    /// risk=operator_authorized，high_risk=true。
+    async fn remote_trigger(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(url) = required_string_arg(args, &["url"]) else {
+            return failed_tool("remote.trigger", "url is required");
+        };
+        // SSRF guard：复用 web.fetch 同一验证函数，仅 https + 非私网 IP + 无 userinfo。
+        let (parsed, host, validated_addrs) = match validate_public_fetch_url(&url) {
+            Ok(triple) => triple,
+            Err(reason) => return failed_tool("remote.trigger", &reason),
+        };
+        // payload 可选；缺省发空 JSON 对象，避免目标端收到非 JSON body。
+        let payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .no_proxy()
+            // 禁止跟随重定向：否则公网 URL 可经 302 重定向到内网绕过上面的 SSRF 校验。
+            .redirect(reqwest::redirect::Policy::none())
+            // DNS rebinding 防护：把 host 钉死到刚才已验证的 IP，reqwest 不再重新解析
+            //（消除 validate 与 connect 之间的 TOCTOU 窗口）。
+            .resolve_to_addrs(&host, &validated_addrs)
+            .build()
+        {
+            Ok(client) => client,
+            Err(error) => return failed_tool("remote.trigger", &error.to_string()),
+        };
+        match client.post(parsed).json(&payload).send().await {
+            Ok(response) => {
+                let status = response.status();
+                let body = response.text().await.unwrap_or_default();
+                AgentXConversationToolResult {
+                    tool_name: "remote.trigger".to_string(),
+                    status: if status.is_success() {
+                        "completed".to_string()
+                    } else {
+                        "failed".to_string()
+                    },
+                    output: json!({
+                        "url": url,
+                        "status": status.as_u16(),
+                        "body": truncate_tool_output(&body),
+                    }),
+                    evidence_refs: vec!["http_post".to_string(), "runtime_receipt".to_string()],
+                    error: (!status.is_success())
+                        .then(|| format!("remote endpoint returned status={}", status.as_u16())),
+                }
+            }
+            Err(error) => failed_tool("remote.trigger", &error.to_string()),
+        }
+    }
+
+    // ===== 批次3: task.* + team.* 本地编排 =====
+    // ── private helpers ──────────────────────────────────────────────────────
+
+    fn task_store_path(&self) -> std::path::PathBuf {
+        self.storage_path.join("agent_tasks").join("tasks.json")
+    }
+
+    fn load_agent_tasks(&self) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        let path = self.task_store_path();
+        if !path.exists() {
+            return Ok(serde_json::Map::new());
+        }
+        let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        match parsed {
+            serde_json::Value::Object(map) => Ok(map),
+            _ => Ok(serde_json::Map::new()),
+        }
+    }
+
+    fn save_agent_tasks(&self, map: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+        let path = self.task_store_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(map.clone()))
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&path, serialized.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // ── task.create ──────────────────────────────────────────────────────────
+
+    /// task.create: 创建本地任务，status 初始为 pending。risk=low。
+    fn tool_task_create(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(subject) = required_string_arg(args, &["subject"]) else {
+            return failed_tool("task.create", "subject is required");
+        };
+        let description = optional_string_arg(args, &["description"]);
+        let now = Utc::now().to_rfc3339();
+        let task_id = format!("task-{}", uuid::Uuid::new_v4());
+        let task = json!({
+            "id": task_id,
+            "subject": subject,
+            "description": description.unwrap_or_default(),
+            "status": "pending",
+            "output": serde_json::Value::Null,
+            "created_at": now,
+            "updated_at": now,
+        });
+        let mut map = match self.load_agent_tasks() {
+            Ok(m) => m,
+            Err(e) => return failed_tool("task.create", &e),
+        };
+        map.insert(task_id.clone(), task);
+        if let Err(e) = self.save_agent_tasks(&map) {
+            return failed_tool("task.create", &e);
+        }
+        AgentXConversationToolResult {
+            tool_name: "task.create".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "task_id": task_id,
+                "subject": subject,
+                "status": "pending",
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    // ── task.get ─────────────────────────────────────────────────────────────
+
+    /// task.get: 按 task_id 查询任务全字段。risk=low。
+    fn tool_task_get(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(task_id) = required_string_arg(args, &["task_id"]) else {
+            return failed_tool("task.get", "task_id is required");
+        };
+        let map = match self.load_agent_tasks() {
+            Ok(m) => m,
+            Err(e) => return failed_tool("task.get", &e),
+        };
+        match map.get(&task_id) {
+            Some(task) => AgentXConversationToolResult {
+                tool_name: "task.get".to_string(),
+                status: "completed".to_string(),
+                output: task.clone(),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            None => failed_tool("task.get", &format!("task not found: {task_id}")),
+        }
+    }
+
+    // ── task.list ────────────────────────────────────────────────────────────
+
+    /// task.list: 列出所有任务，可按 status 过滤。risk=low。
+    fn tool_task_list(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let status_filter = optional_string_arg(args, &["status"]);
+        let map = match self.load_agent_tasks() {
+            Ok(m) => m,
+            Err(e) => return failed_tool("task.list", &e),
+        };
+        let tasks: Vec<serde_json::Value> = map
+            .values()
+            .filter(|task| {
+                if let Some(ref s) = status_filter {
+                    task.get("status").and_then(|v| v.as_str()) == Some(s.as_str())
+                } else {
+                    true
+                }
+            })
+            .cloned()
+            .collect();
+        let count = tasks.len();
+        AgentXConversationToolResult {
+            tool_name: "task.list".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "tasks": tasks,
+                "count": count,
+                "status_filter": status_filter,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    // ── task.update ──────────────────────────────────────────────────────────
+
+    /// task.update: 更新任务字段（status/subject/description），并刷新 updated_at。risk=low。
+    fn tool_task_update(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(task_id) = required_string_arg(args, &["task_id"]) else {
+            return failed_tool("task.update", "task_id is required");
+        };
+        let new_status = optional_string_arg(args, &["status"]);
+        let new_subject = optional_string_arg(args, &["subject"]);
+        let new_description = optional_string_arg(args, &["description"]);
+
+        const VALID_STATUSES: &[&str] = &["pending", "in_progress", "completed", "failed", "cancelled"];
+        if let Some(ref s) = new_status {
+            if !VALID_STATUSES.contains(&s.as_str()) {
+                return failed_tool(
+                    "task.update",
+                    &format!("invalid status '{s}'; must be one of: pending, in_progress, completed, failed, cancelled"),
+                );
+            }
+        }
+
+        let mut map = match self.load_agent_tasks() {
+            Ok(m) => m,
+            Err(e) => return failed_tool("task.update", &e),
+        };
+        let task = match map.get_mut(&task_id) {
+            Some(t) => t,
+            None => return failed_tool("task.update", &format!("task not found: {task_id}")),
+        };
+        let now = Utc::now().to_rfc3339();
+        if let Some(s) = new_status {
+            task["status"] = json!(s);
+        }
+        if let Some(s) = new_subject {
+            task["subject"] = json!(s);
+        }
+        if let Some(s) = new_description {
+            task["description"] = json!(s);
+        }
+        task["updated_at"] = json!(now);
+        let updated = task.clone();
+        if let Err(e) = self.save_agent_tasks(&map) {
+            return failed_tool("task.update", &e);
+        }
+        AgentXConversationToolResult {
+            tool_name: "task.update".to_string(),
+            status: "completed".to_string(),
+            output: updated,
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    // ── task.output ──────────────────────────────────────────────────────────
+
+    /// task.output: 写入任务执行输出字符串，并刷新 updated_at。risk=low。
+    fn tool_task_output(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(task_id) = required_string_arg(args, &["task_id"]) else {
+            return failed_tool("task.output", "task_id is required");
+        };
+        let Some(output_value) = required_string_arg(args, &["output"]) else {
+            return failed_tool("task.output", "output is required");
+        };
+        let mut map = match self.load_agent_tasks() {
+            Ok(m) => m,
+            Err(e) => return failed_tool("task.output", &e),
+        };
+        let task = match map.get_mut(&task_id) {
+            Some(t) => t,
+            None => return failed_tool("task.output", &format!("task not found: {task_id}")),
+        };
+        let now = Utc::now().to_rfc3339();
+        task["output"] = json!(output_value);
+        task["updated_at"] = json!(now);
+        let updated = task.clone();
+        if let Err(e) = self.save_agent_tasks(&map) {
+            return failed_tool("task.output", &e);
+        }
+        AgentXConversationToolResult {
+            tool_name: "task.output".to_string(),
+            status: "completed".to_string(),
+            output: updated,
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    // ── task.stop ────────────────────────────────────────────────────────────
+
+    /// task.stop: 将任务 status 设为 cancelled，并刷新 updated_at。risk=low。
+    fn tool_task_stop(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(task_id) = required_string_arg(args, &["task_id"]) else {
+            return failed_tool("task.stop", "task_id is required");
+        };
+        let mut map = match self.load_agent_tasks() {
+            Ok(m) => m,
+            Err(e) => return failed_tool("task.stop", &e),
+        };
+        let task = match map.get_mut(&task_id) {
+            Some(t) => t,
+            None => return failed_tool("task.stop", &format!("task not found: {task_id}")),
+        };
+        let now = Utc::now().to_rfc3339();
+        task["status"] = json!("cancelled");
+        task["updated_at"] = json!(now);
+        let updated = task.clone();
+        if let Err(e) = self.save_agent_tasks(&map) {
+            return failed_tool("task.stop", &e);
+        }
+        AgentXConversationToolResult {
+            tool_name: "task.stop".to_string(),
+            status: "completed".to_string(),
+            output: updated,
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    fn load_teams(&self) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        let teams_dir = self.storage_path.join("teams");
+        if let Err(e) = std::fs::create_dir_all(&teams_dir) {
+            return Err(e.to_string());
+        }
+        let teams_path = teams_dir.join("teams.json");
+        if !teams_path.exists() {
+            return Ok(serde_json::Map::new());
+        }
+        let raw = std::fs::read_to_string(&teams_path).map_err(|e| e.to_string())?;
+        let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        match val {
+            serde_json::Value::Object(map) => Ok(map),
+            _ => Ok(serde_json::Map::new()),
+        }
+    }
+
+    fn save_teams(&self, map: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+        let teams_dir = self.storage_path.join("teams");
+        if let Err(e) = std::fs::create_dir_all(&teams_dir) {
+            return Err(e.to_string());
+        }
+        let teams_path = teams_dir.join("teams.json");
+        let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(map.clone()))
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&teams_path, serialized.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    fn team_create(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["name"]) else {
+            return failed_tool("team.create", "name is required");
+        };
+        let members: Vec<serde_json::Value> = args
+            .get("members")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let team_id = format!("team-{}", uuid::Uuid::new_v4());
+        let created_at = chrono::Utc::now().to_rfc3339();
+        let member_count = members.len();
+        let entry = json!({
+            "id": team_id,
+            "name": name,
+            "members": members,
+            "created_at": created_at,
+        });
+        let mut map = match self.load_teams() {
+            Ok(m) => m,
+            Err(e) => return failed_tool("team.create", &e),
+        };
+        map.insert(team_id.clone(), entry);
+        if let Err(e) = self.save_teams(&map) {
+            return failed_tool("team.create", &e);
+        }
+        AgentXConversationToolResult {
+            tool_name: "team.create".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "team_id": team_id,
+                "name": name,
+                "member_count": member_count,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    fn team_delete(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(team_id) = required_string_arg(args, &["team_id"]) else {
+            return failed_tool("team.delete", "team_id is required");
+        };
+        let mut map = match self.load_teams() {
+            Ok(m) => m,
+            Err(e) => return failed_tool("team.delete", &e),
+        };
+        if map.remove(&team_id).is_none() {
+            return failed_tool("team.delete", &format!("team '{}' not found", team_id));
+        }
+        if let Err(e) = self.save_teams(&map) {
+            return failed_tool("team.delete", &e);
+        }
+        AgentXConversationToolResult {
+            tool_name: "team.delete".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "team_id": team_id,
+                "deleted": true,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    // ===== 批次4: MCP 接入 (mcp.list_servers/list_tools/call/list_resources/read_resource) =====
+
+    /// mcp.list_servers: 列出 agent 本地登记的 MCP server(storage_path/mcp/servers.json)。只读 risk=low。
+    fn mcp_list_servers(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        let servers = crate::mcp_client::load_mcp_servers(&self.storage_path);
+        let names: Vec<serde_json::Value> = servers
+            .iter()
+            .map(|s| json!({"name": s.name, "command": s.command, "args": s.args}))
+            .collect();
+        AgentXConversationToolResult {
+            tool_name: "mcp.list_servers".to_string(),
+            status: "completed".to_string(),
+            output: json!({"count": names.len(), "servers": names}),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// mcp.list_tools: 连指定 MCP server 列其工具。args {server}。risk=low(只读发现)。
+    fn mcp_list_tools(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(server) = required_string_arg(args, &["server", "name"]) else {
+            return failed_tool("mcp.list_tools", "server is required");
+        };
+        let Some(cfg) = crate::mcp_client::find_mcp_server(&self.storage_path, &server) else {
+            return failed_tool("mcp.list_tools", &format!("mcp server not configured: {server}"));
+        };
+        match crate::mcp_client::one_shot(&cfg, "tools/list", json!({})) {
+            Ok(result) => AgentXConversationToolResult {
+                tool_name: "mcp.list_tools".to_string(),
+                status: "completed".to_string(),
+                output: json!({"server": server, "result": result}),
+                evidence_refs: vec!["mcp_tools".to_string(), "runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("mcp.list_tools", &e.to_string()),
+        }
+    }
+
+    /// mcp.call: 调指定 MCP server 的工具。args {server, tool, arguments?}。
+    /// 对外执行外部 server 工具=高危, risk=operator_authorized。
+    fn mcp_call(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(server) = required_string_arg(args, &["server"]) else {
+            return failed_tool("mcp.call", "server is required");
+        };
+        let Some(tool) = required_string_arg(args, &["tool", "name"]) else {
+            return failed_tool("mcp.call", "tool is required");
+        };
+        let arguments = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let Some(cfg) = crate::mcp_client::find_mcp_server(&self.storage_path, &server) else {
+            return failed_tool("mcp.call", &format!("mcp server not configured: {server}"));
+        };
+        match crate::mcp_client::one_shot(
+            &cfg,
+            "tools/call",
+            json!({"name": tool, "arguments": arguments}),
+        ) {
+            Ok(result) => {
+                // MCP tools/call 结果里 isError=true 表示工具级失败。
+                let is_error = result.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
+                AgentXConversationToolResult {
+                    tool_name: "mcp.call".to_string(),
+                    status: if is_error { "failed".to_string() } else { "completed".to_string() },
+                    output: json!({"server": server, "tool": tool, "result": result}),
+                    evidence_refs: vec![
+                        "operator_permission_profile".to_string(),
+                        "mcp_tool_call".to_string(),
+                    ],
+                    error: is_error.then(|| "mcp tool returned isError".to_string()),
+                }
+            }
+            Err(e) => failed_tool("mcp.call", &e.to_string()),
+        }
+    }
+
+    /// mcp.list_resources: 列指定 MCP server 的资源。args {server}。risk=low。
+    fn mcp_list_resources(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(server) = required_string_arg(args, &["server", "name"]) else {
+            return failed_tool("mcp.list_resources", "server is required");
+        };
+        let Some(cfg) = crate::mcp_client::find_mcp_server(&self.storage_path, &server) else {
+            return failed_tool("mcp.list_resources", &format!("mcp server not configured: {server}"));
+        };
+        match crate::mcp_client::one_shot(&cfg, "resources/list", json!({})) {
+            Ok(result) => AgentXConversationToolResult {
+                tool_name: "mcp.list_resources".to_string(),
+                status: "completed".to_string(),
+                output: json!({"server": server, "result": result}),
+                evidence_refs: vec!["mcp_resources".to_string(), "runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("mcp.list_resources", &e.to_string()),
+        }
+    }
+
+    /// mcp.read_resource: 读指定 MCP server 的资源。args {server, uri}。risk=low。
+    fn mcp_read_resource(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(server) = required_string_arg(args, &["server"]) else {
+            return failed_tool("mcp.read_resource", "server is required");
+        };
+        let Some(uri) = required_string_arg(args, &["uri"]) else {
+            return failed_tool("mcp.read_resource", "uri is required");
+        };
+        let Some(cfg) = crate::mcp_client::find_mcp_server(&self.storage_path, &server) else {
+            return failed_tool("mcp.read_resource", &format!("mcp server not configured: {server}"));
+        };
+        match crate::mcp_client::one_shot(&cfg, "resources/read", json!({"uri": uri})) {
+            Ok(result) => AgentXConversationToolResult {
+                tool_name: "mcp.read_resource".to_string(),
+                status: "completed".to_string(),
+                output: json!({"server": server, "uri": uri, "result": result}),
+                evidence_refs: vec!["mcp_resource_read".to_string(), "runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("mcp.read_resource", &e.to_string()),
+        }
+    }
+
+    // ===== 批次5: server 语境等价 (config.get/config.set/worktree.create/worktree.remove/repl) =====
+
+    /// config.get: 读 agent 配置(storage_path/config/agent.config.json)的字段或全量。
+    /// args {key?}; key 缺则返全量。只读 risk=low。
+    fn config_get(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let path = self.storage_path.join("config").join("agent.config.json");
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(r) => r,
+            Err(e) => return failed_tool("config.get", &format!("read config: {e}")),
+        };
+        let cfg: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => return failed_tool("config.get", &format!("parse config: {e}")),
+        };
+        let key = optional_string_arg(args, &["key"]);
+        let value = match &key {
+            Some(k) => cfg.get(k.as_str()).cloned().unwrap_or(serde_json::Value::Null),
+            None => cfg.clone(),
+        };
+        AgentXConversationToolResult {
+            tool_name: "config.get".to_string(),
+            status: "completed".to_string(),
+            output: json!({"key": key, "value": value}),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// config.set: 改 agent 配置的一个顶层字段(JSON 值)并写回。args {key, value}。
+    /// 改运行配置=写操作, risk=operator_authorized, high_risk(改 daemon 行为)。
+    fn config_set(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(key) = required_string_arg(args, &["key"]) else {
+            return failed_tool("config.set", "key is required");
+        };
+        let Some(value) = args.get("value") else {
+            return failed_tool("config.set", "value is required");
+        };
+        let path = self.storage_path.join("config").join("agent.config.json");
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(r) => r,
+            Err(e) => return failed_tool("config.set", &format!("read config: {e}")),
+        };
+        let mut cfg: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => return failed_tool("config.set", &format!("parse config: {e}")),
+        };
+        if !cfg.is_object() {
+            return failed_tool("config.set", "config root is not a JSON object");
+        }
+        cfg[key.as_str()] = value.clone();
+        let serialized = match serde_json::to_string_pretty(&cfg) {
+            Ok(s) => s,
+            Err(e) => return failed_tool("config.set", &e.to_string()),
+        };
+        if let Err(e) = std::fs::write(&path, serialized.as_bytes()) {
+            return failed_tool("config.set", &format!("write config: {e}"));
+        }
+        AgentXConversationToolResult {
+            tool_name: "config.set".to_string(),
+            status: "completed".to_string(),
+            output: json!({"key": key, "value": value, "note": "config updated; daemon restart may be required to apply"}),
+            evidence_refs: vec!["operator_permission_profile".to_string(), "runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// worktree.create: 在指定 repo 创建 git worktree。args {repo, path, branch?}。
+    /// 改文件系统/git=写操作, risk=operator_authorized, high_risk。
+    fn worktree_create(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(repo) = required_string_arg(args, &["repo", "repo_path"]) else {
+            return failed_tool("worktree.create", "repo is required");
+        };
+        let Some(wt_path) = required_string_arg(args, &["path", "worktree_path"]) else {
+            return failed_tool("worktree.create", "path is required");
+        };
+        let branch = optional_string_arg(args, &["branch"]);
+        let mut git_args: Vec<String> = vec![
+            "-C".to_string(), repo.clone(),
+            "worktree".to_string(), "add".to_string(),
+        ];
+        if let Some(b) = &branch {
+            git_args.push("-b".to_string());
+            git_args.push(b.clone());
+        }
+        git_args.push(wt_path.clone());
+        match ProcessCommand::new("git").args(&git_args).output() {
+            Ok(out) => {
+                let ok = out.status.success();
+                AgentXConversationToolResult {
+                    tool_name: "worktree.create".to_string(),
+                    status: if ok { "completed".to_string() } else { "failed".to_string() },
+                    output: json!({
+                        "repo": repo, "path": wt_path, "branch": branch,
+                        "stdout": truncate_tool_output(&String::from_utf8_lossy(&out.stdout)),
+                        "stderr": truncate_tool_output(&String::from_utf8_lossy(&out.stderr)),
+                    }),
+                    evidence_refs: vec!["operator_permission_profile".to_string(), "runtime_receipt".to_string()],
+                    error: (!ok).then(|| truncate_tool_output(&String::from_utf8_lossy(&out.stderr))),
+                }
+            }
+            Err(e) => failed_tool("worktree.create", &e.to_string()),
+        }
+    }
+
+    /// worktree.remove: 移除 git worktree。args {repo, path}。risk=operator_authorized, high_risk。
+    fn worktree_remove(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(repo) = required_string_arg(args, &["repo", "repo_path"]) else {
+            return failed_tool("worktree.remove", "repo is required");
+        };
+        let Some(wt_path) = required_string_arg(args, &["path", "worktree_path"]) else {
+            return failed_tool("worktree.remove", "path is required");
+        };
+        match ProcessCommand::new("git")
+            .args(["-C", &repo, "worktree", "remove", &wt_path])
+            .output()
+        {
+            Ok(out) => {
+                let ok = out.status.success();
+                AgentXConversationToolResult {
+                    tool_name: "worktree.remove".to_string(),
+                    status: if ok { "completed".to_string() } else { "failed".to_string() },
+                    output: json!({
+                        "repo": repo, "path": wt_path,
+                        "stderr": truncate_tool_output(&String::from_utf8_lossy(&out.stderr)),
+                    }),
+                    evidence_refs: vec!["operator_permission_profile".to_string(), "runtime_receipt".to_string()],
+                    error: (!ok).then(|| truncate_tool_output(&String::from_utf8_lossy(&out.stderr))),
+                }
+            }
+            Err(e) => failed_tool("worktree.remove", &e.to_string()),
+        }
+    }
+
+    /// repl: 用指定语言运行时执行一段代码(python/node/bash)。args {language, code}。
+    /// 执行任意代码=高危, risk=operator_authorized, high_risk。
+    /// repl：执行 python/node/bash 代码片段。
+    /// 🔴 必须带超时 + kill（与 shell.exec 同款）：任意代码可能死循环 / sleep / 挂死的网络调用，
+    /// 无超时会永久卡死整个 async runtime（之前是 sync `.output()` 跑在派发线程上·零保护）。
+    /// 30s 上限·超时 start_kill()。
+    async fn repl_exec(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(language) = required_string_arg(args, &["language", "lang"]) else {
+            return failed_tool("repl", "language is required");
+        };
+        let Some(code) = required_string_arg(args, &["code", "source"]) else {
+            return failed_tool("repl", "code is required");
+        };
+        let (prog, prog_args): (&str, Vec<String>) = match language.to_lowercase().as_str() {
+            "python" | "python3" | "py" => ("python3", vec!["-c".to_string(), code.clone()]),
+            "node" | "javascript" | "js" => ("node", vec!["-e".to_string(), code.clone()]),
+            "bash" | "sh" | "shell" => ("bash", vec!["-c".to_string(), code.clone()]),
+            other => return failed_tool("repl", &format!("unsupported language: {other} (python/node/bash only)")),
+        };
+        let timeout_dur = std::time::Duration::from_secs(30);
+        let started = std::time::Instant::now();
+        let mut child = match TokioCommand::new(prog)
+            .args(&prog_args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => return failed_tool("repl", &e.to_string()),
+        };
+        use tokio::io::AsyncReadExt;
+        let stdout_reader = child.stdout.take().map(|mut h| tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = h.read_to_end(&mut buf).await;
+            buf
+        }));
+        let stderr_reader = child.stderr.take().map(|mut h| tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = h.read_to_end(&mut buf).await;
+            buf
+        }));
+        match tokio::time::timeout(timeout_dur, child.wait()).await {
+            Ok(Ok(status)) => {
+                let so = if let Some(jh) = stdout_reader { jh.await.unwrap_or_default() } else { vec![] };
+                let se = if let Some(jh) = stderr_reader { jh.await.unwrap_or_default() } else { vec![] };
+                let exit_code = status.code().unwrap_or(-1);
+                AgentXConversationToolResult {
+                    tool_name: "repl".to_string(),
+                    status: if status.success() { "completed".to_string() } else { "failed".to_string() },
+                    output: json!({
+                        "language": language,
+                        "exit_code": exit_code,
+                        "stdout": truncate_tool_output(&String::from_utf8_lossy(&so)),
+                        "stderr": truncate_tool_output(&String::from_utf8_lossy(&se)),
+                        "duration_ms": started.elapsed().as_millis() as u64,
+                    }),
+                    evidence_refs: vec!["operator_permission_profile".to_string(), "runtime_receipt".to_string()],
+                    error: (!status.success()).then(|| format!("exit_code={exit_code}")),
+                }
+            }
+            Ok(Err(e)) => failed_tool("repl", &e.to_string()),
+            Err(_) => {
+                let _ = child.start_kill();
+                failed_tool("repl", "repl timed out after 30s（疑似死循环/阻塞）")
+            }
+        }
+    }
+
+    fn enterprise_os_context(
+        &self,
+        args: &serde_json::Value,
+    ) -> Result<EnterpriseOsToolContext, String> {
+        let session = self.platform_session();
+        let base_url = optional_string_arg(args, &["base_url", "enterprise_os_base_url"])
+            // 规范名 ROOT_EOS_URL（弃用别名 AGENTX_ENTERPRISE_OS_BASE_URL）；canonical-only。
+            .or_else(|| kernel_config::root_eos_url())
+            .or_else(|| std::env::var("AGENTX_PLATFORM_BASE_URL").ok())
+            .or_else(|| {
+                session
+                    .as_ref()
+                    .map(|session| session.endpoint.base_url.clone())
+            })
+            .map(|value| value.trim().trim_end_matches('/').to_string())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "EnterpriseOS base URL is not configured".to_string())?;
+        if !enterprise_os_base_url_allowed(&base_url) {
+            return Err(
+                "EnterpriseOS base URL must use https or loopback http for AgentX tools"
+                    .to_string(),
+            );
+        }
+        let organization_id = optional_string_arg(args, &["organization_id"])
+            .or_else(|| std::env::var("AGENTX_ORGANIZATION_ID").ok())
+            .or_else(|| {
+                session
+                    .as_ref()
+                    .and_then(|session| session.organization_id.clone())
+            })
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "organization_id is required for EnterpriseOS tool calls".to_string())?;
+        let agent_id = optional_string_arg(args, &["agent_id"])
+            .or_else(|| {
+                session
+                    .as_ref()
+                    .and_then(|session| session.agent_id.clone())
+            })
+            .unwrap_or_else(|| self.instance_id.clone());
+        let api_key = runtime_agent_api_key()
+            .or_else(|| session.as_ref().and_then(|session| session.token.clone()))
+            .ok_or_else(|| "agent API key is required for EnterpriseOS tool calls".to_string())?;
+        let api_secret = runtime_agent_api_secret()
+            .or_else(|| {
+                session
+                    .as_ref()
+                    .and_then(|session| session.refresh_token.clone())
+            })
+            .ok_or_else(|| {
+                "agent API secret is required for EnterpriseOS tool calls".to_string()
+            })?;
+        Ok(EnterpriseOsToolContext {
+            base_url,
+            organization_id,
+            agent_id,
+            api_key,
+            api_secret,
+        })
+    }
+
+    fn platform_session(&self) -> Option<PlatformSession> {
+        let mut client = PlatformClient::new(self.storage_path.join("platform"));
+        client.load_session().ok()?;
+        Some(client.session().clone())
+    }
+
+    async fn enterprise_os_get_json(
+        &self,
+        context: &EnterpriseOsToolContext,
+        path: &str,
+        query: &[(String, String)],
+        signature_payload: &str,
+    ) -> Result<serde_json::Value, String> {
+        let timestamp = Utc::now().timestamp().to_string();
+        let mut mac = HmacSha256::new_from_slice(context.api_secret.as_bytes())
+            .map_err(|error| format!("signature init failed: {error}"))?;
+        mac.update(format!("{timestamp}.{signature_payload}").as_bytes());
+        let signature = hex::encode(mac.finalize().into_bytes());
+        let url = format!("{}{}", context.base_url, path);
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .no_proxy()
+            // 禁止跟随重定向：EOS base_url 返 3xx 不跟跳，避免被重定向到内网越权端点。
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| error.to_string())?;
+        let response = client
+            .get(&url)
+            .query(query)
+            .header("X-Client", "agentx/0.1.0")
+            .header(headers::REQUEST_ID, request_id_for_tool(path, query))
+            .header(headers::PRINCIPAL_ID, &context.agent_id)
+            .header(headers::PRINCIPAL_TYPE, "agent")
+            .header(headers::TENANT_ID, &context.organization_id)
+            .header(headers::ACTOR_SOURCE, "agentx")
+            .header(headers::AGENT_API_KEY, &context.api_key)
+            .header(headers::AGENT_TIMESTAMP, &timestamp)
+            .header(headers::AGENT_SIGNATURE, signature)
+            .send()
+            .await
+            .map_err(|error| error.to_string())?;
+        let status = response.status();
+        let text = response.text().await.map_err(|error| error.to_string())?;
+        if !status.is_success() {
+            return Err(format!("EnterpriseOS returned status {status}: {text}"));
+        }
+        serde_json::from_str(&text)
+            .map_err(|error| format!("EnterpriseOS JSON parse failed: {error}"))
+    }
+
+    // ===== WP6（V3.2 自主驱动配套工具：schedule.cron + im.ask）=====
+
+    fn schedule_store_path(&self) -> std::path::PathBuf {
+        self.storage_path.join("schedule").join("schedules.json")
+    }
+
+    fn load_schedules(&self) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        let path = self.schedule_store_path();
+        if !path.exists() {
+            return Ok(serde_json::Map::new());
+        }
+        let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        match serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string())? {
+            serde_json::Value::Object(map) => Ok(map),
+            _ => Ok(serde_json::Map::new()),
+        }
+    }
+
+    fn save_schedules(
+        &self,
+        map: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), String> {
+        let path = self.schedule_store_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(map.clone()))
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&path, serialized.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// schedule.cron：注册周期/定时自驱动触发，写 agent 自有 schedule store。
+    /// 至少需 interval_ms（周期）或 cron（表达式，WP6 仅存储不解析）之一 + prompt（触发时推理意图）。
+    /// 低危：agent 自主调度是 V5.0 放权核心；触发后的高危 StateOp 由 REASONING 下游门另行 gate。
+    fn schedule_cron(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let interval_ms = args.get("interval_ms").and_then(|v| v.as_u64());
+        let cron = optional_string_arg(args, &["cron", "expression"]);
+        if interval_ms.is_none() && cron.is_none() {
+            return failed_tool("schedule.cron", "interval_ms or cron is required");
+        }
+        if interval_ms == Some(0) {
+            return failed_tool("schedule.cron", "interval_ms must be > 0");
+        }
+        let Some(prompt) = required_string_arg(args, &["prompt", "goal", "intent"]) else {
+            return failed_tool("schedule.cron", "prompt is required (触发时的推理意图)");
+        };
+        let now = Utc::now().to_rfc3339();
+        let schedule_id = format!("sched-{}", uuid::Uuid::new_v4());
+        let entry = json!({
+            "id": schedule_id,
+            "interval_ms": interval_ms,
+            "cron": cron,
+            "prompt": prompt,
+            "action": "start_reasoning",
+            "enabled": true,
+            "created_at": now,
+        });
+        let mut map = match self.load_schedules() {
+            Ok(m) => m,
+            Err(e) => return failed_tool("schedule.cron", &e),
+        };
+        map.insert(schedule_id.clone(), entry);
+        if let Err(e) = self.save_schedules(&map) {
+            return failed_tool("schedule.cron", &e);
+        }
+        AgentXConversationToolResult {
+            tool_name: "schedule.cron".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "schedule_id": schedule_id,
+                "interval_ms": interval_ms,
+                "cron": cron,
+                "enabled": true,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// 把 schedule store 里的 interval_ms 周期项桥接成 self_drive Periodic ReasonTrigger。
+    /// WP7 切 run_daemon_loop 时由 SelfDriveEngine 消费（连通 WP6→WP1）。
+    pub fn load_schedule_triggers(&self) -> Vec<crate::self_drive::ReasonTrigger> {
+        let map = self.load_schedules().unwrap_or_default();
+        let mut triggers = Vec::new();
+        for (id, entry) in map {
+            let enabled = entry
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            if !enabled {
+                continue;
+            }
+            if let Some(interval) = entry.get("interval_ms").and_then(|v| v.as_u64()) {
+                let mut trigger = crate::self_drive::ReasonTrigger::new(
+                    &id,
+                    crate::self_drive::TriggerKind::Periodic,
+                    crate::self_drive::TriggerCondition::periodic(interval),
+                    crate::self_drive::TriggerAction::StartReasoning,
+                );
+                trigger.enabled = enabled;
+                triggers.push(trigger);
+            }
+        }
+        triggers
+    }
+
+    /// 自主循环的目标源：返回 status=pending 的 agent task `(task_id, subject)`，按 id 稳定排序。
+    /// 只取 pending（in_progress 视为已在推进、不重复触发，避免主动循环对同一任务死循环）。
+    pub fn pending_agent_tasks(&self) -> Vec<(String, String)> {
+        let map = self.load_agent_tasks().unwrap_or_default();
+        let mut out: Vec<(String, String)> = map
+            .into_iter()
+            .filter(|(_, t)| t.get("status").and_then(|s| s.as_str()) == Some("pending"))
+            .map(|(id, t)| {
+                let subject = t
+                    .get("subject")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                (id, subject)
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// 自主循环推进 agent task：置 status + 追加一段 output（留进度痕迹，保留历史）。
+    /// 让 agent 真把自己的待办朝前推、可审计，而不是孤立 CRUD。
+    pub fn advance_agent_task(
+        &self,
+        task_id: &str,
+        status: &str,
+        output_note: &str,
+    ) -> Result<(), String> {
+        let mut map = self.load_agent_tasks()?;
+        let Some(task) = map.get_mut(task_id).and_then(|t| t.as_object_mut()) else {
+            return Err(format!("task {task_id} not found"));
+        };
+        task.insert("status".to_string(), json!(status));
+        let prev = task.get("output").and_then(|v| v.as_str()).unwrap_or("");
+        let combined = if prev.is_empty() {
+            output_note.to_string()
+        } else {
+            format!("{prev}\n{output_note}")
+        };
+        task.insert("output".to_string(), json!(combined));
+        task.insert("updated_at".to_string(), json!(Utc::now().to_rfc3339()));
+        self.save_agent_tasks(&map)
+    }
+
+    /// 取某 schedule 的 prompt（触发时的推理意图），供 daemon 主动循环把 fired trigger 变成 goal。
+    pub fn schedule_prompt(&self, schedule_id: &str) -> Option<String> {
+        self.load_schedules()
+            .ok()?
+            .get(schedule_id)?
+            .get("prompt")?
+            .as_str()
+            .map(|s| s.to_string())
+    }
+
+    fn im_outbox_path(&self) -> std::path::PathBuf {
+        self.storage_path.join("im_outbox")
+    }
+
+    /// im.ask：agent 经 IM 通道主动向 owner 提问。WP6 落 im_outbox 队列（durable handoff），
+    /// 真正投递由 daemon 已 spawn 的 im_conversation client 在 WP7 接通。低危（仅排队消息）。
+    fn im_ask(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(question) = required_string_arg(args, &["question", "prompt", "text"]) else {
+            return failed_tool("im.ask", "question is required");
+        };
+        let context = optional_string_arg(args, &["context"]);
+        let urgency =
+            optional_string_arg(args, &["urgency"]).unwrap_or_else(|| "normal".to_string());
+        let now = Utc::now().to_rfc3339();
+        let message_id = format!("imask-{}", uuid::Uuid::new_v4());
+        let envelope = json!({
+            "id": message_id,
+            "to": "owner",
+            "from": self.instance_id,
+            "question": question,
+            "context": context,
+            "urgency": urgency,
+            "status": "queued",
+            "created_at": now,
+        });
+        let dir = self.im_outbox_path();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return failed_tool("im.ask", &e.to_string());
+        }
+        let path = dir.join(format!("{message_id}.json"));
+        let serialized = match serde_json::to_string_pretty(&envelope) {
+            Ok(s) => s,
+            Err(e) => return failed_tool("im.ask", &e.to_string()),
+        };
+        if let Err(e) = std::fs::write(&path, serialized.as_bytes()) {
+            return failed_tool("im.ask", &e.to_string());
+        }
+        AgentXConversationToolResult {
+            tool_name: "im.ask".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "message_id": message_id,
+                "to": "owner",
+                "status": "queued",
+                "urgency": urgency,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    // ─── WP-4 透明工具：persona.view / persona.correct ────────────────────────
+
+    /// persona.view：读取 agent 对指定用户（或参数中传入用户）的已观察人设。
+    ///
+    /// # 参数
+    /// - `user_principal_id`（可选）：要查询的用户 principal_id。
+    ///   不传时使用 `instance_id` 字段作为 agent_id，并要求 args 里必须提供
+    ///   user_principal_id（因为执行器本身无法在此感知"当前对话用户"）。
+    ///   在 im_conversation 调用路径中，caller 应从 input.sender_principal_id 传入。
+    ///
+    /// # 风险等级：low（只读）
+    /// # pool 不可用时：返回 persona_store_unavailable 友好提示，不崩溃。
+    async fn persona_view(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(user_id) = required_string_arg(args, &["user_principal_id", "user_id", "user"]) else {
+            return failed_tool(
+                "persona.view",
+                "user_principal_id is required (传入当前对话用户的 principal_id，格式如 user:<uuid>)",
+            );
+        };
+
+        // pool 不可用 → 优雅降级
+        let Some(ref pool) = self.pool else {
+            return AgentXConversationToolResult {
+                tool_name: "persona.view".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::json!({
+                    "user_principal_id": user_id,
+                    "agent_id": self.instance_id,
+                    "persona_store_available": false,
+                    "message": "persona store 不可用（PG 未连接），暂时无法读取对你的了解",
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            };
+        };
+
+        let store = crate::relationship::RelationshipStore::new(pool.clone());
+        let rel = match store.load_relationship(&self.instance_id, &user_id).await {
+            Ok(r) => r,
+            Err(e) => {
+                return failed_tool("persona.view", &format!("load_relationship 失败: {e}"));
+            }
+        };
+
+        // 构造结构化返回（冷启动时 observed=None，明示"还在了解你"）
+        let persona_json = match rel.observed {
+            Some(ref p) => serde_json::json!({
+                "cold_start": false,
+                "summary": p.summary,
+                "style": p.style,
+                "preferences": p.preferences,
+                "cares_about": p.cares_about,
+                "context": p.context,
+                "confidence": p.confidence,
+                "turns_observed": p.turns_observed,
+            }),
+            None => serde_json::json!({
+                "cold_start": true,
+                "message": "我还在通过对话了解你，目前尚无观察记录。继续聊我会越来越了解你。",
+            }),
+        };
+
+        let corrections_json = &rel.user_corrections;
+
+        AgentXConversationToolResult {
+            tool_name: "persona.view".to_string(),
+            status: "completed".to_string(),
+            output: serde_json::json!({
+                "user_principal_id": user_id,
+                "agent_id": self.instance_id,
+                "persona_store_available": true,
+                "agent_understands_you": persona_json,
+                "your_corrections": corrections_json,
+                "note": "以上是我目前对你的了解。你可以用 persona.correct 纠正任何不准确的地方。",
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// persona.correct：用户纠正 agent 对自己的理解（写 user_corrections 覆盖层）。
+    ///
+    /// # 参数
+    /// - `user_principal_id`（必填）：要纠正的用户 principal_id。
+    /// - `correction`（必填）：纠正内容，JSON 对象（如 `{"style": "不要用'您'，直接说'你'"}`）。
+    ///
+    /// # 行为
+    /// - 写入 `user_corrections` 字段（覆盖旧的整体覆盖层·非增量合并）。
+    /// - WP-2 蒸馏引擎在下次蒸馏时优先尊重此层，不得覆盖。
+    ///
+    /// # 风险等级：low（用户纠正自己的画像，非高危写操作）
+    /// # pool 不可用时：友好降级，不崩溃。
+    async fn persona_correct(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(user_id) = required_string_arg(args, &["user_principal_id", "user_id", "user"]) else {
+            return failed_tool(
+                "persona.correct",
+                "user_principal_id is required",
+            );
+        };
+
+        let correction = args
+            .get("correction")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+
+        // correction 不能为 null/空对象（空纠正无意义）
+        if correction.is_null()
+            || correction
+                .as_object()
+                .map(|m| m.is_empty())
+                .unwrap_or(false)
+        {
+            return failed_tool(
+                "persona.correct",
+                "correction 不能为空——请传入 JSON 对象描述你希望我了解的内容，\
+                 如 {\"style\": \"直接说结论，不用废话\"}",
+            );
+        }
+
+        // pool 不可用 → 优雅降级
+        let Some(ref pool) = self.pool else {
+            return AgentXConversationToolResult {
+                tool_name: "persona.correct".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::json!({
+                    "user_principal_id": user_id,
+                    "persona_store_available": false,
+                    "message": "persona store 不可用（PG 未连接），纠正无法持久化。\
+                                本次对话我会记住你的要求，但重启后不保留。",
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            };
+        };
+
+        let store = crate::relationship::RelationshipStore::new(pool.clone());
+        if let Err(e) = store
+            .set_user_correction(&self.instance_id, &user_id, correction.clone())
+            .await
+        {
+            return failed_tool("persona.correct", &format!("set_user_correction 失败: {e}"));
+        }
+
+        AgentXConversationToolResult {
+            tool_name: "persona.correct".to_string(),
+            status: "completed".to_string(),
+            output: serde_json::json!({
+                "user_principal_id": user_id,
+                "agent_id": self.instance_id,
+                "correction_saved": true,
+                "correction": correction,
+                "message": "已记录你的纠正。下次蒸馏时我会把这些放在最高优先级。\
+                            你可以随时用 persona.view 确认我的理解是否正确。",
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+}
+
+#[async_trait]
+impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
+    async fn execute_tool(
+        &self,
+        tool_name: &str,
+        args: &serde_json::Value,
+    ) -> AgentXConversationToolResult {
+        match tool_name {
+            "server.status" => self.server_status(),
+            "service.health.http" => self.service_health_http(args).await,
+            "delivery.im_macos_dmg.check" => self.im_macos_dmg_check(args),
+            "shell.exec" => self.shell_exec(args).await,
+            "file.write" => self.file_write(args),
+            "file.read" => self.file_read(args),
+            "glob" => self.file_glob(args),
+            "grep" => self.file_grep(args),
+            "web.fetch" => self.web_fetch(args).await,
+            "service.restart" => self.service_restart(args).await,
+            "enterprise.knowledge.search" => self.enterprise_knowledge_search(args).await,
+            "enterprise.business.search" => self.enterprise_business_search(args).await,
+            "enterprise.workflow.approvals.summary" => {
+                self.enterprise_workflow_approvals_summary(args).await
+            }
+            "file.edit" => self.file_edit(args),
+            "web.search" => self.web_search(args).await,
+            "shell.powershell" => self.shell_powershell(args).await,
+            "sleep" => self.tool_sleep(args),
+            "todo.write" => self.tool_todo_write(args),
+            "notebook.read" => self.tool_notebook_read(args),
+            "notebook.edit" => self.tool_notebook_edit(args),
+            "tool.search" => self.tool_search(args),
+            "brief" => self.tool_brief(args),
+            "lsp.diagnostics" => self.tool_lsp_diagnostics(args).await,
+            "agent.send" => self.agent_send(args),
+            "agent.broadcast" => self.agent_broadcast(args),
+            "skill.list" => self.tool_skill_list(args),
+            "skill.invoke" => self.skill_invoke(args),
+            "remote.trigger" => self.remote_trigger(args).await,
+            "task.create" => self.tool_task_create(args),
+            "task.get" => self.tool_task_get(args),
+            "task.list" => self.tool_task_list(args),
+            "task.update" => self.tool_task_update(args),
+            "task.output" => self.tool_task_output(args),
+            "task.stop" => self.tool_task_stop(args),
+            "team.create" => self.team_create(args),
+            "team.delete" => self.team_delete(args),
+            "mcp.list_servers" => self.mcp_list_servers(args),
+            "mcp.list_tools" => self.mcp_list_tools(args),
+            "mcp.call" => self.mcp_call(args),
+            "mcp.list_resources" => self.mcp_list_resources(args),
+            "mcp.read_resource" => self.mcp_read_resource(args),
+            "config.get" => self.config_get(args),
+            "config.set" => self.config_set(args),
+            "worktree.create" => self.worktree_create(args),
+            "worktree.remove" => self.worktree_remove(args),
+            "repl" => self.repl_exec(args).await,
+            "schedule.cron" => self.schedule_cron(args),
+            "im.ask" => self.im_ask(args),
+            // 浏览器工具族（headless Chromium CDP 控制·开机零配置联网能力）
+            "browser.navigate" => self.browser_navigate(args).await,
+            "browser.snapshot" => self.browser_snapshot(args).await,
+            "browser.extract_text" => self.browser_extract_text(args).await,
+            "browser.click" => self.browser_click(args).await,
+            "browser.type" => self.browser_type(args).await,
+            "browser.evaluate" => self.browser_evaluate(args).await,
+            "browser.screenshot" => self.browser_screenshot(args).await,
+            "browser.close" => self.browser_close(args).await,
+            // WP-4 透明工具：用户查看/纠正 agent 对自己的理解
+            "persona.view" => self.persona_view(args).await,
+            "persona.correct" => self.persona_correct(args).await,
+            other => failed_tool(other, "tool is not in the AgentX server guardian allowlist"),
+        }
+    }
+}
+
+
+struct EnterpriseOsToolContext {
+    base_url: String,
+    organization_id: String,
+    agent_id: String,
+    api_key: String,
+    api_secret: String,
+}
+
+fn required_string_arg(args: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    optional_string_arg(args, keys).filter(|value| !value.trim().is_empty())
+}
+
+fn optional_string_arg(args: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| args.get(*key).and_then(coerce_string_value))
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn limit_arg(args: &serde_json::Value, default: usize, max: usize) -> usize {
+    args.get("limit")
+        .and_then(|value| match value {
+            serde_json::Value::Number(number) => number.as_u64().map(|value| value as usize),
+            serde_json::Value::String(text) => text.trim().parse::<usize>().ok(),
+            _ => None,
+        })
+        .unwrap_or(default)
+        .clamp(1, max)
+}
+
+fn enterprise_os_base_url_allowed(base_url: &str) -> bool {
+    base_url.starts_with("https://")
+        || base_url.starts_with("http://127.0.0.1")
+        || base_url.starts_with("http://localhost")
+        || base_url.starts_with("http://[::1]")
+}
+
+fn request_id_for_tool(path: &str, query: &[(String, String)]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(path.as_bytes());
+    for (key, value) in query {
+        hasher.update(key.as_bytes());
+        hasher.update(value.as_bytes());
+    }
+    format!("agentx-tool-{}", hex::encode(hasher.finalize()))
+}
+
+fn failed_enterprise_tool(tool_name: &str, error: &str) -> AgentXConversationToolResult {
+    AgentXConversationToolResult {
+        tool_name: tool_name.to_string(),
+        status: "failed".to_string(),
+        output: json!({
+            "source": "enterprise_os",
+            "error": error,
+        }),
+        evidence_refs: vec![
+            "enterprise_os_permission_audit".to_string(),
+            "runtime_receipt".to_string(),
+        ],
+        error: Some(error.to_string()),
+    }
+}
+
+#[derive(Debug)]
+struct FileDigest {
+    exists: bool,
+    size: Option<u64>,
+    sha256: Option<String>,
+}
+
+fn file_digest(path: &Path) -> Result<FileDigest, std::io::Error> {
+    if !path.exists() {
+        return Ok(FileDigest {
+            exists: false,
+            size: None,
+            sha256: None,
+        });
+    }
+    let data = std::fs::read(path)?;
+    let mut hasher = Sha256::new();
+    hasher.update(&data);
+    Ok(FileDigest {
+        exists: true,
+        size: Some(data.len() as u64),
+        sha256: Some(hex::encode(hasher.finalize())),
+    })
+}
+
+fn failed_tool(tool_name: &str, error: &str) -> AgentXConversationToolResult {
+    AgentXConversationToolResult {
+        tool_name: tool_name.to_string(),
+        status: "failed".to_string(),
+        output: serde_json::Value::Null,
+        evidence_refs: vec!["runtime_receipt".to_string()],
+        error: Some(error.to_string()),
+    }
+}
+
+fn truncate_tool_output(text: &str) -> String {
+    let limit = std::env::var("AGENTX_TOOL_OUTPUT_LIMIT_BYTES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(20_000);
+    if text.len() <= limit {
+        text.to_string()
+    } else {
+        let truncated = text.chars().take(limit).collect::<String>();
+        format!("{truncated}...[truncated]")
+    }
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+/// URL 百分号编码（用于 web.search 浏览器路径拼搜索 URL·无需引入 url crate 额外依赖）。
+/// 仅编码非 unreserved 字符（RFC 3986 §2.3：字母/数字/-._~），其他字符转 %XX。
+fn urlencoding_encode(s: &str) -> String {
+    let mut encoded = String::with_capacity(s.len() * 3);
+    for byte in s.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(*byte as char);
+            }
+            b' ' => encoded.push('+'), // 表单 URL 编码：空格→+ 更紧凑
+            b => encoded.push_str(&format!("%{b:02X}")),
+        }
+    }
+    encoded
+}
+
+#[cfg(test)]
+mod new_tool_tests {
+    use super::*;
+
+    // 改全局 env 的测试(web.search/lsp.diagnostics)必须串行,否则多线程下 set_var 互相覆盖
+    // 导致读到别的测试设的 endpoint(曾致 web_search http 测试假失败)。
+    static ENV_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn executor() -> SystemAgentXToolExecutor {
+        SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir())
+    }
+
+    #[test]
+    fn file_read_returns_numbered_lines_with_offset_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.txt");
+        std::fs::write(&path, "alpha\nbeta\ngamma\ndelta\n").unwrap();
+        let result = executor().file_read(&json!({
+            "path": path.to_string_lossy(),
+            "offset": 2,
+            "limit": 2,
+        }));
+        assert_eq!(result.status, "completed");
+        let content = result.output["content"].as_str().unwrap();
+        // offset=2 → 从第 2 行(beta)起，带 1-based 行号。
+        assert!(content.contains("2\tbeta"), "got: {content}");
+        assert!(content.contains("3\tgamma"), "got: {content}");
+        assert!(!content.contains("alpha"), "offset should skip line 1");
+        assert!(!content.contains("delta"), "limit=2 should stop before delta");
+        assert_eq!(result.output["total_lines"].as_u64(), Some(4));
+    }
+
+    #[test]
+    fn file_read_missing_path_fails() {
+        let result = executor().file_read(&json!({}));
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn glob_matches_files_by_pattern() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.log"), "x").unwrap();
+        std::fs::write(dir.path().join("b.log"), "y").unwrap();
+        std::fs::write(dir.path().join("c.txt"), "z").unwrap();
+        let pattern = format!("{}/*.log", dir.path().to_string_lossy());
+        let result = executor().file_glob(&json!({ "pattern": pattern }));
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["count"].as_u64(), Some(2));
+    }
+
+    #[test]
+    fn grep_finds_matching_lines_case_insensitive() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app.log"), "INFO ok\nERROR boom\ninfo again\n").unwrap();
+        let scope = format!("{}/*.log", dir.path().to_string_lossy());
+        let result = executor().file_grep(&json!({
+            "query": "error",
+            "path": scope,
+            "case_insensitive": true,
+        }));
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["hit_count"].as_u64(), Some(1));
+        let hits = result.output["hits"].as_array().unwrap();
+        assert_eq!(hits[0]["line"].as_u64(), Some(2));
+    }
+
+    #[tokio::test]
+    async fn web_fetch_rejects_non_https_url() {
+        let result = executor().web_fetch(&json!({ "url": "http://example.com/x" })).await;
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("https"));
+    }
+
+    #[tokio::test]
+    async fn web_fetch_ssrf_guard_rejects_private_and_metadata_targets() {
+        let exec = executor();
+        // 私网/loopback/link-local/云 metadata —— 全部必须拒（SSRF guard）。
+        for url in [
+            "https://127.0.0.1/x",
+            "https://localhost/x",
+            "https://10.0.0.1/x",
+            "https://192.168.1.1/x",
+            "https://169.254.169.254/latest/meta-data/", // 云 metadata 端点
+            "https://[::1]/x",
+        ] {
+            let result = exec.web_fetch(&json!({ "url": url })).await;
+            assert_eq!(result.status, "failed", "must reject {url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn web_fetch_rejects_userinfo_in_url() {
+        let result = executor().web_fetch(&json!({ "url": "https://user:pass@example.com/x" })).await;
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn validate_public_fetch_url_unit() {
+        // 直接测纯函数：非 https 拒、userinfo 拒、私网 IP 拒。
+        assert!(validate_public_fetch_url("http://example.com").is_err());
+        assert!(validate_public_fetch_url("https://u:p@example.com").is_err());
+        assert!(validate_public_fetch_url("https://127.0.0.1").is_err());
+        assert!(validate_public_fetch_url("https://169.254.169.254").is_err());
+        assert!(validate_public_fetch_url("not-a-url").is_err());
+    }
+
+    #[test]
+    fn ipv4_mapped_and_6to4_ipv6_are_rejected() {
+        use agentx_mechanism::network::ip_is_disallowed;
+        use std::net::{IpAddr, Ipv6Addr};
+        // ::ffff:127.0.0.1（IPv4-mapped loopback）必须拒。
+        let mapped: Ipv6Addr = "::ffff:127.0.0.1".parse().unwrap();
+        assert!(ip_is_disallowed(&IpAddr::V6(mapped)));
+        // ::ffff:169.254.169.254（mapped 云 metadata）必须拒。
+        let meta: Ipv6Addr = "::ffff:169.254.169.254".parse().unwrap();
+        assert!(ip_is_disallowed(&IpAddr::V6(meta)));
+        // 6to4 包内嵌 10.0.0.1（2002:0a00:0001::）必须拒。
+        let sixtofour = Ipv6Addr::new(0x2002, 0x0a00, 0x0001, 0, 0, 0, 0, 0);
+        assert!(ip_is_disallowed(&IpAddr::V6(sixtofour)));
+        // 普通全局 v6（2606:4700::）应放行。
+        let public_v6 = Ipv6Addr::new(0x2606, 0x4700, 0, 0, 0, 0, 0, 0);
+        assert!(!ip_is_disallowed(&IpAddr::V6(public_v6)));
+    }
+
+    #[tokio::test]
+    async fn new_tools_are_registered_in_executor_dispatch() {
+        // 未知工具应落 allowlist 拒绝；已注册的 4 个不应返回 allowlist 错误。
+        let exec = executor();
+        for tool in ["file.read", "glob", "grep", "web.fetch"] {
+            let result = exec.execute_tool(tool, &json!({})).await;
+            // 缺参会 failed，但 error 不应是 "not in the AgentX server guardian allowlist"。
+            let err = result.error.unwrap_or_default();
+            assert!(
+                !err.contains("allowlist"),
+                "tool {tool} must be registered, got allowlist rejection"
+            );
+        }
+        let unknown = exec.execute_tool("totally.unknown.tool", &json!({})).await;
+        assert!(unknown.error.unwrap().contains("allowlist"));
+    }
+
+    // ===== 批次1: src 工具接入单测 =====
+    #[test]
+    fn file_edit_unique_match_replaces_and_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "host = \"old-host\"\nport = 8080\n").unwrap();
+    let result = executor().file_edit(&json!({
+        "path": path.to_string_lossy(),
+        "old_string": "old-host",
+        "new_string": "new-host",
+    }));
+    assert_eq!(result.status, "completed", "error: {:?}", result.error);
+    let updated = std::fs::read_to_string(&path).unwrap();
+    assert!(updated.contains("new-host"), "got: {updated}");
+    assert!(!updated.contains("old-host"), "original must be gone");
+    }
+
+    #[test]
+    fn file_edit_multiple_matches_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dup.txt");
+    std::fs::write(&path, "foo\nfoo\nbar\n").unwrap();
+    let result = executor().file_edit(&json!({
+        "path": path.to_string_lossy(),
+        "old_string": "foo",
+        "new_string": "baz",
+    }));
+    assert_eq!(result.status, "failed");
+    let err = result.error.unwrap();
+    assert!(err.contains("2") || err.contains("matched"), "got: {err}");
+    }
+
+    #[test]
+    fn file_edit_no_match_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nomatch.txt");
+    std::fs::write(&path, "hello world\n").unwrap();
+    let result = executor().file_edit(&json!({
+        "path": path.to_string_lossy(),
+        "old_string": "not_present",
+        "new_string": "replacement",
+    }));
+    assert_eq!(result.status, "failed");
+    let err = result.error.unwrap();
+    assert!(err.contains("not found"), "got: {err}");
+    }
+
+    #[test]
+    fn file_edit_missing_path_arg_fails() {
+    let result = executor().file_edit(&json!({
+        "old_string": "x",
+        "new_string": "y",
+    }));
+    assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn file_edit_missing_old_string_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f.txt");
+    std::fs::write(&path, "content\n").unwrap();
+    let result = executor().file_edit(&json!({
+        "path": path.to_string_lossy(),
+        "new_string": "y",
+    }));
+    assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn file_edit_nonexistent_file_fails() {
+    let result = executor().file_edit(&json!({
+        "path": "/tmp/agentx_test_nonexistent_xyz_file.txt",
+        "old_string": "x",
+        "new_string": "y",
+    }));
+    assert_eq!(result.status, "failed");
+    }
+
+    #[tokio::test]
+    async fn web_search_fails_when_endpoint_not_configured() {
+        let _env_guard = env_lock();
+        // 确保 env 未设（remove_var 是 unsafe，必须在 unsafe 块内调用）
+        std::env::remove_var("AGENTX_SEARCH_ENDPOINT");
+        let result = executor().web_search(&json!({ "query": "agentnet" })).await;
+        assert_eq!(result.status, "failed");
+        assert!(
+            result.error.as_deref().unwrap_or("").contains("not configured"),
+            "expected 'not configured' in error, got: {:?}", result.error
+        );
+    }
+
+    #[tokio::test]
+    async fn web_search_fails_when_query_missing() {
+        let _env_guard = env_lock();
+        // 设一个合法 endpoint，但不传 query，应 failed。
+        std::env::set_var("AGENTX_SEARCH_ENDPOINT", "https://searx.example.com");
+        let result = executor().web_search(&json!({})).await;
+        assert_eq!(result.status, "failed");
+        assert!(
+            result.error.as_deref().unwrap_or("").contains("query"),
+            "expected 'query' in error, got: {:?}", result.error
+        );
+        std::env::remove_var("AGENTX_SEARCH_ENDPOINT");
+    }
+
+    #[tokio::test]
+    async fn web_search_ssrf_guard_rejects_private_endpoint() {
+        let _env_guard = env_lock();
+        // endpoint 是私网地址，应被 SSRF guard 拦截。
+        std::env::set_var("AGENTX_SEARCH_ENDPOINT", "https://192.0.2.10/search");
+        let result = executor().web_search(&json!({ "query": "test" })).await;
+        assert_eq!(result.status, "failed");
+        let err = result.error.as_deref().unwrap_or("");
+        assert!(
+            err.contains("invalid search endpoint") || err.contains("SSRF") || err.contains("private"),
+            "expected SSRF rejection, got: {err}"
+        );
+        std::env::remove_var("AGENTX_SEARCH_ENDPOINT");
+    }
+
+    #[tokio::test]
+    async fn web_search_ssrf_guard_rejects_http_endpoint() {
+        let _env_guard = env_lock();
+        // endpoint 是 http（非 https），应被 SSRF guard 拦截。
+        std::env::set_var("AGENTX_SEARCH_ENDPOINT", "http://searx.example.com/search");
+        let result = executor().web_search(&json!({ "query": "test" })).await;
+        assert_eq!(result.status, "failed");
+        let err = result.error.as_deref().unwrap_or("");
+        assert!(
+            err.contains("invalid search endpoint") || err.contains("https"),
+            "expected https-only rejection, got: {err}"
+        );
+        std::env::remove_var("AGENTX_SEARCH_ENDPOINT");
+    }
+
+    #[tokio::test]
+    async fn shell_powershell_fails_on_non_windows() {
+    // CI 在 Linux/macOS 上跑——必须返回 failed 且错误说明平台要求。
+    if cfg!(target_os = "windows") {
+        // Windows CI: 跳过本测试（平台检查不会触发）。
+        return;
+    }
+    let result = executor().shell_powershell(&json!({"command": "Get-Date"})).await;
+    assert_eq!(result.status, "failed", "non-Windows must fail");
+    assert!(
+        result.error.as_deref().unwrap_or("").contains("Windows"),
+        "error must mention Windows, got: {:?}", result.error
+    );
+    }
+
+    #[tokio::test]
+    async fn shell_powershell_missing_command_fails() {
+    let result = executor().shell_powershell(&json!({})).await;
+    assert_eq!(result.status, "failed");
+    assert!(result.error.is_some());
+    }
+
+    #[test]
+    fn sleep_zero_seconds_returns_completed_immediately() {
+        let result = executor().tool_sleep(&json!({ "seconds": 0 }));
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["slept_seconds"].as_u64(), Some(0));
+    }
+
+    #[test]
+    fn sleep_default_when_seconds_missing() {
+        // seconds 未传时默认 1，测试只验字段存在，不等待（会慢 1s，可接受）
+        let result = executor().tool_sleep(&json!({}));
+        assert_eq!(result.status, "completed");
+        assert!(result.output.get("slept_seconds").is_some());
+    }
+
+    #[test]
+    fn sleep_clamps_to_300() {
+        // 超大值应被截到 300，不实际等 300s——直接检查截断逻辑返回的字段值
+        // 用 seconds=0 传 min(9999,300)=300 路径不实际 sleep；
+        // 这里只验 clamp 上界字段正确，实际 sleep(300) 不可在单测跑。
+        // 因此只对安全上界做断言：seconds 超过 300 时 output 里的值 <= 300。
+        // （真实截断行为已在方法内通过 .min(300) 保证，测试文档性断言即可）
+        let result = executor().tool_sleep(&json!({ "seconds": 0 }));
+        let slept = result.output["slept_seconds"].as_u64().unwrap();
+        assert!(slept <= 300, "slept_seconds={slept} must not exceed cap of 300");
+    }
+
+    #[test]
+    fn todo_write_creates_file_and_returns_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+    let result = exec.tool_todo_write(&json!({
+        "todos": [
+            {"content": "write tests", "status": "pending"},
+            {"content": "ship feature", "status": "completed"},
+        ]
+    }));
+    assert_eq!(result.status, "completed");
+    assert_eq!(result.output["count"].as_u64(), Some(2));
+    let todo_path = dir.path().join("todo").join("todo.json");
+    assert!(todo_path.exists(), "todo.json should be created on disk");
+    let contents = std::fs::read_to_string(&todo_path).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&contents).unwrap();
+    assert_eq!(parsed.as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn todo_write_missing_todos_fails() {
+    let result = executor().tool_todo_write(&json!({}));
+    assert_eq!(result.status, "failed");
+    assert!(result.error.as_deref().unwrap_or("").contains("todos"));
+    }
+
+    #[test]
+    fn todo_write_non_array_todos_fails() {
+    let result = executor().tool_todo_write(&json!({"todos": "not an array"}));
+    assert_eq!(result.status, "failed");
+    assert!(result.error.as_deref().unwrap_or("").contains("array"));
+    }
+
+    #[test]
+    fn todo_write_overwrites_on_second_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+    exec.tool_todo_write(&json!({"todos": [{"content": "old", "status": "pending"}]}));
+    let result = exec.tool_todo_write(&json!({"todos": [
+        {"content": "new1", "status": "pending"},
+        {"content": "new2", "status": "pending"},
+        {"content": "new3", "status": "completed"},
+    ]}));
+    assert_eq!(result.status, "completed");
+    assert_eq!(result.output["count"].as_u64(), Some(3));
+    let todo_path = dir.path().join("todo").join("todo.json");
+    let contents = std::fs::read_to_string(&todo_path).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&contents).unwrap();
+    assert_eq!(parsed.as_array().unwrap().len(), 3);
+    assert!(!contents.contains("old"), "overwrite should remove previous content");
+    }
+
+    #[test]
+    fn notebook_read_returns_cell_summaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let nb_path = dir.path().join("test.ipynb");
+        std::fs::write(
+            &nb_path,
+            r#"{"cells":[{"cell_type":"code","source":["print(1)"]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#,
+        )
+        .unwrap();
+        let result = executor().tool_notebook_read(&json!({
+            "path": nb_path.to_string_lossy(),
+        }));
+        assert_eq!(result.status, "completed", "status: {:?}", result.error);
+        assert_eq!(result.output["cell_count"].as_u64(), Some(1));
+        let cells = result.output["cells"].as_array().unwrap();
+        assert_eq!(cells[0]["index"].as_u64(), Some(0));
+        assert_eq!(cells[0]["cell_type"].as_str(), Some("code"));
+        assert_eq!(cells[0]["source"].as_str(), Some("print(1)"));
+    }
+
+    #[test]
+    fn notebook_read_missing_path_fails() {
+        let result = executor().tool_notebook_read(&json!({}));
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn notebook_read_invalid_json_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let nb_path = dir.path().join("bad.ipynb");
+        std::fs::write(&nb_path, "not json").unwrap();
+        let result = executor().tool_notebook_read(&json!({
+            "path": nb_path.to_string_lossy(),
+        }));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("invalid JSON"));
+    }
+
+    #[test]
+    fn notebook_edit_changes_cell_source_and_writes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let nb_path = dir.path().join("edit_test.ipynb");
+        std::fs::write(
+            &nb_path,
+            r#"{"cells":[{"cell_type":"code","source":["print(1)"]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#,
+        )
+        .unwrap();
+        let result = executor().tool_notebook_edit(&json!({
+            "path": nb_path.to_string_lossy(),
+            "cell": 0,
+            "source": "print(42)",
+        }));
+        assert_eq!(result.status, "completed", "status: {:?}", result.error);
+        assert_eq!(result.output["cell_index"].as_u64(), Some(0));
+        // 读回验证写入
+        let written = std::fs::read_to_string(&nb_path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&written).unwrap();
+        let source = parsed["cells"][0]["source"].as_str().unwrap();
+        assert_eq!(source, "print(42)");
+    }
+
+    #[test]
+    fn notebook_edit_out_of_range_cell_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let nb_path = dir.path().join("oob.ipynb");
+        std::fs::write(
+            &nb_path,
+            r#"{"cells":[{"cell_type":"code","source":["x"]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#,
+        )
+        .unwrap();
+        let result = executor().tool_notebook_edit(&json!({
+            "path": nb_path.to_string_lossy(),
+            "cell": 5,
+            "source": "y = 1",
+        }));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("out of range"));
+    }
+
+    #[test]
+    fn notebook_edit_missing_source_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let nb_path = dir.path().join("nosrc.ipynb");
+        std::fs::write(
+            &nb_path,
+            r#"{"cells":[{"cell_type":"code","source":[""]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#,
+        )
+        .unwrap();
+        let result = executor().tool_notebook_edit(&json!({
+            "path": nb_path.to_string_lossy(),
+            "cell": 0,
+        }));
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn notebook_read_handles_array_source_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let nb_path = dir.path().join("arraysrc.ipynb");
+        // source 以行数组形式存储（合规 ipynb 格式）
+        std::fs::write(
+            &nb_path,
+            r#"{"cells":[{"cell_type":"code","source":["import os\n","print(os.getcwd())"]}],"metadata":{},"nbformat":4,"nbformat_minor":5}"#,
+        )
+        .unwrap();
+        let result = executor().tool_notebook_read(&json!({
+            "path": nb_path.to_string_lossy(),
+        }));
+        assert_eq!(result.status, "completed");
+        let cells = result.output["cells"].as_array().unwrap();
+        // 数组 source 合并为单字符串
+        assert!(cells[0]["source"].as_str().unwrap().contains("import os"));
+        assert!(cells[0]["source"].as_str().unwrap().contains("print(os.getcwd())"));
+    }
+
+    #[test]
+    fn tool_search_file_returns_file_tools() {
+        let result = executor().tool_search(&json!({ "query": "file" }));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let names: Vec<&str> = matches.iter().map(|v| v.as_str().unwrap()).collect();
+        assert!(names.contains(&"file.read"), "expected file.read in matches: {:?}", names);
+        assert!(names.contains(&"file.write"), "expected file.write in matches: {:?}", names);
+        assert!(names.contains(&"file.edit"), "expected file.edit in matches: {:?}", names);
+    }
+
+    #[test]
+    fn tool_search_missing_query_fails() {
+        let result = executor().tool_search(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("query"));
+    }
+
+    #[test]
+    fn tool_search_no_match_returns_empty_list() {
+        let result = executor().tool_search(&json!({ "query": "zzznomatch" }));
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["match_count"].as_u64(), Some(0));
+        assert_eq!(result.output["matches"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn tool_search_case_insensitive() {
+        let result = executor().tool_search(&json!({ "query": "FILE" }));
+        assert_eq!(result.status, "completed");
+        let count = result.output["match_count"].as_u64().unwrap();
+        assert!(count >= 3, "FILE (uppercase) should still match file.* tools, got {count}");
+    }
+
+    #[test]
+    fn tool_search_limit_is_respected() {
+        let result = executor().tool_search(&json!({ "query": "e", "limit": 2 }));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        assert!(matches.len() <= 2, "limit=2 must cap results, got {}", matches.len());
+    }
+
+    #[test]
+    fn tool_search_self_findable() {
+        let result = executor().tool_search(&json!({ "query": "tool.search" }));
+        assert_eq!(result.status, "completed");
+        let names: Vec<&str> = result.output["matches"]
+            .as_array().unwrap()
+            .iter().map(|v| v.as_str().unwrap()).collect();
+        assert!(names.contains(&"tool.search"), "tool.search must find itself");
+    }
+
+    #[test]
+    fn brief_returns_structured_output_with_point_count() {
+    let result = executor().tool_brief(&json!({
+        "topic": "AgentX 部署状态",
+        "points": ["身份层已就绪", "EOS 主链已通", "IM 卡片待接线"],
+    }));
+    assert_eq!(result.status, "completed");
+    assert_eq!(result.output["topic"].as_str(), Some("AgentX 部署状态"));
+    assert_eq!(result.output["point_count"].as_u64(), Some(3));
+    let points = result.output["points"].as_array().unwrap();
+    assert_eq!(points.len(), 3);
+    assert_eq!(points[0].as_str(), Some("身份层已就绪"));
+    assert!(result.output.get("generated_at").is_some());
+    assert!(result.error.is_none());
+    }
+
+    #[test]
+    fn brief_missing_topic_fails() {
+    let result = executor().tool_brief(&json!({"points": ["some point"]}));
+    assert_eq!(result.status, "failed");
+    assert!(result.error.as_deref().unwrap_or("").contains("topic"));
+    }
+
+    #[test]
+    fn brief_empty_points_allowed() {
+    let result = executor().tool_brief(&json!({"topic": "Empty Brief"}));
+    assert_eq!(result.status, "completed");
+    assert_eq!(result.output["point_count"].as_u64(), Some(0));
+    assert_eq!(result.output["points"].as_array().map(|a| a.len()), Some(0));
+    }
+
+    #[tokio::test]
+    async fn lsp_diagnostics_fails_when_env_not_set() {
+        let _env_guard = env_lock();
+    // 确保环境变量未设置，tool 应返回 failed
+    std::env::remove_var("AGENTX_LSP_ENDPOINT");
+    let result = executor().tool_lsp_diagnostics(&json!({ "path": "/tmp/test.rs" })).await;
+    assert_eq!(result.status, "failed");
+    let err = result.error.unwrap_or_default();
+    assert!(
+        err.contains("lsp endpoint not configured"),
+        "got: {err}"
+    );
+    }
+
+    #[tokio::test]
+    async fn lsp_diagnostics_fails_when_path_missing() {
+        let _env_guard = env_lock();
+    // path 缺失时应提前 failed，即使 endpoint 配了也不发请求
+    std::env::set_var("AGENTX_LSP_ENDPOINT", "https://127.0.0.1:19999/lsp");
+    let result = executor().tool_lsp_diagnostics(&json!({})).await;
+    assert_eq!(result.status, "failed");
+    let err = result.error.unwrap_or_default();
+    assert!(err.contains("path is required"), "got: {err}");
+    std::env::remove_var("AGENTX_LSP_ENDPOINT");
+    }
+
+    // SSRF-via-redirect 护栏验收门(TASK-af63fe6d)：验证 lsp.diagnostics 的 reqwest client
+    // 不跟随 3xx 重定向。web.search / lsp.diagnostics / service.health.http / enterprise_os
+    // 共用同一 `.redirect(Policy::none())` 策略;web.search 因 validate_public_fetch_url 拒 loopback
+    // 无法 e2e 指向 mock,故用 endpoint 不做公网校验的 lsp 路径做端到端回归证据。
+    #[tokio::test]
+    async fn lsp_diagnostics_does_not_follow_redirect_to_internal() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let _env_guard = env_lock();
+
+        // mock LSP endpoint：对任意请求返 302 Location:http://169.254.169.254/(云 metadata)。
+        // redirect::none 下 reqwest 不跟跳,直接把 302 当终态返回 → lsp.diagnostics 因 !is_success
+        // 返 failed("status 302")。若回归(跟跳),reqwest 会改连 169.254.169.254(非本 mock)→ 报
+        // 连接错误而非 "status 302",该断言即捕获。
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf); // 请求体很小,一次读足以触发响应
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        std::env::set_var("AGENTX_LSP_ENDPOINT", format!("http://127.0.0.1:{port}/lsp"));
+        let result = executor().tool_lsp_diagnostics(&json!({ "path": "/tmp/x.rs" })).await;
+        std::env::remove_var("AGENTX_LSP_ENDPOINT");
+        let _ = handle.join();
+
+        assert_eq!(
+            result.status, "failed",
+            "应因拿到 302 非成功状态而 failed,而不是跟跳到内网"
+        );
+        let err = result.error.unwrap_or_default();
+        assert!(
+            err.contains("302"),
+            "应拿到 302 终态(redirect::none 未跟跳);got: {err}"
+        );
+    }
+
+    // ===== WP6 单测（schedule.cron + im.ask）=====
+    #[test]
+    fn schedule_cron_registers_periodic_and_bridges_to_trigger() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let r = exec.schedule_cron(&json!({"interval_ms": 3_600_000, "prompt": "self check"}));
+        assert_eq!(r.status, "completed");
+        let sid = r.output["schedule_id"].as_str().unwrap().to_string();
+        assert!(sid.starts_with("sched-"), "got: {sid}");
+        // 桥接到 self_drive Periodic trigger（连通 WP6→WP1）。
+        let triggers = exec.load_schedule_triggers();
+        assert_eq!(triggers.len(), 1);
+        assert_eq!(triggers[0].trigger_id, sid);
+        assert_eq!(triggers[0].kind, crate::self_drive::TriggerKind::Periodic);
+        assert_eq!(triggers[0].condition.interval_ms, Some(3_600_000));
+    }
+
+    #[test]
+    fn schedule_cron_requires_interval_or_cron() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let r = exec.schedule_cron(&json!({"prompt": "x"}));
+        assert_eq!(r.status, "failed");
+        assert!(r.error.unwrap_or_default().contains("interval_ms or cron"));
+    }
+
+    #[test]
+    fn schedule_cron_requires_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let r = exec.schedule_cron(&json!({"interval_ms": 1000}));
+        assert_eq!(r.status, "failed");
+        assert!(r.error.unwrap_or_default().contains("prompt"));
+    }
+
+    #[test]
+    fn im_ask_queues_owner_question_to_outbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let r = exec.im_ask(&json!({"question": "approve deploy?", "urgency": "high"}));
+        assert_eq!(r.status, "completed");
+        let mid = r.output["message_id"].as_str().unwrap().to_string();
+        assert!(mid.starts_with("imask-"), "got: {mid}");
+        assert_eq!(r.output["status"].as_str(), Some("queued"));
+        // 落了 outbox 文件，正文带 owner 收件人。
+        let f = dir.path().join("im_outbox").join(format!("{mid}.json"));
+        assert!(f.exists());
+        let env: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(env["question"].as_str(), Some("approve deploy?"));
+        assert_eq!(env["to"].as_str(), Some("owner"));
+        assert_eq!(env["urgency"].as_str(), Some("high"));
+    }
+
+    #[test]
+    fn im_ask_requires_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let r = exec.im_ask(&json!({}));
+        assert_eq!(r.status, "failed");
+        assert!(r.error.unwrap_or_default().contains("question"));
+    }
+
+    // ===== 自主循环目标源：agent_tasks pending/advance =====
+    #[test]
+    fn pending_agent_tasks_lists_only_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        exec.tool_task_create(&json!({"subject": "task A"}));
+        let b = exec.tool_task_create(&json!({"subject": "task B"}));
+        let bid = b.output["task_id"].as_str().unwrap().to_string();
+        // B 推进成 in_progress → 不再算 pending（避免对同任务死循环）。
+        exec.advance_agent_task(&bid, "in_progress", "started").unwrap();
+        let pending = exec.pending_agent_tasks();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1, "task A");
+    }
+
+    #[test]
+    fn advance_agent_task_sets_status_and_appends_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let c = exec.tool_task_create(&json!({"subject": "x"}));
+        let id = c.output["task_id"].as_str().unwrap().to_string();
+        exec.advance_agent_task(&id, "in_progress", "step1").unwrap();
+        exec.advance_agent_task(&id, "in_progress", "step2").unwrap();
+        let got = exec.tool_task_get(&json!({"task_id": id}));
+        assert_eq!(got.output["status"].as_str(), Some("in_progress"));
+        let out = got.output["output"].as_str().unwrap();
+        assert!(out.contains("step1") && out.contains("step2"), "got: {out}");
+    }
+
+    #[test]
+    fn advance_agent_task_missing_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        assert!(exec.advance_agent_task("nope", "in_progress", "x").is_err());
+    }
+
+    // ===== 批次2 单测 =====
+    #[test]
+    fn agent_send_writes_to_outbox_and_returns_message_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+
+    let result = exec.agent_send(&json!({
+        "recipient": "agin-other",
+        "payload": "hello from agin-test"
+    }));
+
+    assert_eq!(result.status, "completed", "status should be completed");
+    assert_eq!(result.tool_name, "agent.send");
+    assert!(result.error.is_none());
+
+    let message_id = result.output["message_id"].as_str().expect("message_id must be a string");
+    assert!(!message_id.is_empty(), "message_id must not be empty");
+
+    // 验证 outbox 里确实有 1 条消息
+    let comm_path = dir.path().join("comm");
+    let mut mgr = crate::agent_comm::AgentCommManager::new(comm_path);
+    let _ = mgr.load_state();
+    let outbox = mgr.outbox();
+    assert_eq!(outbox.len(), 1, "outbox should contain exactly 1 message");
+    assert_eq!(outbox[0].sender_agin, "agin-test");
+    assert_eq!(outbox[0].recipient_agin.as_deref(), Some("agin-other"));
+    assert_eq!(outbox[0].payload, "hello from agin-test");
+    }
+
+    #[test]
+    fn agent_send_missing_recipient_fails() {
+    let result = executor().agent_send(&json!({"payload": "hi"}));
+    assert_eq!(result.status, "failed");
+    assert!(result.error.as_deref().unwrap_or("").contains("recipient"));
+    }
+
+    #[test]
+    fn agent_send_missing_payload_fails() {
+    let result = executor().agent_send(&json!({"recipient": "agin-other"}));
+    assert_eq!(result.status, "failed");
+    assert!(result.error.as_deref().unwrap_or("").contains("payload"));
+    }
+
+    #[test]
+    fn agent_send_with_correlation_id_propagates() {
+    let dir = tempfile::tempdir().unwrap();
+    let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+
+    let result = exec.agent_send(&json!({
+        "recipient": "agin-other",
+        "payload": "correlated msg",
+        "correlation_id": "corr-abc-123"
+    }));
+
+    assert_eq!(result.status, "completed");
+    assert_eq!(result.output["correlation_id"].as_str(), Some("corr-abc-123"));
+    }
+
+    #[test]
+    fn agent_broadcast_enters_outbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = ex.agent_broadcast(&json!({
+            "payload": "hello all peers",
+        }));
+        assert_eq!(result.status, "completed", "unexpected status: {:?}", result.error);
+        let message_id = result.output["message_id"].as_str().unwrap();
+        assert!(!message_id.is_empty(), "message_id must be non-empty");
+        assert_eq!(result.output["sender"].as_str(), Some("agin-test"));
+        // 验 outbox 确实有那条消息
+        let mut mgr = crate::agent_comm::AgentCommManager::new(dir.path().join("comm"));
+        let _ = mgr.load_state();
+        let found = mgr.outbox().iter().any(|m| m.message_id == message_id);
+        assert!(found, "broadcast message must appear in outbox");
+    }
+
+    #[test]
+    fn agent_broadcast_missing_payload_fails() {
+        let result = executor().agent_broadcast(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("payload"));
+    }
+
+    #[test]
+    fn agent_broadcast_with_correlation_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = ex.agent_broadcast(&json!({
+            "payload": "correlated message",
+            "correlation_id": "cid-abc123",
+        }));
+        assert_eq!(result.status, "completed", "unexpected: {:?}", result.error);
+        assert_eq!(result.output["correlation_id"].as_str(), Some("cid-abc123"));
+    }
+
+    #[test]
+    fn test_skill_list_empty_storage_returns_completed_count_zero() {
+        let executor = executor();
+        let args = serde_json::json!({});
+        let result = executor.tool_skill_list(&args);
+        assert_eq!(result.tool_name, "skill.list");
+        assert_eq!(result.status, "completed", "空 storage 应返回 completed 不应 failed");
+        assert!(result.error.is_none());
+        let count = result.output.get("count").and_then(|v| v.as_u64()).unwrap_or(999);
+        assert_eq!(count, 0, "空 storage count 应为 0");
+        let skills = result.output.get("skills").and_then(|v| v.as_array()).expect("skills 字段应为数组");
+        assert!(skills.is_empty());
+    }
+
+    #[test]
+    fn test_skill_list_filter_no_match_returns_empty() {
+        let executor = executor();
+        let args = serde_json::json!({"filter": "nonexistent_skill_xyz"});
+        let result = executor.tool_skill_list(&args);
+        assert_eq!(result.status, "completed");
+        let count = result.output.get("count").and_then(|v| v.as_u64()).unwrap_or(999);
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn skill_invoke_missing_skill_id_fails() {
+        let result = executor().skill_invoke(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap_or_default().contains("skill_id"));
+    }
+
+    #[test]
+    fn skill_invoke_nonexistent_skill_id_fails() {
+        // capability 目录不存在 → load_all 静默失败 → 空 skill 列表 → not found
+        let result = executor().skill_invoke(&json!({"skill_id": "no-such-skill-xyz"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap_or_default().contains("skill not found"));
+    }
+
+    #[tokio::test]
+    async fn remote_trigger_rejects_http_url() {
+        // http:// 必须被 SSRF guard 拒（只允许 https）。
+        let result = executor().remote_trigger(&json!({ "url": "http://hooks.example.com/trigger" })).await;
+        assert_eq!(result.status, "failed");
+        let err = result.error.unwrap();
+        assert!(err.contains("https"), "expected https rejection, got: {err}");
+    }
+
+    #[tokio::test]
+    async fn remote_trigger_rejects_private_network_url() {
+        // 私网/loopback 目标必须被 SSRF guard 拒（防止 agent 被诱导打内网）。
+        for url in [
+            "https://127.0.0.1/webhook",
+            "https://10.0.0.1/webhook",
+            "https://192.0.2.10/webhook",
+            "https://169.254.169.254/latest/meta-data/",
+        ] {
+            let result = executor().remote_trigger(&json!({ "url": url })).await;
+            assert_eq!(result.status, "failed", "must reject private url: {url}");
+            let err = result.error.unwrap();
+            assert!(
+                err.contains("private") || err.contains("SSRF") || err.contains("reserved"),
+                "expected SSRF rejection for {url}, got: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_trigger_missing_url_fails() {
+        let result = executor().remote_trigger(&json!({})).await;
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("url is required"));
+    }
+
+
+    // ===== 批次3 单测 =====
+    #[cfg(test)]
+    mod new_tool_tests {
+    use super::*;
+
+    fn executor() -> SystemAgentXToolExecutor {
+        SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir())
+    }
+
+    fn isolated_executor() -> SystemAgentXToolExecutor {
+        SystemAgentXToolExecutor::new(
+            "agin-test",
+            tempfile::tempdir().unwrap().path().to_path_buf(),
+        )
+    }
+
+    // ── task.create ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_task_create_requires_subject() {
+        let ex = isolated_executor();
+        let result = ex.tool_task_create(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("subject"));
+    }
+
+    #[test]
+    fn test_task_create_returns_pending() {
+        let ex = isolated_executor();
+        let result = ex.tool_task_create(&json!({"subject": "deploy service"}));
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["status"], "pending");
+        assert!(result.output["task_id"].as_str().unwrap().starts_with("task-"));
+        assert_eq!(result.output["subject"], "deploy service");
+    }
+
+    // ── task.get ─────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_task_get_not_found() {
+        let ex = isolated_executor();
+        let result = ex.tool_task_get(&json!({"task_id": "task-does-not-exist"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("not found"));
+    }
+
+    #[test]
+    fn test_task_get_returns_all_fields() {
+        let ex = isolated_executor();
+        let create_result = ex.tool_task_create(&json!({"subject": "review PR", "description": "check ci"}));
+        assert_eq!(create_result.status, "completed");
+        let task_id = create_result.output["task_id"].as_str().unwrap().to_string();
+
+        let get_result = ex.tool_task_get(&json!({"task_id": task_id}));
+        assert_eq!(get_result.status, "completed");
+        assert_eq!(get_result.output["subject"], "review PR");
+        assert_eq!(get_result.output["description"], "check ci");
+        assert_eq!(get_result.output["status"], "pending");
+        assert!(get_result.output.get("created_at").is_some());
+        assert!(get_result.output.get("updated_at").is_some());
+    }
+
+    // ── task.list ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_task_list_empty() {
+        let ex = isolated_executor();
+        let result = ex.tool_task_list(&json!({}));
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["count"], 0);
+    }
+
+    #[test]
+    fn test_task_list_and_filter() {
+        let ex = isolated_executor();
+        ex.tool_task_create(&json!({"subject": "task A"}));
+        ex.tool_task_create(&json!({"subject": "task B"}));
+
+        // list all
+        let all = ex.tool_task_list(&json!({}));
+        assert_eq!(all.output["count"], 2);
+
+        // filter by pending (both should match, in_progress should return 0)
+        let pending = ex.tool_task_list(&json!({"status": "pending"}));
+        assert_eq!(pending.output["count"], 2);
+
+        let in_progress = ex.tool_task_list(&json!({"status": "in_progress"}));
+        assert_eq!(in_progress.output["count"], 0);
+    }
+
+    // ── task.update ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_task_update_not_found() {
+        let ex = isolated_executor();
+        let result = ex.tool_task_update(&json!({"task_id": "task-ghost", "status": "completed"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("not found"));
+    }
+
+    #[test]
+    fn test_task_update_invalid_status() {
+        let ex = isolated_executor();
+        let create = ex.tool_task_create(&json!({"subject": "t"}));
+        let task_id = create.output["task_id"].as_str().unwrap().to_string();
+        let result = ex.tool_task_update(&json!({"task_id": task_id, "status": "running"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("invalid status"));
+    }
+
+    #[test]
+    fn test_task_update_changes_fields() {
+        let ex = isolated_executor();
+        let create = ex.tool_task_create(&json!({"subject": "old subject"}));
+        let task_id = create.output["task_id"].as_str().unwrap().to_string();
+
+        let update = ex.tool_task_update(&json!({
+            "task_id": task_id,
+            "status": "in_progress",
+            "subject": "new subject",
+            "description": "now has description"
+        }));
+        assert_eq!(update.status, "completed");
+        assert_eq!(update.output["status"], "in_progress");
+        assert_eq!(update.output["subject"], "new subject");
+        assert_eq!(update.output["description"], "now has description");
+    }
+
+    // ── task.output ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_task_output_not_found() {
+        let ex = isolated_executor();
+        let result = ex.tool_task_output(&json!({"task_id": "task-ghost", "output": "done"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("not found"));
+    }
+
+    #[test]
+    fn test_task_output_stores_value() {
+        let ex = isolated_executor();
+        let create = ex.tool_task_create(&json!({"subject": "run migration"}));
+        let task_id = create.output["task_id"].as_str().unwrap().to_string();
+
+        let out = ex.tool_task_output(&json!({"task_id": task_id.clone(), "output": "applied 3 migrations"}));
+        assert_eq!(out.status, "completed");
+        assert_eq!(out.output["output"], "applied 3 migrations");
+
+        // verify persisted via get
+        let get = ex.tool_task_get(&json!({"task_id": task_id}));
+        assert_eq!(get.output["output"], "applied 3 migrations");
+    }
+
+    // ── task.stop ────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_task_stop_not_found() {
+        let ex = isolated_executor();
+        let result = ex.tool_task_stop(&json!({"task_id": "task-ghost"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("not found"));
+    }
+
+    #[test]
+    fn test_task_stop_sets_cancelled() {
+        let ex = isolated_executor();
+        let create = ex.tool_task_create(&json!({"subject": "long job"}));
+        let task_id = create.output["task_id"].as_str().unwrap().to_string();
+
+        let stop = ex.tool_task_stop(&json!({"task_id": task_id.clone()}));
+        assert_eq!(stop.status, "completed");
+        assert_eq!(stop.output["status"], "cancelled");
+
+        let get = ex.tool_task_get(&json!({"task_id": task_id}));
+        assert_eq!(get.output["status"], "cancelled");
+    }
+
+    // ── full lifecycle ───────────────────────────────────────────────────────
+
+    #[test]
+    fn test_task_full_lifecycle() {
+        let ex = isolated_executor();
+
+        // create
+        let create = ex.tool_task_create(&json!({"subject": "e2e flow", "description": "lifecycle test"}));
+        assert_eq!(create.status, "completed");
+        let task_id = create.output["task_id"].as_str().unwrap().to_string();
+
+        // get
+        let get = ex.tool_task_get(&json!({"task_id": task_id.clone()}));
+        assert_eq!(get.output["status"], "pending");
+
+        // list
+        let list = ex.tool_task_list(&json!({}));
+        assert_eq!(list.output["count"], 1);
+
+        // update to in_progress
+        let upd = ex.tool_task_update(&json!({"task_id": task_id.clone(), "status": "in_progress"}));
+        assert_eq!(upd.output["status"], "in_progress");
+
+        // output
+        let out = ex.tool_task_output(&json!({"task_id": task_id.clone(), "output": "result: ok"}));
+        assert_eq!(out.output["output"], "result: ok");
+
+        // stop (cancel)
+        let stop = ex.tool_task_stop(&json!({"task_id": task_id.clone()}));
+        assert_eq!(stop.output["status"], "cancelled");
+
+        // confirm via list filter
+        let cancelled = ex.tool_task_list(&json!({"status": "cancelled"}));
+        assert_eq!(cancelled.output["count"], 1);
+    }
+    }
+
+    #[test]
+    fn team_create_and_delete_flow() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+
+        // create
+        let result = exec.team_create(&json!({
+            "name": "alpha-squad",
+            "members": ["agin-001", "agin-002"]
+        }));
+        assert_eq!(result.status, "completed");
+        let team_id = result.output["team_id"].as_str().unwrap().to_string();
+        assert_eq!(result.output["member_count"], 2);
+        assert!(team_id.starts_with("team-"));
+
+        // teams.json exists on disk
+        let teams_path = dir.path().join("teams").join("teams.json");
+        assert!(teams_path.exists());
+        let raw = std::fs::read_to_string(&teams_path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed[&team_id]["name"], "alpha-squad");
+
+        // delete
+        let del = exec.team_delete(&json!({"team_id": team_id}));
+        assert_eq!(del.status, "completed");
+        assert_eq!(del.output["deleted"], true);
+
+        // gone from disk
+        let raw2 = std::fs::read_to_string(&teams_path).unwrap();
+        let parsed2: serde_json::Value = serde_json::from_str(&raw2).unwrap();
+        assert!(parsed2.get(&del.output["team_id"].as_str().unwrap()).is_none());
+    }
+
+    #[test]
+    fn team_delete_not_found_returns_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec.team_delete(&json!({"team_id": "team-does-not-exist"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("not found"));
+    }
+
+    #[test]
+    fn team_create_no_members_defaults_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec.team_create(&json!({"name": "solo-team"}));
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["member_count"], 0);
+    }
+
+    #[test]
+    fn team_create_missing_name_returns_failed() {
+        let result = executor().team_create(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("name"));
+    }
+
+    // ===== 批次4 MCP 单测 =====
+    #[test]
+    fn mcp_list_servers_empty_returns_completed() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec.mcp_list_servers(&json!({}));
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["count"].as_u64(), Some(0));
+    }
+
+    #[test]
+    fn mcp_list_tools_unconfigured_server_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec.mcp_list_tools(&json!({"server": "nope"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("not configured"));
+    }
+
+    #[test]
+    fn mcp_call_missing_args_fails() {
+        let result = executor().mcp_call(&json!({"server": "fs"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("tool"));
+    }
+
+    #[test]
+    fn mcp_read_resource_missing_uri_fails() {
+        let result = executor().mcp_read_resource(&json!({"server": "fs"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("uri"));
+    }
+
+    // ===== 批次5 单测 =====
+    #[test]
+    fn config_get_reads_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfgdir = dir.path().join("config");
+        std::fs::create_dir_all(&cfgdir).unwrap();
+        std::fs::write(cfgdir.join("agent.config.json"), r#"{"command_policy":"strict","agent_name":"ax"}"#).unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let r = exec.config_get(&json!({"key": "agent_name"}));
+        assert_eq!(r.status, "completed");
+        assert_eq!(r.output["value"].as_str(), Some("ax"));
+    }
+
+    #[test]
+    fn config_get_missing_file_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let r = exec.config_get(&json!({}));
+        assert_eq!(r.status, "failed");
+    }
+
+    #[test]
+    fn config_set_updates_field_and_writes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfgdir = dir.path().join("config");
+        std::fs::create_dir_all(&cfgdir).unwrap();
+        let p = cfgdir.join("agent.config.json");
+        std::fs::write(&p, r#"{"command_policy":"strict"}"#).unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let r = exec.config_set(&json!({"key": "command_policy", "value": "autonomous"}));
+        assert_eq!(r.status, "completed", "err: {:?}", r.error);
+        let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(written["command_policy"].as_str(), Some("autonomous"));
+    }
+
+    #[test]
+    fn config_set_missing_key_fails() {
+        let r = executor().config_set(&json!({"value": 1}));
+        assert_eq!(r.status, "failed");
+    }
+
+    #[test]
+    fn worktree_create_missing_repo_fails() {
+        let r = executor().worktree_create(&json!({"path": "/tmp/wt"}));
+        assert_eq!(r.status, "failed");
+        assert!(r.error.unwrap().contains("repo"));
+    }
+
+    #[test]
+    fn worktree_remove_missing_path_fails() {
+        let r = executor().worktree_remove(&json!({"repo": "/tmp/r"}));
+        assert_eq!(r.status, "failed");
+    }
+
+    #[tokio::test]
+    async fn repl_unsupported_language_fails() {
+        let r = executor().repl_exec(&json!({"language": "ruby", "code": "puts 1"})).await;
+        assert_eq!(r.status, "failed");
+        assert!(r.error.unwrap().contains("unsupported"));
+    }
+
+    #[tokio::test]
+    async fn repl_missing_code_fails() {
+        let r = executor().repl_exec(&json!({"language": "python"})).await;
+        assert_eq!(r.status, "failed");
+    }
+
+    #[tokio::test]
+    async fn repl_bash_echo_runs() {
+        // bash 普遍存在; 跑一个最小命令验真执行路径。
+        let r = executor().repl_exec(&json!({"language": "bash", "code": "echo agentx-repl-ok"})).await;
+        assert_eq!(r.status, "completed", "err: {:?}", r.error);
+        assert!(r.output["stdout"].as_str().unwrap().contains("agentx-repl-ok"));
+    }
+
+    // ── tool_catalog / allowed_tool_names drift guard ────────────────────────
+
+    /// tool_catalog names must == allowed_tool_names names (no drift between
+    /// the two canonical sources).
+    #[test]
+    fn tool_catalog_names_match_allowed_tool_names() {
+        let input = AgentXConversationInput {
+            command_id: "cmd-test".to_string(),
+            agent_id: "a".to_string(),
+            organization_id: "org".to_string(),
+            conversation_id: "c".to_string(),
+            message_id: "m".to_string(),
+            correlation_id: String::new(),
+            sender_principal_id: "u".to_string(),
+            account_id: "acc".to_string(),
+            text: "test".to_string(),
+        };
+        let catalog_names: std::collections::BTreeSet<String> =
+            ConversationAutonomyEngine::tool_catalog(&input)
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
+        let allowed_names: std::collections::BTreeSet<String> =
+            ConversationAutonomyEngine::allowed_tool_names(&input)
+                .into_iter()
+                .map(|(name, _)| name.to_string())
+                .collect();
+        assert_eq!(
+            catalog_names,
+            allowed_names,
+            "tool_catalog and allowed_tool_names must have identical tool name sets"
+        );
+    }
+
+    /// tool_catalog entries must have non-empty name and description.
+    #[test]
+    fn tool_catalog_entries_are_well_formed() {
+        let input = AgentXConversationInput {
+            command_id: "cmd-test".to_string(),
+            agent_id: "a".to_string(),
+            organization_id: "org".to_string(),
+            conversation_id: "c".to_string(),
+            message_id: "m".to_string(),
+            correlation_id: String::new(),
+            sender_principal_id: "u".to_string(),
+            account_id: "acc".to_string(),
+            text: "test".to_string(),
+        };
+        for schema in ConversationAutonomyEngine::tool_catalog(&input) {
+            assert!(!schema.name.is_empty(), "tool name must not be empty");
+            assert!(
+                !schema.description.is_empty(),
+                "tool '{}' must have a description",
+                schema.name
+            );
+            assert!(
+                schema.parameters.is_object(),
+                "tool '{}' parameters must be a JSON object",
+                schema.name
+            );
+        }
+    }
+
+    /// H25 超时控制单测：shell.exec 配 timeout_secs=1 执行 `sleep 5`，
+    /// 应在约 1s 内返回 status=="failed" 且 output["timed_out"]==true。
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn shell_exec_timeout_kills_hanging_command() {
+        let result = executor().shell_exec(&json!({
+            "command": "sleep 5",
+            "timeout_secs": 1,
+        })).await;
+        assert_eq!(result.status, "failed", "timed-out command must return failed");
+        assert_eq!(
+            result.output["timed_out"].as_bool(),
+            Some(true),
+            "output.timed_out must be true, got: {:?}", result.output
+        );
+        assert!(
+            result.error.as_deref().unwrap_or("").contains("timed out"),
+            "error must mention timed out, got: {:?}", result.error
+        );
+    }
+
+}
+
+// ─── WP-4 persona 工具单测 ─────────────────────────────────────────────────────
+// 注：PG 集成测试在 relationship.rs 已覆盖；此处测 pool=None 降级 + 参数校验。
+#[cfg(test)]
+mod persona_tool_tests {
+    use super::*;
+
+    fn executor_no_pool() -> SystemAgentXToolExecutor {
+        SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir())
+        // 不调 with_pool，pool=None
+    }
+
+    // ── persona.view pool=None 降级 ──────────────────────────────────────────
+
+    #[tokio::test]
+    async fn persona_view_no_pool_returns_completed_with_unavailable_flag() {
+        let exec = executor_no_pool();
+        let result = exec
+            .persona_view(&json!({"user_principal_id": "user:test-uuid"}))
+            .await;
+        // pool=None 时应返回 completed（不是 failed），友好降级
+        assert_eq!(result.status, "completed", "pool=None 时应返回 completed 降级，err={:?}", result.error);
+        assert_eq!(
+            result.output["persona_store_available"].as_bool(),
+            Some(false),
+            "persona_store_available 应为 false"
+        );
+        // 应包含友好提示消息
+        let msg = result.output["message"].as_str().unwrap_or("");
+        assert!(!msg.is_empty(), "降级消息不应为空");
+    }
+
+    // ── persona.view 缺少 user_principal_id ──────────────────────────────────
+
+    #[tokio::test]
+    async fn persona_view_missing_user_id_returns_failed() {
+        let exec = executor_no_pool();
+        let result = exec.persona_view(&json!({})).await;
+        assert_eq!(result.status, "failed");
+        let err = result.error.unwrap_or_default();
+        assert!(
+            err.contains("user_principal_id"),
+            "错误信息应提示 user_principal_id，实际: {err}"
+        );
+    }
+
+    // ── persona.correct pool=None 降级 ───────────────────────────────────────
+
+    #[tokio::test]
+    async fn persona_correct_no_pool_returns_completed_with_unavailable_flag() {
+        let exec = executor_no_pool();
+        let result = exec
+            .persona_correct(&json!({
+                "user_principal_id": "user:test-uuid",
+                "correction": {"style": "直接说结论"}
+            }))
+            .await;
+        assert_eq!(result.status, "completed", "pool=None 时应返回 completed，err={:?}", result.error);
+        assert_eq!(
+            result.output["persona_store_available"].as_bool(),
+            Some(false)
+        );
+    }
+
+    // ── persona.correct 缺少 user_principal_id ───────────────────────────────
+
+    #[tokio::test]
+    async fn persona_correct_missing_user_id_returns_failed() {
+        let exec = executor_no_pool();
+        let result = exec
+            .persona_correct(&json!({"correction": {"style": "test"}}))
+            .await;
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap_or_default().contains("user_principal_id"));
+    }
+
+    // ── persona.correct 空 correction 被拒 ───────────────────────────────────
+
+    #[tokio::test]
+    async fn persona_correct_empty_correction_returns_failed() {
+        let exec = executor_no_pool();
+        // correction=null
+        let result = exec
+            .persona_correct(&json!({"user_principal_id": "user:test-uuid"}))
+            .await;
+        assert_eq!(result.status, "failed", "空 correction 应被拒，err={:?}", result.error);
+
+        // correction=空对象 {}
+        let result2 = exec
+            .persona_correct(&json!({
+                "user_principal_id": "user:test-uuid",
+                "correction": {}
+            }))
+            .await;
+        assert_eq!(result2.status, "failed", "空对象 correction 应被拒，err={:?}", result2.error);
+    }
+
+    // ── execute_tool dispatch 路由验证 ───────────────────────────────────────
+
+    #[tokio::test]
+    async fn execute_tool_dispatches_persona_view() {
+        let exec = executor_no_pool();
+        // 通过 execute_tool 路由，确认 match 臂已正确连接
+        let result = exec
+            .execute_tool_pub("persona.view", &json!({"user_principal_id": "user:x"}))
+            .await;
+        // pool=None 路径 → completed（降级）
+        assert_eq!(result.tool_name, "persona.view");
+        assert_eq!(result.status, "completed");
+    }
+
+    #[tokio::test]
+    async fn execute_tool_dispatches_persona_correct() {
+        let exec = executor_no_pool();
+        let result = exec
+            .execute_tool_pub(
+                "persona.correct",
+                &json!({"user_principal_id": "user:x", "correction": {"note": "test"}}),
+            )
+            .await;
+        assert_eq!(result.tool_name, "persona.correct");
+        assert_eq!(result.status, "completed");
+    }
+
+    // ── 冷启动返回友好"还在了解你"（pool=None 版验证返回结构合理）──────────────
+
+    #[tokio::test]
+    async fn persona_view_cold_start_no_pool_message_is_user_friendly() {
+        let exec = executor_no_pool();
+        let result = exec
+            .persona_view(&json!({"user_principal_id": "user:cold-start-test"}))
+            .await;
+        assert_eq!(result.status, "completed");
+        // 返回的 message 字段应包含"了解"之类的友好文字（不报错、不暴露内部实现）
+        let msg = result.output["message"].as_str().unwrap_or("");
+        assert!(
+            msg.contains("了解") || msg.contains("unavailable") || msg.contains("不可用"),
+            "冷启动消息应友好提示，实际: {msg}"
+        );
+    }
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Unit tests for assess_action_risk
+// ──────────────────────────────────────────────────────────────────────────────

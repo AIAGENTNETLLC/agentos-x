@@ -1,0 +1,9 @@
+/target
+**/target
+**/*.rs.bk
+*.pdb
+.DS_Store
+secrets/
+*.iso
+/work
+/tmp

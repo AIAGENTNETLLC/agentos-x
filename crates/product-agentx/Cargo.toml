@@ -1,0 +1,79 @@
+[package]
+name = "product-agentx"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+kernel-config = { path = "../../vendor/kernel-config" }
+agentx-soul = { path = "../agentx-soul" }
+agentx-mechanism = { path = "../agentx-mechanism" }
+# 办公套件能力桥接（agent 开机自知办公能力·见 office_bridge.rs）：只用各 crate 的
+# register_*_capabilities 纯声明函数填注册表，不引业务执行（执行经 office-suite-api / MCP）。
+office-suite-core = { path = "../office-suite-core" }
+office-approval = { path = "../office-approval" }
+office-hr = { path = "../office-hr" }
+office-calendar = { path = "../office-calendar" }
+office-docs = { path = "../office-docs" }
+office-project = { path = "../office-project" }
+office-form = { path = "../office-form" }
+office-bi = { path = "../office-bi" }
+office-mail = { path = "../office-mail" }
+office-fapiao = { path = "../office-fapiao" }
+office-finance = { path = "../office-finance" }
+office-ledger = { path = "../office-ledger" }
+agent-protocol = { path = "../../vendor/agent-protocol" }
+agent-runtime = { path = "../../vendor/agent-runtime" }
+agent-memory = { path = "../../vendor/agent-memory" }
+agent-skill = { path = "../../vendor/agent-skill" }
+agent-snapshot = { path = "../../vendor/agent-snapshot" }
+agent-capability = { path = "../../vendor/agent-capability" }
+kernel-contracts = { path = "../../vendor/kernel-contracts" }
+kernel-license = { path = "../../vendor/kernel-license" }
+kernel-audit = { path = "../../vendor/kernel-audit" }
+kernel-principal = { path = "../../vendor/kernel-principal" }
+kernel-error = { path = "../../vendor/kernel-error" }
+kernel-id = { path = "../../vendor/kernel-id" }
+kernel-agentid = { path = "../../vendor/kernel-agentid" }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+flate2 = "1"
+glob = "0.3"
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls"] }
+schemars = { version = "0.8", features = ["chrono"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.10", features = ["oid"] }
+rsa = "0.9"
+# OTA manifest Ed25519 验签（B-1 T3·见 ota_verify.rs）：树根私钥签 canonical manifest，
+# 镜像烤进公钥验签。只用 verify 路径，遍历烤进的多公钥任一过即可。
+ed25519-dalek = "2"
+aes-gcm = "0.10"
+hmac = "0.12"
+rand = "0.8"
+libc = "0.2"
+hex = "0.4"
+tar = "0.4"
+zip = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = { version = "1", features = ["derive"] }
+shellexpand = "3"
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json"] }
+# pgvector crate removed: its sqlx feature requires sqlx 0.9 which conflicts with our 0.8 dep.
+# Vectors are encoded as text '[f1,f2,...]' and cast to ::vector in SQL (pgvector text protocol).
+thiserror = "1"
+tracing = "0.1"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+# chromiumoxide：通过 CDP (Chrome DevTools Protocol) 控制 headless Chromium 进程。
+# 选 0.8 而非 0.9：0.9 依赖 reqwest ^0.13 与本 crate 的 reqwest 0.12 冲突（semver 不兼容）；
+# 0.8 依赖 reqwest ^0.12 / thiserror ^1 与现有版本一致，无需升级破坏性 API。
+# 关 fetcher feature：我们用 playwright 在 ISO 构建期装 chromium-headless-shell，
+# 不让 chromiumoxide_fetcher 在运行时自行下载（开机零外部下载原则）。
+chromiumoxide = { version = "0.8", default-features = false, features = ["tokio-runtime"] }
+utoipa = { version = "5", features = ["chrono"] }
+
+[dev-dependencies]
+tempfile = "3"
+async-trait = "0.1"

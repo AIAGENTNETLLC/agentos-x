@@ -1,0 +1,16 @@
+# AgentOS X installed 系统 · 默认 target（PID1=systemd · Path B）
+#
+# installed 系统由 systemd 当 PID1（区别于 live ISO 的 agentx run-init 当 PID1）。
+# agentx.target 拉起 GUI shell + agent daemon，build-iso.sh 在 chroot 内
+# `systemctl set-default agentx.target` 设为默认启动目标。
+# 继承 multi-user.target（网络/udev/journald/seatd 等底座由 systemd 兜底·Path B 不重造）。
+[Unit]
+Description=AgentOS X agent runtime target (GUI shell + self-driving daemon)
+Requires=multi-user.target
+After=multi-user.target
+Wants=agentx-gui.service agentx-daemon.service
+AllowIsolate=yes
+
+# 注：default.target 由 build-iso.sh chroot 内 `systemctl set-default agentx.target` 设置
+# （建 /etc/systemd/system/default.target → agentx.target 符号链接），不用 [Install] Alias，
+# 避免 enable/set-default 双写同一链接的歧义。target 本身无需 enable 也可被 set-default 选中。

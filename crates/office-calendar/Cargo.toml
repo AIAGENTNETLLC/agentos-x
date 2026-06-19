@@ -1,0 +1,28 @@
+[package]
+name = "office-calendar"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 日历会议（A-13）。
+# 从 EOS control-plane 提取重塑单租户：日历事件 + 会议（参与人/会议室）+ 会议室冲突检测算法
+# （时间重叠·半开区间）+ 签到 + 纪要（可提取 task）。删多租户 org 外壳·复用 office-suite-core
+# 的 InstanceContext（单租户组织号常量）+ 内置 PG（query 运行时检查·禁 query! 宏·对齐 pg_embedded）。
+# 协作 session（白板/录制等）本批次只建桩 + 标风险，不实现真实协作链路。
+#
+# 提取源（只读·EOS 多租户 SaaS·未生产验证）：
+#   migration 0020 calendar_meetings / 0033 meeting_checkins / 0055 schedule_closure
+#   / 0076-0079（会议室冲突索引/纪要任务提取/准入/协作 session）
+#   persistence.rs meeting_room_availability / create_meeting_room_booking 的半开重叠 + advisory-lock 重塑。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

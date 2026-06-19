@@ -1,0 +1,28 @@
+[package]
+name = "office-fapiao"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 财税三能力（批次3 A-5/6/7）。
+# L1 适配 fa-piao.com（单服务商·复用 connector_host 范式·端点+凭据可配 env·占位待商务签约）。
+# 三个结果级意图能力（非 CRUD 透传·带护栏）：
+#   invoice.issue       开蓝票（超阈值/新购方人工确认门）
+#   invoice.receive     收票→查验→入账→勾选认证（异常不自动）
+#   invoice.credit_note 红冲（红字确认单·强制人工审批·接 T0 风险门）
+# 发票数据落 office-ledger 的 fapiao schema（复用 Wave3 票据库）。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+office-ledger = { path = "../office-ledger" }
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+rust_decimal = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres"] }

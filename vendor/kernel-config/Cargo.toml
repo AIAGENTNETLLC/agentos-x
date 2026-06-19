@@ -1,0 +1,11 @@
+[package]
+name = "kernel-config"
+version = "0.1.0"
+edition = "2021"
+
+# 全栈鉴权/身份/树根配置的【规范名单一源】。
+# 每个配置「概念」只有一个规范 env 名（canonical-only，不读历史别名）。
+# 树根（地基）与所有产品都 path 依赖本 crate，删掉各服务手写的 env 别名兜底链。
+# 规范名总表见 docs/CONFIG_CANONICAL_NAMES.md。
+
+[dependencies]

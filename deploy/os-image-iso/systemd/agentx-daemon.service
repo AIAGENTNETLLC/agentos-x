@@ -1,0 +1,82 @@
+# AgentOS X installed 系统 · agent 自驱 daemon（无头·心跳/记忆/自驱循环）
+#
+# `agentx run --foreground` = systemd Type=simple 的前台阻塞守护（main.rs Commands::Run）：
+#   读 AGENTX_HOME 下 llm.json / firstboot.json / 缓存凭据，跑 RuntimeShell 自驱循环 +
+#   嵌入式 PG 存活监控 + 心跳。--foreground 必带（不带会 bootstrap 后立即退出）。
+#   首启凭据来源：firstboot 身份激活已落 registration（或 cached credentials）；
+#   未注册则按 main.rs Run 分支降级（unsigned_local / cached），不崩循环。
+#
+# AGENTX_HOME=/opt/agentx 与 GUI / firstboot 同一 home（一致性铁律）。
+[Unit]
+Description=AgentOS X agent self-driving daemon
+After=systemd-networkd.service
+Wants=systemd-networkd.service
+
+[Service]
+Type=simple
+Environment=AGENTX_HOME=/opt/agentx
+# ── AGIN 免费自注册（身份免费·开机自己直树根领证·不需 token）────────────────────
+# 🔴 必须设：agentx run 的凭据引导路#2 = ROOT_IDENTITY_URL 存在 → 向树根 /agent-id/issue
+# 领 AGIN 卡 → /agents/register 换 runtime 凭据（全程免费·无需 DEPLOY_REGISTER_TOKEN）。
+# 不设此 env → 路#2 不触发 → 掉路#4「no credentials available」→ exit 1 → 崩溃循环。
+# 联网=signed AGIN 身份；离线=unsigned_local 降级（A3）照常跑，均不崩。
+# 规范名 ROOT_IDENTITY_URL（弃用别名 AGENTX_ROOT_AGIN_URL）。树根公网址=入 unit（非密钥）。
+Environment=ROOT_IDENTITY_URL=https://www.aiagentnet.cloud
+# ── operator 信任直执（T0 单用户 OS·机主即 operator·默认信任直执）──────────────
+# 与 agentx-gui.service 同一信任前提：单用户 OS 本机 operator = 机主，默认信任 agent 直执，
+# 让自驱循环中的高风险动作也能在机主授权下直接执行，而非全部挂起等审批。
+#   AGENTX_PERMISSION_PROFILE=operator_full → security.rs 直执档；
+#   AGENTX_OPERATOR_ALLOWED_TOOLS=*        → 放行全部工具名。
+# 🔴 要切回 guarded（高风险需人工审批）：删除下面两行或改 profile 为 default_guarded。
+#    guarded 模式下高风险动作绝不自动执行。
+Environment=AGENTX_PERMISSION_PROFILE=operator_full
+Environment=AGENTX_OPERATOR_ALLOWED_TOOLS=*
+# ── 办公套件 gating 客户端（EOS 薄层·许可证式·子进程 office-suite-api 继承此 env）─────────────
+# office-suite-api 由 daemon 以子进程拉起（office_mount.rs），继承 daemon 全部 Environment。
+# 这几个 env 控制真实 EOS 薄层 gating 客户端行为：
+#
+#   ROOT_EOS_URL                      — 腾讯 EOS gating-only 薄层基址（规范名·弃用别名 OFFICE_EOS_THIN_BASE_URL）。
+#                                       已联调收口=https://eos-gating.aiagentnet.cloud
+#                                       （DNS-only 子域·grey-cloud 直连腾讯 origin·不走 CF·
+#                                       公网 activate+refresh 双 200 验过·2026-06-17）。
+#                                       客户端自动拼 /eos/thin/v1/entitlement | /auth-verify。
+#   OFFICE_EOS_THIN_HMAC_SECRET       — HMAC 共享密钥（装机激活时写入 /opt/agentx/eos-creds）。
+#                                       🔴 待 backend 协调后由激活脚本注入，不硬编在此。
+#   OFFICE_EOS_THIN_HMAC_KEY_ID       — HMAC key id（默认 office-eos-thin-v1，通常无需改）。
+#   OFFICE_INSTANCE_ORGANIZATION_ID   — 本实例组织号（装机激活时由 firstboot 写入）。
+#   OFFICE_INSTANCE_FINGERPRINT_HASH  — 部署指纹哈希（由 firstboot 或激活脚本生成写入）。
+#   OFFICE_EOS_THIN_TIMEOUT_MS        — 请求超时毫秒（默认 5000）。
+#
+# base_url=已联调真端点（公网址非密钥·入 unit）。secret/org/fingerprint 仍首配激活注入。
+# 装机激活时，激活脚本应将 secret/org/fingerprint 写入 /etc/agentx/eos.env 并由 EnvironmentFile 加载，
+# 或由 firstboot 注入到 systemd override（/etc/systemd/system/agentx-daemon.service.d/）。
+# 🔴 禁止在此文件硬编任何真密钥；密钥通过 EnvironmentFile 或 systemd override 注入。
+Environment=ROOT_EOS_URL=https://eos-gating.aiagentnet.cloud
+Environment=OFFICE_EOS_THIN_HMAC_KEY_ID=office-eos-thin-v1
+Environment=OFFICE_INSTANCE_ORGANIZATION_ID=
+Environment=OFFICE_INSTANCE_FINGERPRINT_HASH=
+Environment=OFFICE_EOS_THIN_TIMEOUT_MS=5000
+# OFFICE_EOS_THIN_HMAC_SECRET 不在此处设置（密钥禁入 unit 文件）。
+# 装机激活后通过 EnvironmentFile=/etc/agentx/eos.env（含 OFFICE_EOS_THIN_HMAC_SECRET=）注入。
+#
+# EnvironmentFile（per-instance office gating 凭据注入）
+# ─────────────────────────────────────────────────────────────────────────────
+# 首配激活（firstboot_apply::write_office_gating_env）会向此文件写入三个 per-instance 值：
+#   OFFICE_INSTANCE_ORGANIZATION_ID=<org_id>          — 企业组织号
+#   OFFICE_INSTANCE_FINGERPRINT_HASH=<sha256_hex>     — 部署指纹（/etc/machine-id sha256）
+#   OFFICE_EOS_THIN_HMAC_SECRET=<secret>              — gating HMAC 共享密钥（待 backend 协调）
+#
+# systemd 语义：EnvironmentFile 在 Environment 行之后处理，同名变量后定义覆盖先定义，
+# 因此 eos.env 里的值会覆盖上面 OFFICE_INSTANCE_ORGANIZATION_ID= 和 FINGERPRINT_HASH= 的空占位。
+#
+# `-` 前缀：文件不存在时不报错（免费/个人路径不写 eos.env 时 daemon 正常启动，
+# 办公 gating 客户端的 EosThinLayerGatingClient 读不到 org_id 则退化为未激活状态）。
+EnvironmentFile=-/etc/agentx/eos.env
+ExecStart=/usr/local/bin/agentx run --foreground --restart-policy on_failure
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=agentx.target

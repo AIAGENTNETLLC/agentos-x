@@ -1,0 +1,24 @@
+# AgentOS X · USB 可移动存储自动挂载（C-6·烤入 installed rootfs /etc/udev/rules.d/）
+#
+# 目标：插 U 盘 → 自动挂到 /media/<卷标>，agent 经 usb_storage::scan_usb_storage() 感知。
+# 选型：udev + systemd（不引 udisks2 额外 daemon）——
+#   1. 仅命中「USB 总线 + 可移动 + 带文件系统的分区/整盘」，避开内置盘 sda / 系统分区；
+#   2. 命中即 ENV{SYSTEMD_WANTS} 拉起模板服务 agentx-usb-mount@<内核名>.service（见同目录 systemd/）；
+#   3. 拔盘（remove）由 systemd-mount 自身的设备绑定自动卸载（mount 时挂 systemd 设备依赖）。
+#
+# 规则只处理 block 子系统的 add 动作；blkid 探测出文件系统类型（ID_FS_TYPE）才挂——
+# 无文件系统的裸分区 / 整盘容器不挂。SUBSYSTEMS=="usb" 锚定 USB 总线（区别 SATA/NVMe 内置盘）。
+
+ACTION!="add", GOTO="agentx_usb_end"
+SUBSYSTEM!="block", GOTO="agentx_usb_end"
+
+# 只认 USB 总线设备（沿设备树向上匹配 usb 子系统·排除内置 SATA/NVMe）。
+SUBSYSTEMS!="usb", GOTO="agentx_usb_end"
+
+# 只认带文件系统的分区或可直接挂的整盘（blkid 探到 ID_FS_TYPE）；无 fs 不挂。
+ENV{ID_FS_USAGE}!="filesystem", GOTO="agentx_usb_end"
+
+# 命中：拉起按内核名（如 sdb1）实例化的挂载服务。
+ENV{SYSTEMD_WANTS}+="agentx-usb-mount@%k.service"
+
+LABEL="agentx_usb_end"

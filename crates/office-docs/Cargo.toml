@@ -1,0 +1,27 @@
+[package]
+name = "office-docs"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 文档知识库（A-3·部分重塑自 EOS docs 域）。
+# 提取重塑单租户领域逻辑（EOS 多租户外壳已删·organization_id 退化为 InstanceContext 实例级常量）：
+#   document   文档（多版本 / 版本历史 / 状态机）+ 本地 ACL（单机本地角色·非多租户 scope）
+#   knowledge  知识库（文章 / 分类 / 搜索骨架）
+# 落内置 PG `docs` schema（sqlx::query 运行时检查·禁 query! 编译期宏·对齐 pg_embedded 风格）。
+#
+# 边界：业务知识库专用。代码 / 工程文档让位 Forgejo + Forge（方案 §2.4），本 crate 不重造代码托管。
+# EOS docs 源未生产验证；重塑可能丢语义——版本历史在 EOS 不存在（EOS 文档是单行 JSONB），
+# 本 crate 按单租户新增多版本表（重塑新增·非照搬），见 migrations/0001。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "chrono"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

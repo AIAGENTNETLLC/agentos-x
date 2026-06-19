@@ -1,0 +1,17 @@
+# AgentOS X installed 系统 · seatd（DRM master / seat 管理后台）
+# agentx-gui 通过 libseat → seatd 拿 DRM master + input 设备访问（不抢 root 直开 /dev/dri）。
+# noble 的 seatd 包已自带本单元，此处显式烤入并 enable，确保 installed 系统首启即起。
+# 若发行版自带 seatd.service 与此重名，build-iso.sh 仅做 enable（systemctl 解析既有单元亦可）。
+[Unit]
+Description=AgentOS X seat management daemon (DRM master broker)
+Documentation=man:seatd(1)
+Before=agentx-gui.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/seatd -g seat
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

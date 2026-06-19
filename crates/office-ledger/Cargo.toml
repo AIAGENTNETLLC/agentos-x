@@ -1,0 +1,23 @@
+[package]
+name = "office-ledger"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 票据库（批次2 A-4）。
+# 数电票（数字电子发票）结构化存内置 PG fapiao schema：发票头 / 明细 / 状态机 / 红冲关联。
+# 复用 office-suite-core 的 InstanceContext（单租户组织号常量）+ 内置 PG（query 运行时检查·禁 query! 宏）。
+# 本批次出表结构 + CRUD 骨架 + migration；具体开票/收票/红冲业务链路在批次3。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "rust_decimal"] }
+rust_decimal = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

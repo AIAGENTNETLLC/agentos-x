@@ -1,0 +1,35 @@
+[package]
+name = "office-mail"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 企业邮件（薄客户端·消费 MAIL 契约·不迁不重造邮件语义）。
+#
+# 铁律：AgentNet MAIL 是唯一合法邮件路径。本 crate **不搬** EOS agent_mail、**不重造**邮件
+# 模板 / sender role / 发票 PDF / SMTP 投递语义，只做**薄客户端**：办公套件（审批通知 /
+# 会议邀请等）要发信时，选 MAIL 模板 ID + 填模板变量 → 构造 `mail_contracts::MailSendCommand`
+# → 调 MAIL Mail API（`POST /mail/v1/send`）/ SMTP Submission。端点 + 凭据 env 可配，
+# transport 抽象成 trait·占位实现不真发（待 MAIL 真联调）。
+#
+# 复用：
+#   - `mail-contracts`（MAIL 产品线契约·模板 ID / sender role / required_fields / MailSendCommand /
+#     MailAddress / MailTemplateParam / MailBusinessContext）—— **唯一邮件语义来源**。
+#   - `office-suite-core`（InstanceContext 单租户 + OfficeCapabilityRegistry capability 注册）。
+#
+# 边界：本 crate 只发出站事务邮件 + 提供收信/邮箱视图骨架（消费 MAIL 入站索引契约）；
+# 不本地存邮件正文、不自建模板目录、不接第三方 provider。
+
+[dependencies]
+kernel-config = { path = "../../vendor/kernel-config" }
+office-suite-core = { path = "../office-suite-core" }
+mail-contracts = { path = "../../vendor/mail-contracts" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

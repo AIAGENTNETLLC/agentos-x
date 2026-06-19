@@ -1,0 +1,24 @@
+{
+  "_comment": "AGIN signing shared test vector v2 (终态·携带 canonical 串·验签方验卡里的串). TEST KEY ONLY.",
+  "agin": "agentnet:agnt-VECTR2-VECTR2-VECTR2-VECTR2",
+  "anchor_kind": "board_serial",
+  "canonical": "{\"agin\":\"agentnet:agnt-VECTR2-VECTR2-VECTR2-VECTR2\",\"anchor_kind\":\"board_serial\",\"dedup_key\":null,\"principal_id\":\"agent:00000000-0000-4000-8000-000000000002\",\"runtime_environment\":\"bare_metal\",\"runtime_uuid\":\"vector-runtime-uuid-00000000000000002\",\"trust_tier\":\"strong\"}",
+  "key_id": "root-agin-vector-v2",
+  "principal_id": "agent:00000000-0000-4000-8000-000000000002",
+  "root_public_key": {
+    "alg": "RS256",
+    "e": "AQAB",
+    "kid": "root-agin-vector-v2",
+    "kty": "RSA",
+    "n": "wxhYF8_XNeKw_gyAm57NMtZx9s1nfpMGPMjdEX4o6CkB-9zog-6fdO9J4MjKGYBlCzJCboLp0PmTQlrmfzsbeUg9lWpFij_ph77e4LCXKlnyXd6lQOAuffI_DMPxNPLUHFhg-QogZwJftSv3ELbnEV_bqvzGDyV0MHq4EYEpGeh4VLGg15gml66qONvIhlglF9oXcUf5Aa5OhFKNbjwOVqI3fHQH8kpBP1jsoGbiQaiLVAmbir5k5ikoW0UfHukCG1g3KsPBvXpAe6ardDKtm0kuLMxennivuvHtPa19etyNDYJg7Z05o3bE1KeZUOu0XPWEEdLOqvJFvRQRuT0tvw",
+    "use": "sig"
+  },
+  "runtime_environment": "bare_metal",
+  "signature": "mg5dxqOJ-MrSv6YZrLgI_rUKCCfP1MJZ-17CHpAAMmHPu7jWrfHiKmaa1OBbNunm75r3GcNYWtEWSwD7rQS1P-B1B-xeUZHhDsMghdh2-hIz1JVYbB2mEXu6WnQONp3NG0KfnReq4S0tiumF-x4CQ737iFQ6f8PXVEmLA9l4a_1to2JAqwDeKqP713xrwYXhETpDNponq7SaEHiXuEoC1-H1CgD7JXN3kmrutje-TjNEXW06kt8Xpr9UIXHsvcAirLCYlgaYnHdm44ejK4wxmpyH5Qxe_asEH4MUGJvFu3XmWk8lirOjQdZ7-s4ZjY6_TbWa4CLdsfDysj_1wSJMjw",
+  "trust_tier": "strong",
+  "wire_spec": {
+    "canonical": "serde_json::json! BTreeMap 字母序紧凑 JSON（无 preserve_order）",
+    "rsa_bits": 2048,
+    "signature_encoding": "base64url-no-pad; detached RS256 RSASSA-PKCS1-v1_5 over SHA-256"
+  }
+}

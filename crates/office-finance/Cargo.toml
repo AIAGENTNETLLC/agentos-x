@@ -1,0 +1,23 @@
+[package]
+name = "office-finance"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 财务（批次3 A-8）。
+# 记账/对账/出报表：L1 适配国内云财务 API（畅捷通/金蝶/用友）占位 + agent 财务技能骨架。
+# 数据模型：凭证（借贷分录·借贷平衡校验）/ 科目 / 对账 / 资产负债表 / 利润表。
+# 本批次出领域模型 + 借贷平衡校验 + 报表汇总骨架 + L1 适配占位；真联调待商务签约。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+rust_decimal = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

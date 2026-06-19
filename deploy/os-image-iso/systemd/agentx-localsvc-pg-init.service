@@ -1,0 +1,20 @@
+# AgentOS X installed 系统 · 本地服务 PG 首启初始化（批次2·一次性·marker 守卫）
+#
+# 首启 initdb 全新空 data dir + 建空 DB（forge / forgejo），落 marker 后退出。
+# 后续每次启动脚本内 marker 判定直接跳过（幂等·Type=oneshot + RemainAfterExit）。
+# 🔴 只建空库·不导任何 AgentNet Forge 业务数据（预装清单 §0 铁律）。
+[Unit]
+Description=AgentOS X local-service PG first-boot init (empty Forge/Forgejo databases)
+DefaultDependencies=no
+After=local-fs.target
+Before=agentx-localsvc-pg.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/agentx/localsvc-pg-init.sh
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=agentx.target

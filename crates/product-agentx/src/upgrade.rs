@@ -1,0 +1,1619 @@
+use crate::manifest::RuntimeProfileMetadata;
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use utoipa::ToSchema;
+
+// ── 搬入 soul 的类型，re-export 保持旧路径（crate::upgrade::X）兼容 ──────────
+pub use agentx_soul::lifecycle::{UpgradeAcceptanceEvidence, UpgradeEvidenceKind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeStatus {
+    NotStarted,
+    Checking,
+    Ready,
+    InProgress,
+    Completed,
+    Failed,
+    RolledBack,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct UpgradePlan {
+    pub plan_id: String,
+    pub from_version: String,
+    pub to_version: String,
+    #[serde(default)]
+    pub runtime_profile: RuntimeProfileMetadata,
+    pub status: UpgradeStatus,
+    pub compatibility: CompatibilityResult,
+    pub checkpoint: RollbackCheckpoint,
+    pub steps: Vec<UpgradeStep>,
+    pub created_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct CompatibilityResult {
+    pub compatible: bool,
+    pub from_version: String,
+    pub to_version: String,
+    pub min_upgrade_from: Option<String>,
+    pub breaking_changes: Vec<String>,
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub runtime_profile: RuntimeProfileMetadata,
+    pub checked_at: DateTime<Utc>,
+}
+
+impl CompatibilityResult {
+    pub fn check(
+        from: &str,
+        to: &str,
+        min_upgrade_from: Option<&str>,
+        breaking: &[String],
+    ) -> Self {
+        let compatible = if let Some(min) = min_upgrade_from {
+            version_gte(from, min)
+        } else {
+            true
+        };
+        Self {
+            compatible,
+            from_version: from.to_string(),
+            to_version: to.to_string(),
+            min_upgrade_from: min_upgrade_from.map(|s| s.to_string()),
+            breaking_changes: breaking.to_vec(),
+            warnings: Vec::new(),
+            runtime_profile: RuntimeProfileMetadata::l3_full_agent_runtime(),
+            checked_at: Utc::now(),
+        }
+    }
+}
+
+fn version_gte(v: &str, min: &str) -> bool {
+    let parse = |s: &str| -> Vec<u32> {
+        s.trim_start_matches('v')
+            .split('.')
+            .filter_map(|p| p.parse().ok())
+            .collect()
+    };
+    let v_parts = parse(v);
+    let min_parts = parse(min);
+    for i in 0..min_parts.len().max(v_parts.len()) {
+        let v_val = v_parts.get(i).copied().unwrap_or(0);
+        let min_val = min_parts.get(i).copied().unwrap_or(0);
+        if v_val > min_val {
+            return true;
+        }
+        if v_val < min_val {
+            return false;
+        }
+    }
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeStepType {
+    PreCheck,
+    Backup,
+    Download,
+    Verify,
+    StopAgent,
+    ApplyFiles,
+    RunMigration,
+    PostCheck,
+    StartAgent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct UpgradeStep {
+    pub step_type: UpgradeStepType,
+    pub description: String,
+    pub completed: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct RollbackCheckpoint {
+    pub checkpoint_id: String,
+    pub version: String,
+    pub created_at: DateTime<Utc>,
+    pub config_snapshot: String,
+    pub identity_snapshot: String,
+    pub binary_sha256: Option<String>,
+    pub data_snapshot_path: Option<String>,
+    pub checksum: String,
+}
+
+impl RollbackCheckpoint {
+    pub fn create(version: &str, config_json: &str, identity_json: &str) -> Self {
+        Self::create_with_binary(version, config_json, identity_json, None)
+    }
+
+    pub fn create_with_binary(
+        version: &str,
+        config_json: &str,
+        identity_json: &str,
+        binary_sha256: Option<String>,
+    ) -> Self {
+        let checksum = Self::checksum(
+            version,
+            config_json,
+            identity_json,
+            binary_sha256.as_deref(),
+        );
+
+        Self {
+            checkpoint_id: format!("cp-{}", uuid::Uuid::new_v4()),
+            version: version.to_string(),
+            created_at: Utc::now(),
+            config_snapshot: config_json.to_string(),
+            identity_snapshot: identity_json.to_string(),
+            binary_sha256,
+            data_snapshot_path: None,
+            checksum,
+        }
+    }
+
+    fn checksum(
+        version: &str,
+        config_json: &str,
+        identity_json: &str,
+        binary_sha256: Option<&str>,
+    ) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(config_json.as_bytes());
+        hasher.update(identity_json.as_bytes());
+        hasher.update(version.as_bytes());
+        if let Some(binary_sha256) = binary_sha256 {
+            hasher.update(binary_sha256.as_bytes());
+        }
+        hex::encode(hasher.finalize())
+    }
+
+    pub fn verify(&self) -> bool {
+        let computed = Self::checksum(
+            &self.version,
+            &self.config_snapshot,
+            &self.identity_snapshot,
+            self.binary_sha256.as_deref(),
+        );
+        computed == self.checksum
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct RollbackResult {
+    pub checkpoint_id: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub success: bool,
+    pub rolled_back_at: DateTime<Utc>,
+    pub error: Option<String>,
+}
+
+// ── UpgradeEvidenceKind / UpgradeAcceptanceEvidence 已搬入 soul ──────────────
+// 两个依赖操作类型的构造器改为 product 侧自由函数（不破坏 orphan rule）。
+
+/// 从 UpgradePlan 构造 UpgradeAcceptanceEvidence（原 inherent impl::from_plan）。
+pub(crate) fn evidence_from_plan(plan: &UpgradePlan) -> UpgradeAcceptanceEvidence {
+    let steps_completed = plan.steps.iter().filter(|step| step.completed).count();
+    let mut blockers = Vec::new();
+    if plan.status == UpgradeStatus::Failed {
+        blockers.push(
+            plan.error
+                .clone()
+                .unwrap_or_else(|| "upgrade failed without detailed step error".to_string()),
+        );
+    }
+    if !plan.checkpoint.verify() {
+        blockers.push("rollback checkpoint verification failed".to_string());
+    }
+    let success = plan.status == UpgradeStatus::Completed && blockers.is_empty();
+    let kind = match plan.status {
+        UpgradeStatus::Completed => UpgradeEvidenceKind::UpgradeCompleted,
+        UpgradeStatus::Failed => UpgradeEvidenceKind::UpgradeFailed,
+        _ => UpgradeEvidenceKind::PlanCreated,
+    };
+    UpgradeAcceptanceEvidence {
+        evidence_id: format!("upg-ev-{}", uuid::Uuid::new_v4()),
+        kind,
+        plan_id: Some(plan.plan_id.clone()),
+        checkpoint_id: Some(plan.checkpoint.checkpoint_id.clone()),
+        from_version: plan.from_version.clone(),
+        to_version: plan.to_version.clone(),
+        success,
+        steps_total: plan.steps.len(),
+        steps_completed,
+        blockers,
+        generated_at: Utc::now(),
+    }
+}
+
+/// 从 RollbackResult 构造 UpgradeAcceptanceEvidence（原 inherent impl::from_rollback）。
+pub(crate) fn evidence_from_rollback(result: &RollbackResult) -> UpgradeAcceptanceEvidence {
+    UpgradeAcceptanceEvidence {
+        evidence_id: format!("upg-ev-{}", uuid::Uuid::new_v4()),
+        kind: if result.success {
+            UpgradeEvidenceKind::RollbackCompleted
+        } else {
+            UpgradeEvidenceKind::RollbackFailed
+        },
+        plan_id: None,
+        checkpoint_id: Some(result.checkpoint_id.clone()),
+        from_version: result.from_version.clone(),
+        to_version: result.to_version.clone(),
+        success: result.success,
+        steps_total: 1,
+        steps_completed: usize::from(result.success),
+        blockers: result.error.clone().into_iter().collect(),
+        generated_at: Utc::now(),
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpgradeError {
+    #[error("incompatible version: {from} -> {to}")]
+    Incompatible { from: String, to: String },
+    #[error("upgrade already in progress")]
+    AlreadyInProgress,
+    #[error("no upgrade in progress")]
+    NotInProgress,
+    #[error("checkpoint not found: {0}")]
+    CheckpointNotFound(String),
+    #[error("checkpoint verification failed: {0}")]
+    CheckpointVerificationFailed(String),
+    #[error("upgrade step failed: {0}")]
+    StepFailed(String),
+    #[error("download failed: {0}")]
+    DownloadFailed(String),
+    #[error("apply failed: {0}")]
+    ApplyFailed(String),
+    #[error("rollback failed: {0}")]
+    RollbackFailed(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("serde error: {0}")]
+    Serde(#[from] serde_json::Error),
+    /// OTA 签名链验证失败（任务 ③·Ed25519 验签 / sha256 / 拒降级任一不过·拒升级）。
+    #[error("OTA 验签链失败: {0}")]
+    OtaVerification(#[from] crate::ota_verify::OtaVerifyError),
+}
+
+pub struct UpgradeExecutor {
+    storage_path: PathBuf,
+    current_plan: Option<UpgradePlan>,
+    local_package_path: Option<PathBuf>,
+    /// OTA 签名链上下文（B-1 T3·任务 ③）：设置后 Verify 步骤走 Ed25519 验签链
+    /// （`ota_verify::verify_ota_chain`：验签 + sha256 + 拒降级）**前置**于落系统，
+    /// 取代/前置原 sha256-only 校验。未设置则回退原 env sha256-only 路径（兼容）。
+    ota_context: Option<OtaUpgradeContext>,
+}
+
+/// OTA 升级签名上下文（任务 ③·把 ota_verify 验签链接进 UpgradeExecutor）。
+///
+/// 调用方（CLI / daemon OTA 编排）下载 manifest 7 字段 + signature 后构造此上下文并
+/// `set_ota_context`，执行升级时 Verify 步骤会用它跑全验签链。公钥默认从烤进镜像的
+/// `ota_verify::PUBKEYS_PATH`（`/etc/agentx/ota/pubkeys.ed25519`）加载，可覆盖（测试用）。
+#[derive(Debug, Clone)]
+pub struct OtaUpgradeContext {
+    /// manifest 7 个签名字段（本地不信传入 canonical·按字段重构）。
+    pub manifest: crate::ota_verify::OtaManifest,
+    /// 制品签名（标准 base64 的 64 字节 Ed25519 签名）。
+    pub signature_b64: String,
+    /// 公钥文件路径（默认烤进镜像的 PUBKEYS_PATH）。
+    pub pubkeys_path: PathBuf,
+    /// 显式降级标志（默认 false·拒降级）。
+    pub force_downgrade: bool,
+}
+
+impl OtaUpgradeContext {
+    /// 用默认烤进公钥路径构造（生产路径）。
+    pub fn new(manifest: crate::ota_verify::OtaManifest, signature_b64: impl Into<String>) -> Self {
+        Self {
+            manifest,
+            signature_b64: signature_b64.into(),
+            pubkeys_path: PathBuf::from(crate::ota_verify::PUBKEYS_PATH),
+            force_downgrade: false,
+        }
+    }
+
+    /// 覆盖公钥文件路径（测试 / 非默认部署用）。
+    pub fn with_pubkeys_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.pubkeys_path = path.into();
+        self
+    }
+
+    /// 显式允许降级（调用方带 --force·跳过拒降级）。
+    pub fn with_force_downgrade(mut self, force: bool) -> Self {
+        self.force_downgrade = force;
+        self
+    }
+}
+
+fn runtime_binary_filename() -> &'static str {
+    if cfg!(windows) {
+        "agentx.exe"
+    } else {
+        "agentx"
+    }
+}
+
+fn file_sha256(path: &Path) -> Result<String, std::io::Error> {
+    let bytes = std::fs::read(path)?;
+    Ok(hex::encode(Sha256::digest(&bytes)))
+}
+
+impl UpgradeExecutor {
+    pub fn new(storage_path: PathBuf) -> Self {
+        Self {
+            storage_path,
+            current_plan: None,
+            local_package_path: None,
+            ota_context: None,
+        }
+    }
+
+    pub fn with_local_package_path(mut self, package_path: impl Into<PathBuf>) -> Self {
+        self.local_package_path = Some(package_path.into());
+        self
+    }
+
+    pub fn set_local_package_path(&mut self, package_path: impl Into<PathBuf>) {
+        self.local_package_path = Some(package_path.into());
+    }
+
+    /// 设置 OTA 签名链上下文（任务 ③）：之后 Verify 步骤走 Ed25519 验签链前置。
+    pub fn set_ota_context(&mut self, context: OtaUpgradeContext) {
+        self.ota_context = Some(context);
+    }
+
+    /// 链式设置 OTA 签名链上下文。
+    pub fn with_ota_context(mut self, context: OtaUpgradeContext) -> Self {
+        self.ota_context = Some(context);
+        self
+    }
+
+    pub fn plans_path(&self) -> PathBuf {
+        self.storage_path.join("upgrade_plans")
+    }
+
+    pub fn checkpoints_path(&self) -> PathBuf {
+        self.storage_path.join("checkpoints")
+    }
+
+    pub fn evidence_path(&self) -> PathBuf {
+        self.storage_path.join("upgrade_evidence")
+    }
+
+    fn save_acceptance_evidence(
+        &self,
+        evidence: &UpgradeAcceptanceEvidence,
+    ) -> Result<(), UpgradeError> {
+        std::fs::create_dir_all(self.evidence_path())?;
+        let path = self
+            .evidence_path()
+            .join(format!("{}.json", evidence.evidence_id));
+        let data = serde_json::to_string_pretty(evidence)?;
+        std::fs::write(path, data)?;
+        Ok(())
+    }
+
+    pub fn list_acceptance_evidence(&self) -> Result<Vec<UpgradeAcceptanceEvidence>, UpgradeError> {
+        let dir = self.evidence_path();
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut evidence = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if entry
+                .path()
+                .extension()
+                .map(|ext| ext == "json")
+                .unwrap_or(false)
+            {
+                let data = std::fs::read_to_string(entry.path())?;
+                if let Ok(item) = serde_json::from_str::<UpgradeAcceptanceEvidence>(&data) {
+                    evidence.push(item);
+                }
+            }
+        }
+        evidence.sort_by(|a, b| b.generated_at.cmp(&a.generated_at));
+        Ok(evidence)
+    }
+
+    pub fn create_plan(
+        &mut self,
+        from_version: &str,
+        to_version: &str,
+        min_upgrade_from: Option<&str>,
+        breaking_changes: &[String],
+    ) -> Result<UpgradePlan, UpgradeError> {
+        if self.current_plan.is_some()
+            && self.current_plan.as_ref().unwrap().status == UpgradeStatus::InProgress
+        {
+            return Err(UpgradeError::AlreadyInProgress);
+        }
+
+        let compatibility = CompatibilityResult::check(
+            from_version,
+            to_version,
+            min_upgrade_from,
+            breaking_changes,
+        );
+        if !compatibility.compatible {
+            return Err(UpgradeError::Incompatible {
+                from: from_version.to_string(),
+                to: to_version.to_string(),
+            });
+        }
+
+        let config_snapshot = self.read_config_snapshot();
+        let identity_snapshot = self.read_identity_snapshot();
+        let binary_sha256 = self.current_binary_sha256();
+        let checkpoint = RollbackCheckpoint::create_with_binary(
+            from_version,
+            &config_snapshot,
+            &identity_snapshot,
+            binary_sha256,
+        );
+
+        let steps = vec![
+            UpgradeStep {
+                step_type: UpgradeStepType::PreCheck,
+                description: "Pre-upgrade compatibility check".to_string(),
+                completed: true,
+                error: None,
+            },
+            UpgradeStep {
+                step_type: UpgradeStepType::Backup,
+                description: "Create rollback checkpoint".to_string(),
+                completed: false,
+                error: None,
+            },
+            UpgradeStep {
+                step_type: UpgradeStepType::Download,
+                description: format!("Download version {}", to_version),
+                completed: false,
+                error: None,
+            },
+            UpgradeStep {
+                step_type: UpgradeStepType::Verify,
+                description: "Verify download checksum".to_string(),
+                completed: false,
+                error: None,
+            },
+            UpgradeStep {
+                step_type: UpgradeStepType::StopAgent,
+                description: "Stop running agent".to_string(),
+                completed: false,
+                error: None,
+            },
+            UpgradeStep {
+                step_type: UpgradeStepType::ApplyFiles,
+                description: "Apply upgrade files".to_string(),
+                completed: false,
+                error: None,
+            },
+            UpgradeStep {
+                step_type: UpgradeStepType::RunMigration,
+                description: "Run data migrations".to_string(),
+                completed: false,
+                error: None,
+            },
+            UpgradeStep {
+                step_type: UpgradeStepType::PostCheck,
+                description: "Post-upgrade verification".to_string(),
+                completed: false,
+                error: None,
+            },
+            UpgradeStep {
+                step_type: UpgradeStepType::StartAgent,
+                description: "Start agent with new version".to_string(),
+                completed: false,
+                error: None,
+            },
+        ];
+
+        let plan = UpgradePlan {
+            plan_id: format!("plan-{}", uuid::Uuid::new_v4()),
+            from_version: from_version.to_string(),
+            to_version: to_version.to_string(),
+            runtime_profile: RuntimeProfileMetadata::l3_full_agent_runtime(),
+            status: UpgradeStatus::Ready,
+            compatibility,
+            checkpoint,
+            steps,
+            created_at: Utc::now(),
+            started_at: None,
+            completed_at: None,
+            error: None,
+        };
+
+        self.current_plan = Some(plan.clone());
+        self.save_plan(&plan)?;
+        self.save_acceptance_evidence(&evidence_from_plan(&plan))?;
+        Ok(plan)
+    }
+
+    fn read_config_snapshot(&self) -> String {
+        let config_path = self.storage_path.join("config").join("agent.config.json");
+        if config_path.exists() {
+            std::fs::read_to_string(&config_path).unwrap_or_else(|_| "{}".to_string())
+        } else {
+            "{}".to_string()
+        }
+    }
+
+    fn read_identity_snapshot(&self) -> String {
+        let identity_path = self.storage_path.join("identity").join("identity.json");
+        if identity_path.exists() {
+            std::fs::read_to_string(&identity_path).unwrap_or_else(|_| "{}".to_string())
+        } else {
+            "{}".to_string()
+        }
+    }
+
+    fn runtime_binary_path(&self) -> PathBuf {
+        let name = if cfg!(windows) {
+            "agentx.exe"
+        } else {
+            "agentx"
+        };
+        self.storage_path.join("bin").join(name)
+    }
+
+    fn current_binary_sha256(&self) -> Option<String> {
+        file_sha256(&self.runtime_binary_path()).ok()
+    }
+
+    fn execute_pre_check(&self) -> Result<(), UpgradeError> {
+        let config_path = self.storage_path.join("config").join("agent.config.json");
+        if !config_path.exists() {
+            return Err(UpgradeError::StepFailed(
+                "config file not found".to_string(),
+            ));
+        }
+        let identity_path = self.storage_path.join("identity").join("identity.json");
+        if !identity_path.exists() {
+            return Err(UpgradeError::StepFailed(
+                "identity file not found".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn execute_backup(&self) -> Result<(), UpgradeError> {
+        let cp_dir = self.checkpoints_path();
+        std::fs::create_dir_all(&cp_dir)?;
+
+        let plan = self
+            .current_plan
+            .as_ref()
+            .ok_or(UpgradeError::NotInProgress)?;
+
+        let config_path = self.storage_path.join("config").join("agent.config.json");
+        let identity_path = self.storage_path.join("identity").join("identity.json");
+
+        let config_json = if config_path.exists() {
+            std::fs::read_to_string(&config_path).unwrap_or_default()
+        } else {
+            "{}".to_string()
+        };
+        let identity_json = if identity_path.exists() {
+            std::fs::read_to_string(&identity_path).unwrap_or_default()
+        } else {
+            "{}".to_string()
+        };
+        let bin_path = self.runtime_binary_path();
+        let binary_sha256 = file_sha256(&bin_path).ok();
+
+        let checkpoint = RollbackCheckpoint::create_with_binary(
+            &plan.from_version,
+            &config_json,
+            &identity_json,
+            binary_sha256,
+        );
+
+        let checkpoint_path = cp_dir.join(format!("{}.json", checkpoint.checkpoint_id));
+        let data = serde_json::to_string_pretty(&checkpoint)
+            .map_err(|e| UpgradeError::StepFailed(format!("checkpoint serialize: {}", e)))?;
+        std::fs::write(&checkpoint_path, data)
+            .map_err(|e| UpgradeError::StepFailed(format!("checkpoint write: {}", e)))?;
+
+        let backup_dir = cp_dir.join("files");
+        std::fs::create_dir_all(&backup_dir)?;
+        if config_path.exists() {
+            let _ = std::fs::copy(&config_path, backup_dir.join("agent.config.json"));
+        }
+        if identity_path.exists() {
+            let _ = std::fs::copy(&identity_path, backup_dir.join("identity.json"));
+        }
+        if bin_path.exists() {
+            let _ = std::fs::copy(&bin_path, backup_dir.join(runtime_binary_filename()));
+        }
+
+        Ok(())
+    }
+
+    fn download_upgrade_package(&self) -> Result<(), UpgradeError> {
+        let plan = self
+            .current_plan
+            .as_ref()
+            .ok_or(UpgradeError::NotInProgress)?;
+        let download_dir = self.storage_path.join("upgrade_downloads");
+        std::fs::create_dir_all(&download_dir)?;
+        let archive_path = download_dir.join(format!("agentx-{}.tar.gz", plan.to_version));
+
+        let local_package_path = self.local_package_path.clone().or_else(|| {
+            std::env::var("AGENTX_UPGRADE_PACKAGE")
+                .ok()
+                .map(PathBuf::from)
+        });
+        if let Some(source) = local_package_path {
+            if !source.exists() {
+                return Err(UpgradeError::DownloadFailed(format!(
+                    "local upgrade package not found: {}",
+                    source.display()
+                )));
+            }
+            std::fs::copy(&source, &archive_path).map_err(|e| {
+                UpgradeError::DownloadFailed(format!("copy local upgrade package failed: {}", e))
+            })?;
+            return Ok(());
+        }
+
+        let base_url = std::env::var("AGENTX_RELEASE_BASE_URL").map_err(|_| {
+            UpgradeError::DownloadFailed(
+                "AGENTX_RELEASE_BASE_URL or AGENTX_UPGRADE_PACKAGE must be set; refusing placeholder release host".to_string(),
+            )
+        })?;
+        let expected_sha256 = std::env::var("AGENTX_UPGRADE_SHA256").map_err(|_| {
+            UpgradeError::DownloadFailed(
+                "AGENTX_UPGRADE_SHA256 must be set for remote upgrade verification".to_string(),
+            )
+        })?;
+
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(120))
+            .no_proxy()
+            .build()
+            .map_err(|e| UpgradeError::DownloadFailed(format!("http client: {}", e)))?;
+
+        let url = format!(
+            "{}/agentx/{}/agentx-{}.tar.gz",
+            base_url.trim_end_matches('/'),
+            plan.to_version,
+            plan.to_version
+        );
+
+        let resp = client
+            .get(&url)
+            .send()
+            .map_err(|e| UpgradeError::DownloadFailed(format!("download request failed: {}", e)))?;
+
+        if !resp.status().is_success() {
+            return Err(UpgradeError::DownloadFailed(format!(
+                "download failed (HTTP {})",
+                resp.status()
+            )));
+        }
+
+        let bytes = resp
+            .bytes()
+            .map_err(|e| UpgradeError::DownloadFailed(format!("read body failed: {}", e)))?;
+        let actual = hex::encode(Sha256::digest(&bytes));
+        if !actual.eq_ignore_ascii_case(expected_sha256.trim()) {
+            return Err(UpgradeError::DownloadFailed(format!(
+                "sha256 mismatch: expected {}, got {}",
+                expected_sha256.trim(),
+                actual
+            )));
+        }
+
+        std::fs::write(&archive_path, &bytes)
+            .map_err(|e| UpgradeError::DownloadFailed(format!("write archive failed: {}", e)))?;
+
+        Ok(())
+    }
+
+    fn verify_download(&self) -> Result<(), UpgradeError> {
+        let plan = self
+            .current_plan
+            .as_ref()
+            .ok_or(UpgradeError::NotInProgress)?;
+        let archive_path = self
+            .storage_path
+            .join("upgrade_downloads")
+            .join(format!("agentx-{}.tar.gz", plan.to_version));
+        if !archive_path.exists() {
+            return Err(UpgradeError::DownloadFailed(
+                "archive not found for verification".to_string(),
+            ));
+        }
+        let bytes = std::fs::read(&archive_path)?;
+        if bytes.is_empty() {
+            return Err(UpgradeError::DownloadFailed("archive is empty".to_string()));
+        }
+        // 任务 ③：OTA 签名链前置——设置了 ota_context 就走 Ed25519 验签链（验签 + sha256 +
+        // 拒降级），取代下面的 sha256-only env 路径。任一步失败 → OtaVerification 错误拒升级。
+        if let Some(ctx) = &self.ota_context {
+            let (pubkeys, _skipped) =
+                crate::ota_verify::load_pubkeys_from_file(&ctx.pubkeys_path)?;
+            crate::ota_verify::verify_ota_chain(
+                &ctx.manifest,
+                &ctx.signature_b64,
+                &pubkeys,
+                &bytes,
+                &plan.from_version,
+                ctx.force_downgrade,
+            )?;
+        }
+
+        if let Ok(expected) = std::env::var("AGENTX_UPGRADE_SHA256") {
+            let actual = hex::encode(Sha256::digest(&bytes));
+            if !actual.eq_ignore_ascii_case(expected.trim()) {
+                return Err(UpgradeError::DownloadFailed(format!(
+                    "sha256 mismatch: expected {}, got {}",
+                    expected.trim(),
+                    actual
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn stop_agent(&self) -> Result<(), UpgradeError> {
+        let pidfile = self.storage_path.join("runtime").join("agentx.pid");
+        if pidfile.exists() {
+            let pid_str = std::fs::read_to_string(&pidfile).unwrap_or_default();
+            if let Ok(pid) = pid_str.trim().parse::<u32>() {
+                #[cfg(unix)]
+                {
+                    unsafe {
+                        libc::kill(pid as i32, libc::SIGTERM);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    unsafe {
+                        if libc::kill(pid as i32, 0) == 0 {
+                            libc::kill(pid as i32, libc::SIGKILL);
+                        }
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/PID", &pid.to_string(), "/F"])
+                        .output();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_upgrade_files(&self) -> Result<(), UpgradeError> {
+        let plan = self
+            .current_plan
+            .as_ref()
+            .ok_or(UpgradeError::NotInProgress)?;
+        let archive_path = self
+            .storage_path
+            .join("upgrade_downloads")
+            .join(format!("agentx-{}.tar.gz", plan.to_version));
+
+        if !archive_path.exists() {
+            return Err(UpgradeError::ApplyFailed(
+                "upgrade archive not found".to_string(),
+            ));
+        }
+
+        let staging_dir = self.storage_path.join("upgrade_staging");
+        if staging_dir.exists() {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+        }
+        std::fs::create_dir_all(&staging_dir)
+            .map_err(|e| UpgradeError::ApplyFailed(format!("staging dir: {}", e)))?;
+
+        #[cfg(unix)]
+        {
+            let output = std::process::Command::new("tar")
+                .arg("xzf")
+                .arg(&archive_path)
+                .arg("-C")
+                .arg(&staging_dir)
+                .output()
+                .map_err(|e| UpgradeError::ApplyFailed(format!("tar extract: {}", e)))?;
+
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(UpgradeError::ApplyFailed(format!(
+                    "tar extract failed: {}",
+                    stderr
+                )));
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            let output = std::process::Command::new("powershell")
+                .args([
+                    "-Command",
+                    &format!(
+                        "Expand-Archive -Path '{}' -DestinationPath '{}'",
+                        archive_path.display(),
+                        staging_dir.display()
+                    ),
+                ])
+                .output()
+                .map_err(|e| UpgradeError::ApplyFailed(format!("extract: {}", e)))?;
+
+            if !output.status.success() {
+                return Err(UpgradeError::ApplyFailed("extract failed".to_string()));
+            }
+        }
+
+        let binary_name = runtime_binary_filename();
+        let bin_src = [
+            staging_dir.join("bin").join(binary_name),
+            staging_dir.join(binary_name),
+        ]
+        .into_iter()
+        .find(|path| path.exists())
+        .ok_or_else(|| {
+            UpgradeError::ApplyFailed("agentx binary missing from upgrade archive".to_string())
+        })?;
+        let bin_dst = self.runtime_binary_path();
+        std::fs::create_dir_all(bin_dst.parent().unwrap())
+            .map_err(|e| UpgradeError::ApplyFailed(format!("bin dir: {}", e)))?;
+        std::fs::copy(&bin_src, &bin_dst)
+            .map_err(|e| UpgradeError::ApplyFailed(format!("bin copy: {}", e)))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&bin_dst, std::fs::Permissions::from_mode(0o755));
+        }
+
+        let new_config = staging_dir.join("config").join("agent.config.json");
+        if new_config.exists() {
+            let config_dst = self.storage_path.join("config").join("agent.config.json");
+            let _ = std::fs::copy(&new_config, &config_dst);
+        }
+
+        Ok(())
+    }
+
+    fn run_migrations(&self) -> Result<(), UpgradeError> {
+        let plan = self
+            .current_plan
+            .as_ref()
+            .ok_or(UpgradeError::NotInProgress)?;
+        let migration_dir = self.storage_path.join("migrations");
+        let mut migration_paths = Vec::new();
+        if migration_dir.exists() {
+            for entry in std::fs::read_dir(&migration_dir)
+                .map_err(|e| UpgradeError::StepFailed(format!("migration dir read: {}", e)))?
+            {
+                let path = entry
+                    .map_err(|e| UpgradeError::StepFailed(format!("migration entry read: {}", e)))?
+                    .path();
+                if path.extension().map(|ext| ext == "sql").unwrap_or(false) {
+                    migration_paths.push(path);
+                }
+            }
+        }
+        migration_paths.sort();
+
+        let generated_at = Utc::now();
+        let migrations = migration_paths
+            .iter()
+            .map(|path| {
+                let sha256 = file_sha256(path)
+                    .map_err(|e| UpgradeError::StepFailed(format!("migration hash: {}", e)))?;
+                Ok(serde_json::json!({
+                    "file_name": path.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
+                    "path": path,
+                    "sha256": sha256,
+                    "status": "recorded_not_applied",
+                    "recorded_at": generated_at,
+                }))
+            })
+            .collect::<Result<Vec<_>, UpgradeError>>()?;
+
+        let evidence_dir = self.evidence_path().join("migrations");
+        std::fs::create_dir_all(&evidence_dir)?;
+        let evidence = serde_json::json!({
+            "evidence_type": "migration_manifest_record",
+            "execution_status": "recorded_not_applied",
+            "plan_id": plan.plan_id,
+            "from_version": plan.from_version,
+            "to_version": plan.to_version,
+            "migration_dir": migration_dir,
+            "migration_count": migrations.len(),
+            "migrations": migrations,
+            "generated_at": generated_at,
+        });
+        std::fs::write(
+            evidence_dir.join(format!("{}-migration-manifest-record.json", plan.plan_id)),
+            serde_json::to_string_pretty(&evidence)?,
+        )?;
+        Ok(())
+    }
+
+    fn post_upgrade_check(&self) -> Result<(), UpgradeError> {
+        let config_path = self.storage_path.join("config").join("agent.config.json");
+        if !config_path.exists() {
+            return Err(UpgradeError::ApplyFailed(
+                "post-check: config file missing after upgrade".to_string(),
+            ));
+        }
+        let bin_path = self.runtime_binary_path();
+        if !bin_path.is_file() {
+            return Err(UpgradeError::ApplyFailed(
+                "post-check: runtime binary missing after upgrade".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn start_agent(&self) -> Result<(), UpgradeError> {
+        let plan = self
+            .current_plan
+            .as_ref()
+            .ok_or(UpgradeError::NotInProgress)?;
+        let bin_path = self.runtime_binary_path();
+        if !bin_path.is_file() {
+            return Err(UpgradeError::StepFailed(
+                "runtime binary missing; cannot prove upgraded agent start".to_string(),
+            ));
+        }
+        let binary_sha256 = file_sha256(&bin_path)
+            .map_err(|e| UpgradeError::StepFailed(format!("runtime binary hash: {}", e)))?;
+        let runtime_dir = self.storage_path.join("runtime");
+        std::fs::create_dir_all(&runtime_dir)?;
+        let proof = serde_json::json!({
+            "version": plan.to_version,
+            "binary_path": bin_path,
+            "binary_sha256": binary_sha256,
+            "started_at": Utc::now(),
+            "start_mode": "upgrade_acceptance_probe"
+        });
+        std::fs::write(
+            runtime_dir.join("running-version.json"),
+            serde_json::to_string_pretty(&proof)?,
+        )?;
+        Ok(())
+    }
+
+    pub fn execute(&mut self) -> Result<UpgradePlan, UpgradeError> {
+        let plan = self
+            .current_plan
+            .as_mut()
+            .ok_or(UpgradeError::NotInProgress)?;
+        if plan.status != UpgradeStatus::Ready {
+            return Err(UpgradeError::NotInProgress);
+        }
+
+        plan.status = UpgradeStatus::InProgress;
+        plan.started_at = Some(Utc::now());
+
+        let pending: Vec<(usize, UpgradeStepType, String)> = plan
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.completed)
+            .map(|(i, s)| (i, s.step_type.clone(), s.description.clone()))
+            .collect();
+
+        let _ = plan;
+
+        let mut results: Vec<(usize, Result<(), UpgradeError>)> = Vec::new();
+        for (idx, step_type, _desc) in &pending {
+            let result = match step_type {
+                UpgradeStepType::PreCheck => self.execute_pre_check(),
+                UpgradeStepType::Backup => self.execute_backup(),
+                UpgradeStepType::Download => self.download_upgrade_package(),
+                UpgradeStepType::Verify => self.verify_download(),
+                UpgradeStepType::StopAgent => self.stop_agent(),
+                UpgradeStepType::ApplyFiles => self.apply_upgrade_files(),
+                UpgradeStepType::RunMigration => self.run_migrations(),
+                UpgradeStepType::PostCheck => self.post_upgrade_check(),
+                UpgradeStepType::StartAgent => self.start_agent(),
+            };
+            results.push((*idx, result));
+        }
+
+        let plan = self
+            .current_plan
+            .as_mut()
+            .ok_or(UpgradeError::NotInProgress)?;
+
+        let mut failed_step: Option<String> = None;
+        let mut need_load_checkpoint = false;
+        for (i, result) in results {
+            match result {
+                Ok(()) => {
+                    plan.steps[i].completed = true;
+                    if plan.steps[i].step_type == UpgradeStepType::Backup {
+                        need_load_checkpoint = true;
+                    }
+                }
+                Err(e) => {
+                    plan.steps[i].error = Some(e.to_string());
+                    failed_step = Some(format!("{}: {}", plan.steps[i].description, e));
+                    break;
+                }
+            }
+        }
+
+        if need_load_checkpoint {
+            let cp_dir = self.storage_path.join("checkpoints");
+            if let Ok(entries) = std::fs::read_dir(&cp_dir) {
+                let mut latest_cp: Option<RollbackCheckpoint> = None;
+                let mut latest_ts: i64 = 0;
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().map(|e| e == "json").unwrap_or(false) {
+                        if let Ok(data) = std::fs::read_to_string(&path) {
+                            if let Ok(cp) = serde_json::from_str::<RollbackCheckpoint>(&data) {
+                                let ts = path
+                                    .metadata()
+                                    .ok()
+                                    .and_then(|m| m.modified().ok())
+                                    .map(|t| {
+                                        t.duration_since(std::time::UNIX_EPOCH)
+                                            .unwrap_or_default()
+                                            .as_secs()
+                                            as i64
+                                    })
+                                    .unwrap_or(0);
+                                if ts >= latest_ts {
+                                    latest_ts = ts;
+                                    latest_cp = Some(cp);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(cp) = latest_cp {
+                    plan.checkpoint = cp;
+                }
+            }
+        }
+
+        if let Some(ref err) = failed_step {
+            plan.status = UpgradeStatus::Failed;
+            plan.error = Some(err.clone());
+        } else {
+            plan.status = UpgradeStatus::Completed;
+            plan.completed_at = Some(Utc::now());
+        }
+
+        let result = plan.clone();
+        self.save_plan(&result)?;
+        self.save_acceptance_evidence(&evidence_from_plan(&result))?;
+        Ok(result)
+    }
+
+    pub fn rollback(&mut self) -> Result<RollbackResult, UpgradeError> {
+        let plan = self
+            .current_plan
+            .as_ref()
+            .ok_or(UpgradeError::NotInProgress)?;
+        if !plan.checkpoint.verify() {
+            return Err(UpgradeError::CheckpointVerificationFailed(
+                plan.checkpoint.checkpoint_id.clone(),
+            ));
+        }
+        let checkpoint = plan.checkpoint.clone();
+        let from_version = plan.to_version.clone();
+        let to_version = plan.from_version.clone();
+
+        let config_path = self.storage_path.join("config").join("agent.config.json");
+        let identity_path = self.storage_path.join("identity").join("identity.json");
+        let bin_path = self.runtime_binary_path();
+        if let Some(parent) = config_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if let Some(parent) = identity_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if let Some(parent) = bin_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let mut rollback_errors: Vec<String> = Vec::new();
+
+        if !checkpoint.config_snapshot.is_empty() && checkpoint.config_snapshot != "{}" {
+            if let Err(e) = std::fs::write(&config_path, &checkpoint.config_snapshot) {
+                rollback_errors.push(format!("config restore failed: {}", e));
+            }
+        }
+
+        if !checkpoint.identity_snapshot.is_empty() && checkpoint.identity_snapshot != "{}" {
+            if let Err(e) = std::fs::write(&identity_path, &checkpoint.identity_snapshot) {
+                rollback_errors.push(format!("identity restore failed: {}", e));
+            }
+        }
+
+        let backup_binary = self
+            .checkpoints_path()
+            .join("files")
+            .join(runtime_binary_filename());
+        if backup_binary.exists() {
+            if let Err(e) = std::fs::copy(&backup_binary, &bin_path) {
+                rollback_errors.push(format!("binary restore failed: {}", e));
+            } else {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ =
+                        std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755));
+                }
+                if let Some(expected) = &checkpoint.binary_sha256 {
+                    match file_sha256(&bin_path) {
+                        Ok(actual) if actual.eq_ignore_ascii_case(expected) => {}
+                        Ok(actual) => rollback_errors.push(format!(
+                            "binary checksum mismatch after rollback: expected {}, got {}",
+                            expected, actual
+                        )),
+                        Err(e) => rollback_errors.push(format!("binary checksum failed: {}", e)),
+                    }
+                }
+            }
+        } else if let Some(expected) = &checkpoint.binary_sha256 {
+            match file_sha256(&bin_path) {
+                Ok(actual) if actual.eq_ignore_ascii_case(expected) => {}
+                Ok(_) => rollback_errors.push("binary rollback backup missing".to_string()),
+                Err(e) => rollback_errors.push(format!("binary rollback backup missing: {}", e)),
+            }
+        }
+
+        let success = rollback_errors.is_empty();
+        let error = if success {
+            None
+        } else {
+            Some(rollback_errors.join("; "))
+        };
+
+        let result = RollbackResult {
+            checkpoint_id: checkpoint.checkpoint_id.clone(),
+            from_version,
+            to_version,
+            success,
+            rolled_back_at: Utc::now(),
+            error,
+        };
+
+        let plan = self
+            .current_plan
+            .as_mut()
+            .ok_or(UpgradeError::NotInProgress)?;
+        plan.status = UpgradeStatus::RolledBack;
+        let evidence = evidence_from_rollback(&result);
+        let plan = self.current_plan.take().unwrap();
+        self.save_plan(&plan)?;
+        self.save_acceptance_evidence(&evidence)?;
+
+        Ok(result)
+    }
+
+    pub fn execute_with_rollout(
+        &mut self,
+        _strategy: crate::rollout::RolloutStrategy,
+        agin: &str,
+    ) -> Result<(UpgradePlan, crate::rollout::InstanceRollout), UpgradeError> {
+        use crate::rollout::{InstanceRollout, InstanceStatus};
+
+        let plan = self
+            .current_plan
+            .as_ref()
+            .ok_or(UpgradeError::NotInProgress)?;
+
+        let to_version = plan.to_version.clone();
+        let from_version = plan.from_version.clone();
+
+        let mut rollout = InstanceRollout::new(agin, 1, &from_version, &to_version);
+        rollout.status = InstanceStatus::Upgrading;
+        rollout.started_at = Some(Utc::now());
+
+        let rollout_dir = self.storage_path.join("rollout");
+        let _ = std::fs::create_dir_all(&rollout_dir);
+        let rollout_path = rollout_dir.join(format!("rollout-{}.json", rollout.instance_agin));
+        let rollout_json = serde_json::to_string_pretty(&rollout)
+            .map_err(|e| UpgradeError::StepFailed(format!("rollout serialize: {}", e)))?;
+        let _ = std::fs::write(&rollout_path, rollout_json);
+
+        let execute_result = self.execute();
+
+        match execute_result {
+            Ok(plan) => {
+                rollout.status = InstanceStatus::Succeeded;
+                rollout.completed_at = Some(Utc::now());
+                rollout.health_passed = true;
+                let rollout_json = serde_json::to_string_pretty(&rollout)
+                    .map_err(|e| UpgradeError::StepFailed(format!("rollout serialize: {}", e)))?;
+                let _ = std::fs::write(&rollout_path, rollout_json);
+                Ok((plan, rollout))
+            }
+            Err(e) => {
+                rollout.status = InstanceStatus::Failed;
+                rollout.completed_at = Some(Utc::now());
+                rollout.health_passed = false;
+                rollout.error = Some(e.to_string());
+                let rollout_json = serde_json::to_string_pretty(&rollout)
+                    .map_err(|e2| UpgradeError::StepFailed(format!("rollout serialize: {}", e2)))?;
+                let _ = std::fs::write(&rollout_path, rollout_json);
+
+                let _ = self.rollback();
+                rollout.status = InstanceStatus::RolledBack;
+                let rollout_json = serde_json::to_string_pretty(&rollout)
+                    .map_err(|e2| UpgradeError::StepFailed(format!("rollout serialize: {}", e2)))?;
+                let _ = std::fs::write(&rollout_path, rollout_json);
+
+                Err(e)
+            }
+        }
+    }
+
+    pub fn current_plan(&self) -> Option<&UpgradePlan> {
+        self.current_plan.as_ref()
+    }
+
+    fn save_plan(&self, plan: &UpgradePlan) -> Result<(), UpgradeError> {
+        std::fs::create_dir_all(self.plans_path())?;
+        let path = self.plans_path().join(format!("{}.json", plan.plan_id));
+        let data = serde_json::to_string_pretty(plan)?;
+        std::fs::write(path, data)?;
+        Ok(())
+    }
+
+    pub fn load_plan(&mut self, plan_id: &str) -> Result<UpgradePlan, UpgradeError> {
+        let path = self.plans_path().join(format!("{}.json", plan_id));
+        if !path.exists() {
+            return Err(UpgradeError::CheckpointNotFound(plan_id.to_string()));
+        }
+        let data = std::fs::read_to_string(&path)?;
+        let plan: UpgradePlan = serde_json::from_str(&data)?;
+        self.current_plan = Some(plan.clone());
+        Ok(plan)
+    }
+
+    pub fn load_latest_plan(&mut self) -> Result<UpgradePlan, UpgradeError> {
+        let dir = self.plans_path();
+        if !dir.exists() {
+            return Err(UpgradeError::CheckpointNotFound("latest".to_string()));
+        }
+
+        let mut latest: Option<UpgradePlan> = None;
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if !entry
+                .path()
+                .extension()
+                .map(|ext| ext == "json")
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let data = std::fs::read_to_string(entry.path())?;
+            let plan: UpgradePlan = serde_json::from_str(&data)?;
+            if latest
+                .as_ref()
+                .map(|current| plan.created_at > current.created_at)
+                .unwrap_or(true)
+            {
+                latest = Some(plan);
+            }
+        }
+
+        let plan = latest.ok_or_else(|| UpgradeError::CheckpointNotFound("latest".to_string()))?;
+        self.current_plan = Some(plan.clone());
+        Ok(plan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static UPGRADE_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct UpgradeEnvRestore {
+        package: Option<String>,
+        base_url: Option<String>,
+        sha256: Option<String>,
+    }
+
+    impl UpgradeEnvRestore {
+        fn capture() -> Self {
+            Self {
+                package: std::env::var("AGENTX_UPGRADE_PACKAGE").ok(),
+                base_url: std::env::var("AGENTX_RELEASE_BASE_URL").ok(),
+                sha256: std::env::var("AGENTX_UPGRADE_SHA256").ok(),
+            }
+        }
+    }
+
+    impl Drop for UpgradeEnvRestore {
+        fn drop(&mut self) {
+            restore_env("AGENTX_UPGRADE_PACKAGE", self.package.as_deref());
+            restore_env("AGENTX_RELEASE_BASE_URL", self.base_url.as_deref());
+            restore_env("AGENTX_UPGRADE_SHA256", self.sha256.as_deref());
+        }
+    }
+
+    fn restore_env(key: &str, value: Option<&str>) {
+        if let Some(value) = value {
+            std::env::set_var(key, value);
+        } else {
+            std::env::remove_var(key);
+        }
+    }
+
+    #[test]
+    fn test_compatibility_check() {
+        let result = CompatibilityResult::check("0.1.0", "0.2.0", Some("0.1.0"), &[]);
+        assert!(result.compatible);
+    }
+
+    #[test]
+    fn test_compatibility_check_fail() {
+        let result = CompatibilityResult::check("0.0.9", "0.2.0", Some("0.1.0"), &[]);
+        assert!(!result.compatible);
+    }
+
+    #[test]
+    fn test_rollback_checkpoint() {
+        let cp = RollbackCheckpoint::create("0.1.0", r#"{"test": true}"#, r#"{"agin": "test"}"#);
+        assert!(cp.verify());
+        assert!(cp.checkpoint_id.starts_with("cp-"));
+    }
+
+    #[test]
+    fn test_rollback_checkpoint_tampered() {
+        let mut cp =
+            RollbackCheckpoint::create("0.1.0", r#"{"test": true}"#, r#"{"agin": "test"}"#);
+        cp.version = "0.2.0".to_string();
+        assert!(!cp.verify());
+    }
+
+    #[test]
+    fn test_upgrade_plan_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut executor = UpgradeExecutor::new(dir.path().to_path_buf());
+        let plan = executor.create_plan("0.1.0", "0.2.0", None, &[]).unwrap();
+        assert_eq!(plan.status, UpgradeStatus::Ready);
+        assert_eq!(plan.steps.len(), 9);
+        assert_eq!(
+            plan.runtime_profile.primary_level,
+            crate::manifest::RuntimeProfileLevel::L3FullAgentRuntime
+        );
+        assert_eq!(
+            plan.runtime_profile.handoff_level,
+            Some(crate::manifest::RuntimeProfileLevel::L4EnterpriseHandoff)
+        );
+        let serialized = serde_json::to_value(&plan).unwrap();
+        assert_eq!(
+            serialized["runtime_profile"]["primary_level"],
+            "l3_full_agent_runtime"
+        );
+        assert!(serialized["runtime_profile"]["embedded_targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value == "l2_edge_transport"));
+    }
+
+    #[test]
+    fn test_upgrade_execution_download_fails() {
+        let _guard = UPGRADE_ENV_LOCK.lock().unwrap();
+        let _env_restore = UpgradeEnvRestore::capture();
+        std::env::remove_var("AGENTX_UPGRADE_PACKAGE");
+        std::env::remove_var("AGENTX_RELEASE_BASE_URL");
+        std::env::remove_var("AGENTX_UPGRADE_SHA256");
+        let dir = tempfile::tempdir().unwrap();
+        let mut executor = UpgradeExecutor::new(dir.path().to_path_buf());
+        executor.create_plan("0.1.0", "0.2.0", None, &[]).unwrap();
+        let result = executor.execute().unwrap();
+        assert_eq!(result.status, UpgradeStatus::Failed);
+        assert!(result.error.is_some());
+        let evidence = executor.list_acceptance_evidence().unwrap();
+        assert!(evidence
+            .iter()
+            .any(|item| item.kind == UpgradeEvidenceKind::UpgradeFailed && !item.success));
+    }
+
+    #[test]
+    fn test_rollback_restores_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let config_content = r#"{"agent_name": "test", "version": "0.1.0"}"#;
+        std::fs::write(config_dir.join("agent.config.json"), config_content).unwrap();
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::write(bin_dir.join(runtime_binary_filename()), "agentx 0.1.0").unwrap();
+
+        let identity_dir = dir.path().join("identity");
+        std::fs::create_dir_all(&identity_dir).unwrap();
+        let identity_content = r#"{"agin": "test-agin"}"#;
+        std::fs::write(identity_dir.join("identity.json"), identity_content).unwrap();
+
+        let mut executor = UpgradeExecutor::new(dir.path().to_path_buf());
+        let plan = executor.create_plan("0.1.0", "0.2.0", None, &[]).unwrap();
+        assert_ne!(plan.checkpoint.config_snapshot, "{}");
+        assert_ne!(plan.checkpoint.identity_snapshot, "{}");
+
+        std::fs::write(
+            config_dir.join("agent.config.json"),
+            r#"{"version":"0.2.0"}"#,
+        )
+        .unwrap();
+        let mut resumed_executor = UpgradeExecutor::new(dir.path().to_path_buf());
+        let loaded = resumed_executor.load_latest_plan().unwrap();
+        assert_eq!(loaded.plan_id, plan.plan_id);
+
+        let result = resumed_executor.rollback().unwrap();
+        assert!(result.success);
+        assert_eq!(result.from_version, "0.2.0");
+        assert_eq!(result.to_version, "0.1.0");
+
+        let evidence = resumed_executor.list_acceptance_evidence().unwrap();
+        assert!(evidence
+            .iter()
+            .any(|item| item.kind == UpgradeEvidenceKind::RollbackCompleted && item.success));
+
+        let restored_config =
+            std::fs::read_to_string(config_dir.join("agent.config.json")).unwrap();
+        assert_eq!(restored_config, config_content);
+    }
+
+    #[test]
+    fn test_execute_upgrade_from_local_tarball_then_rollback() {
+        let _guard = UPGRADE_ENV_LOCK.lock().unwrap();
+        let _env_restore = UpgradeEnvRestore::capture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let config_dir = home.join("config");
+        let identity_dir = home.join("identity");
+        let bin_dir = home.join("bin");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::create_dir_all(&identity_dir).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let original_config = r#"{"agent_name":"test","version":"0.1.0"}"#;
+        let original_identity = r#"{"agin":"test-agin"}"#;
+        std::fs::write(config_dir.join("agent.config.json"), original_config).unwrap();
+        std::fs::write(identity_dir.join("identity.json"), original_identity).unwrap();
+        std::fs::write(bin_dir.join(runtime_binary_filename()), "agentx 0.1.0").unwrap();
+        let migrations_dir = home.join("migrations");
+        std::fs::create_dir_all(&migrations_dir).unwrap();
+        std::fs::write(
+            migrations_dir.join("002_add_runtime_index.sql"),
+            "CREATE INDEX idx_runtime ON runtime(version);",
+        )
+        .unwrap();
+        std::fs::write(
+            migrations_dir.join("001_add_upgrade_audit.sql"),
+            "CREATE TABLE upgrade_audit(id TEXT PRIMARY KEY);",
+        )
+        .unwrap();
+
+        let package_dir = home.join("package");
+        std::fs::create_dir_all(package_dir.join("bin")).unwrap();
+        std::fs::create_dir_all(package_dir.join("config")).unwrap();
+        std::fs::write(
+            package_dir.join("bin").join(runtime_binary_filename()),
+            "agentx 0.2.0",
+        )
+        .unwrap();
+        std::fs::write(
+            package_dir.join("config").join("agent.config.json"),
+            r#"{"agent_name":"test","version":"0.2.0"}"#,
+        )
+        .unwrap();
+        let archive_path = home.join("agentx-0.2.0.tar.gz");
+        {
+            let archive = std::fs::File::create(&archive_path).unwrap();
+            let encoder = flate2::write::GzEncoder::new(archive, flate2::Compression::default());
+            let mut builder = tar::Builder::new(encoder);
+            builder
+                .append_path_with_name(
+                    package_dir.join("bin").join(runtime_binary_filename()),
+                    format!("bin/{}", runtime_binary_filename()),
+                )
+                .unwrap();
+            builder
+                .append_path_with_name(
+                    package_dir.join("config").join("agent.config.json"),
+                    "config/agent.config.json",
+                )
+                .unwrap();
+            builder.finish().unwrap();
+        }
+
+        std::env::set_var("AGENTX_UPGRADE_PACKAGE", &archive_path);
+        let mut executor = UpgradeExecutor::new(home.to_path_buf());
+        let plan = executor.create_plan("0.1.0", "0.2.0", None, &[]).unwrap();
+        assert_eq!(plan.status, UpgradeStatus::Ready);
+
+        let executed = executor.execute().unwrap();
+        assert_eq!(
+            executed.status,
+            UpgradeStatus::Completed,
+            "{:?}",
+            executed.error
+        );
+        assert!(executed.steps.iter().all(|step| step.completed));
+        assert_eq!(
+            std::fs::read_to_string(home.join("bin").join(runtime_binary_filename())).unwrap(),
+            "agentx 0.2.0"
+        );
+        let running_version = home.join("runtime").join("running-version.json");
+        assert!(running_version.exists());
+        let running: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(running_version).unwrap()).unwrap();
+        assert_eq!(running["version"], "0.2.0");
+        assert_eq!(
+            std::fs::read_to_string(config_dir.join("agent.config.json")).unwrap(),
+            r#"{"agent_name":"test","version":"0.2.0"}"#
+        );
+        let migration_proof_path = executor
+            .evidence_path()
+            .join("migrations")
+            .join(format!("{}-migration-manifest-record.json", plan.plan_id));
+        assert!(migration_proof_path.exists());
+        let migration_proof: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(migration_proof_path).unwrap()).unwrap();
+        assert_eq!(migration_proof["plan_id"], plan.plan_id);
+        assert_eq!(migration_proof["from_version"], "0.1.0");
+        assert_eq!(migration_proof["to_version"], "0.2.0");
+        assert_eq!(migration_proof["migration_count"], 2);
+        let migrations = migration_proof["migrations"].as_array().unwrap();
+        assert_eq!(migrations[0]["file_name"], "001_add_upgrade_audit.sql");
+        assert_eq!(
+            migration_proof["evidence_type"],
+            "migration_manifest_record"
+        );
+        assert_eq!(migration_proof["execution_status"], "recorded_not_applied");
+        assert_eq!(migrations[0]["status"], "recorded_not_applied");
+        assert!(migrations[0]["sha256"].as_str().unwrap().len() == 64);
+        assert_eq!(migrations[1]["file_name"], "002_add_runtime_index.sql");
+
+        let evidence = executor.list_acceptance_evidence().unwrap();
+        assert!(evidence
+            .iter()
+            .any(|item| item.kind == UpgradeEvidenceKind::UpgradeCompleted && item.success));
+
+        let rollback = executor.rollback().unwrap();
+        assert!(rollback.success);
+        assert_eq!(
+            std::fs::read_to_string(config_dir.join("agent.config.json")).unwrap(),
+            original_config
+        );
+        assert_eq!(
+            std::fs::read_to_string(identity_dir.join("identity.json")).unwrap(),
+            original_identity
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("bin").join(runtime_binary_filename())).unwrap(),
+            "agentx 0.1.0"
+        );
+    }
+
+    #[test]
+    fn test_incompatible_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut executor = UpgradeExecutor::new(dir.path().to_path_buf());
+        let result = executor.create_plan("0.0.9", "0.2.0", Some("0.1.0"), &[]);
+        assert!(result.is_err());
+    }
+}

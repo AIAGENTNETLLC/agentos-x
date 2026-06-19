@@ -1,0 +1,30 @@
+# AgentOS X installed 系统 · 预装件 A-2 · Forgejo（Go 单 binary·自托管 Git 仓库）
+#
+# forgejo binary（官方 release Go 单 binary·静态·烤入 /opt/agentx/localsvc/bin/forgejo）。
+# 复用本机 localsvc-pg（127.0.0.1:15432·db forgejo）当后端（DB.TYPE=postgres·见 app.ini）。
+# 首启用烤入的 app.ini 直接 web 服务 + 初始化空仓库存储（INSTALL_LOCK=true 跳过 web 安装向导）。
+# 绑 127.0.0.1:18122（与生产 Forgejo 同端口约定·仅本机·default-deny 防火墙下不对外）；
+# SSH clone 走 127.0.0.1:2222（START_SSH_SERVER 内建 SSH·避与系统 openssh-server 抢 22）。
+#
+# 🔴 出厂空仓铁律：仓库根 /var/lib/agentx/forgejo/data/repositories 由首启全新建·**空仓出厂**·
+#    绝不烤 AgentNet 自有 project.git / Forge 代码仓（预装清单 §0：只烤空软件·不烤资产）。
+[Unit]
+Description=AgentOS X preinstalled Forgejo (self-hosted Git, 127.0.0.1:18122)
+After=agentx-localsvc-pg.service
+Requires=agentx-localsvc-pg.service
+
+[Service]
+Type=simple
+User=agentx-svc
+Group=agentx-svc
+Environment=GITEA_WORK_DIR=/var/lib/agentx/forgejo
+Environment=HOME=/var/lib/agentx/forgejo
+WorkingDirectory=/var/lib/agentx/forgejo
+ExecStart=/opt/agentx/localsvc/bin/forgejo web --config /etc/agentx/forgejo/app.ini
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=agentx.target

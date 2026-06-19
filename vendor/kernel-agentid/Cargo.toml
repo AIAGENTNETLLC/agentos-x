@@ -1,0 +1,15 @@
+[package]
+name = "kernel-agentid"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+kernel-contracts = { path = "../kernel-contracts" }
+anyhow = "1"
+base64 = "0.22"
+rsa = { version = "0.9", features = ["pem"] }
+sha2 = { version = "0.10", features = ["oid"] }
+# Phase 2 翻签前置：AGIN 卡 Ed25519 验签支持（与 RS256 并存·按 JWK kty 选 alg）。
+ed25519-dalek = { version = "2" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -1,0 +1,100 @@
+{
+  "skill_id": "demo-daily-summary-v1",
+  "agent_id": "agentx-demo",
+  "name": "今日总结",
+  "description": "查 agent 当天的 episodic memory + evidence 记录，给用户一份'今天 agent 做了什么 / 学到什么 / 遇到什么问题'的日报。",
+  "version": 1,
+  "category": "communication",
+  "steps": [
+    {
+      "step_id": "scan_today_episodic",
+      "order": 1,
+      "description": "查询 episodic memory 中 created_at 在今日的条目",
+      "action": "agentx.runtime.diagnose",
+      "validation": "query returns memory entries array (may be empty)",
+      "fallback": "report_empty_day",
+      "estimated_time_ms": 100,
+      "critical": false
+    },
+    {
+      "step_id": "scan_today_lessons",
+      "order": 2,
+      "description": "查询 procedural memory 中 today 新增的 lesson",
+      "action": "agentx.runtime.diagnose",
+      "validation": "lessons array returned",
+      "fallback": "skip_lessons_section",
+      "estimated_time_ms": 100,
+      "critical": false
+    },
+    {
+      "step_id": "scan_today_evidence",
+      "order": 3,
+      "description": "扫 evidence/ 目录 created_at 在今日的记录，按 type 分桶",
+      "action": "agentx.host.audit",
+      "validation": "evidence_summary contains counts per EvidenceType",
+      "fallback": "skip_evidence_section",
+      "estimated_time_ms": 300,
+      "critical": false
+    },
+    {
+      "step_id": "llm_compose_report",
+      "order": 4,
+      "description": "用 LLM 把三类数据合成一份'今日 agent 日报'，分'做了什么 / 学到什么 / 遇到什么'三段",
+      "action": "agentx.llm.complete",
+      "validation": "report has all three sections with non-empty content",
+      "fallback": "return_raw_counts_only",
+      "estimated_time_ms": 5000,
+      "critical": true
+    }
+  ],
+  "preconditions": [
+    "LLM provider 已配置",
+    "agent 已经活了至少几小时（不然没东西可总结）"
+  ],
+  "postconditions": [
+    "用户收到当天 agent 日报",
+    "agent 自己也写一条 episodic memory: 'I delivered a daily summary'"
+  ],
+  "metrics": {
+    "success_rate": 0.0,
+    "usage_count": 0,
+    "last_used_at": "2026-05-24T00:00:00Z",
+    "avg_execution_time_ms": 0,
+    "total_executions": 0,
+    "total_failures": 0
+  },
+  "provenance": {
+    "source_task_ids": [],
+    "extracted_at": "2026-05-24T00:00:00Z",
+    "extraction_method": "manual",
+    "parent_skill_id": null
+  },
+  "evolution": {
+    "patch_history": [],
+    "current_version": 1,
+    "last_evolved_at": "2026-05-24T00:00:00Z",
+    "evolution_score": 0.0
+  },
+  "state": "active",
+  "index": {
+    "semantic_vector": null,
+    "trigger_keywords": [
+      "今天做了什么",
+      "summary today",
+      "回顾今天",
+      "日报",
+      "what did you do today",
+      "today's summary"
+    ],
+    "scenario_patterns": [
+      "用户晚上想知道 agent 一天的成果",
+      "user asks for daily debrief"
+    ]
+  },
+  "metadata": {
+    "created_at": "2026-05-24T00:00:00Z",
+    "updated_at": "2026-05-24T00:00:00Z",
+    "created_by": "agentnet-demo",
+    "tags": ["demo", "summary", "reporting", "memory", "evidence"]
+  }
+}

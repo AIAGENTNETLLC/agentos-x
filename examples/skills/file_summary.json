@@ -1,0 +1,100 @@
+{
+  "skill_id": "demo-file-summary-v1",
+  "agent_id": "agentx-demo",
+  "name": "文件摘要",
+  "description": "读取指定文件路径并生成结构化摘要：核心论点、关键数据、行动建议三段式。",
+  "version": 1,
+  "category": "analysis",
+  "steps": [
+    {
+      "step_id": "verify_input",
+      "order": 1,
+      "description": "校验用户提供了合法的文件路径",
+      "action": "agentx.runtime.diagnose",
+      "validation": "input contains file_path field and path exists",
+      "fallback": "ask_user_for_path",
+      "estimated_time_ms": 50,
+      "critical": true
+    },
+    {
+      "step_id": "read_file",
+      "order": 2,
+      "description": "读取文件内容，限制最大 50KB",
+      "action": "agentx.host.audit",
+      "validation": "file content length > 0 and <= 50000 bytes",
+      "fallback": "report_file_too_large_or_empty",
+      "estimated_time_ms": 200,
+      "critical": true
+    },
+    {
+      "step_id": "llm_summarize",
+      "order": 3,
+      "description": "调 LLM 用'核心论点 / 关键数据 / 行动建议'三段式总结",
+      "action": "agentx.llm.complete",
+      "validation": "response contains all three sections with non-empty text",
+      "fallback": "retry_with_simpler_prompt",
+      "estimated_time_ms": 4000,
+      "critical": true
+    },
+    {
+      "step_id": "format_output",
+      "order": 4,
+      "description": "把 LLM 输出格式化成 markdown 卡片返回给用户",
+      "action": "agentx.conversation.run",
+      "validation": "output is well-formed markdown",
+      "fallback": "return_raw_text",
+      "estimated_time_ms": 100,
+      "critical": false
+    }
+  ],
+  "preconditions": [
+    "agent 持有 agentx.host.audit capability",
+    "LLM provider 已配置"
+  ],
+  "postconditions": [
+    "用户收到 markdown 格式的三段式摘要",
+    "evidence 记录了输入文件路径 + LLM token 用量"
+  ],
+  "metrics": {
+    "success_rate": 0.0,
+    "usage_count": 0,
+    "last_used_at": "2026-05-24T00:00:00Z",
+    "avg_execution_time_ms": 0,
+    "total_executions": 0,
+    "total_failures": 0
+  },
+  "provenance": {
+    "source_task_ids": [],
+    "extracted_at": "2026-05-24T00:00:00Z",
+    "extraction_method": "manual",
+    "parent_skill_id": null
+  },
+  "evolution": {
+    "patch_history": [],
+    "current_version": 1,
+    "last_evolved_at": "2026-05-24T00:00:00Z",
+    "evolution_score": 0.0
+  },
+  "state": "active",
+  "index": {
+    "semantic_vector": null,
+    "trigger_keywords": [
+      "总结这个文件",
+      "summarize file",
+      "看一下文件",
+      "总结一下",
+      "summarize",
+      "提炼"
+    ],
+    "scenario_patterns": [
+      "用户给了文件路径希望了解内容",
+      "user wants to understand a document quickly"
+    ]
+  },
+  "metadata": {
+    "created_at": "2026-05-24T00:00:00Z",
+    "updated_at": "2026-05-24T00:00:00Z",
+    "created_by": "agentnet-demo",
+    "tags": ["demo", "analysis", "file", "llm"]
+  }
+}

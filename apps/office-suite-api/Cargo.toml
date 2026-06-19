@@ -1,0 +1,39 @@
+[package]
+name = "office-suite-api"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件本地 API 壳（总装批次）。
+# 不对外：默认绑 127.0.0.1（后续可切 unix socket）。
+# 总装 11 个业务 office crate：启动时各 store ensure_schema 幂等建 schema +
+# 各 register_*_capabilities 汇总进一个 OfficeCapabilityRegistry（全办公能力总目录）。
+# gating gate 前置（check_allowed 不过则拒业务·许可证式）。
+
+[dependencies]
+kernel-config = { path = "../../vendor/kernel-config" }
+office-suite-core = { path = "../../crates/office-suite-core" }
+# 11 个业务 office crate（ledger/fapiao/finance/approval/hr/calendar/project/form/bi/docs/mail）。
+office-ledger = { path = "../../crates/office-ledger" }
+office-fapiao = { path = "../../crates/office-fapiao" }
+office-finance = { path = "../../crates/office-finance" }
+office-approval = { path = "../../crates/office-approval" }
+office-hr = { path = "../../crates/office-hr" }
+office-calendar = { path = "../../crates/office-calendar" }
+office-docs = { path = "../../crates/office-docs" }
+office-project = { path = "../../crates/office-project" }
+office-form = { path = "../../crates/office-form" }
+office-bi = { path = "../../crates/office-bi" }
+office-mail = { path = "../../crates/office-mail" }
+axum = "0.7"
+chrono = { version = "0.4", features = ["clock"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+thiserror = "1"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+chrono = { version = "0.4", features = ["clock"] }

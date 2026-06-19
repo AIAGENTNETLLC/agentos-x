@@ -1,0 +1,15 @@
+# AgentOS X · USB 自动挂载模板服务（C-6·实例名 = 块设备内核名，如 agentx-usb-mount@sdb1）
+# 由 udev 规则 99-agentx-usb-automount.rules 的 SYSTEMD_WANTS 在插盘时拉起。
+# 实际挂载逻辑在 /usr/local/lib/agentx/usb-automount.sh（计算 /media/<卷标> 并 systemd-mount）。
+# 用 systemd-mount（非裸 mount）：挂载点纳入 systemd 管理，拔盘设备消失时自动卸载，避免悬挂挂载点。
+[Unit]
+Description=AgentOS X USB auto-mount for /dev/%i
+# 设备消失即停（systemd-mount 建立的 .mount 单元绑定设备·拔盘自动卸载）。
+BindsTo=dev-%i.device
+After=dev-%i.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# %I = 反转义实例名（块设备内核名）。
+ExecStart=/usr/local/lib/agentx/usb-automount.sh %I

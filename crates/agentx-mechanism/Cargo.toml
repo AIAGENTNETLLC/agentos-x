@@ -1,0 +1,29 @@
+[package]
+name = "agentx-mechanism"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+async-trait = "0.1"
+axum = "0.7"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libc = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls"] }
+rustls = "0.23"
+rustls-pemfile = "2"
+thiserror = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = "0.26"
+tower = { version = "0.4", features = ["util"] }
+
+# Linux 专属进程治理依赖（macOS/Windows 下不编译）
+[target.'cfg(target_os = "linux")'.dependencies]
+# nix: namespace 隔离 (unshare/setns) + 子进程收割 (waitpid) — MIT
+nix = { version = "0.29", features = ["process", "signal", "sched", "fs"] }
+# seccompiler: seccomp-BPF 过滤器构建与安装 — Apache-2.0，Firecracker 同源
+seccompiler = "0.4"
+signal-hook = { version = "0.3", features = ["iterator"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }

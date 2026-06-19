@@ -1,0 +1,30 @@
+[package]
+name = "office-hr"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 人力资源（A-11）。
+# 从 EOS control-plane 提取领域逻辑重塑成单租户 office crate：
+#   部门树（闭包表 closure table·祖先/后代/深度·防环）+ 岗位/汇报线 + 员工档案
+#   + 考勤 + 请假（申请→审批流·状态机·可关联 office-approval）+ 入离职/异动（lifecycle）。
+# 删 EOS 多租户 organization_id WHERE 外壳，组织号退化为 InstanceContext 实例级常量；
+# migration 按单租户精简重写（不复制 EOS 126 文件）。复用 office-suite-core
+# （InstanceContext + 内置 PG hr schema + capability + evidence）。
+#
+# 诚实标：EOS 源未经生产验证；EOS 部门是扁平 parent_id 邻接表（无递归祖先/后代查询、无防环），
+# 本 crate 重塑成正式闭包表（closure table）算法 + 防环（这是增强不是照搬）；
+# 请假/异动状态机按 EOS 语义（pending→approved/rejected/withdrawn）重塑。
+# DB 集成测试在 HR_DATABASE_URL 未设时 graceful skip（真测在宇 Linux）。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

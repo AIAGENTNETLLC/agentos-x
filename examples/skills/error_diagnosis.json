@@ -1,0 +1,100 @@
+{
+  "skill_id": "demo-error-diagnosis-v1",
+  "agent_id": "agentx-demo",
+  "name": "错误诊断",
+  "description": "给用户错误信息或失败日志，用'症状→根因→解决路径→预防'四段式诊断。结合 agent procedural memory 查上次有没有踩过同样的坑。",
+  "version": 1,
+  "category": "problem_solving",
+  "steps": [
+    {
+      "step_id": "ingest_error",
+      "order": 1,
+      "description": "从输入提取错误信号（exit code / exception type / stack trace / log line）",
+      "action": "agentx.conversation.run",
+      "validation": "error_signal is non-empty and has at least one structured field",
+      "fallback": "ask_for_more_context",
+      "estimated_time_ms": 300,
+      "critical": true
+    },
+    {
+      "step_id": "search_procedural_memory",
+      "order": 2,
+      "description": "查 procedural memory 是否有 task_rejected / crash / upgrade_failed 类教训",
+      "action": "agentx.runtime.diagnose",
+      "validation": "memory query returns results (may be empty)",
+      "fallback": "skip_memory_lookup",
+      "estimated_time_ms": 100,
+      "critical": false
+    },
+    {
+      "step_id": "llm_diagnose",
+      "order": 3,
+      "description": "用 LLM 给出'症状/根因/解决路径/预防'四段诊断，并引用上一步召回的 lesson（如有）",
+      "action": "agentx.llm.complete",
+      "validation": "output contains all four sections; each section has actionable content",
+      "fallback": "retry_with_simpler_taxonomy",
+      "estimated_time_ms": 6000,
+      "critical": true
+    },
+    {
+      "step_id": "record_lesson",
+      "order": 4,
+      "description": "把这次的诊断结论写一条 procedural memory，未来类似错误可立即召回",
+      "action": "agentx.runtime.diagnose",
+      "validation": "new memory entry persisted with tag error_diagnosis",
+      "fallback": "log_only_no_persist",
+      "estimated_time_ms": 150,
+      "critical": false
+    }
+  ],
+  "preconditions": [
+    "LLM provider 已配置",
+    "memory store 可写"
+  ],
+  "postconditions": [
+    "用户收到四段式诊断",
+    "procedural memory 增加 1 条新教训（除非 fallback）"
+  ],
+  "metrics": {
+    "success_rate": 0.0,
+    "usage_count": 0,
+    "last_used_at": "2026-05-24T00:00:00Z",
+    "avg_execution_time_ms": 0,
+    "total_executions": 0,
+    "total_failures": 0
+  },
+  "provenance": {
+    "source_task_ids": [],
+    "extracted_at": "2026-05-24T00:00:00Z",
+    "extraction_method": "manual",
+    "parent_skill_id": null
+  },
+  "evolution": {
+    "patch_history": [],
+    "current_version": 1,
+    "last_evolved_at": "2026-05-24T00:00:00Z",
+    "evolution_score": 0.0
+  },
+  "state": "active",
+  "index": {
+    "semantic_vector": null,
+    "trigger_keywords": [
+      "这个错误是什么",
+      "诊断",
+      "为什么失败",
+      "what went wrong",
+      "diagnose",
+      "debug"
+    ],
+    "scenario_patterns": [
+      "用户给一段错误日志想知道是什么意思",
+      "user pastes a stack trace and asks for help"
+    ]
+  },
+  "metadata": {
+    "created_at": "2026-05-24T00:00:00Z",
+    "updated_at": "2026-05-24T00:00:00Z",
+    "created_by": "agentnet-demo",
+    "tags": ["demo", "debugging", "diagnosis", "memory", "llm"]
+  }
+}
