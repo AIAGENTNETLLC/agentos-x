@@ -658,7 +658,7 @@ pub struct PlatformDeliveryHandoffRequest {
 impl PlatformDeliveryHandoffRequest {
     pub fn handshake_contract(&self) -> DeliveryHandshakeRequest {
         DeliveryHandshakeRequest {
-            organization_id: self.organization_id.clone(),
+            org_no: self.org_no.clone(),
             product: self.product,
         }
     }
@@ -1449,7 +1449,7 @@ impl PlatformClient {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(ToOwned::to_owned)
-            .unwrap_or_else(|| runtime_agent.organization_id.clone())
+            .unwrap_or_else(|| runtime_agent.org_no.clone())
     }
 
     fn fleet_from_response(
@@ -1498,7 +1498,7 @@ impl PlatformClient {
         // registered_by 仍标 deprecated 但 HMAC fallthrough 需保留,抑制告警。
         #[allow(deprecated)]
         let request = RegisterRuntimeAgentRequest {
-            organization_id: organization_id.clone(),
+            org_no: org_no.clone(),
             fleet_id: fleet_id.clone(),
             agent_id: agin.to_string(),
             agent_name: agent_name.to_string(),
@@ -1924,7 +1924,7 @@ impl PlatformClient {
                 status: DeliveryBindingStatus::Bound,
                 binding_id,
                 credential_ref,
-                organization_id,
+                org_no,
                 product: request.product,
                 accepted_at,
                 context: remote_context,
@@ -1936,7 +1936,7 @@ impl PlatformClient {
                 "delivery handoff was not accepted as bound".to_string(),
             ));
         }
-        if binding.organization_id != request.organization_id {
+        if binding.org_no != request.org_no {
             return Err(PlatformError::AuthenticationFailed(
                 "delivery handoff organization_id does not match request".to_string(),
             ));
@@ -2023,7 +2023,7 @@ impl PlatformClient {
         })?;
         let host_asset_profile = HostAssetProfile::collect(instance_id);
         let request = RuntimeHeartbeatRequest {
-            organization_id,
+            org_no,
             fleet_id: self.session.fleet_id.clone(),
             agent_id: agin.to_string(),
             status: match status {
@@ -2067,7 +2067,7 @@ impl PlatformClient {
         };
 
         let auth_payload = runtime_hmac_payloads::record_runtime_heartbeat(
-            &request.organization_id,
+            &request.org_no,
             &request.agent_id,
             request.status,
         );
@@ -2077,14 +2077,14 @@ impl PlatformClient {
             self.session.endpoint.heartbeat_endpoint, agin
         );
         let request_id =
-            Self::request_id("heartbeat", &[&request.organization_id, agin, instance_id]);
+            Self::request_id("heartbeat", &[&request.org_no, agin, instance_id]);
         let result = self
             .http_post_with_auth_retry(
                 &url,
                 &request,
                 &auth,
                 agin,
-                &request.organization_id,
+                &request.org_no,
                 &request_id,
             )
             .await?;
@@ -2244,7 +2244,7 @@ impl PlatformClient {
         );
         let tool_call_refs = extract_tool_call_refs(&result);
         let ack = RuntimeReceiptRequest {
-            organization_id: organization_id.clone(),
+            org_no: org_no.clone(),
             fleet_id,
             command_id: task_id.to_string(),
             agent_id: agin.to_string(),
@@ -2263,8 +2263,8 @@ impl PlatformClient {
         );
         let auth = self.agent_auth(&auth_payload)?;
         let url = format!("{}/api/v1/runtime/receipts", self.session.endpoint.base_url);
-        let request_id = Self::request_id("receipt", &[&ack.organization_id, task_id, agin]);
-        self.http_post_with_auth_retry(&url, &ack, &auth, agin, &ack.organization_id, &request_id)
+        let request_id = Self::request_id("receipt", &[&ack.org_no, task_id, agin]);
+        self.http_post_with_auth_retry(&url, &ack, &auth, agin, &ack.org_no, &request_id)
             .await?;
         self.persist_receipt_evidence(&PlatformReceiptEvidence::task(
             task_id,
@@ -2340,7 +2340,7 @@ impl PlatformClient {
         );
         let tool_call_refs = extract_tool_call_refs(&result);
         let ack = RuntimeReceiptRequest {
-            organization_id: organization_id.clone(),
+            org_no: org_no.clone(),
             fleet_id: fleet_id.clone(),
             command_id: command_id.to_string(),
             agent_id: agin.to_string(),
@@ -2359,8 +2359,8 @@ impl PlatformClient {
         );
         let auth = self.agent_auth(&auth_payload)?;
         let url = format!("{}/api/v1/runtime/receipts", self.session.endpoint.base_url);
-        let request_id = Self::request_id("receipt", &[&ack.organization_id, command_id, agin]);
-        self.http_post_with_auth_retry(&url, &ack, &auth, agin, &ack.organization_id, &request_id)
+        let request_id = Self::request_id("receipt", &[&ack.org_no, command_id, agin]);
+        self.http_post_with_auth_retry(&url, &ack, &auth, agin, &ack.org_no, &request_id)
             .await?;
         self.persist_receipt_evidence(&PlatformReceiptEvidence::task(
             command_id,
