@@ -29,7 +29,6 @@ pub struct RootAuditEvidenceQuery {
     pub resource_type: Option<String>,
     pub resource_id: Option<String>,
     pub order_id: Option<String>,
-    pub org_no: Option<String>,
     pub principal_id: Option<String>,
     pub execution_id: Option<String>,
     pub limit: Option<i64>,
