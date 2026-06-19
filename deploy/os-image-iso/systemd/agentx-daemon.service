@@ -17,7 +17,7 @@ Type=simple
 Environment=AGENTX_HOME=/opt/agentx
 # ── AGIN 免费自注册（身份免费·开机自己直树根领证·不需 token）────────────────────
 # 🔴 必须设：agentx run 的凭据引导路#2 = ROOT_IDENTITY_URL 存在 → 向树根 /agent-id/issue
-# 领 AGIN 卡 → /agents/register 换 runtime 凭据（全程免费·无需 DEPLOY_REGISTER_TOKEN）。
+# 领 AGIN 卡 → /agents/register 换 runtime 凭据（全程免费·无需 AX_ACTIVATION_TOKEN）。
 # 不设此 env → 路#2 不触发 → 掉路#4「no credentials available」→ exit 1 → 崩溃循环。
 # 联网=signed AGIN 身份；离线=unsigned_local 降级（A3）照常跑，均不崩。
 # 规范名 ROOT_IDENTITY_URL（弃用别名 AGENTX_ROOT_AGIN_URL）。树根公网址=入 unit（非密钥）。

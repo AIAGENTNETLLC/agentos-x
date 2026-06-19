@@ -977,7 +977,7 @@ impl RegistrationFlow {
             .filter(|v| !v.is_empty());
         // AGE-193 / G-deploy: one-time activation grant delivered by the bootstrap
         // installer env. Absent for SUB-1 现役无 grant 自注册（grandfather）。
-        let activation_grant = std::env::var("AGENTX_ACTIVATION_GRANT")
+        let activation_grant = std::env::var("AX_ACTIVATION_TOKEN")
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
@@ -1064,7 +1064,6 @@ impl RegistrationFlow {
         platform_endpoint: &str,
         organization_id: &str,
         fleet_id: Option<&str>,
-        target_id: &str,
     ) {
         let creds = serde_json::json!({
             "agin": agin,
@@ -1072,7 +1071,6 @@ impl RegistrationFlow {
             "platform_endpoint": platform_endpoint,
             "organization_id": organization_id,
             "fleet_id": fleet_id,
-            "target_id": target_id,
             "persisted_at": Utc::now().to_rfc3339(),
         });
         let creds_dir = std::path::Path::new("/etc/agentnet");
@@ -1108,7 +1106,7 @@ impl RegistrationFlow {
 
     /// Load cached credentials from /etc/agentnet/agentx.credentials.
     /// Returns (agin, credential_ref, platform_endpoint, organization_id,
-    ///          fleet_id, target_id) if the file is present and parseable.
+    ///          fleet_id) if the file is present and parseable.
     pub fn load_system_credentials() -> Option<SystemCredentials> {
         let path = std::path::Path::new("/etc/agentnet/agentx.credentials");
         let data = std::fs::read_to_string(path).ok()?;
@@ -1131,18 +1129,12 @@ impl RegistrationFlow {
             .get("fleet_id")
             .and_then(|x| x.as_str())
             .map(str::to_string);
-        let target_id = v
-            .get("target_id")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string();
         Some(SystemCredentials {
             agin,
             credential_ref,
             platform_endpoint,
             organization_id,
             fleet_id,
-            target_id,
         })
     }
 }
@@ -1155,7 +1147,6 @@ pub struct SystemCredentials {
     pub platform_endpoint: String,
     pub organization_id: String,
     pub fleet_id: Option<String>,
-    pub target_id: String,
 }
 
 #[derive(Debug)]

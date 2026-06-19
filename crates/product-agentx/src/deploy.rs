@@ -69,13 +69,13 @@ pub fn linux_systemd_preflight(
             message: "AgentX one-click deploy v1 supports x86_64 and aarch64".to_string(),
         };
     }
-    // B-3(lead review):no-master-key 凭据=DEPLOY_REGISTER_TOKEN(明文),非空即可,不再 require vault: 前缀。
+    // B-3(lead review):no-master-key 凭据=AX_ACTIVATION_TOKEN(明文),非空即可,不再 require vault: 前缀。
     if credential_ref.unwrap_or_default().trim().is_empty() {
         return AgentXDeployPreflight {
             status: AgentXDeployStatus::Blocked,
             phases,
             error_code: Some("credential_missing".to_string()),
-            message: "AgentX deployment requires a deploy credential (DEPLOY_REGISTER_TOKEN)".to_string(),
+            message: "AgentX deployment requires a deploy credential (AX_ACTIVATION_TOKEN)".to_string(),
         };
     }
     AgentXDeployPreflight {

@@ -214,7 +214,7 @@ enum Commands {
         #[arg(long, default_value = "on_failure")]
         restart_policy: String,
     },
-    /// Bootstrap from DEPLOY_REGISTER_TOKEN env vars and start the foreground
+    /// Bootstrap from AX_ACTIVATION_TOKEN env vars and start the foreground
     /// daemon. This is the entry point invoked by the systemd unit installed
     /// by the install script. It also works when credentials are already cached
     /// in /etc/agentnet/agentx.credentials.
@@ -1434,10 +1434,10 @@ fn build_four_product_delivery_report(
     ))
 }
 
-/// Read DEPLOY_REGISTER_TOKEN / AX_GATEWAY_URL env vars and return
+/// Read AX_ACTIVATION_TOKEN / AX_GATEWAY_URL env vars and return
 /// (register_token, platform_endpoint) when the deploy credential path is active.
 fn read_deploy_register_token_env() -> Option<(String, String)> {
-    let register_token = std::env::var("DEPLOY_REGISTER_TOKEN")
+    let register_token = std::env::var("AX_ACTIVATION_TOKEN")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())?;
@@ -2156,14 +2156,14 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
 
             // 启动幂等守卫：若已存在持久 system credentials（首启注册已成功落
             // /etc/agentnet/agentx.credentials），则无视 env 残留的 one-shot
-            // DEPLOY_REGISTER_TOKEN，直接 fall through 到 cached 凭据复用路径。
+            // AX_ACTIVATION_TOKEN，直接 fall through 到 cached 凭据复用路径。
             // 否则机器重启/升级/配置 restart 会拿已消费的 register_token 重注册，
             // 撞 409 Conflict（credential already consumed），导致 daemon 崩溃循环。
             let already_registered = RegistrationFlow::load_system_credentials().is_some();
 
             // Determine bootstrap path:
             //   0. already registered (system credentials exist) → skip token, use cached (idempotent restart)
-            //   1. DEPLOY_REGISTER_TOKEN present (and NOT yet registered) → deploy credential register
+            //   1. AX_ACTIVATION_TOKEN present (and NOT yet registered) → deploy credential register
             //   2. ROOT_IDENTITY_URL present → AGIN self-register（弃用别名 AGENTX_ROOT_AGIN_URL）
             //   3. /etc/agentnet/agentx.credentials exists → load and start daemon
             //   4. Neither → fail with helpful error
@@ -2184,10 +2184,10 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 supervisor.save_state()?;
 
                 // register-with-credential 端点已退役(410)——deploy 路径统一走 AGIN 注册。
-                // DEPLOY_REGISTER_TOKEN = activation_grant(部署授权凭证，绑定 org)。
-                // 注入为 AGENTX_ACTIVATION_GRANT 环境变量，register_with_agin_async 读取后
+                // AX_ACTIVATION_TOKEN = activation_grant(部署授权凭证，绑定 org)。
+                // 注入为 AX_ACTIVATION_TOKEN 环境变量，register_with_agin_async 读取后
                 // 传给 EOS，EOS 从中推断 org 归属——daemon 不自报 organization_id。
-                std::env::set_var("AGENTX_ACTIVATION_GRANT", &_deploy_register_token);
+                std::env::set_var("AX_ACTIVATION_TOKEN", &_deploy_register_token);
                 // 规范名 ROOT_IDENTITY_URL（弃用别名 AGENTX_ROOT_AGIN_URL）；
                 // None 时回落到 platform_endpoint（从注册 token 解析出的平台端点）。
                 let root_agin_url = kernel_config::root_identity_url()
@@ -2499,7 +2499,6 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
 
                 println!("Starting daemon from cached credentials");
                 println!("  AGIN: {}", sys_creds.agin);
-                println!("  Target ID: {}", sys_creds.target_id);
                 println!("  Endpoint: {}", sys_creds.platform_endpoint);
 
                 if foreground {
@@ -2522,7 +2521,7 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             } else {
                 return Err(
                     "agentx run: no credentials available.\n\
-                     Either set DEPLOY_REGISTER_TOKEN for deploy credential bootstrap mode,\n\
+                     Either set AX_ACTIVATION_TOKEN for deploy credential bootstrap mode,\n\
                      or ensure /etc/agentnet/agentx.credentials exists from a prior registration.\n\
                      To register manually: agentx register --organization-id <id> --endpoint <url>"
                         .into(),
@@ -4560,16 +4559,16 @@ mod tests {
 
     #[test]
     fn deploy_register_env_reads_token_and_default_endpoint() {
-        std::env::set_var("DEPLOY_REGISTER_TOKEN", " dpc_test_token ");
+        std::env::set_var("AX_ACTIVATION_TOKEN", " dpc_test_token ");
         std::env::remove_var("AX_GATEWAY_URL");
 
         let (token, endpoint) = read_deploy_register_token_env()
-            .expect("DEPLOY_REGISTER_TOKEN should activate deploy register path");
+            .expect("AX_ACTIVATION_TOKEN should activate deploy register path");
 
         assert_eq!(token, "dpc_test_token");
         assert_eq!(endpoint, "https://www.aiagentnet.cloud");
 
-        std::env::remove_var("DEPLOY_REGISTER_TOKEN");
+        std::env::remove_var("AX_ACTIVATION_TOKEN");
     }
 
     #[test]
