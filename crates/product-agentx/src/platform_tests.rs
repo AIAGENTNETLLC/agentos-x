@@ -677,11 +677,11 @@ fn test_authenticate_requires_register_login_me_and_heartbeat() {
     let _restore = EnvRestore::capture(&[
         "AGENTX_AGENT_API_SECRET",
         "AGENTX_ORGANIZATION_ID",
-        "AGENTX_FLEET_ID",
+        "AX_ORG_STATUS",
     ]);
     std::env::set_var("AGENTX_AGENT_API_SECRET", "test-secret");
     std::env::set_var("AGENTX_ORGANIZATION_ID", "org-1");
-    std::env::set_var("AGENTX_FLEET_ID", "fleet-1");
+    std::env::set_var("AX_ORG_STATUS", "fleet-1");
 
     let mut client = PlatformClient::new(dir.path().to_path_buf()).with_retry_strategy(
         RetryStrategy::Fixed {
@@ -788,11 +788,11 @@ fn test_ack_command_http_redacts_raw_output_before_remote_receipt_post() {
     let _restore = EnvRestore::capture(&[
         "AGENTX_AGENT_API_SECRET",
         "AGENTX_ORGANIZATION_ID",
-        "AGENTX_FLEET_ID",
+        "AX_ORG_STATUS",
     ]);
     std::env::set_var("AGENTX_AGENT_API_SECRET", "test-secret");
     std::env::set_var("AGENTX_ORGANIZATION_ID", "org-1");
-    std::env::set_var("AGENTX_FLEET_ID", "fleet-1");
+    std::env::set_var("AX_ORG_STATUS", "fleet-1");
 
     let mut client = PlatformClient::new(dir.path().to_path_buf()).with_retry_strategy(
         RetryStrategy::Fixed {
@@ -871,11 +871,11 @@ fn test_authenticate_rejects_missing_registered_fleet_when_requested() {
     let _restore = EnvRestore::capture(&[
         "AGENTX_AGENT_API_SECRET",
         "AGENTX_ORGANIZATION_ID",
-        "AGENTX_FLEET_ID",
+        "AX_ORG_STATUS",
     ]);
     std::env::set_var("AGENTX_AGENT_API_SECRET", "test-secret");
     std::env::set_var("AGENTX_ORGANIZATION_ID", "org-1");
-    std::env::set_var("AGENTX_FLEET_ID", "fleet-1");
+    std::env::set_var("AX_ORG_STATUS", "fleet-1");
 
     let mut client = PlatformClient::new(dir.path().to_path_buf()).with_retry_strategy(
         RetryStrategy::Fixed {
@@ -926,11 +926,11 @@ fn test_authenticate_retries_register_without_connected_success_on_failure() {
     let _restore = EnvRestore::capture(&[
         "AGENTX_AGENT_API_SECRET",
         "AGENTX_ORGANIZATION_ID",
-        "AGENTX_FLEET_ID",
+        "AX_ORG_STATUS",
     ]);
     std::env::set_var("AGENTX_AGENT_API_SECRET", "test-secret");
     std::env::set_var("AGENTX_ORGANIZATION_ID", "org-1");
-    std::env::set_var("AGENTX_FLEET_ID", "fleet-1");
+    std::env::set_var("AX_ORG_STATUS", "fleet-1");
 
     let mut client = PlatformClient::new(dir.path().to_path_buf()).with_retry_strategy(
         RetryStrategy::Fixed {

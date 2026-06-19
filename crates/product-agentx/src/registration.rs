@@ -464,7 +464,7 @@ impl RegistrationFlow {
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
             .or_else(|| {
-                std::env::var("AGENTX_FLEET_ID")
+                std::env::var("AX_ORG_STATUS")
                     .ok()
                     .map(|value| value.trim().to_string())
                     .filter(|value| !value.is_empty())
@@ -845,7 +845,7 @@ impl RegistrationFlow {
             .filter(|value| !value.is_empty())
             .map(ToOwned::to_owned)
             .or_else(|| {
-                std::env::var("AGENTX_FLEET_ID")
+                std::env::var("AX_ORG_STATUS")
                     .ok()
                     .map(|value| value.trim().to_string())
                     .filter(|value| !value.is_empty())
@@ -971,7 +971,7 @@ impl RegistrationFlow {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
             .unwrap_or_default();
-        let fleet_id = std::env::var("AGENTX_FLEET_ID")
+        let fleet_id = std::env::var("AX_ORG_STATUS")
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());

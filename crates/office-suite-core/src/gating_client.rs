@@ -111,7 +111,7 @@ impl EosThinLayerConfig {
     /// - `OFFICE_EOS_THIN_TIMEOUT_MS`（默认 5000）
     pub fn from_env() -> Self {
         let var = |k: &str| std::env::var(k).unwrap_or_default();
-        let timeout_ms = std::env::var("OFFICE_EOS_THIN_TIMEOUT_MS")
+        let timeout_ms = std::env::var("EOS_GATEWAY_STATUS")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|v| *v > 0)

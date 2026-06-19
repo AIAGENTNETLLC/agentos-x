@@ -577,7 +577,7 @@ impl CommandManager {
             ("cmd".to_string(), "/C")
         } else {
             (
-                std::env::var("AGENTX_SHELL").unwrap_or_else(|_| "/bin/sh".to_string()),
+                std::env::var("AX_API_STATUS").unwrap_or_else(|_| "/bin/sh".to_string()),
                 "-lc",
             )
         };

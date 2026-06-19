@@ -190,7 +190,7 @@ enum Commands {
         endpoint: Option<String>,
         #[arg(long, env = "AGENTX_ORGANIZATION_ID")]
         organization_id: Option<String>,
-        #[arg(long, env = "AGENTX_FLEET_ID")]
+        #[arg(long, env = "AX_ORG_STATUS")]
         fleet_id: Option<String>,
         #[arg(long, env = "AGENTX_NAME", default_value = "agentx-runner")]
         name: String,
@@ -2394,7 +2394,7 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                                     // api_key → session.token, api_secret → session.refresh_token
                                     // （与 agent_auth() 读取约定完全对齐）。
                                     // secret 绝对不进 tracing/log/println。
-                                    let fleet_id = std::env::var("AGENTX_FLEET_ID")
+                                    let fleet_id = std::env::var("AX_ORG_STATUS")
                                         .ok()
                                         .filter(|v| !v.trim().is_empty());
                                     let platform_client = PlatformClient::build_agin_session(
@@ -2487,7 +2487,7 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 // Restore env vars so the runtime loop can reach the platform.
                 std::env::set_var("AGENTX_ORGANIZATION_ID", &sys_creds.organization_id);
                 if let Some(fleet_id) = sys_creds.fleet_id.as_deref() {
-                    std::env::set_var("AGENTX_FLEET_ID", fleet_id);
+                    std::env::set_var("AX_ORG_STATUS", fleet_id);
                 }
 
                 let config_store = ConfigStore::new(home.join("config"));
@@ -4303,9 +4303,9 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             let _api_secret = require_trimmed_env("AGENTX_AGENT_API_SECRET")?;
             std::env::set_var("AGENTX_ORGANIZATION_ID", &entrypoint.organization_id);
             if let Some(fleet_id) = entrypoint.fleet_id.as_deref() {
-                std::env::set_var("AGENTX_FLEET_ID", fleet_id);
+                std::env::set_var("AX_ORG_STATUS", fleet_id);
             } else {
-                std::env::remove_var("AGENTX_FLEET_ID");
+                std::env::remove_var("AX_ORG_STATUS");
             }
 
             let mut supervisor = LifecycleSupervisor::new(home.clone());

@@ -100,7 +100,7 @@ async fn main() {
     let instance_ctx = Arc::new({
         let org_id = std::env::var("OFFICE_INSTANCE_ORGANIZATION_ID")
             .unwrap_or_else(|_| "agentos-x-local".into());
-        let inst_id = std::env::var("OFFICE_INSTANCE_ID")
+        let inst_id = std::env::var("AX_IDENTITY_ID")
             .unwrap_or_else(|_| "office-suite-api".into());
         InstanceContext::new(&org_id, &inst_id).unwrap_or_else(|e| {
             tracing::warn!("[office-suite-api] InstanceContext::new failed ({e}) → fallback 占位");

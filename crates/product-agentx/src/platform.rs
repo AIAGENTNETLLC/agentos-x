@@ -1487,7 +1487,7 @@ impl PlatformClient {
             .ok_or_else(|| {
                 PlatformError::MissingCredential("AGENTX_ORGANIZATION_ID is required".to_string())
             })?;
-        let fleet_id = std::env::var("AGENTX_FLEET_ID")
+        let fleet_id = std::env::var("AX_ORG_STATUS")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());

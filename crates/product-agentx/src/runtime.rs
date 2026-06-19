@@ -2373,7 +2373,7 @@ impl RuntimeShell {
             return;
         }
         // im_base_url：优先 AGENTX_IM_BASE_URL，否则读 config server_url（IM 与 Root 同域）。
-        let im_base_url = std::env::var("AGENTX_IM_BASE_URL")
+        let im_base_url = std::env::var("IM_API_URL")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {

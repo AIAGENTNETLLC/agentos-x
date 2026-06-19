@@ -57,7 +57,7 @@ impl FapiaoConnectorConfig {
                 cfg.api_base = base;
             }
         }
-        cfg.seller_tax_no = std::env::var("FAPIAO_SELLER_TAX_NO").ok().filter(|s| !s.is_empty());
+        cfg.seller_tax_no = std::env::var("AX_BILLING_ID").ok().filter(|s| !s.is_empty());
         cfg.app_key_ref = std::env::var("FAPIAO_APP_KEY_REF").ok().filter(|s| !s.is_empty());
         cfg.app_secret_ref = std::env::var("FAPIAO_APP_SECRET_REF").ok().filter(|s| !s.is_empty());
         if let Ok(v) = std::env::var("FAPIAO_USE_MCP") {

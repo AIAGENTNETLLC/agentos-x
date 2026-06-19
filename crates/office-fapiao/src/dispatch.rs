@@ -277,7 +277,7 @@ mod tests {
     #[tokio::test]
     async fn issue_without_configured_credentials_returns_validation() {
         // env 未设 FAPIAO_SELLER_TAX_NO 等 → Validation 提示首配。
-        std::env::remove_var("FAPIAO_SELLER_TAX_NO");
+        std::env::remove_var("AX_BILLING_ID");
         std::env::remove_var("FAPIAO_APP_KEY_REF");
         std::env::remove_var("FAPIAO_APP_SECRET_REF");
         let ctx = make_ctx();
@@ -299,7 +299,7 @@ mod tests {
 
     #[tokio::test]
     async fn credit_note_without_approval_and_no_creds_returns_requires_human() {
-        std::env::remove_var("FAPIAO_SELLER_TAX_NO");
+        std::env::remove_var("AX_BILLING_ID");
         std::env::remove_var("FAPIAO_APP_KEY_REF");
         std::env::remove_var("FAPIAO_APP_SECRET_REF");
         let ctx = make_ctx();
@@ -319,7 +319,7 @@ mod tests {
     #[tokio::test]
     async fn issue_bad_total_amount_returns_validation() {
         // 设置假凭据让配置通过，但 total_amount 不是数字。
-        std::env::set_var("FAPIAO_SELLER_TAX_NO", "91110000XX");
+        std::env::set_var("AX_BILLING_ID", "91110000XX");
         std::env::set_var("FAPIAO_APP_KEY_REF", "vault:key");
         std::env::set_var("FAPIAO_APP_SECRET_REF", "vault:secret");
         let ctx = make_ctx();
@@ -334,7 +334,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, OfficeDispatchError::Validation(_)));
         // 清理 env，避免影响其他测试。
-        std::env::remove_var("FAPIAO_SELLER_TAX_NO");
+        std::env::remove_var("AX_BILLING_ID");
         std::env::remove_var("FAPIAO_APP_KEY_REF");
         std::env::remove_var("FAPIAO_APP_SECRET_REF");
     }
