@@ -179,7 +179,7 @@ impl MessageHandlerCtx {
 
         const MAX_AGENTIC_TURNS: usize = 8;
 
-        let org_no = std::env::var("AX_ORG_ID").unwrap_or_default();
+        let organization_id = std::env::var("AX_ORG_ID").unwrap_or_default();
         let payload = serde_json::json!({
             "source_conversation_id": conversation_id,
             "source_message_id": message_id,
@@ -189,7 +189,7 @@ impl MessageHandlerCtx {
         let input = AgentXConversationInput::from_platform_payload(
             message_id,
             &self.identity.principal_id,
-            &org_no,
+            &organization_id,
             &payload,
         );
 

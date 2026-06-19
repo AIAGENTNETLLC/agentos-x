@@ -2,8 +2,8 @@
 //!
 //! Spec §3 v1.1 定义三种合法形态：
 //!
-//! 1. **Org-scoped + fleet**：`org:<org_no>/fleet:<fleet_id>/agent:<agent_id>`（paid+ tier 标准形态）
-//! 2. **Org-scoped 无 fleet**：`org:<org_no>/agent:<agent_id>`（free tier 单机；fleet 段省略，**不**用 `_none` 占位）
+//! 1. **Org-scoped + fleet**：`org:<org_id>/fleet:<fleet_id>/agent:<agent_id>`（paid+ tier 标准形态）
+//! 2. **Org-scoped 无 fleet**：`org:<org_id>/agent:<agent_id>`（free tier 单机；fleet 段省略，**不**用 `_none` 占位）
 //! 3. **Host-local**：`host:<agent_id>`（仅限白名单 capability_id；与 org/fleet 上下文无关）
 //!
 //! 服务端 parser 必须 tolerant：缺段视为 None；非白名单 capability 用 `host:` 形态 → 422
@@ -31,15 +31,15 @@ pub const HOST_LOCAL_WHITELIST: &[&str] = &[
 ///
 /// 选择形态的优先级（v1.1 spec §3）：
 /// 1. capability 在 `HOST_LOCAL_WHITELIST` → `host:<agent_id>`
-/// 2. `fleet_id` 为 Some → `org:<org_no>/fleet:<fleet_id>/agent:<agent_id>`
-/// 3. `fleet_id` 为 None → `org:<org_no>/agent:<agent_id>`（fleet 段省略）
+/// 2. `fleet_id` 为 Some → `org:<org_id>/fleet:<fleet_id>/agent:<agent_id>`
+/// 3. `fleet_id` 为 None → `org:<org_id>/agent:<agent_id>`（fleet 段省略）
 ///
 /// 返回 `Err(BuildError)` 当：
 /// - `agent_id` 为空
-/// - 非 host-local 形态时 `org_no` 为空
+/// - 非 host-local 形态时 `org_id` 为空
 pub fn build_target_resource(
     capability_id: &str,
-    org_no: Option<&str>,
+    org_id: Option<&str>,
     fleet_id: Option<&str>,
     agent_id: &str,
 ) -> Result<String, BuildError> {
@@ -51,7 +51,7 @@ pub fn build_target_resource(
         return Ok(format!("host:{}", agent_id));
     }
 
-    let org = org_no
+    let org = org_id
         .filter(|s| !s.trim().is_empty())
         .ok_or(BuildError::MissingOrgId)?;
 
@@ -71,7 +71,7 @@ pub fn is_host_local_capability(capability_id: &str) -> bool {
 pub enum BuildError {
     #[error("agent_id is required and must be non-empty")]
     MissingAgentId,
-    #[error("org_no is required for non-host-local capability")]
+    #[error("org_id is required for non-host-local capability")]
     MissingOrgId,
 }
 

@@ -111,7 +111,7 @@ pub struct PlatformAuthResponse {
     pub success: bool,
     pub token: Option<String>,
     pub refresh_token: Option<String>,
-    pub org_no: Option<String>,
+    pub organization_id: Option<String>,
     pub fleet_id: Option<String>,
     pub credential_ref: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
@@ -647,7 +647,7 @@ pub struct PlatformHeartbeatResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PlatformDeliveryHandoffRequest {
     pub request_id: String,
-    pub org_no: String,
+    pub organization_id: String,
     pub product: SellableProductLine,
     pub agent_id: String,
     pub credential_ref: String,
@@ -658,7 +658,7 @@ pub struct PlatformDeliveryHandoffRequest {
 impl PlatformDeliveryHandoffRequest {
     pub fn handshake_contract(&self) -> DeliveryHandshakeRequest {
         DeliveryHandshakeRequest {
-            org_no: self.org_no.clone(),
+            organization_id: self.organization_id.clone(),
             product: self.product,
         }
     }
@@ -865,7 +865,7 @@ pub struct PlatformSession {
     pub runtime_profile: RuntimeProfileMetadata,
     pub token: Option<String>,
     pub refresh_token: Option<String>,
-    pub org_no: Option<String>,
+    pub organization_id: Option<String>,
     pub fleet_id: Option<String>,
     pub agent_id: Option<String>,
     #[serde(default)]
@@ -896,7 +896,7 @@ impl Default for PlatformSession {
             runtime_profile: RuntimeProfileMetadata::l3_full_agent_runtime(),
             token: None,
             refresh_token: None,
-            org_no: None,
+            organization_id: None,
             fleet_id: None,
             agent_id: None,
             instance_id: None,
@@ -1223,7 +1223,7 @@ impl PlatformClient {
         storage_path: PathBuf,
         base_url: &str,
         external_agin: &str,
-        org_no: &str,
+        organization_id: &str,
         fleet_id: Option<&str>,
         credential_ref: &str,
         api_key: &str,
@@ -1237,7 +1237,7 @@ impl PlatformClient {
             // refresh_token 存 api_secret — 与 agent_auth() 读取约定对齐。
             // secret 绝对不出现在任何 tracing/log 路径；此处仅存内存+明文 sidecar 0600。
             refresh_token: Some(api_secret.to_string()),
-            org_no: Some(org_no.to_string()),
+            organization_id: Some(organization_id.to_string()),
             fleet_id: fleet_id.map(|s| s.to_string()),
             agent_id: Some(external_agin.to_string()),
             instance_id: None,
@@ -1321,7 +1321,7 @@ impl PlatformClient {
         self.session.state = state;
         self.session.token = None;
         self.session.refresh_token = None;
-        self.session.org_no = None;
+        self.session.organization_id = None;
         self.session.fleet_id = None;
         self.session.agent_id = None;
         self.session.instance_id = None;
@@ -1393,7 +1393,7 @@ impl PlatformClient {
         context: &str,
         claims: &HashMap<String, serde_json::Value>,
         agin: &str,
-        org_no: &str,
+        organization_id: &str,
         fleet_id: Option<&str>,
         credential_ref: &str,
     ) -> Result<(), PlatformError> {
@@ -1408,12 +1408,12 @@ impl PlatformClient {
             )));
         }
         let org_claim =
-            Self::json_claim(&value, &["org_no", "org_no"]).ok_or_else(|| {
-                PlatformError::AuthenticationFailed(format!("{context} missing org_no"))
+            Self::json_claim(&value, &["organization_id", "org_id"]).ok_or_else(|| {
+                PlatformError::AuthenticationFailed(format!("{context} missing organization_id"))
             })?;
-        if org_claim != org_no {
+        if org_claim != organization_id {
             return Err(PlatformError::AuthenticationFailed(format!(
-                "{context} org_no does not match authenticated org_no"
+                "{context} organization_id does not match authenticated organization_id"
             )));
         }
         if let Some(expected_fleet) = fleet_id {
@@ -1442,14 +1442,14 @@ impl PlatformClient {
         runtime_agent: &RuntimeAgentSummary,
     ) -> String {
         value
-            .get("org_no")
-            .or_else(|| value.get("binding").and_then(|v| v.get("org_no")))
-            .or_else(|| value.get("org_no"))
+            .get("organization_id")
+            .or_else(|| value.get("binding").and_then(|v| v.get("organization_id")))
+            .or_else(|| value.get("org_id"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(ToOwned::to_owned)
-            .unwrap_or_else(|| runtime_agent.org_no.clone())
+            .unwrap_or_else(|| runtime_agent.organization_id.clone())
     }
 
     fn fleet_from_response(
@@ -1480,7 +1480,7 @@ impl PlatformClient {
         }
         self.validate_session_endpoint()?;
 
-        let org_no = std::env::var("AX_ORG_ID")
+        let organization_id = std::env::var("AX_ORG_ID")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
@@ -1498,7 +1498,7 @@ impl PlatformClient {
         // registered_by 仍标 deprecated 但 HMAC fallthrough 需保留,抑制告警。
         #[allow(deprecated)]
         let request = RegisterRuntimeAgentRequest {
-            org_no: org_no.clone(),
+            organization_id: organization_id.clone(),
             fleet_id: fleet_id.clone(),
             agent_id: agin.to_string(),
             agent_name: agent_name.to_string(),
@@ -1556,7 +1556,7 @@ impl PlatformClient {
             // 停列的 install_token/target_id/install_token_envelope 走 Default(待 backend 步③删字段)。
             ..Default::default()
         };
-        let auth_payload = runtime_hmac_payloads::register_runtime_agent(&org_no, agin);
+        let auth_payload = runtime_hmac_payloads::register_runtime_agent(&organization_id, agin);
         let timestamp = Utc::now().timestamp().to_string();
         let mut mac = HmacSha256::new_from_slice(api_secret.as_bytes())
             .map_err(|e| PlatformError::AuthenticationFailed(format!("signature init: {}", e)))?;
@@ -1568,7 +1568,7 @@ impl PlatformClient {
         };
 
         let register_request_id =
-            Self::request_id("register", &[&org_no, agin, instance_id]);
+            Self::request_id("register", &[&organization_id, agin, instance_id]);
         let url = self.session.endpoint.register_url();
         let result = match self
             .http_post_with_auth_retry(
@@ -1576,7 +1576,7 @@ impl PlatformClient {
                 &request,
                 &auth,
                 agin,
-                &org_no,
+                &organization_id,
                 &register_request_id,
             )
             .await
@@ -1592,10 +1592,10 @@ impl PlatformClient {
         let registered_organization = Self::organization_from_response(&result, &runtime_agent);
         let registered_fleet = Self::fleet_from_response(&result, &runtime_agent);
         let credential_ref = Self::credential_ref_from_response(&result, Some(&runtime_agent.id));
-        if registered_organization != org_no {
+        if registered_organization != organization_id {
             self.fail_authentication();
             return Err(PlatformError::AuthenticationFailed(
-                "registered org_no does not match requested org_no".to_string(),
+                "registered organization_id does not match requested organization_id".to_string(),
             ));
         }
         if let Some(requested) = fleet_id.as_deref() {
@@ -1626,25 +1626,25 @@ impl PlatformClient {
             "agent_id": agin,
             "agin": agin,
             "instance_id": instance_id,
-            "org_no": org_no,
+            "organization_id": organization_id,
             "fleet_id": fleet_id,
             "credential_ref": credential_ref,
             "audit": {
                 "actor": agin,
                 "actor_source": "agentx",
                 "action": "runtime_agent_login",
-                "request_id": Self::request_id("login", &[&org_no, agin, instance_id]),
+                "request_id": Self::request_id("login", &[&organization_id, agin, instance_id]),
                 "occurred_at": Utc::now(),
             }
         });
-        let login_request_id = Self::request_id("login", &[&org_no, agin, instance_id]);
+        let login_request_id = Self::request_id("login", &[&organization_id, agin, instance_id]);
         let login_result = match self
             .http_post_with_auth_retry(
                 &login_url,
                 &login_body,
                 &auth,
                 agin,
-                &org_no,
+                &organization_id,
                 &login_request_id,
             )
             .await
@@ -1678,11 +1678,11 @@ impl PlatformClient {
             PlatformError::AuthenticationFailed("login response missing credential_ref".to_string())
         })?;
         let login_org = login_result
-            .get("org_no")
+            .get("organization_id")
             .or_else(|| {
                 login_result
                     .get("binding")
-                    .and_then(|v| v.get("org_no"))
+                    .and_then(|v| v.get("organization_id"))
             })
             .and_then(|v| v.as_str())
             .map(str::trim)
@@ -1691,7 +1691,7 @@ impl PlatformClient {
         if login_org != registered_organization {
             self.fail_authentication();
             return Err(PlatformError::AuthenticationFailed(
-                "login org_no does not match registration org_no".to_string(),
+                "login organization_id does not match registration organization_id".to_string(),
             ));
         }
         let login_fleet = login_result
@@ -1715,7 +1715,7 @@ impl PlatformClient {
 
         self.session.token = Some(session_token.clone());
         self.session.refresh_token = Some(session_refresh_token.clone());
-        self.session.org_no = Some(registered_organization.clone());
+        self.session.organization_id = Some(registered_organization.clone());
         self.session.fleet_id = login_fleet.clone();
         self.session.agent_id = Some(agin.to_string());
         self.session.instance_id = Some(instance_id.to_string());
@@ -1753,7 +1753,7 @@ impl PlatformClient {
             success: true,
             token: Some(session_token),
             refresh_token: response_refresh_token,
-            org_no: Some(registered_organization),
+            organization_id: Some(registered_organization),
             fleet_id: login_fleet,
             credential_ref: Some(login_credential_ref),
             expires_at: None,
@@ -1836,7 +1836,7 @@ impl PlatformClient {
             .header(headers::REQUEST_ID, &request.request_id)
             .header(headers::PRINCIPAL_ID, &request.agent_id)
             .header(headers::PRINCIPAL_TYPE, "agent")
-            .header(headers::TENANT_ID, &request.org_no)
+            .header(headers::TENANT_ID, &request.organization_id)
             .header(headers::ACTOR_SOURCE, "agentx")
             .json(request)
             .send()
@@ -1905,8 +1905,8 @@ impl PlatformClient {
                         "delivery handoff response missing credential_ref".to_string(),
                     )
                 })?;
-            let org_no = Self::json_claim(&binding_value, &["org_no", "org_no"])
-                .unwrap_or(&request.org_no)
+            let organization_id = Self::json_claim(&binding_value, &["organization_id", "org_id"])
+                .unwrap_or(&request.organization_id)
                 .to_string();
             let accepted_at = value
                 .get("accepted_at")
@@ -1924,7 +1924,7 @@ impl PlatformClient {
                 status: DeliveryBindingStatus::Bound,
                 binding_id,
                 credential_ref,
-                org_no,
+                organization_id,
                 product: request.product,
                 accepted_at,
                 context: remote_context,
@@ -1936,9 +1936,9 @@ impl PlatformClient {
                 "delivery handoff was not accepted as bound".to_string(),
             ));
         }
-        if binding.org_no != request.org_no {
+        if binding.organization_id != request.organization_id {
             return Err(PlatformError::AuthenticationFailed(
-                "delivery handoff org_no does not match request".to_string(),
+                "delivery handoff organization_id does not match request".to_string(),
             ));
         }
         if binding.product != request.product {
@@ -2016,14 +2016,14 @@ impl PlatformClient {
         }
         self.validate_session_endpoint()?;
 
-        let org_no = self.session.org_no.clone().ok_or_else(|| {
+        let organization_id = self.session.organization_id.clone().ok_or_else(|| {
             PlatformError::HeartbeatFailed(
-                "org_no missing from platform session".to_string(),
+                "organization_id missing from platform session".to_string(),
             )
         })?;
         let host_asset_profile = HostAssetProfile::collect(instance_id);
         let request = RuntimeHeartbeatRequest {
-            org_no,
+            organization_id,
             fleet_id: self.session.fleet_id.clone(),
             agent_id: agin.to_string(),
             status: match status {
@@ -2067,7 +2067,7 @@ impl PlatformClient {
         };
 
         let auth_payload = runtime_hmac_payloads::record_runtime_heartbeat(
-            &request.org_no,
+            &request.organization_id,
             &request.agent_id,
             request.status,
         );
@@ -2077,14 +2077,14 @@ impl PlatformClient {
             self.session.endpoint.heartbeat_endpoint, agin
         );
         let request_id =
-            Self::request_id("heartbeat", &[&request.org_no, agin, instance_id]);
+            Self::request_id("heartbeat", &[&request.organization_id, agin, instance_id]);
         let result = self
             .http_post_with_auth_retry(
                 &url,
                 &request,
                 &auth,
                 agin,
-                &request.org_no,
+                &request.organization_id,
                 &request_id,
             )
             .await?;
@@ -2122,9 +2122,9 @@ impl PlatformClient {
         }
         self.validate_session_endpoint()?;
 
-        let Some(org_no) = self.session.org_no.as_deref() else {
+        let Some(organization_id) = self.session.organization_id.as_deref() else {
             return Err(PlatformError::TaskPollFailed(
-                "org_no missing from platform session".to_string(),
+                "organization_id missing from platform session".to_string(),
             ));
         };
         let Some(agin) = self.session.agent_id.as_deref() else {
@@ -2132,14 +2132,14 @@ impl PlatformClient {
                 "agent_id missing from platform session".to_string(),
             ));
         };
-        let auth_payload = runtime_hmac_payloads::poll_runtime_commands(org_no, agin);
+        let auth_payload = runtime_hmac_payloads::poll_runtime_commands(organization_id, agin);
         let auth = self.agent_auth(&auth_payload)?;
         let url = format!(
-            "{}/{}/commands?org_no={}",
-            self.session.endpoint.task_poll_endpoint, agin, org_no
+            "{}/{}/commands?organization_id={}",
+            self.session.endpoint.task_poll_endpoint, agin, organization_id
         );
         let result = self
-            .http_get_with_auth_retry(&url, &auth, agin, org_no)
+            .http_get_with_auth_retry(&url, &auth, agin, organization_id)
             .await?;
 
         Self::parse_runtime_tasks(result)
@@ -2215,9 +2215,9 @@ impl PlatformClient {
             value
         });
 
-        let org_no = self.session.org_no.clone().ok_or_else(|| {
+        let organization_id = self.session.organization_id.clone().ok_or_else(|| {
             PlatformError::TaskPollFailed(
-                "org_no missing from platform session".to_string(),
+                "organization_id missing from platform session".to_string(),
             )
         })?;
         let fleet_id = self.session.fleet_id.clone().ok_or_else(|| {
@@ -2244,7 +2244,7 @@ impl PlatformClient {
         );
         let tool_call_refs = extract_tool_call_refs(&result);
         let ack = RuntimeReceiptRequest {
-            org_no: org_no.clone(),
+            organization_id: organization_id.clone(),
             fleet_id,
             command_id: task_id.to_string(),
             agent_id: agin.to_string(),
@@ -2256,15 +2256,15 @@ impl PlatformClient {
             tool_calls: tool_call_refs,
         };
         let auth_payload = runtime_hmac_payloads::record_runtime_receipt(
-            &org_no,
+            &organization_id,
             task_id,
             agin,
             ack.status,
         );
         let auth = self.agent_auth(&auth_payload)?;
         let url = format!("{}/api/v1/runtime/receipts", self.session.endpoint.base_url);
-        let request_id = Self::request_id("receipt", &[&ack.org_no, task_id, agin]);
-        self.http_post_with_auth_retry(&url, &ack, &auth, agin, &ack.org_no, &request_id)
+        let request_id = Self::request_id("receipt", &[&ack.organization_id, task_id, agin]);
+        self.http_post_with_auth_retry(&url, &ack, &auth, agin, &ack.organization_id, &request_id)
             .await?;
         self.persist_receipt_evidence(&PlatformReceiptEvidence::task(
             task_id,
@@ -2311,9 +2311,9 @@ impl PlatformClient {
         }
         self.validate_session_endpoint()?;
 
-        let org_no = self.session.org_no.clone().ok_or_else(|| {
+        let organization_id = self.session.organization_id.clone().ok_or_else(|| {
             PlatformError::CommandAckFailed(
-                "org_no missing from platform session".to_string(),
+                "organization_id missing from platform session".to_string(),
             )
         })?;
         let fleet_id = self.session.fleet_id.clone().ok_or_else(|| {
@@ -2340,7 +2340,7 @@ impl PlatformClient {
         );
         let tool_call_refs = extract_tool_call_refs(&result);
         let ack = RuntimeReceiptRequest {
-            org_no: org_no.clone(),
+            organization_id: organization_id.clone(),
             fleet_id: fleet_id.clone(),
             command_id: command_id.to_string(),
             agent_id: agin.to_string(),
@@ -2352,15 +2352,15 @@ impl PlatformClient {
             tool_calls: tool_call_refs,
         };
         let auth_payload = runtime_hmac_payloads::record_runtime_receipt(
-            &org_no,
+            &organization_id,
             command_id,
             agin,
             ack.status,
         );
         let auth = self.agent_auth(&auth_payload)?;
         let url = format!("{}/api/v1/runtime/receipts", self.session.endpoint.base_url);
-        let request_id = Self::request_id("receipt", &[&ack.org_no, command_id, agin]);
-        self.http_post_with_auth_retry(&url, &ack, &auth, agin, &ack.org_no, &request_id)
+        let request_id = Self::request_id("receipt", &[&ack.organization_id, command_id, agin]);
+        self.http_post_with_auth_retry(&url, &ack, &auth, agin, &ack.organization_id, &request_id)
             .await?;
         self.persist_receipt_evidence(&PlatformReceiptEvidence::task(
             command_id,
@@ -2400,9 +2400,9 @@ impl PlatformClient {
         }
         self.validate_session_endpoint()?;
 
-        let Some(org_no) = self.session.org_no.as_deref() else {
+        let Some(organization_id) = self.session.organization_id.as_deref() else {
             return Err(PlatformError::AuthenticationFailed(
-                "org_no missing from platform session".to_string(),
+                "organization_id missing from platform session".to_string(),
             ));
         };
         let Some(agent_id) = self.session.agent_id.as_deref() else {
@@ -2410,11 +2410,11 @@ impl PlatformClient {
                 "agent_id missing from platform session".to_string(),
             ));
         };
-        let auth_payload = runtime_hmac_payloads::poll_runtime_commands(org_no, agent_id);
+        let auth_payload = runtime_hmac_payloads::poll_runtime_commands(organization_id, agent_id);
         let auth = self.agent_auth(&auth_payload)?;
         let url = self.session.endpoint.me_url();
         let result = self
-            .http_get_with_auth_retry(&url, &auth, agent_id, org_no)
+            .http_get_with_auth_retry(&url, &auth, agent_id, organization_id)
             .await?;
 
         let me: HashMap<String, serde_json::Value> =
@@ -2488,7 +2488,7 @@ impl PlatformClient {
         url: &str,
         auth: &AgentAuthHeaders,
         agent_id: &str,
-        org_no: &str,
+        organization_id: &str,
     ) -> Result<serde_json::Value, PlatformError> {
         let request = self
             .http_client
@@ -2496,11 +2496,11 @@ impl PlatformClient {
             .header("x-agentnet-client", "agentx/0.1.0")
             .header(
                 headers::REQUEST_ID,
-                Self::request_id("get", &[url, agent_id, org_no]),
+                Self::request_id("get", &[url, agent_id, organization_id]),
             )
             .header(headers::PRINCIPAL_ID, agent_id)
             .header(headers::PRINCIPAL_TYPE, "agent")
-            .header(headers::TENANT_ID, org_no)
+            .header(headers::TENANT_ID, organization_id)
             .header(headers::ACTOR_SOURCE, "agentx")
             .header(headers::AGENT_API_KEY, &auth.api_key)
             .header(headers::AGENT_TIMESTAMP, &auth.timestamp)
@@ -2513,12 +2513,12 @@ impl PlatformClient {
         url: &str,
         auth: &AgentAuthHeaders,
         agent_id: &str,
-        org_no: &str,
+        organization_id: &str,
     ) -> Result<serde_json::Value, PlatformError> {
         let mut attempt: u32 = 0;
         loop {
             match self
-                .http_get_with_auth(url, auth, agent_id, org_no)
+                .http_get_with_auth(url, auth, agent_id, organization_id)
                 .await
             {
                 Ok(v) => return Ok(v),
@@ -2603,7 +2603,7 @@ impl PlatformClient {
         body: &impl Serialize,
         auth: &AgentAuthHeaders,
         agent_id: &str,
-        org_no: &str,
+        organization_id: &str,
         request_id: &str,
     ) -> Result<serde_json::Value, PlatformError> {
         let request = self
@@ -2614,7 +2614,7 @@ impl PlatformClient {
             .header(headers::REQUEST_ID, request_id)
             .header(headers::PRINCIPAL_ID, agent_id)
             .header(headers::PRINCIPAL_TYPE, "agent")
-            .header(headers::TENANT_ID, org_no)
+            .header(headers::TENANT_ID, organization_id)
             .header(headers::ACTOR_SOURCE, "agentx")
             .header(headers::AGENT_API_KEY, &auth.api_key)
             .header(headers::AGENT_TIMESTAMP, &auth.timestamp)
@@ -2629,7 +2629,7 @@ impl PlatformClient {
         body: &impl Serialize,
         auth: &AgentAuthHeaders,
         agent_id: &str,
-        org_no: &str,
+        organization_id: &str,
         request_id: &str,
     ) -> Result<serde_json::Value, PlatformError> {
         let mut attempt: u32 = 0;
@@ -2640,7 +2640,7 @@ impl PlatformClient {
                     body,
                     auth,
                     agent_id,
-                    org_no,
+                    organization_id,
                     request_id,
                 )
                 .await

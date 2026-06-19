@@ -1341,7 +1341,7 @@ fn test_runtime_credential_parse_full() {
             "api_key": "ak-test-key",
             "api_secret": "sk-test-secret",
             "agent_id": "agentnet:agnt-XXXX",
-            "org_no": "org-001"
+            "organization_id": "org-001"
         }
     });
     let cred = crate::registration::RuntimeCredential::from_register_response(&resp)
@@ -1351,7 +1351,7 @@ fn test_runtime_credential_parse_full() {
     // secret 存在但不入断言字符串（模拟不 log）
     assert!(!cred.api_secret.is_empty());
     assert_eq!(cred.agent_id, "agentnet:agnt-XXXX");
-    assert_eq!(cred.org_no, "org-001");
+    assert_eq!(cred.organization_id, "org-001");
 }
 
 /// gap-1: runtime_credential 为 null 时返回 None，不 panic。
@@ -1382,7 +1382,7 @@ fn test_runtime_credential_parse_partial_missing() {
             "credential_ref": "cred-xyz",
             "api_key": "ak-test",
             "agent_id": "agentnet:agnt-YYYY",
-            "org_no": "org-002"
+            "organization_id": "org-002"
         }
     });
     let cred = crate::registration::RuntimeCredential::from_register_response(&resp);
@@ -1426,7 +1426,7 @@ fn test_runtime_credential_and_heartbeat_align_with_shared_register_vector() {
         "api_key": shape["api_key"],
         "api_secret": shape["api_secret"],
         "agent_id": shape["agent_id"],
-        "org_no": shape["org_no"],
+        "organization_id": shape["organization_id"],
     }});
     let cred = crate::registration::RuntimeCredential::from_register_response(&resp)
         .expect("daemon 必须能从向量 runtime_credential_shape 解析（字段名对齐）");
@@ -1435,7 +1435,7 @@ fn test_runtime_credential_and_heartbeat_align_with_shared_register_vector() {
             && !cred.api_key.is_empty()
             && !cred.api_secret.is_empty()
             && !cred.agent_id.is_empty()
-            && !cred.org_no.is_empty(),
+            && !cred.organization_id.is_empty(),
         "向量 shape 全字段必须解析非空"
     );
 
@@ -1540,7 +1540,7 @@ fn test_build_agin_session_is_authenticated() {
     // api_secret は session.refresh_token に格納（agent_auth()の読み取り規約と一致）
     assert_eq!(session.refresh_token.as_deref(), Some("sk-my-secret"));
     assert_eq!(session.agent_id.as_deref(), Some("agentnet:agnt-TEST"));
-    assert_eq!(session.org_no.as_deref(), Some("org-test"));
+    assert_eq!(session.organization_id.as_deref(), Some("org-test"));
     assert_eq!(session.fleet_id.as_deref(), Some("fleet-001"));
     assert_eq!(session.credential_ref.as_deref(), Some("cred-ref-001"));
 }

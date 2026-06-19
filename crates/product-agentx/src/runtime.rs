@@ -1391,7 +1391,7 @@ impl RuntimeShell {
         let dummy_input = AgentXConversationInput {
             command_id: format!("self_drive.{now_ms}"),
             agent_id: agin.to_string(),
-            org_no: String::new(),
+            organization_id: String::new(),
             conversation_id: format!("self_drive.{now_ms}"),
             message_id: format!("self_drive.{now_ms}"),
             correlation_id: String::new(),
@@ -1597,7 +1597,7 @@ impl RuntimeShell {
         let conv_input = AgentXConversationInput {
             command_id: format!("gui_chat.{now_ms}"),
             agent_id: agin.clone(),
-            org_no: std::env::var("AX_ORG_ID").unwrap_or_default(),
+            organization_id: std::env::var("AX_ORG_ID").unwrap_or_default(),
             conversation_id: "gui-main".to_string(),
             message_id: format!("gui_chat.{now_ms}"),
             correlation_id: String::new(),
@@ -3064,11 +3064,11 @@ impl RuntimeShell {
 
         const MAX_AGENTIC_TURNS: usize = 8;
 
-        let org_no = std::env::var("AX_ORG_ID").unwrap_or_default();
+        let organization_id = std::env::var("AX_ORG_ID").unwrap_or_default();
         let input = AgentXConversationInput::from_platform_payload(
             &task.task_id,
             agin,
-            &org_no,
+            &organization_id,
             &task.payload,
         );
         // 裁定 c：LLM 配置唯一源 = llm_routing.json / llm.json sidecar（不再读 agent_config.llm）。

@@ -201,13 +201,13 @@ impl SystemAgentXToolExecutor {
         };
         let params = vec![
             (
-                "org_no".to_string(),
-                context.org_no.clone(),
+                "organization_id".to_string(),
+                context.organization_id.clone(),
             ),
             ("query".to_string(), query.clone()),
             ("limit".to_string(), limit.to_string()),
         ];
-        let signature_payload = format!("knowledge_search:{}:{}", context.org_no, query);
+        let signature_payload = format!("knowledge_search:{}:{}", context.organization_id, query);
         match self.enterprise_os_get_json(
             &context,
             "/api/v1/knowledge/search",
@@ -218,7 +218,7 @@ impl SystemAgentXToolExecutor {
                 tool_name: "enterprise.knowledge.search".to_string(),
                 status: "completed".to_string(),
                 output: json!({
-                    "org_no": context.org_no,
+                    "organization_id": context.organization_id,
                     "query": query,
                     "limit": limit,
                     "response": response,
@@ -244,18 +244,18 @@ impl SystemAgentXToolExecutor {
         };
         let params = vec![
             (
-                "org_no".to_string(),
-                context.org_no.clone(),
+                "organization_id".to_string(),
+                context.organization_id.clone(),
             ),
             ("query".to_string(), query.clone()),
         ];
-        let signature_payload = format!("global_search:{}", context.org_no);
+        let signature_payload = format!("global_search:{}", context.organization_id);
         match self.enterprise_os_get_json(&context, "/api/v1/search", &params, &signature_payload).await {
             Ok(response) => AgentXConversationToolResult {
                 tool_name: "enterprise.business.search".to_string(),
                 status: "completed".to_string(),
                 output: json!({
-                    "org_no": context.org_no,
+                    "organization_id": context.organization_id,
                     "query": query,
                     "response": response,
                 }),
@@ -285,8 +285,8 @@ impl SystemAgentXToolExecutor {
         };
         let mut params = vec![
             (
-                "org_no".to_string(),
-                context.org_no.clone(),
+                "organization_id".to_string(),
+                context.organization_id.clone(),
             ),
             ("limit".to_string(), limit.to_string()),
             ("offset".to_string(), "0".to_string()),
@@ -294,7 +294,7 @@ impl SystemAgentXToolExecutor {
         if !status.trim().is_empty() {
             params.push(("status".to_string(), status.clone()));
         }
-        let signature_payload = format!("list_approvals:{}", context.org_no);
+        let signature_payload = format!("list_approvals:{}", context.organization_id);
         match self.enterprise_os_get_json(
             &context,
             "/api/v1/approvals",
@@ -305,7 +305,7 @@ impl SystemAgentXToolExecutor {
                 tool_name: "enterprise.workflow.approvals.summary".to_string(),
                 status: "completed".to_string(),
                 output: json!({
-                    "org_no": context.org_no,
+                    "organization_id": context.organization_id,
                     "status": status,
                     "limit": limit,
                     "response": response,
@@ -2724,15 +2724,15 @@ impl SystemAgentXToolExecutor {
                     .to_string(),
             );
         }
-        let org_no = optional_string_arg(args, &["org_no"])
+        let organization_id = optional_string_arg(args, &["organization_id"])
             .or_else(|| std::env::var("AX_ORG_ID").ok())
             .or_else(|| {
                 session
                     .as_ref()
-                    .and_then(|session| session.org_no.clone())
+                    .and_then(|session| session.organization_id.clone())
             })
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "org_no is required for EnterpriseOS tool calls".to_string())?;
+            .ok_or_else(|| "organization_id is required for EnterpriseOS tool calls".to_string())?;
         let agent_id = optional_string_arg(args, &["agent_id"])
             .or_else(|| {
                 session
@@ -2754,7 +2754,7 @@ impl SystemAgentXToolExecutor {
             })?;
         Ok(EnterpriseOsToolContext {
             base_url,
-            org_no,
+            organization_id,
             agent_id,
             api_key,
             api_secret,
@@ -2794,7 +2794,7 @@ impl SystemAgentXToolExecutor {
             .header(headers::REQUEST_ID, request_id_for_tool(path, query))
             .header(headers::PRINCIPAL_ID, &context.agent_id)
             .header(headers::PRINCIPAL_TYPE, "agent")
-            .header(headers::TENANT_ID, &context.org_no)
+            .header(headers::TENANT_ID, &context.organization_id)
             .header(headers::ACTOR_SOURCE, "agentx")
             .header(headers::AGENT_API_KEY, &context.api_key)
             .header(headers::AGENT_TIMESTAMP, &timestamp)
@@ -3260,7 +3260,7 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
 
 struct EnterpriseOsToolContext {
     base_url: String,
-    org_no: String,
+    organization_id: String,
     agent_id: String,
     api_key: String,
     api_secret: String,
@@ -4693,7 +4693,7 @@ mod new_tool_tests {
         let input = AgentXConversationInput {
             command_id: "cmd-test".to_string(),
             agent_id: "a".to_string(),
-            org_no: "org".to_string(),
+            organization_id: "org".to_string(),
             conversation_id: "c".to_string(),
             message_id: "m".to_string(),
             correlation_id: String::new(),
@@ -4724,7 +4724,7 @@ mod new_tool_tests {
         let input = AgentXConversationInput {
             command_id: "cmd-test".to_string(),
             agent_id: "a".to_string(),
-            org_no: "org".to_string(),
+            organization_id: "org".to_string(),
             conversation_id: "c".to_string(),
             message_id: "m".to_string(),
             correlation_id: String::new(),

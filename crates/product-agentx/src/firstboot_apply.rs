@@ -270,7 +270,7 @@ pub struct OfficeGatingInput {
     /// 企业组织号（activation 时由 EOS 返回·或由 GUI 录入）。
     /// None = 无组织（免费/个人·跳过写 eos.env）。
     #[serde(default)]
-    pub org_no: Option<String>,
+    pub organization_id: Option<String>,
     /// 许可证激活 token（x-agentnet-activation-token·绑定 org·首配 GUI 收集·运行期注入·不进源码）。
     /// Some → 触发 provision 调用铸 per-instance 凭证；None = 跳过（无企业许可/个人路径）。
     /// 🔴 禁止硬编：GUI 运行期收集后传入，不进 ISO，不进单测。
@@ -285,7 +285,7 @@ pub struct OfficeGatingInput {
     ///
     /// Some → **优先于** activation_token：apply_all 第5步本地验签
     /// （OfficePublicKeySet::load_from_json）→ 写 /etc/agentx/office/license.dat（0600）。
-    /// None → 走原有 EOS provision / org_no 路径（向后兼容·不改变）。
+    /// None → 走原有 EOS provision / org_id 路径（向后兼容·不改变）。
     /// 🔴 禁止硬编：运行期注入·不进源码·不进 ISO·不进单测。
     #[serde(default)]
     pub offline_license: Option<String>,
@@ -376,7 +376,7 @@ async fn provision_office_credential(
 
     let url = format!("{base_url}/eos/thin/v1/provision");
     let body = serde_json::json!({
-        "org_no": org,
+        "organization_id": org,
         "deployment_fingerprint_hash": fingerprint,
     });
 
@@ -926,8 +926,8 @@ impl FirstbootApplier {
                 let result = RegistrationResult {
                     status: crate::registration::RegistrationStatus::Registered,
                     agin: card.agin.clone(),
-                    org_no: resp
-                        .get("org_no")
+                    organization_id: resp
+                        .get("organization_id")
                         .and_then(|v| v.as_str())
                         .map(str::to_string),
                     fleet_id: None,
@@ -950,7 +950,7 @@ impl FirstbootApplier {
 
     /// 写 per-instance office gating 凭据到 `/etc/agentx/eos.env`（0600）。
     ///
-    /// 仅 `org_no` 非空时写入（企业/付费路径）；`None` → 成功跳过返回 `Ok(None)`。
+    /// 仅 `organization_id` 非空时写入（企业/付费路径）；`None` → 成功跳过返回 `Ok(None)`。
     /// dry-run 下目标路径前缀替换为 `sys_root`（不碰真实 /etc），并记录意图命令。
     ///
     /// `provisioned_key_id`  = provision 成功时传入 per-instance key_id（覆盖 daemon 默认）；
@@ -958,7 +958,7 @@ impl FirstbootApplier {
     ///
     /// 写入内容（systemd EnvironmentFile 格式·每行 KEY=VALUE）：
     /// ```text
-    /// AX_ORG_ID=<org_no>
+    /// AX_ORG_ID=<org_id>
     /// OFFICE_INSTANCE_FINGERPRINT_HASH=<sha256 of /etc/machine-id[:dmi_serial]>
     /// EOS_AUTH_KEY=<secret>     # 有值时
     /// OFFICE_EOS_THIN_HMAC_KEY_ID=<key_id>     # provisioned_key_id 有值时
@@ -970,16 +970,16 @@ impl FirstbootApplier {
         gating: &OfficeGatingInput,
         provisioned_key_id: Option<&str>,
     ) -> Result<Option<std::path::PathBuf>, String> {
-        let org_no = match &gating.org_no {
+        let org_id = match &gating.organization_id {
             Some(id) if !id.trim().is_empty() => id.trim().to_string(),
-            // 无 org_no：免费/个人路径，跳过写入。
+            // 无 org_id：免费/个人路径，跳过写入。
             _ => return Ok(None),
         };
 
         // dry-run 下用 sys_root 镜像路径，不碰真实 /etc/agentx。
         let env_path = if self.dry_run {
             self.recorded_commands
-                .push(format!("office_gating_env: write /etc/agentx/eos.env org_no={org_no}"));
+                .push(format!("office_gating_env: write /etc/agentx/eos.env org_id={org_id}"));
             // dry-run 路径 = sys_root/etc/agentx/eos.env。
             self.sys_root.join("etc/agentx/eos.env")
         } else {
@@ -991,7 +991,7 @@ impl FirstbootApplier {
         let secret_ref = gating.office_gating_secret_for_env.as_deref();
 
         crate::setup::write_office_gating_env(
-            &org_no,
+            &org_id,
             &fingerprint,
             secret_ref,
             provisioned_key_id,
@@ -1015,7 +1015,7 @@ impl FirstbootApplier {
     ///   2) llm（LLM 端点配置）
     ///   3) persist（firstboot.json 快照）
     ///   4) identity（身份激活/注册）
-    ///   5) office_gating_env（写 /etc/agentx/eos.env·企业/付费路径·org_no 无值时跳过）
+    ///   5) office_gating_env（写 /etc/agentx/eos.env·企业/付费路径·org_id 无值时跳过）
     pub async fn apply_all(&mut self, input: &FirstbootApplyInput) -> ApplyReport {
         let mut steps = Vec::new();
 
@@ -1081,16 +1081,16 @@ impl FirstbootApplier {
         //   ⑤ Ok → 原子写 license.dat（0600）+ observe time anchor
         //      Err → 记 error·fail-closed·不写 license.dat
         //
-        // 路径 A（新 provision 路径）：org_no + activation_token 都有值（offline_license None）
+        // 路径 A（新 provision 路径）：org_id + activation_token 都有值（offline_license None）
         //   ① compute_deployment_fingerprint
         //   ② provision_office_credential → {key_id, secret}（dry-run 跳过·只记命令）
         //   ③ write_office_gating_env(secret=Some, key_id=Some)
         //   provision 失败 → 记 error·不崩 firstboot·不写 eos.env（fail-closed）
         //
-        // 路径 B（旧兜底·向后兼容）：org_no 有值 但 activation_token 无值
+        // 路径 B（旧兜底·向后兼容）：org_id 有值 但 activation_token 无值
         //   write_office_gating_env(secret=office_gating_secret_for_env, key_id=None)
         //
-        // 路径 C：org_no 无值 → 跳过（免费/个人·成功跳过）
+        // 路径 C：org_id 无值 → 跳过（免费/个人·成功跳过）
         {
             // ── 路径 O：offline license（优先于 EOS provision 路径）──────────────
             if let Some(ref license_str) = input.office_gating.offline_license {
@@ -1213,23 +1213,23 @@ impl FirstbootApplier {
 
             let org_id_present = input
                 .office_gating
-                .org_no
+                .organization_id
                 .as_deref()
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false);
             let token = input.office_gating.activation_token.as_deref();
 
             if !org_id_present {
-                // 路径 C：无 org_no，跳过。
+                // 路径 C：无 org_id，跳过。
                 steps.push(StepOutcome::ok(
                     "office_gating_env",
-                    Some("skipped (no org_no)".to_string()),
+                    Some("skipped (no organization_id)".to_string()),
                 ));
             } else if let Some(token_str) = token {
                 // 路径 A：org + activation_token → provision → 写 eos.env。
                 if self.dry_run {
                     // dry-run：不触网，只记录意图命令，再写镜像路径（secret/key_id 留空占位）。
-                    let org = input.office_gating.org_no.as_deref().unwrap_or("");
+                    let org = input.office_gating.organization_id.as_deref().unwrap_or("");
                     self.recorded_commands.push(format!(
                         "provision_office_credential: POST /eos/thin/v1/provision org={org} token=<hidden>"
                     ));
@@ -1241,7 +1241,7 @@ impl FirstbootApplier {
                         )),
                         Ok(None) => steps.push(StepOutcome::ok(
                             "office_gating_env",
-                            Some("dry-run: skipped (no org_no)".to_string()),
+                            Some("dry-run: skipped (no organization_id)".to_string()),
                         )),
                         Err(e) => steps.push(StepOutcome::fail("office_gating_env", e, None)),
                     }
@@ -1253,7 +1253,7 @@ impl FirstbootApplier {
                         .unwrap_or_else(|| "https://eos-gating.aiagentnet.cloud".to_string());
                     let org = input
                         .office_gating
-                        .org_no
+                        .organization_id
                         .as_deref()
                         .unwrap_or("")
                         .trim()
@@ -1286,7 +1286,7 @@ impl FirstbootApplier {
                                 )),
                                 Ok(None) => steps.push(StepOutcome::ok(
                                     "office_gating_env",
-                                    Some("skipped (no org_no)".to_string()),
+                                    Some("skipped (no organization_id)".to_string()),
                                 )),
                                 Err(e) => {
                                     steps.push(StepOutcome::fail("office_gating_env", e, None))
@@ -1305,7 +1305,7 @@ impl FirstbootApplier {
                     }
                 }
             } else {
-                // 路径 B：有 org_no 无 activation_token（旧兜底·或手动注入 secret）。
+                // 路径 B：有 org_id 无 activation_token（旧兜底·或手动注入 secret）。
                 match self.write_office_gating_env(&input.office_gating, None) {
                     Ok(Some(path)) => steps.push(StepOutcome::ok(
                         "office_gating_env",
@@ -1313,7 +1313,7 @@ impl FirstbootApplier {
                     )),
                     Ok(None) => steps.push(StepOutcome::ok(
                         "office_gating_env",
-                        Some("skipped (no org_no)".to_string()),
+                        Some("skipped (no organization_id)".to_string()),
                     )),
                     Err(e) => steps.push(StepOutcome::fail("office_gating_env", e, None)),
                 }
@@ -2022,7 +2022,7 @@ mod tests {
         // identity dry-run + offline → skipped, no network call.
         let identity = report.steps.iter().find(|s| s.step == "identity").unwrap();
         assert!(identity.success);
-        // office_gating_env：无 org_no → 跳过（也是成功）。
+        // office_gating_env：无 org_id → 跳过（也是成功）。
         let gating = report.steps.iter().find(|s| s.step == "office_gating_env").unwrap();
         assert!(gating.success);
         assert!(gating.detail.as_deref().unwrap_or("").contains("skipped"));
@@ -2035,7 +2035,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut applier = FirstbootApplier::new_dry_run(tmp.path());
         let gating = OfficeGatingInput {
-            org_no: Some("org-dry-run-test".into()),
+            organization_id: Some("org-dry-run-test".into()),
             activation_token: None,
             // 🔴 测试用占位符，绝非真密钥
             office_gating_secret_for_env: Some("placeholder-test-only".into()),
@@ -2063,7 +2063,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut applier = FirstbootApplier::new_dry_run(tmp.path());
         let gating = OfficeGatingInput {
-            org_no: Some("org-provision-test".into()),
+            organization_id: Some("org-provision-test".into()),
             activation_token: None,
             // 🔴 测试占位符，绝非真密钥
             office_gating_secret_for_env: Some("test-secret-placeholder".into()),
@@ -2101,13 +2101,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut applier = FirstbootApplier::new_dry_run(tmp.path());
         let gating = OfficeGatingInput {
-            org_no: None, // 无 org_no → 跳过
+            organization_id: None, // 无 org_id → 跳过
             activation_token: None,
             office_gating_secret_for_env: None,
             offline_license: None,
         };
         let result = applier.write_office_gating_env(&gating, None).unwrap();
-        assert!(result.is_none(), "无 org_no 应返回 None（跳过）");
+        assert!(result.is_none(), "无 org_id 应返回 None（跳过）");
     }
 
     #[test]
@@ -2115,13 +2115,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut applier = FirstbootApplier::new_dry_run(tmp.path());
         let gating = OfficeGatingInput {
-            org_no: Some("  ".into()), // 空白 → 等同于 None
+            organization_id: Some("  ".into()), // 空白 → 等同于 None
             activation_token: None,
             office_gating_secret_for_env: None,
             offline_license: None,
         };
         let result = applier.write_office_gating_env(&gating, None).unwrap();
-        assert!(result.is_none(), "空白 org_no 应跳过");
+        assert!(result.is_none(), "空白 org_id 应跳过");
     }
 
     #[tokio::test]
@@ -2136,7 +2136,7 @@ mod tests {
             llm: LlmInput::Skip,
             identity: IdentityInput::Offline,
             office_gating: OfficeGatingInput {
-                org_no: Some("org-test-dryrun".into()),
+                organization_id: Some("org-test-dryrun".into()),
                 // 🔴 测试占位 token，绝非真 token
                 activation_token: Some("test-activation-token-placeholder".into()),
                 office_gating_secret_for_env: None,
@@ -2202,7 +2202,7 @@ mod tests {
             llm: LlmInput::Skip,
             identity: IdentityInput::Offline,
             office_gating: OfficeGatingInput {
-                org_no: None,
+                organization_id: None,
                 activation_token: None,
                 office_gating_secret_for_env: None,
                 // 🔴 测试占位 license 串，绝非真 license；dry-run 下只测分支路由不验签
@@ -2259,7 +2259,7 @@ mod tests {
             llm: LlmInput::Skip,
             identity: IdentityInput::Offline,
             office_gating: OfficeGatingInput {
-                org_no: None,
+                organization_id: None,
                 activation_token: None,
                 office_gating_secret_for_env: None,
                 offline_license: None,

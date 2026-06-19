@@ -73,7 +73,7 @@ impl Drop for EnvRestore {
 struct RecordedRequest {
     path: String,
     request_id: Option<String>,
-    org_no: Option<String>,
+    tenant_id: Option<String>,
     actor_source: Option<String>,
     body: String,
 }
@@ -100,7 +100,7 @@ fn read_http_request(stream: &mut TcpStream) -> Option<RecordedRequest> {
     let _method = parts.next()?;
     let path = parts.next()?.to_string();
     let mut request_id = None;
-    let mut org_no = None;
+    let mut tenant_id = None;
     let mut actor_source = None;
     let mut content_length = 0usize;
     for line in lines {
@@ -112,7 +112,7 @@ fn read_http_request(stream: &mut TcpStream) -> Option<RecordedRequest> {
         match name.as_str() {
             "content-length" => content_length = value.parse().unwrap_or(0),
             "x-agentnet-request-id" => request_id = Some(value),
-            "x-agentnet-org-no" => org_no = Some(value),
+            "x-agentnet-org-no" => tenant_id = Some(value),
             "x-agentnet-source" => actor_source = Some(value),
             _ => {}
         }
@@ -129,7 +129,7 @@ fn read_http_request(stream: &mut TcpStream) -> Option<RecordedRequest> {
     Some(RecordedRequest {
         path,
         request_id,
-        org_no,
+        tenant_id,
         actor_source,
         body: String::from_utf8_lossy(&body).to_string(),
     })
@@ -154,7 +154,7 @@ fn start_platform_mock(
     start_platform_mock_with_register_response(
         register_failures,
         expected_requests,
-        r#"{"success":true,"registration":{"receipt_id":"receipt-1"},"binding":{"binding_id":"binding-1","org_no":"org-1","fleet_id":"fleet-1","environment":"production"},"credential":{"credential_ref":"cred-1"},"id":"runtime-1","org_no":"org-1","fleet_id":"fleet-1","agent_id":"agin-test","agent_name":"agentx","status":"online","capabilities":["agentx.runtime"],"metadata":{},"metrics":{"cpu_usage":0.0,"memory_total_mb":0,"memory_used_mb":0,"uptime_seconds":0,"task_status":"idle","current_task_id":null,"active_connections":1,"event_queue_size":0,"os_platform":"darwin","os_hostname":"host","runtime_version":"0.1.0"},"last_seen_at":"2026-04-27T00:00:00Z","created_at":"2026-04-27T00:00:00Z","updated_at":"2026-04-27T00:00:00Z"}"#,
+        r#"{"success":true,"registration":{"receipt_id":"receipt-1"},"binding":{"binding_id":"binding-1","organization_id":"org-1","fleet_id":"fleet-1","environment":"production"},"credential":{"credential_ref":"cred-1"},"id":"runtime-1","organization_id":"org-1","fleet_id":"fleet-1","agent_id":"agin-test","agent_name":"agentx","status":"online","capabilities":["agentx.runtime"],"metadata":{},"metrics":{"cpu_usage":0.0,"memory_total_mb":0,"memory_used_mb":0,"uptime_seconds":0,"task_status":"idle","current_task_id":null,"active_connections":1,"event_queue_size":0,"os_platform":"darwin","os_hostname":"host","runtime_version":"0.1.0"},"last_seen_at":"2026-04-27T00:00:00Z","created_at":"2026-04-27T00:00:00Z","updated_at":"2026-04-27T00:00:00Z"}"#,
     )
 }
 
@@ -197,12 +197,12 @@ fn start_platform_mock_with_register_response(
                 "/api/v1/runtime/agents/login" => write_json_response(
                     &mut stream,
                     "200 OK",
-                    r#"{"token":"session-token","refresh_token":"session-secret","org_no":"org-1","fleet_id":"fleet-1","credential_ref":"cred-1"}"#,
+                    r#"{"token":"session-token","refresh_token":"session-secret","organization_id":"org-1","fleet_id":"fleet-1","credential_ref":"cred-1"}"#,
                 ),
                 "/api/v1/runtime/agents/me" => write_json_response(
                     &mut stream,
                     "200 OK",
-                    r#"{"agent_id":"agin-test","org_no":"org-1","fleet_id":"fleet-1","credential_ref":"cred-1"}"#,
+                    r#"{"agent_id":"agin-test","organization_id":"org-1","fleet_id":"fleet-1","credential_ref":"cred-1"}"#,
                 ),
                 "/api/v1/runtime/agents/agin-test/heartbeats" => write_json_response(
                     &mut stream,
@@ -385,7 +385,7 @@ fn test_platform_load_session_rejects_legacy_public_http_endpoint() {
         refresh_token: None,
         credential_ref: None,
         runtime_profile: RuntimeProfileMetadata::l3_full_agent_runtime(),
-        org_no: Some("org-test".to_string()),
+        organization_id: Some("org-test".to_string()),
         fleet_id: Some("fleet-test".to_string()),
         agent_id: Some("agin-test".to_string()),
         instance_id: Some("instance-test".to_string()),
@@ -419,7 +419,7 @@ fn test_platform_load_session_accepts_legacy_loopback_http_endpoint() {
         refresh_token: None,
         credential_ref: None,
         runtime_profile: RuntimeProfileMetadata::l3_full_agent_runtime(),
-        org_no: Some("org-test".to_string()),
+        organization_id: Some("org-test".to_string()),
         fleet_id: Some("fleet-test".to_string()),
         agent_id: Some("agin-test".to_string()),
         instance_id: Some("instance-test".to_string()),
@@ -512,7 +512,7 @@ fn test_platform_client_from_session() {
     session.state = PlatformConnectionState::Authenticated;
     session.agent_id = Some("agin-test".to_string());
     session.instance_id = Some("instance-test".to_string());
-    session.org_no = Some("org-test".to_string());
+    session.organization_id = Some("org-test".to_string());
     let client = PlatformClient::from_session(dir.path().to_path_buf(), session);
     assert_eq!(client.state(), PlatformConnectionState::Authenticated);
     assert_eq!(client.session().agent_id.as_deref(), Some("agin-test"));
@@ -701,7 +701,7 @@ fn test_authenticate_requires_register_login_me_and_heartbeat() {
             "api-key",
         )
         .unwrap();
-    assert_eq!(auth.org_no.as_deref(), Some("org-1"));
+    assert_eq!(auth.organization_id.as_deref(), Some("org-1"));
     assert_eq!(auth.fleet_id.as_deref(), Some("fleet-1"));
     assert_eq!(auth.credential_ref.as_deref(), Some("cred-1"));
     assert_eq!(client.state(), PlatformConnectionState::Authenticated);
@@ -726,7 +726,7 @@ fn test_authenticate_requires_register_login_me_and_heartbeat() {
             .as_deref()
             .unwrap_or_default()
             .starts_with("agentx-"));
-        assert_eq!(request.org_no.as_deref(), Some("org-1"));
+        assert_eq!(request.tenant_id.as_deref(), Some("org-1"));
         assert_eq!(request.actor_source.as_deref(), Some("agentx"));
     }
     let register = captured
@@ -781,7 +781,7 @@ fn test_ack_command_http_redacts_raw_output_before_remote_receipt_post() {
     let (base_url, requests, handle) = start_platform_mock_with_register_response(
         0,
         6,
-        r#"{"success":true,"registration":{"receipt_id":"receipt-1"},"binding":{"binding_id":"binding-1","org_no":"org-1","fleet_id":"fleet-1","environment":"production"},"credential":{"credential_ref":"cred-1"},"id":"runtime-1","org_no":"org-1","fleet_id":"fleet-1","agent_id":"agin-test","agent_name":"agentx","status":"online","capabilities":["agentx.runtime"],"metadata":{},"metrics":{"cpu_usage":0.0,"memory_total_mb":0,"memory_used_mb":0,"uptime_seconds":0,"task_status":"idle","current_task_id":null,"active_connections":1,"event_queue_size":0,"os_platform":"darwin","os_hostname":"host","runtime_version":"0.1.0"},"last_seen_at":"2026-04-27T00:00:00Z","created_at":"2026-04-27T00:00:00Z","updated_at":"2026-04-27T00:00:00Z"}"#,
+        r#"{"success":true,"registration":{"receipt_id":"receipt-1"},"binding":{"binding_id":"binding-1","organization_id":"org-1","fleet_id":"fleet-1","environment":"production"},"credential":{"credential_ref":"cred-1"},"id":"runtime-1","organization_id":"org-1","fleet_id":"fleet-1","agent_id":"agin-test","agent_name":"agentx","status":"online","capabilities":["agentx.runtime"],"metadata":{},"metrics":{"cpu_usage":0.0,"memory_total_mb":0,"memory_used_mb":0,"uptime_seconds":0,"task_status":"idle","current_task_id":null,"active_connections":1,"event_queue_size":0,"os_platform":"darwin","os_hostname":"host","runtime_version":"0.1.0"},"last_seen_at":"2026-04-27T00:00:00Z","created_at":"2026-04-27T00:00:00Z","updated_at":"2026-04-27T00:00:00Z"}"#,
     );
     let dir = tempfile::tempdir().unwrap();
     let _guard = env_lock();
@@ -864,7 +864,7 @@ fn test_authenticate_rejects_missing_registered_fleet_when_requested() {
     let (base_url, requests, handle) = start_platform_mock_with_register_response(
         0,
         2,
-        r#"{"success":true,"registration":{"receipt_id":"receipt-1"},"binding":{"binding_id":"binding-1","org_no":"org-1","environment":"production"},"credential":{"credential_ref":"cred-1"},"id":"runtime-1","org_no":"org-1","agent_id":"agin-test","agent_name":"agentx","status":"online","capabilities":["agentx.runtime"],"metadata":{},"metrics":{"cpu_usage":0.0,"memory_total_mb":0,"memory_used_mb":0,"uptime_seconds":0,"task_status":"idle","current_task_id":null,"active_connections":1,"event_queue_size":0,"os_platform":"darwin","os_hostname":"host","runtime_version":"0.1.0"},"last_seen_at":"2026-04-27T00:00:00Z","created_at":"2026-04-27T00:00:00Z","updated_at":"2026-04-27T00:00:00Z"}"#,
+        r#"{"success":true,"registration":{"receipt_id":"receipt-1"},"binding":{"binding_id":"binding-1","organization_id":"org-1","environment":"production"},"credential":{"credential_ref":"cred-1"},"id":"runtime-1","organization_id":"org-1","agent_id":"agin-test","agent_name":"agentx","status":"online","capabilities":["agentx.runtime"],"metadata":{},"metrics":{"cpu_usage":0.0,"memory_total_mb":0,"memory_used_mb":0,"uptime_seconds":0,"task_status":"idle","current_task_id":null,"active_connections":1,"event_queue_size":0,"os_platform":"darwin","os_hostname":"host","runtime_version":"0.1.0"},"last_seen_at":"2026-04-27T00:00:00Z","created_at":"2026-04-27T00:00:00Z","updated_at":"2026-04-27T00:00:00Z"}"#,
     );
     let dir = tempfile::tempdir().unwrap();
     let _guard = env_lock();
@@ -900,7 +900,7 @@ fn test_authenticate_rejects_missing_registered_fleet_when_requested() {
         .contains("registration response missing requested fleet_id"));
     assert_eq!(client.state(), PlatformConnectionState::Failed);
     assert!(client.session.token.is_none());
-    assert!(client.session.org_no.is_none());
+    assert!(client.session.organization_id.is_none());
     assert!(client.session.fleet_id.is_none());
     if dir.path().join("platform_session.json").exists() {
         let persisted =
@@ -953,7 +953,7 @@ fn test_authenticate_retries_register_without_connected_success_on_failure() {
     assert!(result.is_err());
     assert_eq!(client.state(), PlatformConnectionState::Failed);
     assert!(client.session.token.is_none());
-    assert!(client.session.org_no.is_none());
+    assert!(client.session.organization_id.is_none());
     if dir.path().join("platform_session.json").exists() {
         let persisted =
             std::fs::read_to_string(dir.path().join("platform_session.json")).unwrap();

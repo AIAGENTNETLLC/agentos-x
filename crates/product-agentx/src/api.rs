@@ -46,7 +46,7 @@ pub struct AgentXTemplateSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AgentXAgentSummary {
     pub agent_id: String,
-    pub org_no: String,
+    pub organization_id: String,
     pub template_id: String,
     pub name: String,
     pub owner: PrincipalRef,
@@ -59,7 +59,7 @@ pub struct AgentXAgentSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AgentXBindingSummary {
     pub binding_id: String,
-    pub org_no: String,
+    pub organization_id: String,
     pub agent_id: String,
     pub target_type: String,
     pub target_id: String,
@@ -71,7 +71,7 @@ pub struct AgentXBindingSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AgentXRuntimeSummary {
     pub runtime_id: String,
-    pub org_no: String,
+    pub organization_id: String,
     pub agent_id: String,
     pub runtime_profile: String,
     pub status: AgentXRuntimeStatus,
@@ -87,7 +87,7 @@ pub struct AgentXRuntimeSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AgentXRunSummary {
     pub run_id: String,
-    pub org_no: String,
+    pub organization_id: String,
     pub agent_id: String,
     pub runtime_id: Option<String>,
     pub status: AgentXRunStatus,
@@ -110,7 +110,7 @@ pub struct AgentXRuntimeEvidenceSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateAgentXAgentRequest {
-    pub org_no: String,
+    pub organization_id: String,
     pub template_id: String,
     pub name: String,
     pub owner: PrincipalRef,
@@ -120,7 +120,7 @@ pub struct CreateAgentXAgentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BindAgentXAgentRequest {
-    pub org_no: String,
+    pub organization_id: String,
     pub actor: PrincipalRef,
     pub target_type: String,
     pub target_id: String,
@@ -128,7 +128,7 @@ pub struct BindAgentXAgentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct TestRunAgentXAgentRequest {
-    pub org_no: String,
+    pub organization_id: String,
     pub actor: PrincipalRef,
     #[serde(default)]
     pub input: serde_json::Value,
@@ -136,7 +136,7 @@ pub struct TestRunAgentXAgentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RegisterAgentXRuntimeRequest {
-    pub org_no: String,
+    pub organization_id: String,
     pub agent_id: String,
     pub runtime_profile: String,
     pub capabilities: Vec<String>,
@@ -146,7 +146,7 @@ pub struct RegisterAgentXRuntimeRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AgentXRuntimeHeartbeatRequest {
-    pub org_no: String,
+    pub organization_id: String,
     pub actor: PrincipalRef,
     pub status: AgentXRuntimeStatus,
     #[serde(default)]
@@ -155,7 +155,7 @@ pub struct AgentXRuntimeHeartbeatRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateAgentXRunRequest {
-    pub org_no: String,
+    pub organization_id: String,
     pub agent_id: String,
     pub runtime_id: Option<String>,
     pub created_by: PrincipalRef,
@@ -165,7 +165,7 @@ pub struct CreateAgentXRunRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RecordAgentXEvidenceRequest {
-    pub org_no: String,
+    pub organization_id: String,
     pub actor: PrincipalRef,
     #[serde(default)]
     pub install_evidence_refs: Vec<String>,
@@ -260,7 +260,7 @@ impl AgentXApiService {
         let now = Utc::now();
         let agent = AgentXAgentSummary {
             agent_id: new_id("agentx_agent"),
-            org_no: request.org_no,
+            organization_id: request.organization_id,
             template_id: request.template_id,
             name: request.name.trim().to_string(),
             owner: request.owner,
@@ -288,7 +288,7 @@ impl AgentXApiService {
             .agents
             .get_mut(agent_id)
             .ok_or_else(|| AgentXApiError::NotFound("agent does not exist".to_string()))?;
-        if agent.org_no != request.org_no {
+        if agent.organization_id != request.organization_id {
             return Err(AgentXApiError::Conflict(
                 "agent organization does not match binding organization".to_string(),
             ));
@@ -297,14 +297,14 @@ impl AgentXApiService {
         agent.updated_at = Utc::now();
         let receipt = CrossProductReceipt::succeeded(
             "agentx.agent.bind",
-            &request.org_no,
+            &request.organization_id,
             ResourceRef::new(&request.target_type, &request.target_id),
             request.actor.clone(),
         )
         .with_evidence_ref(format!("agentx://agents/{agent_id}/binding"));
         let binding = AgentXBindingSummary {
             binding_id: new_id("agentx_binding"),
-            org_no: request.org_no,
+            organization_id: request.organization_id,
             agent_id: agent_id.to_string(),
             target_type: request.target_type,
             target_id: request.target_id,
@@ -324,7 +324,7 @@ impl AgentXApiService {
         request: TestRunAgentXAgentRequest,
     ) -> Result<AgentXRunSummary, AgentXApiError> {
         let create = CreateAgentXRunRequest {
-            org_no: request.org_no,
+            organization_id: request.organization_id,
             agent_id: agent_id.to_string(),
             runtime_id: None,
             created_by: request.actor,
@@ -359,7 +359,7 @@ impl AgentXApiService {
         let now = Utc::now();
         let runtime = AgentXRuntimeSummary {
             runtime_id: new_id("agentx_runtime"),
-            org_no: request.org_no,
+            organization_id: request.organization_id,
             agent_id: request.agent_id,
             runtime_profile: request.runtime_profile,
             status: AgentXRuntimeStatus::Registered,
@@ -387,7 +387,7 @@ impl AgentXApiService {
             .runtimes
             .get_mut(runtime_id)
             .ok_or_else(|| AgentXApiError::NotFound("runtime does not exist".to_string()))?;
-        if runtime.org_no != request.org_no {
+        if runtime.organization_id != request.organization_id {
             return Err(AgentXApiError::Conflict(
                 "runtime organization does not match heartbeat organization".to_string(),
             ));
@@ -407,7 +407,7 @@ impl AgentXApiService {
             .agents
             .get(&request.agent_id)
             .ok_or_else(|| AgentXApiError::NotFound("agent does not exist".to_string()))?;
-        if agent.org_no != request.org_no {
+        if agent.organization_id != request.organization_id {
             return Err(AgentXApiError::Conflict(
                 "agent organization does not match run organization".to_string(),
             ));
@@ -418,7 +418,7 @@ impl AgentXApiService {
                 .get(runtime_id)
                 .ok_or_else(|| AgentXApiError::NotFound("runtime does not exist".to_string()))?;
             if runtime.agent_id != request.agent_id
-                || runtime.org_no != request.org_no
+                || runtime.organization_id != request.organization_id
             {
                 return Err(AgentXApiError::Conflict(
                     "runtime is not bound to the requested agent and organization".to_string(),
@@ -428,14 +428,14 @@ impl AgentXApiService {
         let now = Utc::now();
         let receipt = CrossProductReceipt::queued(
             "agentx.run.create",
-            &request.org_no,
+            &request.organization_id,
             ResourceRef::new("agentx_agent", &request.agent_id),
             request.created_by.clone(),
         )
         .with_evidence_ref("agentx://runs/queued");
         let run = AgentXRunSummary {
             run_id: new_id("agentx_run"),
-            org_no: request.org_no,
+            organization_id: request.organization_id,
             agent_id: request.agent_id,
             runtime_id: request.runtime_id,
             status: AgentXRunStatus::Queued,
@@ -470,7 +470,7 @@ impl AgentXApiService {
             .runtimes
             .get_mut(runtime_id)
             .ok_or_else(|| AgentXApiError::NotFound("runtime does not exist".to_string()))?;
-        if runtime.org_no != request.org_no {
+        if runtime.organization_id != request.organization_id {
             return Err(AgentXApiError::Conflict(
                 "runtime organization does not match evidence organization".to_string(),
             ));
@@ -561,7 +561,7 @@ mod tests {
             .expect("default template");
         let agent = service
             .create_agent(CreateAgentXAgentRequest {
-                org_no: "org-1".to_string(),
+                organization_id: "org-1".to_string(),
                 template_id: template.template_id,
                 name: "Ops Agent".to_string(),
                 owner: human(),
@@ -572,7 +572,7 @@ mod tests {
             .bind_agent(
                 &agent.agent_id,
                 BindAgentXAgentRequest {
-                    org_no: "org-1".to_string(),
+                    organization_id: "org-1".to_string(),
                     actor: human(),
                     target_type: "enterprise_department".to_string(),
                     target_id: "dept-1".to_string(),
@@ -583,7 +583,7 @@ mod tests {
 
         let runtime = service
             .register_runtime(RegisterAgentXRuntimeRequest {
-                org_no: "org-1".to_string(),
+                organization_id: "org-1".to_string(),
                 agent_id: agent.agent_id.clone(),
                 runtime_profile: "l3_full_agent_runtime".to_string(),
                 capabilities: vec!["agentx.runtime".to_string()],
@@ -594,7 +594,7 @@ mod tests {
             .record_heartbeat(
                 &runtime.runtime_id,
                 AgentXRuntimeHeartbeatRequest {
-                    org_no: "org-1".to_string(),
+                    organization_id: "org-1".to_string(),
                     actor: human(),
                     status: AgentXRuntimeStatus::Healthy,
                     metrics: serde_json::json!({"queue":0}),
@@ -605,7 +605,7 @@ mod tests {
 
         let run = service
             .create_run(CreateAgentXRunRequest {
-                org_no: "org-1".to_string(),
+                organization_id: "org-1".to_string(),
                 agent_id: agent.agent_id,
                 runtime_id: Some(runtime.runtime_id.clone()),
                 created_by: human(),
@@ -619,7 +619,7 @@ mod tests {
             .record_runtime_evidence(
                 &runtime.runtime_id,
                 RecordAgentXEvidenceRequest {
-                    org_no: "org-1".to_string(),
+                    organization_id: "org-1".to_string(),
                     actor: human(),
                     install_evidence_refs: Vec::new(),
                     upgrade_evidence_refs: vec!["upgrade-evidence-1".to_string()],

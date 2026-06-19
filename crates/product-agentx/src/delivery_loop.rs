@@ -347,7 +347,7 @@ mod tests {
             entitlement_id: "ent-local".to_string(),
             deploy_token_ref: "vault:deploy-token".to_string(),
             subject: EntitlementSubject {
-                org_no: "org-local".to_string(),
+                organization_id: "org-local".to_string(),
                 environment: "test".to_string(),
                 product_line: "ENTERPRISE_OS".to_string(),
                 fleet_id: Some("fleet-local".to_string()),

@@ -54,7 +54,7 @@ pub struct CoordinatorStatus {
     pub uptime_seconds: Option<u64>,
     pub restart_count: u32,
     pub platform_connected: bool,
-    pub org_no: Option<String>,
+    pub organization_id: Option<String>,
     pub fleet_id: Option<String>,
     pub last_heartbeat_at: Option<DateTime<Utc>>,
     pub capabilities_loaded: u32,
@@ -73,7 +73,7 @@ pub struct ProductContext {
     pub version: String,
     pub runtime_mode: RuntimeMode,
     pub platform_endpoint: Option<String>,
-    pub org_no: Option<String>,
+    pub organization_id: Option<String>,
     pub fleet_id: Option<String>,
 }
 
@@ -463,7 +463,7 @@ impl ProductCoordinator {
             version: identity.version,
             runtime_mode: RuntimeMode::Standalone,
             platform_endpoint: None,
-            org_no: None,
+            organization_id: None,
             fleet_id: None,
         };
 
@@ -553,7 +553,7 @@ impl ProductCoordinator {
 
     pub fn register(
         &mut self,
-        org_no: &str,
+        organization_id: &str,
         fleet_id: Option<&str>,
         endpoint: &str,
         mode: RuntimeConnectMode,
@@ -572,18 +572,18 @@ impl ProductCoordinator {
                 &identity.fingerprint,
                 mode,
                 Some(endpoint),
-                Some(org_no),
+                Some(organization_id),
                 fleet_id,
             )?;
 
             let registered_organization_id = result
-                .org_no
+                .organization_id
                 .clone()
-                .unwrap_or_else(|| org_no.to_string());
-            if registered_organization_id != org_no {
+                .unwrap_or_else(|| organization_id.to_string());
+            if registered_organization_id != organization_id {
                 return Err(CoordinatorError::Registration(
                     RegistrationError::HandshakeFailed(
-                        "registered org_no does not match requested org_no"
+                        "registered organization_id does not match requested organization_id"
                             .to_string(),
                     ),
                 ));
@@ -650,7 +650,7 @@ impl ProductCoordinator {
                 RuntimeConnectMode::Hybrid => RuntimeMode::Hybrid,
             };
             config.platform_binding = Some(crate::config::PlatformBinding {
-                org_no: registered_organization_id.clone(),
+                organization_id: registered_organization_id.clone(),
                 fleet_id: registered_fleet_id.clone(),
                 environment: registered_environment,
                 bound_at: Utc::now(),
@@ -671,7 +671,7 @@ impl ProductCoordinator {
                 &identity.version,
                 "Platform registration completed",
                 serde_json::json!({
-                    "org_no": org_no,
+                    "organization_id": organization_id,
                     "fleet_id": fleet_id,
                     "endpoint": endpoint,
                 }),
@@ -824,9 +824,9 @@ impl ProductCoordinator {
                 .as_ref()
                 .map(|r| r.status == crate::registration::RegistrationStatus::Registered)
                 .unwrap_or(false),
-            org_no: registration
+            organization_id: registration
                 .as_ref()
-                .and_then(|r| r.org_no.clone()),
+                .and_then(|r| r.organization_id.clone()),
             fleet_id: registration.as_ref().and_then(|r| r.fleet_id.clone()),
             last_heartbeat_at: None,
             capabilities_loaded: cap_count,
@@ -1244,7 +1244,7 @@ mod tests {
 
         let status = coordinator.status();
         assert!(!status.platform_connected);
-        assert_eq!(status.org_no, None);
+        assert_eq!(status.organization_id, None);
         assert!(!dir
             .path()
             .join("registration")
