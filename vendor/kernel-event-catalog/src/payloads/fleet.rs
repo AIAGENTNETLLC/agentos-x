@@ -11,7 +11,7 @@ pub struct EnterpriseFleetCreatedPayload {
     /// Fleet 唯一标识。
     pub fleet_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// Fleet 名称。
     pub fleet_name: String,
     /// 初始状态（active / suspended）。
@@ -31,13 +31,13 @@ impl EventPayload for EnterpriseFleetCreatedPayload {
 /// 客户 Fleet 创建事件（安装时写入 customer_fleets）。
 ///
 /// 字段来自 `EventType::FleetCreated.code()` 对应的 outbox 写入：
-/// `{ "fleet_id", "organization_id", "customer_instance_id", "fact_source", "actor" }`
+/// `{ "fleet_id", "org_no", "customer_instance_id", "fact_source", "actor" }`
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FleetCreatedPayload {
     /// Fleet 唯一标识。
     pub fleet_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 来源客户实例 ID。
     pub customer_instance_id: String,
     /// 写入事实来源标签（如 `"customer_enterprise_os_fleet"`）。
@@ -55,7 +55,7 @@ impl EventPayload for FleetCreatedPayload {
 /// 节点注册成功事件（节点在 Fleet 下完成首次注册）。
 ///
 /// 字段来自 `EventType::NodeRegistered.code()` 对应的 outbox 写入：
-/// `{ "node_id", "fleet_id", "organization_id", "runtime_agent_id", "host_fingerprint_hash", "event_kind" }`
+/// `{ "node_id", "fleet_id", "org_no", "runtime_agent_id", "host_fingerprint_hash", "event_kind" }`
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodeRegisteredPayload {
     /// 节点 ID（customer_nodes.node_id）。
@@ -63,7 +63,7 @@ pub struct NodeRegisteredPayload {
     /// 所属 Fleet。
     pub fleet_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 对应的 Runtime Agent 记录 ID。
     pub runtime_agent_id: String,
     /// 节点主机指纹哈希（防指纹替换）。
@@ -89,7 +89,7 @@ pub struct EnterpriseFleetAgentAddedPayload {
     /// 所属 Fleet。
     pub fleet_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 加入的 Agent ID（AGIN）。
     pub agent_id: String,
     /// 在 Fleet 中的角色（coordinator / worker / observer）。
@@ -109,7 +109,7 @@ impl EventPayload for EnterpriseFleetAgentAddedPayload {
 /// 节点健康上报事件（指纹异常路径；正常路径用 FleetNodeHealthReported）。
 ///
 /// 字段来自 `"node.health_reported"` 对应的 outbox 写入：
-/// `{ "node_id", "fleet_id", "organization_id", "status", "health", "error_code", ... }`
+/// `{ "node_id", "fleet_id", "org_no", "status", "health", "error_code", ... }`
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodeHealthReportedPayload {
     /// 节点 ID。
@@ -117,7 +117,7 @@ pub struct NodeHealthReportedPayload {
     /// 所属 Fleet。
     pub fleet_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 节点状态（blocked / active）。
     pub status: String,
     /// 健康状态（healthy / unhealthy / degraded）。
@@ -177,7 +177,7 @@ mod tests {
         let p = EnterpriseFleetAgentAddedPayload {
             fleet_agent_id: "fa-1".into(),
             fleet_id: "fleet-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             agent_id: "agin:org-1:agent-abc".into(),
             role: "worker".into(),
             added_at: chrono::Utc::now(),
@@ -196,7 +196,7 @@ mod tests {
         let p = NodeHealthReportedPayload {
             node_id: "node-1".into(),
             fleet_id: "fleet-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             status: "blocked".into(),
             health: "unhealthy".into(),
             error_code: Some("host_fingerprint_changed".into()),
@@ -214,7 +214,7 @@ mod tests {
     fn enterprise_fleet_created_roundtrip() {
         let p = EnterpriseFleetCreatedPayload {
             fleet_id: "fleet-ent-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             fleet_name: "Production Fleet".into(),
             status: "active".into(),
             created_at: chrono::Utc::now(),
@@ -232,7 +232,7 @@ mod tests {
     fn fleet_created_roundtrip() {
         let p = FleetCreatedPayload {
             fleet_id: "cfleet-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             customer_instance_id: "ci-1".into(),
             fact_source: "customer_enterprise_os_fleet".into(),
         };
@@ -247,7 +247,7 @@ mod tests {
         let p = NodeRegisteredPayload {
             node_id: "node-1".into(),
             fleet_id: "fleet-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             runtime_agent_id: "ra-1".into(),
             host_fingerprint_hash: "sha256:abc".into(),
         };

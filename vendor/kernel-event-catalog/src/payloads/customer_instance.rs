@@ -3,7 +3,7 @@ use crate::{EventPayload, EventType};
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CustomerInstanceActivatedPayload {
     pub customer_instance_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub license_id: String,
     pub activated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -36,7 +36,7 @@ mod tests {
     fn customer_instance_activated_roundtrip() {
         let p = CustomerInstanceActivatedPayload {
             customer_instance_id: "ci-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             license_id: "lic-1".into(),
             activated_at: chrono::Utc::now(),
         };

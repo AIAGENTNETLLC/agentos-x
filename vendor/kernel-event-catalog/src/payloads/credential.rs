@@ -13,7 +13,7 @@ pub struct EnterpriseAgentCredentialProvisionedPayload {
     /// Agent 身份标识（AGIN）。
     pub agent_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 凭据类型（hmac / api_key 等）。
     pub credential_type: String,
     /// 签发时间。
@@ -39,7 +39,7 @@ pub struct EnterpriseAgentCredentialRotatedPayload {
     /// Agent 身份标识（AGIN）。
     pub agent_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 轮换时间。
     pub rotated_at: chrono::DateTime<chrono::Utc>,
 }
@@ -61,7 +61,7 @@ pub struct EnterpriseAgentCredentialRevokedPayload {
     /// 凭据记录 ID。
     pub credential_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 吊销时间。
     pub revoked_at: chrono::DateTime<chrono::Utc>,
 }
@@ -81,7 +81,7 @@ mod tests {
         let p = EnterpriseAgentCredentialProvisionedPayload {
             credential_id: "cred-1".into(),
             agent_id: "agin:org-1:agent-abc".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             credential_type: "hmac".into(),
             provisioned_at: chrono::Utc::now(),
         };
@@ -99,7 +99,7 @@ mod tests {
         let p = EnterpriseAgentCredentialRotatedPayload {
             credential_id: "cred-1".into(),
             agent_id: "agin:org-1:agent-abc".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             rotated_at: chrono::Utc::now(),
         };
         let json = serde_json::to_string(&p).unwrap();
@@ -115,7 +115,7 @@ mod tests {
     fn credential_revoked_roundtrip() {
         let p = EnterpriseAgentCredentialRevokedPayload {
             credential_id: "cred-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             revoked_at: chrono::Utc::now(),
         };
         let json = serde_json::to_string(&p).unwrap();

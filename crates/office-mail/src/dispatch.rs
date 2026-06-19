@@ -15,7 +15,7 @@
 //! - `MAIL_API_TOKEN`：Bearer token（`Authorization: Bearer`）（规范名·弃用别名 OFFICE_MAIL_API_TOKEN）
 //! - `MAIL_IDENTITY_ID`：调用方 principal（`x-agentnet-principal-id`）
 //! - `MAIL_IDENTITY_STATUS`：principal role（`x-agentnet-principal-role`）
-//! - `MAIL_ORG_ID`：组织范围（`x-agentnet-organization-id`）
+//! - `MAIL_ORG_ID`：组织范围（`x-agentnet-org-no`）
 
 use serde::Deserialize;
 
@@ -241,7 +241,7 @@ async fn list_inbox(
         req = req.header("x-agentnet-principal-role", role.as_str());
     }
     if let Some(org) = &cfg.organization_id {
-        req = req.header("x-agentnet-organization-id", org.as_str());
+        req = req.header("x-agentnet-org-no", org.as_str());
     }
     let resp = req
         .send()

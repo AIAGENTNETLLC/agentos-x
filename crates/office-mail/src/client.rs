@@ -207,7 +207,7 @@ impl MailTransport for ReqwestTransport {
             req = req.header("x-agentnet-principal-role", role);
         }
         if let Some(org) = &config.organization_id {
-            req = req.header("x-agentnet-organization-id", org);
+            req = req.header("x-agentnet-org-no", org);
         }
 
         let resp = req

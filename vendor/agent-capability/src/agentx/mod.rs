@@ -71,7 +71,7 @@ fn register_runtime_register(registry: &mut ToolRegistry) {
             name: "注册 AgentX 运行时".to_string(),
             description: "将部署在客户设备上的 AgentX 运行时注册到配套服务后端。需要 agentx.fleet.deployment.install 能力。".to_string(),
             parameters: vec![
-                param("organization_id", ParameterType::String, true, "组织 ID"),
+                param("org_no", ParameterType::String, true, "组织 ID"),
                 param("runtime_id", ParameterType::String, true, "运行时唯一标识"),
                 param("agent_package_version", ParameterType::String, true, "agent 包版本号"),
                 param("platform", ParameterType::String, true, "运行平台（如 linux-x86_64）"),
@@ -95,7 +95,7 @@ fn register_runtime_heartbeat(registry: &mut ToolRegistry) {
             name: "运行时心跳上报".to_string(),
             description: "向配套服务后端上报运行时存活状态与指标。需要 agentx.runtime.diagnose 能力。".to_string(),
             parameters: vec![
-                param("organization_id", ParameterType::String, true, "组织 ID"),
+                param("org_no", ParameterType::String, true, "组织 ID"),
                 param("runtime_id", ParameterType::String, true, "运行时唯一标识"),
                 param("runtime_version", ParameterType::String, true, "当前 agent 包版本"),
                 param("status", ParameterType::String, false, "运行状态（默认 active）"),
@@ -119,7 +119,7 @@ fn register_agent_create(registry: &mut ToolRegistry) {
             name: "创建 AgentX agent".to_string(),
             description: "在组织内基于模板创建 AgentX agent 实例。需要 agentx.fleet.deployment.install 能力。".to_string(),
             parameters: vec![
-                param("organization_id", ParameterType::String, true, "组织 ID"),
+                param("org_no", ParameterType::String, true, "组织 ID"),
                 param("template_id", ParameterType::String, true, "agent 模板 ID"),
                 param("agent_name", ParameterType::String, false, "agent 名称（可选）"),
                 param("config_overrides", ParameterType::Object, false, "配置覆盖项（可选）"),
@@ -142,7 +142,7 @@ fn register_agent_bind(registry: &mut ToolRegistry) {
             name: "绑定 agent 到运行时".to_string(),
             description: "将 agent 实例绑定到指定运行时节点。需要 agentx.fleet.deployment.install 能力。".to_string(),
             parameters: vec![
-                param("organization_id", ParameterType::String, true, "组织 ID"),
+                param("org_no", ParameterType::String, true, "组织 ID"),
                 param("agent_id", ParameterType::String, true, "agent 实例 ID"),
                 param("runtime_id", ParameterType::String, true, "目标运行时 ID"),
             ],
@@ -164,7 +164,7 @@ fn register_agent_test_run(registry: &mut ToolRegistry) {
             name: "agent 测试运行".to_string(),
             description: "在沙箱环境对 agent 执行测试运行以验证配置。需要 agentx.conversation.run 能力。".to_string(),
             parameters: vec![
-                param("organization_id", ParameterType::String, true, "组织 ID"),
+                param("org_no", ParameterType::String, true, "组织 ID"),
                 param("agent_id", ParameterType::String, true, "agent 实例 ID"),
                 param("test_goal", ParameterType::String, false, "测试目标描述（可选）"),
                 param("test_context", ParameterType::Object, false, "测试上下文（可选）"),
@@ -187,7 +187,7 @@ fn register_run_create(registry: &mut ToolRegistry) {
             name: "创建执行任务".to_string(),
             description: "向 agent 提交执行目标，创建 run 记录并异步执行。需要 agentx.conversation.run 能力。".to_string(),
             parameters: vec![
-                param("organization_id", ParameterType::String, true, "组织 ID"),
+                param("org_no", ParameterType::String, true, "组织 ID"),
                 param("agent_id", ParameterType::String, true, "目标 agent ID"),
                 param("goal", ParameterType::String, true, "执行目标描述"),
                 param("context", ParameterType::Object, false, "执行上下文（可选）"),
@@ -211,7 +211,7 @@ fn register_runtime_evidence_record(registry: &mut ToolRegistry) {
             name: "记录运行时证据".to_string(),
             description: "将运行时执行证据（如 OTA 结果、自驱回执）上报到配套服务。需要 agentx.runtime.config_update 能力。".to_string(),
             parameters: vec![
-                param("organization_id", ParameterType::String, true, "组织 ID"),
+                param("org_no", ParameterType::String, true, "组织 ID"),
                 param("runtime_id", ParameterType::String, true, "运行时 ID"),
                 param("evidence_type", ParameterType::String, true, "证据类型（如 ota_applied / self_drive_receipt）"),
                 param("evidence_payload", ParameterType::Object, false, "证据载荷（可选）"),

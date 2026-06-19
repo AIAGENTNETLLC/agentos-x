@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeEvidenceRecordInput {
-    pub organization_id: String,
+    pub org_no: String,
     pub runtime_id: String,
     pub evidence_type: String,
     #[serde(default)]

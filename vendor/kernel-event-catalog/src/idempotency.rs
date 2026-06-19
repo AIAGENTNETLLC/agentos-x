@@ -3,7 +3,7 @@
 /// Wire format (JSON) is a single string: `"{org}:{resource}:{action}:{nonce}"`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct IdempotencyKey {
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_id: String,
     pub action: String,
     pub nonce: String,
@@ -14,7 +14,7 @@ impl IdempotencyKey {
     pub fn encode(&self) -> String {
         format!(
             "{}:{}:{}:{}",
-            self.organization_id, self.resource_id, self.action, self.nonce
+            self.org_no, self.resource_id, self.action, self.nonce
         )
     }
 
@@ -30,7 +30,7 @@ impl IdempotencyKey {
             }
         }
         Ok(IdempotencyKey {
-            organization_id: parts[0].to_string(),
+            org_no: parts[0].to_string(),
             resource_id: parts[1].to_string(),
             action: parts[2].to_string(),
             nonce: parts[3].to_string(),
@@ -68,7 +68,7 @@ mod tests {
 
     fn sample() -> IdempotencyKey {
         IdempotencyKey {
-            organization_id: "org-1".to_string(),
+            org_no: "org-1".to_string(),
             resource_id: "res-2".to_string(),
             action: "create".to_string(),
             nonce: "abc123".to_string(),
@@ -112,7 +112,7 @@ mod tests {
     fn parse_too_many_segments_in_nonce_ok() {
         // nonce itself may contain colons — splitn(4) keeps the rest in the last segment
         let key = IdempotencyKey {
-            organization_id: "org-1".to_string(),
+            org_no: "org-1".to_string(),
             resource_id: "res-2".to_string(),
             action: "create".to_string(),
             nonce: "nonce:with:colons".to_string(),

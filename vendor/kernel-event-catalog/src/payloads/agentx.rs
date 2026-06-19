@@ -14,7 +14,7 @@ pub struct RuntimeAgentRegisteredPayload {
     /// Agent 的 AGIN 身份标识。
     pub agent_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 所属 Fleet。
     pub fleet_id: Option<String>,
     /// 注册时声明的能力列表（如 ["fleet.node.bootstrap", "fleet.deployment.install"]）。
@@ -42,7 +42,7 @@ pub struct RuntimeAgentOnlinePayload {
     /// Agent 的 AGIN 身份标识。
     pub agent_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 所属 Fleet。
     pub fleet_id: Option<String>,
     /// 当前状态（online / idle / busy）。
@@ -95,7 +95,7 @@ mod tests {
         let p = RuntimeAgentRegisteredPayload {
             runtime_agent_id: "ra-1".into(),
             agent_id: "agin:org-1:agent-abc".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             fleet_id: Some("fleet-1".into()),
             capabilities: vec!["fleet.node.bootstrap".into()],
             registered_at: chrono::Utc::now(),
@@ -114,7 +114,7 @@ mod tests {
         let p = RuntimeAgentOnlinePayload {
             runtime_agent_id: "ra-1".into(),
             agent_id: "agin:org-1:agent-abc".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             fleet_id: Some("fleet-1".into()),
             status: "online".into(),
             last_seen_at: chrono::Utc::now(),

@@ -4,7 +4,7 @@ use crate::{EventPayload, EventType};
 pub struct DeploymentAuthorizedPayload {
     pub customer_instance_id: String,
     pub license_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     /// 🔴 弃用(2.0.2)：install_token 反验层已杀(kent 2025-05-25·身份免费·验证只在树根)。
     /// 无生产者再写此字段(EOS deployment authorize 零引用)。`#[serde(default)]` 向后兼容:
     /// 旧事件含此串仍可反序列化·新事件可省(默认空串)。下次 catalog 大版本移除。
@@ -22,7 +22,7 @@ impl EventPayload for DeploymentAuthorizedPayload {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DeploymentPlanCreatedPayload {
     pub plan_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: String,
     pub target_node_count: u32,
     pub created_by: String,
@@ -75,7 +75,7 @@ pub struct DeploymentInstanceHeartbeatPayload {
     /// 实例 ID（deployment_instances.instance_id）。
     pub instance_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 当前部署状态（active / pending / failed 等）。
     pub status: String,
     /// 当前健康状态（healthy / degraded / unhealthy）。
@@ -155,7 +155,7 @@ impl EventPayload for DeploymentNodeCompletedPayload {
 /// 部署节点执行失败事件。
 ///
 /// 字段来自 `EventType::DeploymentNodeFailed.code()` 多处 outbox 写入的公共子集：
-/// `{ "plan_id", "fleet_id", "organization_id", "phase"?, "status", "error_code"? }`
+/// `{ "plan_id", "fleet_id", "org_no", "phase"?, "status", "error_code"? }`
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DeploymentNodeFailedPayload {
     /// 部署计划 ID。
@@ -164,7 +164,7 @@ pub struct DeploymentNodeFailedPayload {
     pub fleet_id: String,
     /// 所属组织。
     #[serde(default)]
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     /// 失败节点 ID（部分写入路径不含，留 optional）。
     #[serde(default)]
     pub node_id: Option<String>,
@@ -193,7 +193,7 @@ mod tests {
         let p = DeploymentAuthorizedPayload {
             customer_instance_id: "ci-1".into(),
             license_id: "lic-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             install_token_jti: "jti-abc".into(),
             authorized_at: chrono::Utc::now(),
         };
@@ -210,7 +210,7 @@ mod tests {
     fn deployment_plan_created_roundtrip() {
         let p = DeploymentPlanCreatedPayload {
             plan_id: "plan-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             fleet_id: "fleet-1".into(),
             target_node_count: 3,
             created_by: "user-1".into(),
@@ -263,7 +263,7 @@ mod tests {
         let p = DeploymentInstanceHeartbeatPayload {
             deployment_id: "deploy-1".into(),
             instance_id: "inst-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             status: "active".into(),
             health: "healthy".into(),
             version: Some("1.2.0".into()),
@@ -321,7 +321,7 @@ mod tests {
         let p = DeploymentNodeFailedPayload {
             plan_id: "plan-1".into(),
             fleet_id: "fleet-1".into(),
-            organization_id: Some("org-1".into()),
+            org_no: Some("org-1".into()),
             node_id: Some("node-1".into()),
             phase: Some("preflight".into()),
             status: "blocked".into(),

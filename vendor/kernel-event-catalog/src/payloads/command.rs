@@ -41,7 +41,7 @@ pub struct FleetCommandIssuedPayload {
     /// 所属 Fleet。
     pub fleet_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 命令类型（如 "capability.invoke"、"fleet.deployment.install"）。
     pub command_type: String,
     /// 目标 agent 列表（空表示广播给所有 fleet agent）。
@@ -83,7 +83,7 @@ mod tests {
         let p = FleetCommandIssuedPayload {
             command_id: "fcmd-1".into(),
             fleet_id: "fleet-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             command_type: "fleet.deployment.install".into(),
             target_agent_ids: vec!["agent-a".into()],
             issued_at: chrono::Utc::now(),

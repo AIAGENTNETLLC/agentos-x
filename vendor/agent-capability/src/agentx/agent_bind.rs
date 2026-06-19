@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentBindInput {
-    pub organization_id: String,
+    pub org_no: String,
     pub agent_id: String,
     pub runtime_id: String,
 }
@@ -27,11 +27,11 @@ pub enum AgentBindPolicy {
 
 pub fn evaluate_policy(
     agent_principal_id: &str,
-    organization_id: &str,
+    org_no: &str,
 ) -> AgentBindPolicy {
-    if agent_principal_id.is_empty() || organization_id.is_empty() {
+    if agent_principal_id.is_empty() || org_no.is_empty() {
         return AgentBindPolicy::Denied {
-            reason: "agent_principal_id and organization_id are required".to_string(),
+            reason: "agent_principal_id and org_no are required".to_string(),
         };
     }
     AgentBindPolicy::Allowed

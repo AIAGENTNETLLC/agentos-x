@@ -218,7 +218,7 @@ impl ResourceRef {
 pub struct EventEnvelope<T> {
     pub event_id: String,
     pub topic: String,
-    pub tenant_id: Option<String>,
+    pub org_no: Option<String>,
     pub subject: PrincipalRef,
     pub resource: ResourceRef,
     pub idempotency_key: String,
@@ -371,7 +371,7 @@ impl<T> EventEnvelope<T> {
         Self {
             event_id: new_id("evt"),
             topic: topic.into(),
-            tenant_id: None,
+            org_no: None,
             subject,
             resource,
             idempotency_key: idempotency_key.into(),
@@ -383,8 +383,8 @@ impl<T> EventEnvelope<T> {
         }
     }
 
-    pub fn with_tenant_id(mut self, tenant_id: impl Into<String>) -> Self {
-        self.tenant_id = Some(tenant_id.into());
+    pub fn with_org_no(mut self, org_no: impl Into<String>) -> Self {
+        self.org_no = Some(org_no.into());
         self
     }
 
@@ -551,7 +551,7 @@ pub enum CrossProductReceiptStatus {
 pub struct CrossProductReceipt {
     pub receipt_id: String,
     pub action: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub resource: ResourceRef,
     pub actor: PrincipalRef,
     pub status: CrossProductReceiptStatus,
@@ -567,13 +567,13 @@ pub struct CrossProductReceipt {
 impl CrossProductReceipt {
     pub fn queued(
         action: impl Into<String>,
-        organization_id: impl Into<String>,
+        org_no: impl Into<String>,
         resource: ResourceRef,
         actor: PrincipalRef,
     ) -> Self {
         Self::new(
             action,
-            organization_id,
+            org_no,
             resource,
             actor,
             CrossProductReceiptStatus::Queued,
@@ -582,13 +582,13 @@ impl CrossProductReceipt {
 
     pub fn running(
         action: impl Into<String>,
-        organization_id: impl Into<String>,
+        org_no: impl Into<String>,
         resource: ResourceRef,
         actor: PrincipalRef,
     ) -> Self {
         Self::new(
             action,
-            organization_id,
+            org_no,
             resource,
             actor,
             CrossProductReceiptStatus::Running,
@@ -597,13 +597,13 @@ impl CrossProductReceipt {
 
     pub fn succeeded(
         action: impl Into<String>,
-        organization_id: impl Into<String>,
+        org_no: impl Into<String>,
         resource: ResourceRef,
         actor: PrincipalRef,
     ) -> Self {
         Self::new(
             action,
-            organization_id,
+            org_no,
             resource,
             actor,
             CrossProductReceiptStatus::Succeeded,
@@ -612,14 +612,14 @@ impl CrossProductReceipt {
 
     pub fn failed(
         action: impl Into<String>,
-        organization_id: impl Into<String>,
+        org_no: impl Into<String>,
         resource: ResourceRef,
         actor: PrincipalRef,
         error: ApiError,
     ) -> Self {
         let mut receipt = Self::new(
             action,
-            organization_id,
+            org_no,
             resource,
             actor,
             CrossProductReceiptStatus::Failed,
@@ -630,13 +630,13 @@ impl CrossProductReceipt {
 
     pub fn approval_required(
         action: impl Into<String>,
-        organization_id: impl Into<String>,
+        org_no: impl Into<String>,
         resource: ResourceRef,
         actor: PrincipalRef,
     ) -> Self {
         Self::new(
             action,
-            organization_id,
+            org_no,
             resource,
             actor,
             CrossProductReceiptStatus::ApprovalRequired,
@@ -645,14 +645,14 @@ impl CrossProductReceipt {
 
     pub fn provider_blocked(
         action: impl Into<String>,
-        organization_id: impl Into<String>,
+        org_no: impl Into<String>,
         resource: ResourceRef,
         actor: PrincipalRef,
         error: ApiError,
     ) -> Self {
         let mut receipt = Self::new(
             action,
-            organization_id,
+            org_no,
             resource,
             actor,
             CrossProductReceiptStatus::ProviderBlocked,
@@ -663,14 +663,14 @@ impl CrossProductReceipt {
 
     pub fn permission_denied(
         action: impl Into<String>,
-        organization_id: impl Into<String>,
+        org_no: impl Into<String>,
         resource: ResourceRef,
         actor: PrincipalRef,
         error: ApiError,
     ) -> Self {
         let mut receipt = Self::new(
             action,
-            organization_id,
+            org_no,
             resource,
             actor,
             CrossProductReceiptStatus::PermissionDenied,
@@ -701,7 +701,7 @@ impl CrossProductReceipt {
 
     fn new(
         action: impl Into<String>,
-        organization_id: impl Into<String>,
+        org_no: impl Into<String>,
         resource: ResourceRef,
         actor: PrincipalRef,
         status: CrossProductReceiptStatus,
@@ -710,7 +710,7 @@ impl CrossProductReceipt {
         Self {
             receipt_id: new_id("receipt"),
             action: action.into(),
-            organization_id: organization_id.into(),
+            org_no: org_no.into(),
             resource,
             actor,
             status,
@@ -779,7 +779,7 @@ pub struct CreateOrganizationRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateOrganizationStatusRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub status: OrganizationStatus,
     pub reason: Option<String>,
     pub acted_by: PrincipalRef,
@@ -787,7 +787,7 @@ pub struct UpdateOrganizationStatusRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct OrganizationPolicySummary {
-    pub organization_id: String,
+    pub org_no: String,
     pub policy: serde_json::Value,
     pub updated_by: PrincipalRef,
     pub updated_at: DateTime<Utc>,
@@ -795,7 +795,7 @@ pub struct OrganizationPolicySummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpsertOrganizationPolicyRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub policy: serde_json::Value,
     pub updated_by: PrincipalRef,
 }
@@ -811,7 +811,7 @@ pub enum FleetStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct FleetSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub status: FleetStatus,
     pub agent_count: usize,
@@ -821,7 +821,7 @@ pub struct FleetSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateFleetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub created_by: PrincipalRef,
 }
@@ -829,7 +829,7 @@ pub struct CreateFleetRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct Fleet {
     pub fleet_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub customer_instance_id: Option<String>,
     pub name: String,
     pub status: FleetStatus,
@@ -891,7 +891,7 @@ pub struct HostFingerprint {
 pub struct Node {
     pub node_id: String,
     pub fleet_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub customer_instance_id: Option<String>,
     pub node_group: Option<String>,
     pub labels: Vec<String>,
@@ -913,7 +913,7 @@ pub struct HealthReport {
     pub report_id: String,
     pub node_id: String,
     pub fleet_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub health: NodeHealthStatus,
     pub checks: serde_json::Value,
     pub metrics: serde_json::Value,
@@ -972,7 +972,7 @@ pub enum DeploymentPhaseStatus {
 pub struct DeploymentPlan {
     pub plan_id: String,
     pub fleet_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub customer_instance_id: Option<String>,
     pub requested_by: PrincipalRef,
     pub status: DeploymentPlanStatus,
@@ -1066,7 +1066,7 @@ pub enum FleetAgentRole {
 pub struct FleetAgentSummary {
     pub id: String,
     pub fleet_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub agent_id: String,
     pub role: FleetAgentRole,
     pub joined_at: DateTime<Utc>,
@@ -1074,7 +1074,7 @@ pub struct FleetAgentSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AddFleetAgentRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub agent_id: String,
     pub role: Option<FleetAgentRole>,
     pub added_by: PrincipalRef,
@@ -1115,7 +1115,7 @@ pub struct RuntimeHeartbeatMetrics {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RuntimeAgentSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: Option<String>,
     pub agent_id: String,
     pub agent_name: String,
@@ -1161,7 +1161,7 @@ pub struct AgentIdCard {
 // Default：构造时可省略可选字段（daemon 活路用 ..Default::default()）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RegisterRuntimeAgentRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: Option<String>,
     pub agent_id: String,
     pub agent_name: String,
@@ -1200,7 +1200,7 @@ pub struct RegisterRuntimeAgentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RuntimeHeartbeatRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: Option<String>,
     pub agent_id: String,
     pub status: RuntimeAgentStatus,
@@ -1235,59 +1235,59 @@ pub enum RuntimeReceiptStatus {
 pub mod runtime_hmac_payloads {
     use super::{RuntimeAgentStatus, RuntimeReceiptStatus};
 
-    pub fn register_runtime_agent(organization_id: &str, agent_id: &str) -> String {
-        format!("register_runtime_agent:{organization_id}:{agent_id}")
+    pub fn register_runtime_agent(org_no: &str, agent_id: &str) -> String {
+        format!("register_runtime_agent:{org_no}:{agent_id}")
     }
 
     pub fn record_runtime_heartbeat(
-        organization_id: &str,
+        org_no: &str,
         agent_id: &str,
         status: RuntimeAgentStatus,
     ) -> String {
-        format!("record_runtime_heartbeat:{organization_id}:{agent_id}:{status:?}")
+        format!("record_runtime_heartbeat:{org_no}:{agent_id}:{status:?}")
     }
 
     pub fn record_deployment_instance_heartbeat(
-        organization_id: &str,
+        org_no: &str,
         deployment_id: &str,
         health: &str,
     ) -> String {
-        format!("record_deployment_instance_heartbeat:{organization_id}:{deployment_id}:{health}")
+        format!("record_deployment_instance_heartbeat:{org_no}:{deployment_id}:{health}")
     }
 
-    pub fn poll_runtime_commands(organization_id: &str, agent_id: &str) -> String {
-        format!("poll_runtime_commands:{organization_id}:{agent_id}")
+    pub fn poll_runtime_commands(org_no: &str, agent_id: &str) -> String {
+        format!("poll_runtime_commands:{org_no}:{agent_id}")
     }
 
     pub fn claim_runtime_command(
-        organization_id: &str,
+        org_no: &str,
         fleet_id: &str,
         command_id: &str,
         agent_id: &str,
     ) -> String {
-        format!("claim_runtime_command:{organization_id}:{fleet_id}:{command_id}:{agent_id}")
+        format!("claim_runtime_command:{org_no}:{fleet_id}:{command_id}:{agent_id}")
     }
 
     pub fn ack_runtime_command(
-        organization_id: &str,
+        org_no: &str,
         fleet_id: &str,
         command_id: &str,
         agent_id: &str,
     ) -> String {
-        format!("ack_runtime_command:{organization_id}:{fleet_id}:{command_id}:{agent_id}")
+        format!("ack_runtime_command:{org_no}:{fleet_id}:{command_id}:{agent_id}")
     }
 
     pub fn record_runtime_receipt(
-        organization_id: &str,
+        org_no: &str,
         command_id: &str,
         agent_id: &str,
         status: RuntimeReceiptStatus,
     ) -> String {
-        format!("record_runtime_receipt:{organization_id}:{command_id}:{agent_id}:{status:?}")
+        format!("record_runtime_receipt:{org_no}:{command_id}:{agent_id}:{status:?}")
     }
 
-    pub fn list_runtime_command_receipts(organization_id: &str, command_id: &str) -> String {
-        format!("list_runtime_command_receipts:{organization_id}:{command_id}")
+    pub fn list_runtime_command_receipts(org_no: &str, command_id: &str) -> String {
+        format!("list_runtime_command_receipts:{org_no}:{command_id}")
     }
 
     /// WP4 path B (TASK-fec801c0): daemon HMAC 申领 IM agent_device token 的 canonical payload。
@@ -1530,7 +1530,7 @@ mod runtime_hmac_payloads_tests {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct FleetCommandSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: String,
     pub command_type: String,
     pub payload: serde_json::Value,
@@ -1548,7 +1548,7 @@ pub struct FleetCommandSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateFleetCommandRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: String,
     pub command_type: String,
     pub payload: serde_json::Value,
@@ -1560,7 +1560,7 @@ pub struct CreateFleetCommandRequest {
 pub struct RuntimeCommandReceiptSummary {
     pub id: String,
     pub command_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: String,
     pub agent_id: String,
     pub status: RuntimeReceiptStatus,
@@ -1584,7 +1584,7 @@ pub struct ToolCallRef {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RuntimeReceiptRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: String,
     pub command_id: String,
     pub agent_id: String,
@@ -1602,7 +1602,7 @@ pub struct RuntimeReceiptRequest {
 pub struct RuntimeCommandAssignmentSummary {
     pub receipt_id: String,
     pub command_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: String,
     pub agent_id: String,
     pub command_type: String,
@@ -1619,7 +1619,7 @@ pub struct RuntimeCommandAssignmentSummary {
 pub struct RuntimeCommandReceiptReadSummary {
     pub id: String,
     pub command_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: String,
     pub agent_id: String,
     pub receipt_status: String,
@@ -1633,14 +1633,14 @@ pub struct RuntimeCommandReceiptReadSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RuntimeCommandClaimRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: String,
     pub reported_by: PrincipalRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RuntimeCommandAckRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub fleet_id: String,
     pub reported_by: PrincipalRef,
 }
@@ -1664,7 +1664,7 @@ pub enum SpaceStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SpaceSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub space_type: SpaceType,
     pub owner: PrincipalRef,
@@ -1675,7 +1675,7 @@ pub struct SpaceSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateSpaceRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub space_type: SpaceType,
     pub owner: PrincipalRef,
@@ -1693,7 +1693,7 @@ pub enum DocumentStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct DocumentSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub space_id: String,
     pub title: String,
     pub slug: String,
@@ -1707,7 +1707,7 @@ pub struct DocumentSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateDocumentRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub space_id: String,
     pub title: String,
     pub slug: String,
@@ -1737,7 +1737,7 @@ pub enum DocumentAclSubjectType {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct DocumentAclEntrySummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub document_id: String,
     pub inherited_from_space: bool,
     pub subject_type: DocumentAclSubjectType,
@@ -1750,7 +1750,7 @@ pub struct DocumentAclEntrySummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpsertDocumentAclEntryRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub subject_type: DocumentAclSubjectType,
     pub subject_id: String,
     pub access_level: DocumentAccessLevel,
@@ -1768,7 +1768,7 @@ pub enum DocumentCommentStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct DocumentCommentSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub document_id: String,
     pub parent_comment_id: Option<String>,
     pub body: String,
@@ -1785,7 +1785,7 @@ pub struct DocumentCommentSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AddDocumentCommentRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub parent_comment_id: Option<String>,
     pub body: String,
     pub anchor: Option<String>,
@@ -1795,7 +1795,7 @@ pub struct AddDocumentCommentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ResolveDocumentCommentRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub resolved_by: PrincipalRef,
     pub resolution_note: Option<String>,
 }
@@ -1810,7 +1810,7 @@ pub enum DocumentTemplateStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct DocumentTemplateSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub space_id: Option<String>,
     pub name: String,
     pub description: Option<String>,
@@ -1824,7 +1824,7 @@ pub struct DocumentTemplateSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateDocumentTemplateRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub space_id: Option<String>,
     pub name: String,
     pub description: Option<String>,
@@ -1835,7 +1835,7 @@ pub struct CreateDocumentTemplateRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateDocumentFromTemplateRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub space_id: String,
     pub template_id: String,
     pub title: String,
@@ -1854,7 +1854,7 @@ pub enum DocumentCollaborationSessionStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct DocumentCollaborationSessionSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub document_id: String,
     pub session_type: String,
     pub status: DocumentCollaborationSessionStatus,
@@ -1869,7 +1869,7 @@ pub struct DocumentCollaborationSessionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct StartDocumentCollaborationSessionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub session_type: String,
     pub participants: Vec<PrincipalRef>,
     pub started_by: PrincipalRef,
@@ -1877,7 +1877,7 @@ pub struct StartDocumentCollaborationSessionRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CloseDocumentCollaborationSessionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub status: DocumentCollaborationSessionStatus,
     pub closed_by: PrincipalRef,
     pub note: Option<String>,
@@ -1893,7 +1893,7 @@ pub enum KnowledgeArticleStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct KnowledgeArticleSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub doc_id: String,
     pub space_id: String,
     pub title: String,
@@ -1906,7 +1906,7 @@ pub struct KnowledgeArticleSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PublishKnowledgeArticleRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub doc_id: String,
     pub space_id: String,
     pub labels: Vec<String>,
@@ -1936,7 +1936,7 @@ pub struct KnowledgeSearchResultSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct KnowledgeSearchResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub query: String,
     pub total: usize,
     pub retrieval_mode: String,
@@ -1961,7 +1961,7 @@ pub struct KnowledgeActionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct KnowledgeActionsResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub principal: PrincipalRef,
     pub role: Option<OrganizationMemberRole>,
     pub actions: Vec<KnowledgeActionSummary>,
@@ -1971,7 +1971,7 @@ pub struct KnowledgeActionsResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct KnowledgeReferenceSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub source_type: String,
     pub source_id: String,
     pub target_type: String,
@@ -1983,7 +1983,7 @@ pub struct KnowledgeReferenceSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateKnowledgeReferenceRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub source_type: String,
     pub source_id: String,
     pub target_type: String,
@@ -1995,7 +1995,7 @@ pub struct CreateKnowledgeReferenceRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct KnowledgeFavoriteSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_type: String,
     pub resource_id: String,
     pub principal: PrincipalRef,
@@ -2006,7 +2006,7 @@ pub struct KnowledgeFavoriteSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ToggleKnowledgeFavoriteRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_type: String,
     pub resource_id: String,
     pub principal: PrincipalRef,
@@ -2016,7 +2016,7 @@ pub struct ToggleKnowledgeFavoriteRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct KnowledgeRecentVisitSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_type: String,
     pub resource_id: String,
     pub principal: PrincipalRef,
@@ -2027,7 +2027,7 @@ pub struct KnowledgeRecentVisitSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RecordKnowledgeRecentVisitRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_type: String,
     pub resource_id: String,
     pub principal: PrincipalRef,
@@ -2035,7 +2035,7 @@ pub struct RecordKnowledgeRecentVisitRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct KnowledgeQuestionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub query: String,
     pub asked_by: PrincipalRef,
     pub limit: Option<usize>,
@@ -2043,7 +2043,7 @@ pub struct KnowledgeQuestionRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct KnowledgeQuestionResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub query: String,
     pub answer_text: String,
     pub retrieval_mode: String,
@@ -2082,7 +2082,7 @@ pub enum EnterpriseAssetVisibility {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EnterpriseAssetSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub space_id: Option<String>,
     pub asset_type: EnterpriseAssetType,
     pub title: String,
@@ -2114,7 +2114,7 @@ pub struct EnterpriseAssetAclEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateEnterpriseAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub space_id: Option<String>,
     pub asset_type: EnterpriseAssetType,
     pub title: String,
@@ -2132,7 +2132,7 @@ pub struct CreateEnterpriseAssetRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateEnterpriseAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: Option<String>,
     pub description: Option<String>,
     pub responsible: Option<PrincipalRef>,
@@ -2149,20 +2149,20 @@ pub struct UpdateEnterpriseAssetRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ArchiveEnterpriseAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub archived_by: PrincipalRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RestoreEnterpriseAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub restored_by: PrincipalRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EnterpriseAssetFolderSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub parent_id: Option<String>,
     pub name: String,
     pub path: String,
@@ -2173,7 +2173,7 @@ pub struct EnterpriseAssetFolderSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateEnterpriseAssetFolderRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub parent_id: Option<String>,
     pub name: String,
     pub created_by: PrincipalRef,
@@ -2189,7 +2189,7 @@ pub enum EnterpriseAssetStorageGrantKind {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EnterpriseAssetStorageGrantSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: String,
     pub grant_kind: EnterpriseAssetStorageGrantKind,
     pub storage_backend: String,
@@ -2205,7 +2205,7 @@ pub struct EnterpriseAssetStorageGrantSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RequestEnterpriseAssetStorageGrantRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub grant_kind: EnterpriseAssetStorageGrantKind,
     pub storage_backend: String,
     pub object_key: String,
@@ -2219,7 +2219,7 @@ pub struct RequestEnterpriseAssetStorageGrantRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EnterpriseAssetVersionSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: String,
     pub version: i32,
     pub storage_backend: String,
@@ -2233,7 +2233,7 @@ pub struct EnterpriseAssetVersionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateEnterpriseAssetVersionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub storage_backend: String,
     pub object_key: String,
     pub checksum: String,
@@ -2254,7 +2254,7 @@ pub enum EnterpriseAssetPreviewStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EnterpriseAssetPreviewJobSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: String,
     pub preview_type: String,
     pub status: EnterpriseAssetPreviewStatus,
@@ -2267,7 +2267,7 @@ pub struct EnterpriseAssetPreviewJobSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RequestEnterpriseAssetPreviewJobRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub preview_type: String,
     pub requested_by: PrincipalRef,
 }
@@ -2303,7 +2303,7 @@ pub enum UnifiedAssetPermission {
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedAssetSpaceSummary {
     pub space_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub space_kind: String,
     pub owner: PrincipalRef,
@@ -2316,7 +2316,7 @@ pub struct UnifiedAssetSpaceSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateUnifiedAssetSpaceRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub space_id: Option<String>,
     pub name: String,
     pub space_kind: String,
@@ -2327,7 +2327,7 @@ pub struct CreateUnifiedAssetSpaceRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateUnifiedAssetSpaceRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: Option<String>,
     pub space_kind: Option<String>,
     pub owner: Option<PrincipalRef>,
@@ -2340,7 +2340,7 @@ pub struct UpdateUnifiedAssetSpaceRequest {
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedAssetAclSummary {
     pub acl_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: Option<String>,
     pub space_id: Option<String>,
     pub principal: PrincipalRef,
@@ -2356,7 +2356,7 @@ pub struct UnifiedAssetAclSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GrantUnifiedAssetAclRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub acl_id: Option<String>,
     pub asset_id: Option<String>,
     pub space_id: Option<String>,
@@ -2371,7 +2371,7 @@ pub struct GrantUnifiedAssetAclRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RevokeUnifiedAssetAclRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub revoked_by: PrincipalRef,
 }
 
@@ -2379,7 +2379,7 @@ pub struct RevokeUnifiedAssetAclRequest {
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedAssetSummary {
     pub asset_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_kind: UnifiedAssetKind,
     pub space_id: Option<String>,
     pub owner_principal_id: String,
@@ -2399,7 +2399,7 @@ pub struct UnifiedAssetSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateUnifiedAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: Option<String>,
     pub asset_kind: UnifiedAssetKind,
     pub space_id: Option<String>,
@@ -2415,7 +2415,7 @@ pub struct CreateUnifiedAssetRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateUnifiedAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: Option<String>,
     pub status: Option<UnifiedAssetStatus>,
     pub checksum: Option<String>,
@@ -2428,7 +2428,7 @@ pub struct UpdateUnifiedAssetRequest {
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedAssetContentVersionSummary {
     pub version_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: String,
     pub version: i32,
     pub title: String,
@@ -2453,7 +2453,7 @@ pub struct KnowledgeLibraryAssetSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateKnowledgeLibraryAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: Option<String>,
     pub asset_kind: UnifiedAssetKind,
     pub space_id: Option<String>,
@@ -2470,7 +2470,7 @@ pub struct CreateKnowledgeLibraryAssetRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateKnowledgeLibraryAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: Option<String>,
     pub body: Option<String>,
     pub content_format: Option<String>,
@@ -2506,7 +2506,7 @@ pub enum InvoiceAssetLifecycleStatus {
 #[serde(rename_all = "camelCase")]
 pub struct ContractAssetRecordSummary {
     pub contract_record_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: String,
     pub counterparty_name: String,
     pub amount_cents: i64,
@@ -2532,7 +2532,7 @@ pub struct ContractAssetSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateContractAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: Option<String>,
     pub space_id: Option<String>,
     pub owner_principal_id: String,
@@ -2554,7 +2554,7 @@ pub struct CreateContractAssetRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateContractAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: Option<String>,
     pub counterparty_name: Option<String>,
     pub amount_cents: Option<i64>,
@@ -2574,7 +2574,7 @@ pub struct UpdateContractAssetRequest {
 #[serde(rename_all = "camelCase")]
 pub struct InvoiceAssetRecordSummary {
     pub invoice_record_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: String,
     pub contract_asset_id: Option<String>,
     pub invoice_number: String,
@@ -2605,7 +2605,7 @@ pub struct InvoiceAssetSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateInvoiceAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: Option<String>,
     pub space_id: Option<String>,
     pub owner_principal_id: String,
@@ -2632,7 +2632,7 @@ pub struct CreateInvoiceAssetRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInvoiceAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: Option<String>,
     pub contract_asset_id: Option<String>,
     pub invoice_number: Option<String>,
@@ -2656,7 +2656,7 @@ pub struct UpdateInvoiceAssetRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AgentCredentialSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub agent_id: String,
     pub api_key: String,
     pub status: AgentCredentialStatus,
@@ -2705,7 +2705,7 @@ pub struct DecommissionAgentResult {
 pub struct AgentXSetupBootstrap {
     pub credential_ref: String,
     pub endpoint: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub agent_id: String,
     pub install_command: String,
     pub register_command: String,
@@ -2755,7 +2755,7 @@ pub struct GrantControlledSecretRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ControlledSecretResponse {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub label: String,
     pub secret_kind: String,
     pub credential_ref: String,
@@ -2768,7 +2768,7 @@ pub struct ControlledSecretResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ControlledSecretGrantResponse {
     pub grant_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub controlled_secret_id: String,
     pub credential_ref: String,
     pub runtime_agent_id: String,
@@ -2871,7 +2871,7 @@ pub struct AppPermissionScope {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AppPermissionGrantSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub app_id: String,
     pub permissions: Vec<String>,
     pub scope: AppPermissionScope,
@@ -2882,7 +2882,7 @@ pub struct AppPermissionGrantSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct GrantAppPermissionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub app_id: String,
     pub permissions: Vec<String>,
     pub scope: AppPermissionScope,
@@ -2953,7 +2953,7 @@ pub enum OrganizationMemberStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct OrganizationMemberSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub principal: PrincipalRef,
     pub role: OrganizationMemberRole,
     pub status: OrganizationMemberStatus,
@@ -2981,14 +2981,14 @@ pub struct ImportOrganizationMemberRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ImportOrganizationMembersRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub rows: Vec<ImportOrganizationMemberRow>,
     pub imported_by: PrincipalRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct OrganizationMembersImportSummary {
-    pub organization_id: String,
+    pub org_no: String,
     pub requested_count: usize,
     pub created_members: usize,
     pub created_profiles: usize,
@@ -3000,7 +3000,7 @@ pub struct OrganizationMembersImportSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct MemberDirectoryExportSummary {
-    pub organization_id: String,
+    pub org_no: String,
     pub export_format: String,
     pub row_count: usize,
     pub generated_at: DateTime<Utc>,
@@ -3045,7 +3045,7 @@ pub enum ApprovalTemplateStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ApprovalSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub template_id: String,
     pub template_key: String,
@@ -3083,7 +3083,7 @@ pub struct ApprovalTemplateSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ApprovalTemplateSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub template_id: String,
     pub template_key: String,
     pub template_version: i32,
@@ -3099,7 +3099,7 @@ pub struct ApprovalTemplateSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateApprovalTemplateRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub template_key: String,
     pub name: String,
     pub steps: Vec<ApprovalTemplateStep>,
@@ -3109,7 +3109,7 @@ pub struct CreateApprovalTemplateRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateApprovalTemplateRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub steps: Vec<ApprovalTemplateStep>,
     pub form_schema: Option<serde_json::Value>,
@@ -3118,13 +3118,13 @@ pub struct UpdateApprovalTemplateRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ArchiveApprovalTemplateRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub archived_by: PrincipalRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RestoreApprovalTemplateVersionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub restored_by: PrincipalRef,
 }
 
@@ -3140,7 +3140,7 @@ pub struct ApprovalListResponse {
 pub struct ApprovalStepSummary {
     pub id: String,
     pub approval_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub step_index: usize,
     pub approver: PrincipalRef,
     pub status: ApprovalStepStatus,
@@ -3151,7 +3151,7 @@ pub struct ApprovalStepSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateApprovalRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub template_key: String,
     pub form_data: serde_json::Value,
@@ -3169,7 +3169,7 @@ pub struct ApprovalActionRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct TransferApprovalRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub transferred_to: PrincipalRef,
     pub comment: Option<String>,
     pub acted_by: PrincipalRef,
@@ -3177,7 +3177,7 @@ pub struct TransferApprovalRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AddApprovalSignRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub added_approver: PrincipalRef,
     pub comment: Option<String>,
     pub acted_by: PrincipalRef,
@@ -3185,7 +3185,7 @@ pub struct AddApprovalSignRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AddApprovalCommentRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub body: String,
     pub evidence_refs: Vec<String>,
     pub author: PrincipalRef,
@@ -3195,7 +3195,7 @@ pub struct AddApprovalCommentRequest {
 pub struct ApprovalCommentSummary {
     pub id: String,
     pub approval_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub body: String,
     pub evidence_refs: Vec<String>,
     pub author: PrincipalRef,
@@ -3204,7 +3204,7 @@ pub struct ApprovalCommentSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AttachApprovalEvidenceRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub evidence_type: String,
     pub title: String,
     pub uri: String,
@@ -3217,7 +3217,7 @@ pub struct AttachApprovalEvidenceRequest {
 pub struct ApprovalEvidenceSummary {
     pub id: String,
     pub approval_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub evidence_type: String,
     pub title: String,
     pub uri: String,
@@ -3241,7 +3241,7 @@ pub struct ApprovalTimelineEntry {
     pub actor: AuditActor,
     pub resource_type: AuditResource,
     pub resource_id: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub metadata: serde_json::Value,
     pub created_at: DateTime<Utc>,
 }
@@ -3271,7 +3271,7 @@ pub enum TodoStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct TodoSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub owner: PrincipalRef,
     pub source_type: TodoSourceType,
     pub source_id: String,
@@ -3328,7 +3328,7 @@ pub struct NotificationQuietHours {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct NotificationPreferenceSummary {
-    pub organization_id: String,
+    pub org_no: String,
     pub principal: PrincipalRef,
     pub channels: Vec<NotificationChannelPreference>,
     pub muted_event_types: Vec<NotificationEventType>,
@@ -3339,7 +3339,7 @@ pub struct NotificationPreferenceSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateNotificationPreferencesRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub principal: PrincipalRef,
     pub channels: Vec<NotificationChannelPreference>,
     pub muted_event_types: Vec<NotificationEventType>,
@@ -3358,7 +3358,7 @@ pub enum NotificationDeliveryStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct NotificationEventSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub recipient: PrincipalRef,
     pub event_type: NotificationEventType,
     pub channels: Vec<NotificationChannel>,
@@ -3383,7 +3383,7 @@ pub enum DepartmentStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct DepartmentSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub parent_id: Option<String>,
     pub manager: Option<PrincipalRef>,
@@ -3395,7 +3395,7 @@ pub struct DepartmentSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateDepartmentRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub parent_id: Option<String>,
     pub manager: Option<PrincipalRef>,
@@ -3404,7 +3404,7 @@ pub struct CreateDepartmentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct MoveDepartmentRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub parent_id: Option<String>,
     pub moved_by: PrincipalRef,
 }
@@ -3412,7 +3412,7 @@ pub struct MoveDepartmentRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct JobPositionSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub job_family: Option<String>,
     pub job_level: Option<String>,
@@ -3426,7 +3426,7 @@ pub struct JobPositionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateJobPositionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub job_family: Option<String>,
     pub job_level: Option<String>,
@@ -3438,7 +3438,7 @@ pub struct CreateJobPositionRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ReportingLineSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub employee: PrincipalRef,
     pub manager: PrincipalRef,
     pub relationship_type: String,
@@ -3450,7 +3450,7 @@ pub struct ReportingLineSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SetReportingLineRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub employee: PrincipalRef,
     pub manager: PrincipalRef,
     pub relationship_type: Option<String>,
@@ -3468,7 +3468,7 @@ pub struct OrgReportingTreeNode {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct OrgDirectoryGraphSummary {
-    pub organization_id: String,
+    pub org_no: String,
     pub generated_at: DateTime<Utc>,
     pub members: Vec<OrganizationMemberSummary>,
     pub departments: Vec<DepartmentSummary>,
@@ -3490,7 +3490,7 @@ pub enum CalendarEventVisibility {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CalendarEventSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub description: Option<String>,
     pub start_time: DateTime<Utc>,
@@ -3511,7 +3511,7 @@ pub struct CalendarEventSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateCalendarEventRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub description: Option<String>,
     pub start_time: DateTime<Utc>,
@@ -3539,7 +3539,7 @@ pub struct CalendarBusySlotSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CalendarFreeBusyResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub range_start: DateTime<Utc>,
     pub range_end: DateTime<Utc>,
     pub principals: Vec<PrincipalRef>,
@@ -3549,7 +3549,7 @@ pub struct CalendarFreeBusyResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CalendarEventInstancesResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub source_event_id: String,
     pub range_start: DateTime<Utc>,
     pub range_end: DateTime<Utc>,
@@ -3584,7 +3584,7 @@ pub enum MeetingAdmissionDecision {
 pub struct MeetingAdmissionSummary {
     pub id: String,
     pub meeting_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub principal: PrincipalRef,
     pub status: MeetingAdmissionStatus,
     pub requested_at: DateTime<Utc>,
@@ -3597,7 +3597,7 @@ pub struct MeetingAdmissionSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct MeetingSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub calendar_event_id: Option<String>,
     pub meeting_room_id: Option<String>,
@@ -3617,7 +3617,7 @@ pub struct MeetingSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateMeetingRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub calendar_event_id: Option<String>,
     pub meeting_room_id: Option<String>,
@@ -3640,7 +3640,7 @@ pub struct MeetingCheckinRequest {
 pub struct MeetingCheckinSummary {
     pub id: String,
     pub meeting_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub checked_in_by: PrincipalRef,
     pub idempotency_key: String,
     pub checkin_method: String,
@@ -3668,7 +3668,7 @@ pub struct MeetingMinutesRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ResolveMeetingAdmissionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub decision: MeetingAdmissionDecision,
     pub decided_by: PrincipalRef,
 }
@@ -3694,7 +3694,7 @@ pub enum MeetingCollaborationStatus {
 pub struct MeetingCollaborationSessionSummary {
     pub id: String,
     pub meeting_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub kind: MeetingCollaborationKind,
     pub status: MeetingCollaborationStatus,
     pub provider: String,
@@ -3712,7 +3712,7 @@ pub struct MeetingCollaborationSessionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct StartMeetingCollaborationSessionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub kind: MeetingCollaborationKind,
     pub provider: String,
     pub provider_session_id: Option<String>,
@@ -3721,7 +3721,7 @@ pub struct StartMeetingCollaborationSessionRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CompleteMeetingCollaborationSessionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub status: MeetingCollaborationStatus,
     pub artifact_url: Option<String>,
     pub checksum_sha256: Option<String>,
@@ -3741,7 +3741,7 @@ pub enum MeetingRoomStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct MeetingRoomSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub capacity: i32,
     pub location: Option<String>,
@@ -3753,7 +3753,7 @@ pub struct MeetingRoomSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateMeetingRoomRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub capacity: i32,
     pub location: Option<String>,
@@ -3773,7 +3773,7 @@ pub enum BookingStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct MeetingRoomBookingSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub meeting_room_id: String,
     pub meeting_id: Option<String>,
     pub booker: PrincipalRef,
@@ -3796,7 +3796,7 @@ pub struct MeetingRoomBookingConflictSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct MeetingRoomAvailabilitySummary {
-    pub organization_id: String,
+    pub org_no: String,
     pub meeting_room_id: String,
     pub start_time: DateTime<Utc>,
     pub end_time: DateTime<Utc>,
@@ -3806,7 +3806,7 @@ pub struct MeetingRoomAvailabilitySummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateMeetingRoomBookingRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub meeting_room_id: String,
     pub meeting_id: Option<String>,
     pub start_time: DateTime<Utc>,
@@ -3824,7 +3824,7 @@ pub enum AnnouncementStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AnnouncementSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub content: serde_json::Value,
     pub scope_department_ids: Vec<String>,
@@ -3837,7 +3837,7 @@ pub struct AnnouncementSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PublishAnnouncementRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub content: serde_json::Value,
     pub scope_department_ids: Vec<String>,
@@ -3853,7 +3853,7 @@ pub struct ConfirmAnnouncementReadRequest {
 pub struct AnnouncementReadSummary {
     pub id: String,
     pub announcement_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub reader: PrincipalRef,
     pub read_at: DateTime<Utc>,
 }
@@ -3869,7 +3869,7 @@ pub enum ReportFrequency {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ReportTemplateSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub frequency: ReportFrequency,
     pub form_schema: Option<serde_json::Value>,
@@ -3881,7 +3881,7 @@ pub struct ReportTemplateSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateReportTemplateRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub frequency: ReportFrequency,
     pub form_schema: Option<serde_json::Value>,
@@ -3898,7 +3898,7 @@ pub enum ReportStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ReportSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub template_id: String,
     pub title: String,
     pub content: serde_json::Value,
@@ -3912,7 +3912,7 @@ pub struct ReportSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SubmitReportRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub template_id: String,
     pub title: String,
     pub content: serde_json::Value,
@@ -3931,7 +3931,7 @@ pub enum BiDashboardStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BiDashboardSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub description: Option<String>,
     pub owner: PrincipalRef,
@@ -3944,7 +3944,7 @@ pub struct BiDashboardSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateBiDashboardRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub description: Option<String>,
     pub owner: PrincipalRef,
@@ -3963,7 +3963,7 @@ pub enum BiMetricStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BiMetricDefinitionSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub key: String,
     pub name: String,
     pub description: Option<String>,
@@ -3980,7 +3980,7 @@ pub struct BiMetricDefinitionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateBiMetricDefinitionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub key: String,
     pub name: String,
     pub description: Option<String>,
@@ -4006,7 +4006,7 @@ pub enum BiQueryExecutionStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BiQueryExecutionSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub datasource_id: String,
     pub metric_id: Option<String>,
     pub query_text: String,
@@ -4025,7 +4025,7 @@ pub struct BiQueryExecutionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RequestBiQueryExecutionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub datasource_id: String,
     pub metric_id: Option<String>,
     pub query_text: String,
@@ -4037,7 +4037,7 @@ pub struct RequestBiQueryExecutionRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CompleteBiQueryExecutionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub status: BiQueryExecutionStatus,
     pub result_preview: Option<serde_json::Value>,
     pub row_count: Option<i64>,
@@ -4059,7 +4059,7 @@ pub enum BiExportRequestStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BiExportRequestSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub query_execution_id: String,
     pub export_approval_id: String,
     pub format: String,
@@ -4073,7 +4073,7 @@ pub struct BiExportRequestSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RequestBiExportRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub query_execution_id: String,
     pub format: String,
     pub reason: Option<String>,
@@ -4083,7 +4083,7 @@ pub struct RequestBiExportRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BiAnalyticsReportResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub dashboards: Vec<BiDashboardSummary>,
     pub metrics: Vec<BiMetricDefinitionSummary>,
     pub recent_query_executions: Vec<BiQueryExecutionSummary>,
@@ -4104,7 +4104,7 @@ pub enum EmployeeStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EmployeeProfileSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub principal: PrincipalRef,
     pub employee_number: Option<String>,
     pub department_id: Option<String>,
@@ -4118,7 +4118,7 @@ pub struct EmployeeProfileSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateEmployeeProfileRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub principal: PrincipalRef,
     pub employee_number: Option<String>,
     pub department_id: Option<String>,
@@ -4130,14 +4130,14 @@ pub struct CreateEmployeeProfileRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct OnboardEmployeeRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub onboarded_by: PrincipalRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct OffboardEmployeeRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub offboarded_by: PrincipalRef,
 }
@@ -4156,7 +4156,7 @@ pub enum RecruitmentCandidateStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RecruitmentCandidateSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub candidate_name: String,
     pub email: Option<String>,
     pub phone: Option<String>,
@@ -4174,7 +4174,7 @@ pub struct RecruitmentCandidateSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateRecruitmentCandidateRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub candidate_name: String,
     pub email: Option<String>,
     pub phone: Option<String>,
@@ -4189,7 +4189,7 @@ pub struct CreateRecruitmentCandidateRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateRecruitmentCandidateStageRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub status: RecruitmentCandidateStatus,
     pub notes: Option<String>,
     pub updated_by: PrincipalRef,
@@ -4197,7 +4197,7 @@ pub struct UpdateRecruitmentCandidateStageRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateEmployeeProfileRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub employee_number: Option<String>,
     pub department_id: Option<String>,
@@ -4228,7 +4228,7 @@ pub enum EmployeeLifecycleChangeStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EmployeeLifecycleChangeSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub change_type: EmployeeLifecycleChangeType,
     pub status: EmployeeLifecycleChangeStatus,
@@ -4248,7 +4248,7 @@ pub struct EmployeeLifecycleChangeSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateEmployeeLifecycleChangeRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub change_type: EmployeeLifecycleChangeType,
     pub effective_date: chrono::NaiveDate,
@@ -4263,7 +4263,7 @@ pub struct CreateEmployeeLifecycleChangeRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ProcessEmployeeLifecycleChangeRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub decision: EmployeeLifecycleChangeStatus,
     pub comment: Option<String>,
     pub acted_by: PrincipalRef,
@@ -4282,7 +4282,7 @@ pub enum EmployeeContractSignatureStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EmployeeContractDocumentSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub document_type: String,
     pub document_name: String,
@@ -4300,7 +4300,7 @@ pub struct EmployeeContractDocumentSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateEmployeeContractDocumentRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub document_type: String,
     pub document_name: String,
@@ -4314,7 +4314,7 @@ pub struct CreateEmployeeContractDocumentRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateEmployeeContractSignatureRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub signature_status: EmployeeContractSignatureStatus,
     pub signer: Option<PrincipalRef>,
     pub metadata: Option<serde_json::Value>,
@@ -4333,7 +4333,7 @@ pub enum AttendanceStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AttendanceRecordSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub date: chrono::NaiveDate,
     pub clock_in: Option<DateTime<Utc>>,
@@ -4346,7 +4346,7 @@ pub struct AttendanceRecordSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateAttendanceRecordRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub date: chrono::NaiveDate,
     pub clock_in: Option<DateTime<Utc>>,
@@ -4387,7 +4387,7 @@ pub struct AttendanceDeviceSignalSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AttendanceDeviceEventSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub attendance_record_id: String,
     pub vendor: String,
@@ -4402,7 +4402,7 @@ pub struct AttendanceDeviceEventSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateAttendanceDeviceEventRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub date: chrono::NaiveDate,
     pub clock_in: Option<DateTime<Utc>>,
@@ -4436,7 +4436,7 @@ pub enum AttendanceAdjustmentStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AttendanceAdjustmentRequestSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub date: chrono::NaiveDate,
     pub requested_clock_in: Option<DateTime<Utc>>,
@@ -4454,7 +4454,7 @@ pub struct AttendanceAdjustmentRequestSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateAttendanceAdjustmentRequestRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_id: String,
     pub date: chrono::NaiveDate,
     pub requested_clock_in: Option<DateTime<Utc>>,
@@ -4495,7 +4495,7 @@ pub enum LeaveType {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct LeaveRequestSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub applicant: PrincipalRef,
     pub leave_type: LeaveType,
     pub start_date: chrono::NaiveDate,
@@ -4511,7 +4511,7 @@ pub struct LeaveRequestSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateLeaveRequestRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub leave_type: LeaveType,
     pub start_date: chrono::NaiveDate,
     pub end_date: chrono::NaiveDate,
@@ -4539,7 +4539,7 @@ pub enum ProjectStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ProjectSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub description: Option<String>,
     pub status: ProjectStatus,
@@ -4554,7 +4554,7 @@ pub struct ProjectSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateProjectRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub description: Option<String>,
     pub owner: PrincipalRef,
@@ -4566,7 +4566,7 @@ pub struct CreateProjectRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateProjectRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: Option<String>,
     pub description: Option<String>,
     pub status: Option<ProjectStatus>,
@@ -4580,7 +4580,7 @@ pub struct UpdateProjectRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ArchiveProjectRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub archived_by: PrincipalRef,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ToSchema)]
@@ -4604,7 +4604,7 @@ pub enum TaskPriority {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct TaskSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub status: TaskStatus,
     pub priority: TaskPriority,
@@ -4616,7 +4616,7 @@ pub struct TaskSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateTaskRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub priority: Option<TaskPriority>,
     pub assignee: Option<PrincipalRef>,
@@ -4758,7 +4758,7 @@ pub struct WorkbenchDepartmentScheduleSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct WorkbenchTeamScheduleResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub range_start: DateTime<Utc>,
     pub range_end: DateTime<Utc>,
     pub department_id: Option<String>,
@@ -4791,7 +4791,7 @@ pub struct WorkbenchMetricGroupSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct WorkbenchMetricsResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub range_start: DateTime<Utc>,
     pub range_end: DateTime<Utc>,
     pub groups: Vec<WorkbenchMetricGroupSummary>,
@@ -4815,7 +4815,7 @@ pub enum WorkbenchCardStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct WorkbenchCustomCardSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub card_type: String,
     pub position: i32,
@@ -4831,7 +4831,7 @@ pub struct WorkbenchCustomCardSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateWorkbenchCustomCardRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: String,
     pub card_type: String,
     pub position: Option<i32>,
@@ -4843,7 +4843,7 @@ pub struct CreateWorkbenchCustomCardRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateWorkbenchCustomCardRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub title: Option<String>,
     pub card_type: Option<String>,
     pub position: Option<i32>,
@@ -4855,13 +4855,13 @@ pub struct UpdateWorkbenchCustomCardRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ArchiveWorkbenchCustomCardRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub archived_by: PrincipalRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct WorkbenchResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub actor: PrincipalRef,
     pub open_todos: Vec<TodoSummary>,
     pub actionable_approvals: Vec<ApprovalSummary>,
@@ -4890,7 +4890,7 @@ pub struct WorkbenchFeedEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct WorkbenchFeedResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub items: Vec<WorkbenchFeedEntry>,
     pub limit: usize,
     pub generated_at: DateTime<Utc>,
@@ -5307,7 +5307,7 @@ pub struct AuditLogEntry {
     pub actor: AuditActor,
     pub resource_type: AuditResource,
     pub resource_id: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub metadata: serde_json::Value,
     pub created_at: DateTime<Utc>,
 }
@@ -5330,7 +5330,7 @@ pub struct AuditEvent {
     pub reason: Option<String>,
     pub request_id: Option<String>,
     pub trace_id: Option<String>,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub occurred_at: DateTime<Utc>,
     pub metadata: serde_json::Value,
 }
@@ -5384,7 +5384,7 @@ pub struct ComplianceExportApprovalSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ComplianceReportSummary {
-    pub organization_id: String,
+    pub org_no: String,
     pub generated_at: DateTime<Utc>,
     pub audit: AuditLogStats,
     pub risk_alerts: ComplianceRiskAlertSummary,
@@ -5395,7 +5395,7 @@ pub struct ComplianceReportSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AuditExportRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub format: String,
     pub requested_by: PrincipalRef,
     pub action: Option<AuditAction>,
@@ -5406,7 +5406,7 @@ pub struct AuditExportRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AuditExportResult {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub format: String,
     pub record_count: usize,
     pub checksum: String,
@@ -5418,7 +5418,7 @@ pub struct AuditExportResult {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PermissionDenialSummary {
     pub id: String,
-    pub organization_id: Option<String>,
+    pub org_no: Option<String>,
     pub action: String,
     pub actor: AuditActor,
     pub resource_type: String,
@@ -5519,13 +5519,13 @@ mod tests {
             "2026-05-01",
             serde_json::json!({"status": "active"}),
         )
-        .with_tenant_id("org-1")
+        .with_org_no("org-1")
         .with_request_id(Some("req-1".to_string()))
         .with_trace_id(Some("trace-1".to_string()));
 
         assert!(event.event_id.starts_with("evt_"));
         assert_eq!(event.topic, "enterprise_os.license.activated");
-        assert_eq!(event.tenant_id.as_deref(), Some("org-1"));
+        assert_eq!(event.org_no.as_deref(), Some("org-1"));
         assert_eq!(event.subject.principal_type, PrincipalType::App);
         assert_eq!(event.resource.resource_type, "license");
         assert_eq!(event.resource.resource_id, "lic-1");
@@ -5617,7 +5617,7 @@ mod tests {
 
         assert!(receipt.receipt_id.starts_with("receipt_"));
         assert_eq!(receipt.status, CrossProductReceiptStatus::Failed);
-        assert_eq!(receipt.organization_id, "org-1");
+        assert_eq!(receipt.org_no, "org-1");
         assert_eq!(receipt.resource.resource_type, "email_account");
         assert_eq!(receipt.inbox_message_id.as_deref(), Some("inbox-1"));
         assert_eq!(receipt.outbox_event_id.as_deref(), Some("outbox-1"));
@@ -5647,7 +5647,7 @@ mod tests {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SsoCallbackRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub provider: String,
     pub code: String,
     pub state: Option<String>,
@@ -5658,7 +5658,7 @@ pub struct SsoCallbackRequest {
 pub struct SsoSessionResponse {
     pub session_id: String,
     pub principal: PrincipalRef,
-    pub organization_id: String,
+    pub org_no: String,
     pub expires_at: DateTime<Utc>,
 }
 
@@ -5673,7 +5673,7 @@ pub enum RoleScope {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RoleSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub description: Option<String>,
     pub scope: RoleScope,
@@ -5685,7 +5685,7 @@ pub struct RoleSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateRoleRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub description: Option<String>,
     pub scope: RoleScope,
@@ -5712,7 +5712,7 @@ pub enum DataScopeType {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BindRoleMenuRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub role_id: String,
     pub menu_permissions: Vec<String>,
     pub updated_by: PrincipalRef,
@@ -5721,7 +5721,7 @@ pub struct BindRoleMenuRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ExternalContactSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub company: Option<String>,
     pub position: Option<String>,
@@ -5735,7 +5735,7 @@ pub struct ExternalContactSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateExternalContactRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub company: Option<String>,
     pub position: Option<String>,
@@ -5771,7 +5771,7 @@ pub struct ExternalCollaborationMemberSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ExternalCollaborationSpaceSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub space_kind: ExternalCollaborationSpaceKind,
     pub status: ExternalCollaborationSpaceStatus,
@@ -5800,7 +5800,7 @@ pub struct PublicExternalCollaborationContactSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PublicExternalCollaborationSpaceSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub space_kind: ExternalCollaborationSpaceKind,
     pub status: ExternalCollaborationSpaceStatus,
@@ -5827,7 +5827,7 @@ pub struct ExchangeExternalCollaborationPortalRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateExternalCollaborationSpaceRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub space_kind: ExternalCollaborationSpaceKind,
     pub owner: PrincipalRef,
@@ -5841,7 +5841,7 @@ pub struct CreateExternalCollaborationSpaceRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ArchiveExternalCollaborationSpaceRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub archived_by: PrincipalRef,
     pub reason: Option<String>,
 }
@@ -5889,7 +5889,7 @@ pub enum EmailDraftReviewDecision {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EmailAccountSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub address: String,
     pub provider: String,
     pub display_name: Option<String>,
@@ -5904,7 +5904,7 @@ pub struct EmailAccountSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateEmailAccountRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub address: String,
     pub provider: String,
     pub display_name: Option<String>,
@@ -5916,7 +5916,7 @@ pub struct CreateEmailAccountRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EmailMessageSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub account_id: String,
     pub direction: EmailMessageDirection,
     pub from_address: String,
@@ -5934,7 +5934,7 @@ pub struct EmailMessageSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ArchiveEmailMessageRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub account_id: String,
     pub direction: EmailMessageDirection,
     pub from_address: String,
@@ -5949,7 +5949,7 @@ pub struct ArchiveEmailMessageRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ConvertEmailMessageToTaskRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub assignee: Option<PrincipalRef>,
     pub priority: Option<TaskPriority>,
     pub converted_by: PrincipalRef,
@@ -5964,7 +5964,7 @@ pub struct EmailMessageTaskConversionResult {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EmailDraftSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub account_id: String,
     pub to_addresses: Vec<String>,
     pub cc_addresses: Vec<String>,
@@ -5984,7 +5984,7 @@ pub struct EmailDraftSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateEmailDraftRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub account_id: String,
     pub to_addresses: Vec<String>,
     pub cc_addresses: Vec<String>,
@@ -5997,14 +5997,14 @@ pub struct CreateEmailDraftRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SubmitEmailDraftRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub submitted_by: PrincipalRef,
     pub approver: PrincipalRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ReviewEmailDraftRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub reviewer: PrincipalRef,
     pub decision: EmailDraftReviewDecision,
     pub comment: Option<String>,
@@ -6012,7 +6012,7 @@ pub struct ReviewEmailDraftRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SendEmailDraftRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub sent_by: PrincipalRef,
 }
 
@@ -6026,7 +6026,7 @@ pub enum FinanceBudgetStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct FinanceBudgetSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub fiscal_period: String,
     pub amount: i64,
@@ -6041,7 +6041,7 @@ pub struct FinanceBudgetSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateFinanceBudgetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub fiscal_period: String,
     pub amount: i64,
@@ -6062,7 +6062,7 @@ pub enum ExpenseClaimStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ExpenseClaimSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub applicant: PrincipalRef,
     pub budget_id: Option<String>,
     pub invoice_asset_ids: Vec<String>,
@@ -6082,7 +6082,7 @@ pub struct ExpenseClaimSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SubmitExpenseClaimRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub applicant: PrincipalRef,
     pub budget_id: Option<String>,
     pub invoice_asset_ids: Vec<String>,
@@ -6102,7 +6102,7 @@ pub enum FinanceReviewDecision {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ProcessExpenseClaimRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub approver: PrincipalRef,
     pub decision: FinanceReviewDecision,
     pub comment: Option<String>,
@@ -6110,7 +6110,7 @@ pub struct ProcessExpenseClaimRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PayExpenseClaimRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub paid_by: PrincipalRef,
     pub payment_reference: Option<String>,
     #[serde(default)]
@@ -6130,7 +6130,7 @@ pub enum ProcurementRequestStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ProcurementRequestSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub requester: PrincipalRef,
     pub budget_id: Option<String>,
     pub contract_asset_id: Option<String>,
@@ -6148,7 +6148,7 @@ pub struct ProcurementRequestSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SubmitProcurementRequestRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub requester: PrincipalRef,
     pub budget_id: Option<String>,
     pub contract_asset_id: Option<String>,
@@ -6161,7 +6161,7 @@ pub struct SubmitProcurementRequestRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ProcessProcurementRequestRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub approver: PrincipalRef,
     pub decision: FinanceReviewDecision,
     pub comment: Option<String>,
@@ -6178,7 +6178,7 @@ pub enum DeviceTrustLevel {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct DeviceSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub principal: PrincipalRef,
     pub device_name: Option<String>,
     pub device_type: Option<String>,
@@ -6191,7 +6191,7 @@ pub struct DeviceSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BindDeviceRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub principal: PrincipalRef,
     pub device_name: Option<String>,
     pub device_type: Option<String>,
@@ -6200,7 +6200,7 @@ pub struct BindDeviceRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct TrustDeviceRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub device_id: String,
     pub trust_level: DeviceTrustLevel,
     pub updated_by: PrincipalRef,
@@ -6209,7 +6209,7 @@ pub struct TrustDeviceRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SessionSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub principal: PrincipalRef,
     pub device_id: Option<String>,
     pub ip_address: Option<String>,
@@ -6221,7 +6221,7 @@ pub struct SessionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ForceLogoutRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub session_id: String,
     pub reason: Option<String>,
     pub forced_by: PrincipalRef,
@@ -6239,7 +6239,7 @@ pub enum RiskAlertSeverity {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RiskAlertSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub principal: Option<PrincipalRef>,
     pub alert_type: String,
     pub severity: RiskAlertSeverity,
@@ -6263,7 +6263,7 @@ pub enum ConversationType {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ConversationSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub conversation_type: ConversationType,
     pub name: Option<String>,
     pub members: Vec<PrincipalRef>,
@@ -6277,14 +6277,14 @@ pub struct ConversationSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateDirectConversationRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub initiator: PrincipalRef,
     pub target: PrincipalRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateGroupConversationRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: Option<String>,
     pub members: Vec<PrincipalRef>,
     pub created_by: PrincipalRef,
@@ -6292,7 +6292,7 @@ pub struct CreateGroupConversationRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateConversationRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub conversation_id: String,
     pub is_muted: Option<bool>,
     pub is_pinned: Option<bool>,
@@ -6314,7 +6314,7 @@ pub enum MessageType {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct MessageSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub conversation_id: String,
     pub sender: PrincipalRef,
     pub message_type: MessageType,
@@ -6327,7 +6327,7 @@ pub struct MessageSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SendMessageRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub conversation_id: String,
     pub sender: PrincipalRef,
     pub message_type: MessageType,
@@ -6337,7 +6337,7 @@ pub struct SendMessageRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RecallMessageRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub message_id: String,
     pub recalled_by: PrincipalRef,
 }
@@ -6352,7 +6352,7 @@ pub enum BotStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BotSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub description: Option<String>,
     pub avatar_url: Option<String>,
@@ -6366,7 +6366,7 @@ pub struct BotSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateBotRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub description: Option<String>,
     pub avatar_url: Option<String>,
@@ -6376,7 +6376,7 @@ pub struct CreateBotRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct InstallBotRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub bot_id: String,
     pub conversation_id: String,
     pub installed_by: PrincipalRef,
@@ -6384,7 +6384,7 @@ pub struct InstallBotRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UninstallBotRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub bot_id: String,
     pub conversation_id: String,
     pub uninstalled_by: PrincipalRef,
@@ -6393,7 +6393,7 @@ pub struct UninstallBotRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CardTemplateSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub schema: serde_json::Value,
     pub actions: Vec<CardActionDef>,
@@ -6411,7 +6411,7 @@ pub struct CardActionDef {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateCardTemplateRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub schema: serde_json::Value,
     pub actions: Vec<CardActionDef>,
@@ -6420,7 +6420,7 @@ pub struct CreateCardTemplateRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SendCardRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub conversation_id: String,
     pub template_id: String,
     pub data: serde_json::Value,
@@ -6430,7 +6430,7 @@ pub struct SendCardRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CardInstanceSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub template_id: String,
     pub conversation_id: String,
     pub message_id: Option<String>,
@@ -6443,7 +6443,7 @@ pub struct CardInstanceSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CardCallbackRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub card_instance_id: String,
     pub action_key: String,
     pub actor: PrincipalRef,
@@ -6453,7 +6453,7 @@ pub struct CardCallbackRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CardCallbackSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub card_instance_id: String,
     pub template_id: String,
     pub conversation_id: String,
@@ -6472,7 +6472,7 @@ pub struct CardCallbackSummary {
 pub struct DocumentVersionSummary {
     pub id: String,
     pub document_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub version: i32,
     pub content_hash: Option<String>,
     pub changed_by: PrincipalRef,
@@ -6482,7 +6482,7 @@ pub struct DocumentVersionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateDocumentVersionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub document_id: String,
     pub content_hash: Option<String>,
     pub changed_by: PrincipalRef,
@@ -6491,7 +6491,7 @@ pub struct CreateDocumentVersionRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RestoreDocumentVersionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub document_id: String,
     pub version: i32,
     pub restored_by: PrincipalRef,
@@ -6508,7 +6508,7 @@ pub enum ShareLinkStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ShareLinkSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_type: String,
     pub resource_id: String,
     pub token: String,
@@ -6522,7 +6522,7 @@ pub struct ShareLinkSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateShareLinkRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_type: String,
     pub resource_id: String,
     pub expires_at: Option<DateTime<Utc>>,
@@ -6533,14 +6533,14 @@ pub struct CreateShareLinkRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RevokeShareLinkRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub share_link_id: String,
     pub revoked_by: PrincipalRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct GlobalSearchRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub query: String,
     pub resource_types: Option<Vec<String>>,
     pub limit: Option<usize>,
@@ -6560,7 +6560,7 @@ pub struct GlobalSearchResultItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct GlobalSearchResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub query: String,
     pub total: usize,
     pub items: Vec<GlobalSearchResultItem>,
@@ -6570,7 +6570,7 @@ pub struct GlobalSearchResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ExportAnnouncementRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub announcement_ids: Vec<String>,
     pub format: String,
     pub exported_by: PrincipalRef,
@@ -6579,7 +6579,7 @@ pub struct ExportAnnouncementRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ExportResult {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub export_type: String,
     pub status: String,
     pub download_url: Option<String>,
@@ -6602,7 +6602,7 @@ pub struct FormFieldDef {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct FormTemplateSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub fields: Vec<FormFieldDef>,
     pub created_by: PrincipalRef,
@@ -6612,7 +6612,7 @@ pub struct FormTemplateSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateFormTemplateRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub fields: Vec<FormFieldDef>,
     pub created_by: PrincipalRef,
@@ -6621,7 +6621,7 @@ pub struct CreateFormTemplateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct FormFieldLibraryItemSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub field_key: String,
     pub label: String,
     pub control_type: String,
@@ -6633,7 +6633,7 @@ pub struct FormFieldLibraryItemSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateFormFieldLibraryItemRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub control_type: String,
     pub field: FormFieldDef,
     pub created_by: PrincipalRef,
@@ -6642,7 +6642,7 @@ pub struct CreateFormFieldLibraryItemRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct FormFillLinkSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub template_id: String,
     pub token: String,
     pub status: String,
@@ -6654,7 +6654,7 @@ pub struct FormFillLinkSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateFormFillLinkRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub template_id: String,
     pub expires_at: Option<DateTime<Utc>>,
     pub created_by: PrincipalRef,
@@ -6677,7 +6677,7 @@ pub struct SubmitFormFillLinkRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct FormSubmissionSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub template_id: String,
     pub submitted_by: PrincipalRef,
     pub form_data: serde_json::Value,
@@ -6688,7 +6688,7 @@ pub struct FormSubmissionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateFormSubmissionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub template_id: String,
     pub form_data: serde_json::Value,
     pub submitted_by: PrincipalRef,
@@ -6696,7 +6696,7 @@ pub struct CreateFormSubmissionRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct FormSubmissionExportSummary {
-    pub organization_id: String,
+    pub org_no: String,
     pub template_id: Option<String>,
     pub export_format: String,
     pub row_count: usize,
@@ -6733,7 +6733,7 @@ pub struct WorkflowDef {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RemindApprovalRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub approval_id: String,
     pub reminded_by: PrincipalRef,
     #[serde(default)]
@@ -6743,7 +6743,7 @@ pub struct RemindApprovalRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ArchiveApprovalRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub approval_id: String,
     pub archived_by: PrincipalRef,
 }
@@ -6763,7 +6763,7 @@ pub enum TripStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct TripRequestSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub applicant: PrincipalRef,
     pub destination: String,
     pub purpose: Option<String>,
@@ -6780,7 +6780,7 @@ pub struct TripRequestSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateTripRequestRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub applicant: PrincipalRef,
     pub destination: String,
     pub purpose: Option<String>,
@@ -6808,7 +6808,7 @@ pub enum OvertimeStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct OvertimeRequestSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub applicant: PrincipalRef,
     pub start_time: DateTime<Utc>,
     pub end_time: DateTime<Utc>,
@@ -6824,7 +6824,7 @@ pub struct OvertimeRequestSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateOvertimeRequestRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub applicant: PrincipalRef,
     pub start_time: DateTime<Utc>,
     pub end_time: DateTime<Utc>,
@@ -6843,7 +6843,7 @@ pub struct ProcessOvertimeRequestRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AttendanceGroupSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub members: Vec<PrincipalRef>,
     pub shift_template_id: Option<String>,
@@ -6854,7 +6854,7 @@ pub struct AttendanceGroupSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateAttendanceGroupRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub members: Vec<PrincipalRef>,
     pub shift_template_id: Option<String>,
@@ -6865,7 +6865,7 @@ pub struct CreateAttendanceGroupRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ShiftTemplateSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub on_duty_time: String,
     pub off_duty_time: String,
@@ -6876,7 +6876,7 @@ pub struct ShiftTemplateSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateShiftTemplateRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub on_duty_time: String,
     pub off_duty_time: String,
@@ -6888,7 +6888,7 @@ pub struct CreateShiftTemplateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EmployeeDocumentSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_profile_id: String,
     pub document_type: String,
     pub document_name: String,
@@ -6899,7 +6899,7 @@ pub struct EmployeeDocumentSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BindEmployeeDocumentRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub employee_profile_id: String,
     pub document_type: String,
     pub document_name: String,
@@ -6920,7 +6920,7 @@ pub enum AssetStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AssetSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub asset_code: String,
     pub category: Option<String>,
@@ -6933,7 +6933,7 @@ pub struct AssetSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AllocateAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: String,
     pub allocated_to: PrincipalRef,
     pub allocated_by: PrincipalRef,
@@ -6941,7 +6941,7 @@ pub struct AllocateAssetRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ReturnAssetRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub asset_id: String,
     pub returned_by: PrincipalRef,
 }
@@ -6949,7 +6949,7 @@ pub struct ReturnAssetRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct VisitorSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub visitor_name: String,
     pub visitor_phone: Option<String>,
     pub host: PrincipalRef,
@@ -6963,7 +6963,7 @@ pub struct VisitorSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RegisterVisitorRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub visitor_name: String,
     pub visitor_phone: Option<String>,
     pub host: PrincipalRef,
@@ -6995,7 +6995,7 @@ pub enum WorkItemStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct WorkItemSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub project_id: String,
     pub item_type: WorkItemType,
     pub title: String,
@@ -7015,7 +7015,7 @@ pub struct WorkItemSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateWorkItemRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub project_id: String,
     pub item_type: WorkItemType,
     pub title: String,
@@ -7031,7 +7031,7 @@ pub struct CreateWorkItemRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateWorkItemRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub work_item_id: String,
     pub status: Option<WorkItemStatus>,
     pub priority: Option<TaskPriority>,
@@ -7055,7 +7055,7 @@ pub enum MilestoneStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct MilestoneSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub project_id: String,
     pub name: String,
     pub description: Option<String>,
@@ -7068,7 +7068,7 @@ pub struct MilestoneSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateMilestoneRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub project_id: String,
     pub name: String,
     pub description: Option<String>,
@@ -7080,7 +7080,7 @@ pub struct CreateMilestoneRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct OkrObjectiveSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub project_id: Option<String>,
     pub title: String,
     pub owner: PrincipalRef,
@@ -7102,7 +7102,7 @@ pub struct OkrKeyResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateOkrObjectiveRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub project_id: Option<String>,
     pub title: String,
     pub owner: PrincipalRef,
@@ -7139,7 +7139,7 @@ pub enum PerformanceOneOnOneStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PerformanceKpiSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub period: String,
     pub employee: PrincipalRef,
     pub manager: PrincipalRef,
@@ -7158,7 +7158,7 @@ pub struct PerformanceKpiSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreatePerformanceKpiRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub period: String,
     pub employee: PrincipalRef,
     pub manager: PrincipalRef,
@@ -7175,7 +7175,7 @@ pub struct CreatePerformanceKpiRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PerformanceReviewSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub period: String,
     pub employee: PrincipalRef,
     pub manager: PrincipalRef,
@@ -7195,7 +7195,7 @@ pub struct PerformanceReviewSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreatePerformanceReviewRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub period: String,
     pub employee: PrincipalRef,
     pub manager: PrincipalRef,
@@ -7206,7 +7206,7 @@ pub struct CreatePerformanceReviewRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CompletePerformanceReviewRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub completed_by: PrincipalRef,
     pub overall_score: f64,
     pub summary: String,
@@ -7218,7 +7218,7 @@ pub struct CompletePerformanceReviewRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PerformanceOneOnOneSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub period: String,
     pub employee: PrincipalRef,
     pub manager: PrincipalRef,
@@ -7235,7 +7235,7 @@ pub struct PerformanceOneOnOneSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreatePerformanceOneOnOneRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub period: String,
     pub employee: PrincipalRef,
     pub manager: PrincipalRef,
@@ -7246,7 +7246,7 @@ pub struct CreatePerformanceOneOnOneRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CompletePerformanceOneOnOneRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub completed_by: PrincipalRef,
     pub notes: String,
     pub action_items: Vec<String>,
@@ -7255,7 +7255,7 @@ pub struct CompletePerformanceOneOnOneRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PerformanceBonusCoefficientSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub period: String,
     pub employee: PrincipalRef,
     pub manager: PrincipalRef,
@@ -7269,7 +7269,7 @@ pub struct PerformanceBonusCoefficientSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SetPerformanceBonusCoefficientRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub period: String,
     pub employee: PrincipalRef,
     pub manager: PrincipalRef,
@@ -7292,7 +7292,7 @@ pub struct PerformanceDirectReportSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PerformanceManagerReportResponse {
-    pub organization_id: String,
+    pub org_no: String,
     pub period: String,
     pub manager: PrincipalRef,
     pub direct_report_count: usize,
@@ -7319,7 +7319,7 @@ pub enum RiskSeverity {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RiskSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub project_id: String,
     pub title: String,
     pub description: Option<String>,
@@ -7333,7 +7333,7 @@ pub struct RiskSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateRiskRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub project_id: String,
     pub title: String,
     pub description: Option<String>,
@@ -7346,7 +7346,7 @@ pub struct CreateRiskRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RetroSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub project_id: String,
     pub title: String,
     pub went_well: Vec<String>,
@@ -7359,7 +7359,7 @@ pub struct RetroSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateRetroRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub project_id: String,
     pub title: String,
     pub went_well: Vec<String>,
@@ -7374,7 +7374,7 @@ pub struct CreateRetroRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct WebhookSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub url: String,
     pub events: Vec<String>,
     pub secret: Option<String>,
@@ -7388,7 +7388,7 @@ pub struct WebhookSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateWebhookRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub url: String,
     pub events: Vec<String>,
     pub secret: Option<String>,
@@ -7397,7 +7397,7 @@ pub struct CreateWebhookRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateWebhookRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub webhook_id: String,
     pub url: Option<String>,
     pub events: Option<Vec<String>>,
@@ -7417,7 +7417,7 @@ pub enum WebhookDeliveryStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct WebhookDeliverySummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub webhook_id: String,
     pub event_type: String,
     pub idempotency_key: String,
@@ -7436,7 +7436,7 @@ pub struct WebhookDeliverySummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateWebhookDeliveryRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub event_type: String,
     pub idempotency_key: String,
     pub payload: serde_json::Value,
@@ -7445,7 +7445,7 @@ pub struct CreateWebhookDeliveryRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CompleteWebhookDeliveryRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub delivery_id: String,
     pub status: WebhookDeliveryStatus,
     pub status_code: Option<u16>,
@@ -7457,7 +7457,7 @@ pub struct CompleteWebhookDeliveryRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct QuotaSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_type: String,
     pub limit: i64,
     pub used: i64,
@@ -7468,7 +7468,7 @@ pub struct QuotaSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct SetQuotaRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_type: String,
     pub limit: i64,
     pub period: String,
@@ -7477,7 +7477,7 @@ pub struct SetQuotaRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ConsumeQuotaRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_type: String,
     pub amount: u32,
     pub idempotency_key: String,
@@ -7487,7 +7487,7 @@ pub struct ConsumeQuotaRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct QuotaConsumptionResult {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub quota_id: Option<String>,
     pub resource_type: String,
     pub amount: u32,
@@ -7504,7 +7504,7 @@ pub struct QuotaConsumptionResult {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct EventSubscriptionSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub app_id: Option<String>,
     pub topic: String,
     pub endpoint_url: Option<String>,
@@ -7516,7 +7516,7 @@ pub struct EventSubscriptionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateEventSubscriptionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub app_id: Option<String>,
     pub topic: String,
     pub endpoint_url: Option<String>,
@@ -7527,7 +7527,7 @@ pub struct CreateEventSubscriptionRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct LowCodePageSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub schema: serde_json::Value,
     pub published_version: Option<i32>,
@@ -7538,7 +7538,7 @@ pub struct LowCodePageSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateLowCodePageRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub schema: serde_json::Value,
     pub created_by: PrincipalRef,
@@ -7547,7 +7547,7 @@ pub struct CreateLowCodePageRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct LowCodePageVersionSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub page_id: String,
     pub version: i32,
     pub schema: serde_json::Value,
@@ -7560,7 +7560,7 @@ pub struct LowCodePageVersionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PublishLowCodePageVersionRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub schema: serde_json::Value,
     pub published_by: PrincipalRef,
 }
@@ -7568,7 +7568,7 @@ pub struct PublishLowCodePageVersionRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct LowCodeDataModelSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub schema: serde_json::Value,
     pub views: serde_json::Value,
@@ -7579,7 +7579,7 @@ pub struct LowCodeDataModelSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateLowCodeDataModelRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub schema: serde_json::Value,
     pub views: Option<serde_json::Value>,
@@ -7597,7 +7597,7 @@ pub enum LowCodeAutomationRuleStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct LowCodeAutomationRuleSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub trigger_type: String,
     pub trigger_config: serde_json::Value,
@@ -7610,7 +7610,7 @@ pub struct LowCodeAutomationRuleSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateLowCodeAutomationRuleRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub trigger_type: String,
     pub trigger_config: serde_json::Value,
@@ -7621,7 +7621,7 @@ pub struct CreateLowCodeAutomationRuleRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateLowCodeAutomationRuleStatusRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub status: LowCodeAutomationRuleStatus,
     pub updated_by: PrincipalRef,
 }
@@ -7638,7 +7638,7 @@ pub enum LowCodeAutomationRunStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct LowCodeAutomationRunSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub rule_id: String,
     pub idempotency_key: String,
     pub trigger_payload: serde_json::Value,
@@ -7654,7 +7654,7 @@ pub struct LowCodeAutomationRunSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct TriggerLowCodeAutomationRunRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub idempotency_key: String,
     pub trigger_payload: serde_json::Value,
     pub requested_by: PrincipalRef,
@@ -7662,7 +7662,7 @@ pub struct TriggerLowCodeAutomationRunRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CompleteLowCodeAutomationRunRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub status: LowCodeAutomationRunStatus,
     pub result_payload: Option<serde_json::Value>,
     pub error_code: Option<String>,
@@ -7698,7 +7698,7 @@ fn default_app_market_visibility_scope() -> serde_json::Value {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AppMarketEntrySummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub description: Option<String>,
     #[serde(default = "default_app_market_entry_type")]
@@ -7723,7 +7723,7 @@ pub struct AppMarketEntrySummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct PublishAppToMarketRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub name: String,
     pub description: Option<String>,
     pub entry_type: Option<String>,
@@ -7745,7 +7745,7 @@ pub enum AppMarketReviewDecision {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ReviewAppMarketEntryRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub decision: AppMarketReviewDecision,
     pub reason: Option<String>,
     pub reviewed_by: PrincipalRef,
@@ -7761,7 +7761,7 @@ pub enum AppMarketInstallStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AppMarketInstallSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub entry_id: String,
     pub app_name: String,
     pub version: String,
@@ -7775,13 +7775,13 @@ pub struct AppMarketInstallSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct InstallAppMarketEntryRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub installed_by: PrincipalRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UninstallAppMarketEntryRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub uninstalled_by: PrincipalRef,
 }
 
@@ -7798,7 +7798,7 @@ pub enum ExportApprovalStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ExportApprovalSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub requester: PrincipalRef,
     pub resource_type: String,
     pub resource_ids: Vec<String>,
@@ -7812,7 +7812,7 @@ pub struct ExportApprovalSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RequestExportApprovalRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub requester: PrincipalRef,
     pub resource_type: String,
     pub resource_ids: Vec<String>,
@@ -7822,7 +7822,7 @@ pub struct RequestExportApprovalRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ProcessExportApprovalRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub action: ApprovalActionDecision,
     pub processed_by: PrincipalRef,
     pub comment: Option<String>,
@@ -7854,7 +7854,7 @@ pub enum BackupRestoreMode {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BackupSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub backup_type: String,
     pub status: BackupStatus,
     pub storage_backend: Option<String>,
@@ -7872,7 +7872,7 @@ pub struct BackupSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BackupRestoreSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub backup_id: String,
     pub restore_mode: BackupRestoreMode,
     pub status: BackupStatus,
@@ -7885,7 +7885,7 @@ pub struct BackupRestoreSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct BackupAuditReportSummary {
-    pub organization_id: String,
+    pub org_no: String,
     pub generated_at: DateTime<Utc>,
     pub backups: Vec<BackupSummary>,
     pub restores: Vec<BackupRestoreSummary>,
@@ -7896,7 +7896,7 @@ pub struct BackupAuditReportSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateBackupRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub backup_type: String,
     pub requested_by: PrincipalRef,
     pub storage_backend: Option<String>,
@@ -7909,7 +7909,7 @@ pub struct CreateBackupRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RestoreBackupRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub backup_id: String,
     pub restored_by: PrincipalRef,
     pub restore_mode: Option<BackupRestoreMode>,
@@ -7931,7 +7931,7 @@ pub enum ReleaseGovernanceStatus {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ReleaseGovernanceSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub service_name: String,
     pub version: String,
     pub status: ReleaseGovernanceStatus,
@@ -7945,7 +7945,7 @@ pub struct ReleaseGovernanceSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateReleaseGovernanceRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub service_name: String,
     pub version: String,
     pub canary_percentage: Option<i32>,
@@ -7956,7 +7956,7 @@ pub struct CreateReleaseGovernanceRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateReleaseGovernanceRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub release_id: String,
     pub status: Option<ReleaseGovernanceStatus>,
     pub canary_percentage: Option<i32>,
@@ -7968,7 +7968,7 @@ pub struct UpdateReleaseGovernanceRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AdminDelegateSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub delegate: PrincipalRef,
     pub scope: String,
     pub permissions: Vec<String>,
@@ -7980,7 +7980,7 @@ pub struct AdminDelegateSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AdminSubaccountSummary {
     pub account_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub email: String,
     pub phone: Option<String>,
     pub display_name: Option<String>,
@@ -7996,7 +7996,7 @@ pub struct AdminSubaccountSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateAdminSubaccountRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub email: String,
     pub phone: Option<String>,
     pub display_name: Option<String>,
@@ -8007,7 +8007,7 @@ pub struct CreateAdminSubaccountRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpdateAdminSubaccountStatusRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub account_id: String,
     pub account_status: String,
     pub member_status: Option<OrganizationMemberStatus>,
@@ -8017,7 +8017,7 @@ pub struct UpdateAdminSubaccountStatusRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ResetAdminSubaccountPasswordRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub account_id: String,
     pub temporary_password: String,
     pub reset_by: PrincipalRef,
@@ -8025,7 +8025,7 @@ pub struct ResetAdminSubaccountPasswordRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct DelegateAdminRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub delegate: PrincipalRef,
     pub scope: String,
     pub permissions: Vec<String>,
@@ -8034,7 +8034,7 @@ pub struct DelegateAdminRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RevokeAdminDelegateRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub delegate_id: String,
     pub revoked_by: PrincipalRef,
 }
@@ -8042,7 +8042,7 @@ pub struct RevokeAdminDelegateRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct FieldMaskingRuleSummary {
     pub id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_type: String,
     pub field_path: String,
     pub masking_strategy: String,
@@ -8052,7 +8052,7 @@ pub struct FieldMaskingRuleSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct CreateFieldMaskingRuleRequest {
-    pub organization_id: String,
+    pub org_no: String,
     pub resource_type: String,
     pub field_path: String,
     pub masking_strategy: String,

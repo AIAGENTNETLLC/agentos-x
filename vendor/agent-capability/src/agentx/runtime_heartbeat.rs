@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeHeartbeatInput {
-    pub organization_id: String,
+    pub org_no: String,
     pub runtime_id: String,
     pub runtime_version: String,
     #[serde(default)]

@@ -66,7 +66,7 @@ mod tests {
             plan_id: None,
             seat_count: None,
             agentx_quota: None,
-            org_id: None,
+            org_no: None,
             subscription_period_end: None,
             purpose: None,
         };

@@ -11,7 +11,7 @@ pub struct DatasourceRegisteredPayload {
     /// 数据源记录 ID（enterprise_datasources.id）。
     pub datasource_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 数据源名称。
     pub name: String,
     /// 数据源类型（postgres / mysql / s3 / …）。
@@ -39,7 +39,7 @@ pub struct RepositoryRegisteredPayload {
     /// 代码仓记录 ID（enterprise_code_repositories.id）。
     pub repository_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 仓库名称。
     pub name: String,
     /// 代码托管平台（github / gitlab / gitea / …）。
@@ -69,7 +69,7 @@ pub struct SpaceCreatedPayload {
     /// 空间记录 ID（enterprise_spaces.id）。
     pub space_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 空间名称。
     pub name: String,
     /// 空间类型（project / team / personal）。
@@ -95,7 +95,7 @@ pub struct TodoGeneratedPayload {
     /// 待办项记录 ID（enterprise_todos.id）。
     pub todo_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 待办标题。
     pub title: String,
     /// 关联审批 ID（触发来源，可选）。
@@ -122,7 +122,7 @@ mod tests {
     fn datasource_registered_roundtrip() {
         let p = DatasourceRegisteredPayload {
             datasource_id: "ds-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             name: "prod-pg".into(),
             datasource_type: "postgres".into(),
             access_mode: "readonly".into(),
@@ -141,7 +141,7 @@ mod tests {
     fn repository_registered_roundtrip() {
         let p = RepositoryRegisteredPayload {
             repository_id: "repo-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             name: "agentnet".into(),
             provider: "gitea".into(),
             remote_url_fingerprint: Some("sha256:abc".into()),
@@ -161,7 +161,7 @@ mod tests {
     fn space_created_roundtrip() {
         let p = SpaceCreatedPayload {
             space_id: "space-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             name: "Engineering".into(),
             space_type: Some("team".into()),
             created_at: chrono::Utc::now(),
@@ -176,7 +176,7 @@ mod tests {
     fn todo_generated_roundtrip() {
         let p = TodoGeneratedPayload {
             todo_id: "todo-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             title: "Review deployment plan".into(),
             approval_id: Some("appr-1".into()),
             assignee_principal_id: Some("user:principal-1".into()),

@@ -9,7 +9,7 @@ use crate::{EventPayload, EventType};
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OrgMemberAddedPayload {
     /// 组织 principal_id，格式 `org:<uuid>`
-    pub org_id: String,
+    pub org_no: String,
     /// 加入的人类 principal_id，格式 `human:<uuid>`
     pub human_id: String,
     /// 事件发生时间（EOS 侧业务写入时间）
@@ -31,7 +31,7 @@ impl EventPayload for OrgMemberAddedPayload {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OrgMemberRemovedPayload {
     /// 组织 principal_id，格式 `org:<uuid>`
-    pub org_id: String,
+    pub org_no: String,
     /// 移除的人类 principal_id，格式 `human:<uuid>`
     pub human_id: String,
     /// 事件发生时间
@@ -54,14 +54,14 @@ mod tests {
     #[test]
     fn member_added_roundtrip() {
         let p = OrgMemberAddedPayload {
-            org_id: "org:00000000-0000-0000-0000-000000000001".into(),
+            org_no: "org:00000000-0000-0000-0000-000000000001".into(),
             human_id: "human:00000000-0000-0000-0000-000000000002".into(),
             occurred_at: chrono::Utc::now(),
             added_by: Some("human:00000000-0000-0000-0000-000000000003".into()),
         };
         let json = serde_json::to_string(&p).unwrap();
         let p2: OrgMemberAddedPayload = serde_json::from_str(&json).unwrap();
-        assert_eq!(p.org_id, p2.org_id);
+        assert_eq!(p.org_no, p2.org_no);
         assert_eq!(p.human_id, p2.human_id);
         assert_eq!(
             OrgMemberAddedPayload::event_type(),
@@ -72,14 +72,14 @@ mod tests {
     #[test]
     fn member_removed_roundtrip() {
         let p = OrgMemberRemovedPayload {
-            org_id: "org:00000000-0000-0000-0000-000000000001".into(),
+            org_no: "org:00000000-0000-0000-0000-000000000001".into(),
             human_id: "human:00000000-0000-0000-0000-000000000002".into(),
             occurred_at: chrono::Utc::now(),
             removed_by: None,
         };
         let json = serde_json::to_string(&p).unwrap();
         let p2: OrgMemberRemovedPayload = serde_json::from_str(&json).unwrap();
-        assert_eq!(p.org_id, p2.org_id);
+        assert_eq!(p.org_no, p2.org_no);
         assert_eq!(
             OrgMemberRemovedPayload::event_type(),
             EventType::OrgMemberRemoved
@@ -89,7 +89,7 @@ mod tests {
     #[test]
     fn added_payload_missing_optional_fields_ok() {
         let json = r#"{
-            "org_id": "org:00000000-0000-0000-0000-000000000001",
+            "org_no": "org:00000000-0000-0000-0000-000000000001",
             "human_id": "human:00000000-0000-0000-0000-000000000002",
             "occurred_at": "2026-01-01T00:00:00Z"
         }"#;

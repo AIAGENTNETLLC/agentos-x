@@ -9,7 +9,7 @@
 //! - `MAIL_API_TOKEN`：Bearer token（`Authorization: Bearer <token>`·见 CONSUMER_PROTOCOL §3.1）（规范名·弃用别名 OFFICE_MAIL_API_TOKEN）。
 //! - `MAIL_IDENTITY_ID`：调用方 principal（`x-agentnet-principal-id`·如 `agent:<uuid>`）。
 //! - `MAIL_IDENTITY_STATUS`：principal role（`x-agentnet-principal-role`·如 `agent`）。
-//! - `MAIL_ORG_ID`：组织范围（`x-agentnet-organization-id`·可选）。
+//! - `MAIL_ORG_ID`：组织范围（`x-agentnet-org-no`·可选）。
 
 /// MAIL 消费端配置（端点 + 鉴权材料·env 可配·凭据可空待联调）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub struct MailClientConfig {
     pub principal_id: Option<String>,
     /// 调用方 principal role（`x-agentnet-principal-role`）。
     pub principal_role: Option<String>,
-    /// 组织范围 id（`x-agentnet-organization-id`·有组织范围时必传）。
+    /// 组织范围 id（`x-agentnet-org-no`·有组织范围时必传）。
     pub organization_id: Option<String>,
 }
 

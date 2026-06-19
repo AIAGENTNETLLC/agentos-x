@@ -3,7 +3,7 @@ use crate::{EventPayload, EventType};
 /// `payment.received` 事件载荷 — 支付渠道（Stripe 等）确认收款后发布到脊柱。
 ///
 /// 树根 reconcile 消费者读取此结构写入 `identity_product_entitlements`。
-/// 向后兼容：`plan_id` / `seat_count` / `agentx_quota` / `org_id` 均为 `Option`，
+/// 向后兼容：`plan_id` / `seat_count` / `agentx_quota` / `org_no` 均为 `Option`，
 /// 旧消费者/旧消息反序列化时缺省为 `None`，reconcile 侧按 plan catalog 补默认值。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PaymentReceivedPayload {
@@ -32,7 +32,7 @@ pub struct PaymentReceivedPayload {
     pub agentx_quota: Option<i32>,
     /// 关联组织 id（个人账户可为 None）
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub org_id: Option<String>,
+    pub org_no: Option<String>,
     /// 订阅周期结束时间（订阅型套餐专用；一次性套餐可为 None）。
     /// 树根 reconcile 消费时写入 entitlement.expires_at，实现自动到期逻辑。
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,7 +68,7 @@ pub struct SubscriptionRenewedPayload {
     pub source_system: String,
     /// 关联组织 id（个人账户可为 None）
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub org_id: Option<String>,
+    pub org_no: Option<String>,
 }
 
 impl EventPayload for SubscriptionRenewedPayload {
@@ -93,7 +93,7 @@ mod tests {
             plan_id: None,
             seat_count: None,
             agentx_quota: None,
-            org_id: None,
+            org_no: None,
             subscription_period_end: None,
             purpose: None,
         };
@@ -118,7 +118,7 @@ mod tests {
             plan_id: Some("team_monthly".into()),
             seat_count: Some(10),
             agentx_quota: Some(5),
-            org_id: Some("org-abc".into()),
+            org_no: Some("org-abc".into()),
             subscription_period_end: None,
             purpose: None,
         };
@@ -127,7 +127,7 @@ mod tests {
         assert_eq!(p2.plan_id.as_deref(), Some("team_monthly"));
         assert_eq!(p2.seat_count, Some(10));
         assert_eq!(p2.agentx_quota, Some(5));
-        assert_eq!(p2.org_id.as_deref(), Some("org-abc"));
+        assert_eq!(p2.org_no.as_deref(), Some("org-abc"));
     }
 
     #[test]
@@ -145,7 +145,7 @@ mod tests {
         assert_eq!(p.plan_id, None);
         assert_eq!(p.seat_count, None);
         assert_eq!(p.agentx_quota, None);
-        assert_eq!(p.org_id, None);
+        assert_eq!(p.org_no, None);
         assert_eq!(p.subscription_period_end, None);
     }
 
@@ -163,7 +163,7 @@ mod tests {
             plan_id: Some("team_monthly".into()),
             seat_count: None,
             agentx_quota: None,
-            org_id: None,
+            org_no: None,
             subscription_period_end: Some(period_end),
             purpose: None,
         };
@@ -183,7 +183,7 @@ mod tests {
             period_end,
             renewed_at: chrono::Utc::now(),
             source_system: "stripe".into(),
-            org_id: None,
+            org_no: None,
         };
         let json = serde_json::to_string(&p).unwrap();
         let p2: SubscriptionRenewedPayload = serde_json::from_str(&json).unwrap();
@@ -207,10 +207,10 @@ mod tests {
             period_end,
             renewed_at: chrono::Utc::now(),
             source_system: "stripe".into(),
-            org_id: Some("org-xyz".into()),
+            org_no: Some("org-xyz".into()),
         };
         let json = serde_json::to_string(&p).unwrap();
         let p2: SubscriptionRenewedPayload = serde_json::from_str(&json).unwrap();
-        assert_eq!(p2.org_id.as_deref(), Some("org-xyz"));
+        assert_eq!(p2.org_no.as_deref(), Some("org-xyz"));
     }
 }

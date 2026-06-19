@@ -3,7 +3,7 @@ use crate::{EventPayload, EventType};
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EntitlementActivatedPayload {
     pub account_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub entitlement_id: String,
     pub license_id: String,
     pub plan_id: String,
@@ -38,7 +38,7 @@ mod tests {
     fn entitlement_activated_roundtrip() {
         let p = EntitlementActivatedPayload {
             account_id: "acc-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             entitlement_id: "ent-1".into(),
             license_id: "lic-1".into(),
             plan_id: "plan-pro".into(),

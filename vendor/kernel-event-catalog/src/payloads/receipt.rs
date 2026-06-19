@@ -12,7 +12,7 @@ pub struct EnterpriseCrossProductReceiptRecordedPayload {
     /// 收据唯一 ID（enterprise_cross_product_receipts.id）。
     pub receipt_id: String,
     /// 所属组织。
-    pub organization_id: String,
+    pub org_no: String,
     /// 操作类型（如 "deploy"、"capability.invoke"）。
     pub action: String,
     /// 资源类型（如 "deployment_plan"、"agent_credential"）。
@@ -42,7 +42,7 @@ mod tests {
     fn cross_product_receipt_roundtrip() {
         let p = EnterpriseCrossProductReceiptRecordedPayload {
             receipt_id: "rcpt-1".into(),
-            organization_id: "org-1".into(),
+            org_no: "org-1".into(),
             action: "deploy".into(),
             resource_type: "deployment_plan".into(),
             resource_id: "plan-1".into(),

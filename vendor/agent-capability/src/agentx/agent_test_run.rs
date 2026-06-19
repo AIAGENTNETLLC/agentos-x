@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentTestRunInput {
-    pub organization_id: String,
+    pub org_no: String,
     pub agent_id: String,
     #[serde(default)]
     pub test_goal: Option<String>,
@@ -31,11 +31,11 @@ pub enum AgentTestRunPolicy {
 
 pub fn evaluate_policy(
     agent_principal_id: &str,
-    organization_id: &str,
+    org_no: &str,
 ) -> AgentTestRunPolicy {
-    if agent_principal_id.is_empty() || organization_id.is_empty() {
+    if agent_principal_id.is_empty() || org_no.is_empty() {
         return AgentTestRunPolicy::Denied {
-            reason: "agent_principal_id and organization_id are required".to_string(),
+            reason: "agent_principal_id and org_no are required".to_string(),
         };
     }
     AgentTestRunPolicy::Allowed

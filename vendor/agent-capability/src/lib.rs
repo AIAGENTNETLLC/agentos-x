@@ -821,7 +821,7 @@ impl AgentXConnectorRegistry {
         // 🔒 安全契约（接生产消费方时必须满足，否则默认放行=跨租户 IDOR）：
         //   本 registry 当前仅测试实例化、无生产消费方（latent）。当它被接入生产时，
         //   registry 实例必须是【单租户作用域】（每个 tenant 一个 registry，只装本租户的
-        //   connector），或 ExternalConnectorDescriptor 带 tenant_id 且 authorize 入参校验
+        //   connector），或 ExternalConnectorDescriptor 带 org_no 且 authorize 入参校验
         //   agent 属于该 tenant。租户/凭证边界是「默认自由」成立的前提——边界由调用方
         //   (per-tenant 实例) 保证，不在本函数内重建白名单。安全审查 2026-06-04 已知此契约。
         let Some(policy) = self

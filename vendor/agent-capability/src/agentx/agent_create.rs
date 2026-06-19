@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentCreateInput {
-    pub organization_id: String,
+    pub org_no: String,
     pub template_id: String,
     #[serde(default)]
     pub agent_name: Option<String>,
@@ -18,7 +18,7 @@ pub struct AgentCreateInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentCreateOutput {
     pub agent_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub template_id: String,
     pub created_at: String,
 }
@@ -31,11 +31,11 @@ pub enum AgentCreatePolicy {
 
 pub fn evaluate_policy(
     agent_principal_id: &str,
-    organization_id: &str,
+    org_no: &str,
 ) -> AgentCreatePolicy {
-    if agent_principal_id.is_empty() || organization_id.is_empty() {
+    if agent_principal_id.is_empty() || org_no.is_empty() {
         return AgentCreatePolicy::Denied {
-            reason: "agent_principal_id and organization_id are required".to_string(),
+            reason: "agent_principal_id and org_no are required".to_string(),
         };
     }
     AgentCreatePolicy::Allowed
@@ -51,7 +51,7 @@ pub fn build_receipt(
         "agentx.agent.create",
         "agentx-api",
         serde_json::to_value(input).unwrap_or_default(),
-        serde_json::json!({ "organization_id": input.organization_id, "delegated": true }),
+        serde_json::json!({ "org_no": input.org_no, "delegated": true }),
         vec![],
         created_at,
     )

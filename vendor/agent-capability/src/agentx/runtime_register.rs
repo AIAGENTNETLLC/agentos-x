@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// Input for `agentx.runtime.register`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeRegisterInput {
-    pub organization_id: String,
+    pub org_no: String,
     pub runtime_id: String,
     pub agent_package_version: String,
     pub platform: String,
@@ -21,7 +21,7 @@ pub struct RuntimeRegisterInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeRegisterOutput {
     pub runtime_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub registered_at: String,
 }
 
@@ -36,16 +36,16 @@ pub enum RuntimeRegisterPolicy {
 
 pub fn evaluate_policy(
     agent_principal_id: &str,
-    organization_id: &str,
+    org_no: &str,
 ) -> RuntimeRegisterPolicy {
     if agent_principal_id.is_empty() {
         return RuntimeRegisterPolicy::Denied {
             reason: "agent_principal_id is required".to_string(),
         };
     }
-    if organization_id.is_empty() {
+    if org_no.is_empty() {
         return RuntimeRegisterPolicy::Denied {
-            reason: "organization_id is required".to_string(),
+            reason: "org_no is required".to_string(),
         };
     }
     RuntimeRegisterPolicy::Allowed

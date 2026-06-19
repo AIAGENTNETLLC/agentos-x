@@ -52,7 +52,7 @@ mod tests {
             attempts: 5,
             last_error: "connection refused".to_string(),
             idempotency_key: Some(IdempotencyKey {
-                organization_id: "org-1".to_string(),
+                org_no: "org-1".to_string(),
                 resource_id: "pay-1".to_string(),
                 action: "receive".to_string(),
                 nonce: "n1".to_string(),

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunCreateInput {
-    pub organization_id: String,
+    pub org_no: String,
     pub agent_id: String,
     pub goal: String,
     #[serde(default)]
@@ -20,7 +20,7 @@ pub struct RunCreateInput {
 pub struct RunCreateOutput {
     pub run_id: String,
     pub agent_id: String,
-    pub organization_id: String,
+    pub org_no: String,
     pub status: String,
     pub created_at: String,
 }
@@ -33,12 +33,12 @@ pub enum RunCreatePolicy {
 
 pub fn evaluate_policy(
     agent_principal_id: &str,
-    organization_id: &str,
+    org_no: &str,
     goal: &str,
 ) -> RunCreatePolicy {
-    if agent_principal_id.is_empty() || organization_id.is_empty() {
+    if agent_principal_id.is_empty() || org_no.is_empty() {
         return RunCreatePolicy::Denied {
-            reason: "agent_principal_id and organization_id are required".to_string(),
+            reason: "agent_principal_id and org_no are required".to_string(),
         };
     }
     if goal.is_empty() {
