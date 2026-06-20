@@ -3,6 +3,7 @@ members = [
   "apps/agentx-api",
   "apps/agentx-cli",
   "apps/office-suite-api",
+  "apps/cosmic-applet-agentx",
   "crates/ffi-agentx-core",
   "crates/product-agentx",
   "crates/agentx-mechanism",

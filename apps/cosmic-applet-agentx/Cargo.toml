@@ -1,0 +1,23 @@
+[package]
+name = "cosmic-applet-agentx"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "AgentX agent soul layer — COSMIC panel applet (spike)"
+
+[[bin]]
+name = "cosmic-applet-agentx"
+path = "src/main.rs"
+
+[dependencies]
+# libcosmic with applet feature — panel applet entry point
+libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = [
+    "applet",
+    "applet-token",
+    "tokio",
+    "wayland",
+    "multi-window",
+] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
