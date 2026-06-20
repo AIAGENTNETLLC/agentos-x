@@ -1,17 +1,3 @@
-// cosmic-applet-agentx — AgentX 灵魂层 COSMIC panel applet (spike)
-//
-// 本文件是 spike 地基验证：最小可运行 COSMIC applet，验证
-// "agent 灵魂层能叠进 COSMIC panel" 的可行性。
-//
-// libcosmic API：
-//   - `cosmic::Application` trait（不是 `CosmicApplet`·该名不存在）
-//   - `cosmic::applet::run::<App>(flags)` 启动 applet 模式
-//   - `fn init(core, flags) -> (Self, Task<Message>)` 构造
-//   - `fn view(&self)` 返回 panel 上的主图标/按钮
-//   - `fn view_window(&self, id)` 返回 popup 面板内容
-//
-// 验证目标：libcosmic applet 能 build + 在宇上 COSMIC/sway session 里叠进 panel。
-
 use cosmic::{
     Action, Element, Task,
     app::Core,
@@ -20,18 +6,15 @@ use cosmic::{
         platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup},
         window,
     },
-    widget::{button, column, container, row, text},
+    widget::{button, column, container, text},
 };
 
 const APP_ID: &str = "net.agentnet.CosmicAppletAgentX";
 
 fn main() -> cosmic::iced::Result {
     tracing_subscriber::fmt::init();
-    tracing::info!("AgentX applet (spike) starting — APP_ID={APP_ID}");
     cosmic::applet::run::<AgentXApplet>(())
 }
-
-// ─── applet 状态 ──────────────────────────────────────────────────────────────
 
 struct AgentXApplet {
     core: Core,
@@ -40,31 +23,17 @@ struct AgentXApplet {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum AgentStatus {
-    Idle,
-    Thinking,
-    Acting,
-}
+enum AgentStatus { Idle, Thinking, Acting }
 
 impl AgentStatus {
     fn label(&self) -> &'static str {
         match self {
-            AgentStatus::Idle => "Agent: 待命",
-            AgentStatus::Thinking => "Agent: 思考中…",
-            AgentStatus::Acting => "Agent: 执行中",
-        }
-    }
-
-    fn icon_name(&self) -> &'static str {
-        match self {
-            AgentStatus::Idle => "system-run-symbolic",
-            AgentStatus::Thinking => "content-loading-symbolic",
-            AgentStatus::Acting => "emblem-synchronizing-symbolic",
+            AgentStatus::Idle => "待命",
+            AgentStatus::Thinking => "思考中",
+            AgentStatus::Acting => "执行中",
         }
     }
 }
-
-// ─── Message ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 enum Message {
@@ -73,61 +42,34 @@ enum Message {
     CycleStatus,
 }
 
-// ─── cosmic::Application impl ─────────────────────────────────────────────────
-
 impl cosmic::Application for AgentXApplet {
     type Executor = cosmic::executor::Default;
     type Flags = ();
     type Message = Message;
-
     const APP_ID: &'static str = APP_ID;
 
-    fn core(&self) -> &Core {
-        &self.core
-    }
-
-    fn core_mut(&mut self) -> &mut Core {
-        &mut self.core
-    }
+    fn core(&self) -> &Core { &self.core }
+    fn core_mut(&mut self) -> &mut Core { &mut self.core }
 
     fn init(core: Core, _flags: ()) -> (Self, Task<Action<Message>>) {
-        let applet = Self {
-            core,
-            popup: None,
-            agent_status: AgentStatus::Idle,
-        };
-        (applet, Task::none())
+        (Self { core, popup: None, agent_status: AgentStatus::Idle }, Task::none())
     }
 
-    // panel 上的主视图：固定大小文字按钮（不依赖 icon theme）
+    // 纯文字 panel 按钮：button::standard 确保有固定大小，不依赖 icon theme
+    // icon_button 在无 icon theme 时 intrinsic size=0 → panel 里不可见
     fn view(&self) -> Element<'_, Message> {
-        // 纯文字按钮：不依赖 icon theme，确保 panel 里有确定大小的可见内容
-        button::custom(
-            text(format!("⬡ AgentX"))
-                .size(13)
-        )
-        .on_press(Message::TogglePopup)
-        .padding([4, 8])
-        .into()
+        button::standard(format!("⬡ AgentX {}", self.agent_status.label()))
+            .on_press(Message::TogglePopup)
+            .into()
     }
 
-    // popup 面板内容
     fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
         let content = column![
             text("AgentX").size(18),
-            text(self.agent_status.label()).size(14),
-            text("────────────────").size(10),
-            text("spike: 最小 agent applet 验证").size(12),
-            text("点击切换 agent 状态演示").size(11),
-            button::standard("切换 Agent 状态")
-                .on_press(Message::CycleStatus),
-        ]
-        .spacing(8)
-        .padding(16);
-
-        container(content)
-            .width(Length::Fixed(240.0))
-            .into()
+            text(format!("状态：{}", self.agent_status.label())).size(14),
+            button::standard("切换状态").on_press(Message::CycleStatus),
+        ].spacing(8).padding(16);
+        container(content).width(Length::Fixed(240.0)).into()
     }
 
     fn update(&mut self, message: Message) -> Task<Action<Message>> {
@@ -139,19 +81,13 @@ impl cosmic::Application for AgentXApplet {
                     let new_id = window::Id::unique();
                     self.popup = Some(new_id);
                     let popup_settings = self.core.applet.get_popup_settings(
-                        self.core.main_window_id().unwrap(),
-                        new_id,
-                        None,
-                        None,
-                        None,
+                        self.core.main_window_id().unwrap(), new_id, None, None, None,
                     );
                     get_popup(popup_settings)
                 }
             }
             Message::CloseRequested(id) => {
-                if self.popup == Some(id) {
-                    self.popup = None;
-                }
+                if self.popup == Some(id) { self.popup = None; }
                 Task::none()
             }
             Message::CycleStatus => {
@@ -160,15 +96,12 @@ impl cosmic::Application for AgentXApplet {
                     AgentStatus::Thinking => AgentStatus::Acting,
                     AgentStatus::Acting => AgentStatus::Idle,
                 };
-                tracing::info!("agent status -> {:?}", self.agent_status);
                 Task::none()
             }
         }
     }
 
-    fn subscription(&self) -> Subscription<Message> {
-        Subscription::none()
-    }
+    fn subscription(&self) -> Subscription<Message> { Subscription::none() }
 
     fn on_close_requested(&self, id: window::Id) -> Option<Message> {
         Some(Message::CloseRequested(id))
