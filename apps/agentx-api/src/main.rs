@@ -10,8 +10,34 @@ use product_agentx::api::{
     CreateAgentXAgentRequest, CreateAgentXRunRequest, RecordAgentXEvidenceRequest,
     RegisterAgentXRuntimeRequest, TestRunAgentXAgentRequest,
 };
-use serde::Deserialize;
-use std::{env, net::SocketAddr};
+use product_agentx::runtime::{ApprovalDecision, RuntimeShell};
+use serde::{Deserialize, Serialize};
+use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
+
+// ─── 对话状态（applet ↔ agentx-api IPC）──────────────────────────────────────
+
+/// 共享应用状态：AgentX API service（agent/runtime 注册） + RuntimeShell（LLM 对话）。
+#[derive(Clone)]
+struct AppState {
+    api: AgentXApiService,
+    shell: Arc<RuntimeShell>,
+}
+
+/// POST /api/v1/ax/chat 请求体
+#[derive(Debug, Deserialize)]
+struct ChatRequest {
+    /// 用户输入文字
+    message: String,
+    /// 历史对话（true=用户，false=agent）最多 20 轮
+    #[serde(default)]
+    history: Vec<(bool, String)>,
+}
+
+/// POST /api/v1/ax/chat 响应体
+#[derive(Debug, Serialize)]
+struct ChatResponse {
+    reply: String,
+}
 
 #[tokio::main]
 async fn main() {
@@ -19,11 +45,22 @@ async fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
+    let home = env::var("AGENTX_HOME").unwrap_or_else(|_| {
+        dirs::home_dir()
+            .map(|h| h.join(".agentx").to_string_lossy().to_string())
+            .unwrap_or_else(|| "/opt/agentx".to_string())
+    });
+    let storage_path = PathBuf::from(&home);
+    let state = AppState {
+        api: AgentXApiService::new(),
+        shell: Arc::new(RuntimeShell::new(storage_path)),
+    };
+
     let bind_addr = bind_addr_from_env();
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .expect("bind agentx-api");
-    axum::serve(listener, agentx_router(AgentXApiService::new()))
+    axum::serve(listener, agentx_router(state))
         .await
         .expect("serve agentx-api");
 }
@@ -35,7 +72,7 @@ fn bind_addr_from_env() -> SocketAddr {
         .unwrap_or_else(|| "127.0.0.1:18086".parse().expect("default bind addr"))
 }
 
-fn agentx_router(service: AgentXApiService) -> Router {
+fn agentx_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/v1/ax/templates", get(list_templates))
@@ -60,11 +97,13 @@ fn agentx_router(service: AgentXApiService) -> Router {
         )
         .route("/api/v1/ax/runs", post(create_run))
         .route("/api/v1/ax/runs/{run_id}", get(get_run))
-        .with_state(service)
+        // ── 对话端点：applet 通过此端点连 AgentX LLM 对话 ──
+        .route("/api/v1/ax/chat", post(chat))
+        .with_state(state)
 }
 
 async fn health() -> impl IntoResponse {
-    Json(serde_json::json!({"status":"ok","service":"agentx-api"}))
+    Json(serde_json::json!({"status":"ok","service":"agentx-api","chat_endpoint":"/api/v1/ax/chat"}))
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,88 +201,103 @@ async fn agentx_ota_updates(Query(query): Query<OtaUpdateQuery>) -> impl IntoRes
     .into_response()
 }
 
-async fn list_templates(State(service): State<AgentXApiService>) -> impl IntoResponse {
-    Json(service.list_templates()).into_response()
+async fn list_templates(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.api.list_templates()).into_response()
 }
 
 async fn create_agent(
-    State(service): State<AgentXApiService>,
+    State(state): State<AppState>,
     Json(payload): Json<CreateAgentXAgentRequest>,
 ) -> impl IntoResponse {
-    api_response(service.create_agent(payload), StatusCode::CREATED)
+    api_response(state.api.create_agent(payload), StatusCode::CREATED)
 }
 
 async fn bind_agent(
     Path(agent_id): Path<String>,
-    State(service): State<AgentXApiService>,
+    State(state): State<AppState>,
     Json(payload): Json<BindAgentXAgentRequest>,
 ) -> impl IntoResponse {
-    api_response(service.bind_agent(&agent_id, payload), StatusCode::ACCEPTED)
+    api_response(state.api.bind_agent(&agent_id, payload), StatusCode::ACCEPTED)
 }
 
 async fn test_run_agent(
     Path(agent_id): Path<String>,
-    State(service): State<AgentXApiService>,
+    State(state): State<AppState>,
     Json(payload): Json<TestRunAgentXAgentRequest>,
 ) -> impl IntoResponse {
     api_response(
-        service.test_run_agent(&agent_id, payload),
+        state.api.test_run_agent(&agent_id, payload),
         StatusCode::ACCEPTED,
     )
 }
 
-async fn list_runtimes(State(service): State<AgentXApiService>) -> impl IntoResponse {
-    Json(service.list_runtimes()).into_response()
+async fn list_runtimes(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.api.list_runtimes()).into_response()
 }
 
 async fn register_runtime(
-    State(service): State<AgentXApiService>,
+    State(state): State<AppState>,
     Json(payload): Json<RegisterAgentXRuntimeRequest>,
 ) -> impl IntoResponse {
-    api_response(service.register_runtime(payload), StatusCode::CREATED)
+    api_response(state.api.register_runtime(payload), StatusCode::CREATED)
 }
 
 async fn record_heartbeat(
     Path(runtime_id): Path<String>,
-    State(service): State<AgentXApiService>,
+    State(state): State<AppState>,
     Json(payload): Json<AgentXRuntimeHeartbeatRequest>,
 ) -> impl IntoResponse {
     api_response(
-        service.record_heartbeat(&runtime_id, payload),
+        state.api.record_heartbeat(&runtime_id, payload),
         StatusCode::ACCEPTED,
     )
 }
 
 async fn record_runtime_evidence(
     Path(runtime_id): Path<String>,
-    State(service): State<AgentXApiService>,
+    State(state): State<AppState>,
     Json(payload): Json<RecordAgentXEvidenceRequest>,
 ) -> impl IntoResponse {
     api_response(
-        service.record_runtime_evidence(&runtime_id, payload),
+        state.api.record_runtime_evidence(&runtime_id, payload),
         StatusCode::ACCEPTED,
     )
 }
 
 async fn runtime_evidence(
     Path(runtime_id): Path<String>,
-    State(service): State<AgentXApiService>,
+    State(state): State<AppState>,
 ) -> impl IntoResponse {
-    api_response(service.runtime_evidence(&runtime_id), StatusCode::OK)
+    api_response(state.api.runtime_evidence(&runtime_id), StatusCode::OK)
 }
 
 async fn create_run(
-    State(service): State<AgentXApiService>,
+    State(state): State<AppState>,
     Json(payload): Json<CreateAgentXRunRequest>,
 ) -> impl IntoResponse {
-    api_response(service.create_run(payload), StatusCode::ACCEPTED)
+    api_response(state.api.create_run(payload), StatusCode::ACCEPTED)
 }
 
 async fn get_run(
     Path(run_id): Path<String>,
-    State(service): State<AgentXApiService>,
+    State(state): State<AppState>,
 ) -> impl IntoResponse {
-    api_response(service.get_run(&run_id), StatusCode::OK)
+    api_response(state.api.get_run(&run_id), StatusCode::OK)
+}
+
+/// POST /api/v1/ax/chat — applet 对话入口
+/// 调 RuntimeShell::reply_once_ex，LLM 未配置时返回友好提示，不 panic。
+async fn chat(
+    State(state): State<AppState>,
+    Json(payload): Json<ChatRequest>,
+) -> impl IntoResponse {
+    let history: Vec<(bool, String)> = payload.history.into_iter().take(20).collect();
+    let reply = state
+        .shell
+        .reply_once_ex(&payload.message, &history, ApprovalDecision::None)
+        .await
+        .text;
+    Json(ChatResponse { reply }).into_response()
 }
 
 fn api_response<T: serde::Serialize>(
@@ -270,9 +324,16 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
+    fn test_state() -> AppState {
+        AppState {
+            api: AgentXApiService::new(),
+            shell: Arc::new(RuntimeShell::new(PathBuf::from("/tmp/agentx-api-test"))),
+        }
+    }
+
     #[tokio::test]
     async fn agentx_router_exposes_required_backend_closure_routes() {
-        let app = agentx_router(AgentXApiService::new());
+        let app = agentx_router(test_state());
         for path in [
             "/health",
             "/api/v1/ax/templates",
