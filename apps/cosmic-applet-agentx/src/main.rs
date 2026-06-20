@@ -102,26 +102,38 @@ impl cosmic::Application for AgentXApplet {
             .messages
             .iter()
             .map(|m| {
+                let is_user = m.is_user;
                 let bubble = container(
                     text(m.text.clone()).size(14).width(Length::Shrink),
                 )
                 .padding([6, 12])
-                .style(if m.is_user {
-                    cosmic::theme::Container::Primary
-                } else {
-                    cosmic::theme::Container::Secondary
+                .style(move |theme: &cosmic::Theme| {
+                    let cosmic = theme.cosmic();
+                    let bg = if is_user {
+                        cosmic.accent_color()
+                    } else {
+                        cosmic.bg_component_color()
+                    };
+                    cosmic::widget::container::Style {
+                        background: Some(cosmic::iced::Background::Color(bg.into())),
+                        border: cosmic::iced::Border {
+                            radius: 10.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }
                 });
 
-                let aligned = if m.is_user {
+                let aligned = if is_user {
                     row![
-                        cosmic::widget::Space::with_width(Length::Fill),
+                        cosmic::widget::Space::new().width(Length::Fill),
                         bubble,
                     ]
                     .spacing(0)
                 } else {
                     row![
                         bubble,
-                        cosmic::widget::Space::with_width(Length::Fill),
+                        cosmic::widget::Space::new().width(Length::Fill),
                     ]
                     .spacing(0)
                 };
@@ -146,7 +158,7 @@ impl cosmic::Application for AgentXApplet {
         let input_row = row![
             text_input("输入消息…", &self.input)
                 .on_input(Message::InputChanged)
-                .on_submit(Message::Send)
+                .on_submit(|_| Message::Send)
                 .width(Length::Fill)
                 .size(14),
             send_btn,
@@ -155,9 +167,17 @@ impl cosmic::Application for AgentXApplet {
         .align_y(Alignment::Center)
         .padding([8, 12]);
 
-        let divider = container(cosmic::widget::Space::with_height(Length::Fixed(1.0)))
+        let divider = container(cosmic::widget::Space::new().height(Length::Fixed(1.0)))
             .width(Length::Fill)
-            .style(cosmic::theme::Container::Primary);
+            .style(|theme: &cosmic::Theme| {
+                let cosmic = theme.cosmic();
+                cosmic::widget::container::Style {
+                    background: Some(cosmic::iced::Background::Color(
+                        cosmic.bg_divider().into(),
+                    )),
+                    ..Default::default()
+                }
+            });
 
         let content = column![
             // 标题栏
