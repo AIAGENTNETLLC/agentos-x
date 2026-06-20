@@ -100,7 +100,7 @@ impl cosmic::Application for AgentXApplet {
     }
 
     // panel 上的主视图：图标按钮
-    fn view(&self) -> Element<Message> {
+    fn view(&self) -> Element<'_, Message> {
         self.core
             .applet
             .icon_button(self.agent_status.icon_name())
@@ -109,7 +109,7 @@ impl cosmic::Application for AgentXApplet {
     }
 
     // popup 面板内容
-    fn view_window(&self, _id: window::Id) -> Element<Message> {
+    fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
         let content = column![
             text("AgentX").size(18),
             text(self.agent_status.label()).size(14),

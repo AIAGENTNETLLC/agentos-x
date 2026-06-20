@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=AgentX Agent
+Name[zh_CN]=AgentX 智能体
+Comment=AgentX agent soul layer — COSMIC panel applet
+Comment[zh_CN]=AgentX 智能体灵魂层 — COSMIC 面板小程序
+Type=Application
+Exec=cosmic-applet-agentx
+Terminal=false
+Categories=COSMIC;
+Keywords=agent;agentx;ai;
+Icon=system-run-symbolic
+StartupNotify=false
+NoDisplay=true
+X-CosmicApplet=true
+X-HasManagedSubscriptions=true
