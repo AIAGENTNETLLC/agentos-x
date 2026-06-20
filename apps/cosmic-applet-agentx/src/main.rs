@@ -16,11 +16,11 @@ use cosmic::{
     Action, Element, Task,
     app::Core,
     iced::{
-        Length, Subscription,
+        Color, Length, Subscription,
         platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup},
         window,
     },
-    widget::{button, column, container, text},
+    widget::{button, column, container, row, text},
 };
 
 const APP_ID: &str = "net.agentnet.CosmicAppletAgentX";
@@ -99,12 +99,19 @@ impl cosmic::Application for AgentXApplet {
         (applet, Task::none())
     }
 
-    // panel 上的主视图：图标按钮
+    // panel 上的主视图：图标按钮 + AgentX 文字标签（深色 panel 上清晰可见）
     fn view(&self) -> Element<'_, Message> {
-        self.core
+        // icon_button 渲染图标；text 标签用青色确保在深色 panel 上可见
+        let icon_btn = self.core
             .applet
             .icon_button(self.agent_status.icon_name())
-            .on_press(Message::TogglePopup)
+            .on_press(Message::TogglePopup);
+        let label = text(format!("AgentX {}", self.agent_status.label()))
+            .size(12)
+            .color(Color::from_rgb8(0x1B, 0x7A, 0x8C)); // AgentNet 青
+        row![icon_btn, label]
+            .spacing(4)
+            .align_y(cosmic::iced::Alignment::Center)
             .into()
     }
 
