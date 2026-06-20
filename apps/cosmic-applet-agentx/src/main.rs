@@ -210,7 +210,7 @@ impl cosmic::Application for AgentXApplet {
                     let popup_settings = self.core.applet.get_popup_settings(
                         self.core.main_window_id().unwrap(),
                         new_id,
-                        None,
+                        Some((POPUP_WIDTH as u32, POPUP_HEIGHT as u32)),
                         None,
                         None,
                     );
