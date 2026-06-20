@@ -11,7 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 # libcosmic with applet feature — panel applet entry point
-libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = [
+# pin 到 cosmic-panel 编译时用的同一 commit，确保 WAYLAND_SOCKET applet protocol 兼容
+libcosmic = { git = "https://github.com/pop-os/libcosmic", rev = "564ef834cec33a948dc10c9b401cf29db5d18373", default-features = false, features = [
     "applet",
     "applet-token",
     "tokio",
