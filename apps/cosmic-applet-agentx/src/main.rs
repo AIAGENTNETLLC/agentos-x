@@ -147,12 +147,13 @@ impl cosmic::Application for AgentXApplet {
         .height(Length::Fill);
 
         // ── 底部输入区 ──
+        // 发送按钮：宽度放宽到 72px，让「发送」两字单行显示不折行
         let send_btn = if self.waiting {
-            button::standard("…").width(Length::Fixed(48.0))
+            button::standard("…").width(Length::Fixed(72.0))
         } else {
             button::standard("发送")
                 .on_press(Message::Send)
-                .width(Length::Fixed(48.0))
+                .width(Length::Fixed(72.0))
         };
 
         let input_row = row![
