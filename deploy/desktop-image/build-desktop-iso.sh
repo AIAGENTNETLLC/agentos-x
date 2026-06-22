@@ -161,7 +161,7 @@ echo "=== [3c/9] 安装 COSMIC 自带应用（存在才烤·诚实标缺）==="
 COSMIC_APPS_PRESENT=""
 COSMIC_APPS_MISSING=""
 for app in cosmic-session cosmic-settings-daemon cosmic-launcher cosmic-files cosmic-term cosmic-settings cosmic-app-library cosmic-greeter; do
-  bin=$(find "$COSMIC_BUILD/$app/target/release" -maxdepth 1 -name "$app" -type f 2>/dev/null | head -1)
+  bin=$(find "$COSMIC_BUILD/$app/target/release" -maxdepth 1 -name "$app" -type f 2>/dev/null | head -1 || true)
   if [ -n "$bin" ] && [ -x "$bin" ]; then
     sudo install -D -m 755 "$bin" "$WORK_DIR/rootfs/usr/bin/$app"
     COSMIC_APPS_PRESENT="$COSMIC_APPS_PRESENT $app"
