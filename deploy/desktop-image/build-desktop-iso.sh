@@ -311,6 +311,8 @@ Before=agentx-daemon.service office-suite-api.service
 Type=oneshot
 RemainAfterExit=yes
 Environment=AGENTX_HOME=/opt/agentx
+User=agentx
+Group=agentx
 ExecStart=/usr/local/lib/agentx/pg-init.sh
 StandardOutput=journal+console
 StandardError=journal+console
