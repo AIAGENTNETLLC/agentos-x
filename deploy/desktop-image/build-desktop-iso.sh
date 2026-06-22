@@ -97,13 +97,13 @@ echo "=== [2/9] debootstrap $DISTRO $SUITE（含 COSMIC GUI 运行时系统库�
 sudo debootstrap \
   --variant=minbase \
   --components=main,universe \
-  --include="$KERNEL_PKG",initramfs-tools,live-boot,live-boot-initramfs-tools,systemd-sysv,udev,busybox,dbus,systemd-resolved,systemd-timesyncd,nftables,util-linux,parted,gdisk,dosfstools,e2fsprogs,rsync,squashfs-tools,efibootmgr,grub2-common,grub-efi-amd64-bin,grub-pc-bin,ca-certificates,git,curl,jq,openssh-client,openssh-server,passwd,login,libpam-modules,libpam-runtime,seatd,libseat1,libinput10,libwayland-client0,libwayland-cursor0,libwayland-egl1,libwayland-server0,libxkbcommon0,libgbm1,libdrm2,libvulkan1,mesa-vulkan-drivers,libgl1-mesa-dri,libegl1,libegl-mesa0,libgles2,libpixman-1-0,fontconfig,fonts-noto-core,xwayland,libxcb1,polkitd \
+  --include="$KERNEL_PKG",initramfs-tools,live-boot,live-boot-initramfs-tools,systemd-sysv,udev,busybox,dbus,systemd-resolved,systemd-timesyncd,nftables,util-linux,parted,gdisk,dosfstools,e2fsprogs,rsync,squashfs-tools,efibootmgr,grub2-common,grub-efi-amd64-bin,grub-pc-bin,ca-certificates,git,curl,jq,openssh-client,openssh-server,passwd,login,libpam-modules,libpam-runtime,seatd,libseat1,libinput10,libwayland-client0,libwayland-cursor0,libwayland-egl1,libwayland-server0,libxkbcommon0,libgbm1,libdrm2,libvulkan1,mesa-vulkan-drivers,libgl1-mesa-dri,libegl1,libegl-mesa0,libgles2,libpixman-1-0,fontconfig,fonts-noto-core,xwayland,libxcb1 \
   "$SUITE" "$WORK_DIR/rootfs" \
   "$MIRROR"
 
 echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs）==="
 # fonts-noto-cjk（中文 UI）+ libpipewire(COSMIC screencopy) + mesa-va + nodejs/npm
-DESKTOP_PKGS="fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm"
+DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -458,6 +458,8 @@ sudo mount --bind /sys  "$WORK_DIR/rootfs/sys"
 sudo mount --bind /dev  "$WORK_DIR/rootfs/dev"
 sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   # 服务账户 agentx（daemon/office-api·也是桌面会话用户·uid 1000）
+  # seat 组必须在 useradd 之前创建（useradd -G seat 需组存在）
+  getent group seat  >/dev/null || groupadd -r seat
   getent group  agentx >/dev/null || groupadd -g 1000 agentx
   getent passwd agentx >/dev/null || \
     useradd -u 1000 -g agentx -m -d /home/agentx -s /bin/bash \
@@ -466,9 +468,6 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   passwd -d agentx || true
   mkdir -p /opt/agentx /opt/agentx/run /opt/agentx/pg /home/agentx
   chown -R agentx:agentx /opt/agentx /home/agentx
-  # seat 组（seatd -g seat 需组存在）
-  getent group seat >/dev/null || groupadd -r seat
-  usermod -aG seat agentx || true
 
   # enable services
   systemctl enable systemd-networkd.service  || true
