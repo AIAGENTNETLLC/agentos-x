@@ -53,6 +53,30 @@ fn vec_to_pgvector_text(v: &[f32]) -> String {
     format!("[{inner}]")
 }
 
+/// 在自包含 bundle `runtime/pg/usr/lib/postgresql/<maj>/` 下定位 PG bin + pkglib 目录。
+///
+/// 返回 `(bin_dir, pkglib_dir)`，即 `.../bin` 与 `.../lib`（含 vector.so）。挑含
+/// `postgres` 的最高 major 版本目录；不硬编码 pg major。找不到返回 None。
+fn locate_embedded_pg_dirs(pg_root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let base = pg_root.join("usr/lib/postgresql");
+    let mut candidates: Vec<(u32, PathBuf)> = std::fs::read_dir(&base)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().join("bin/postgres").exists())
+        .map(|e| {
+            let maj = e
+                .file_name()
+                .to_string_lossy()
+                .parse::<u32>()
+                .unwrap_or(0);
+            (maj, e.path())
+        })
+        .collect();
+    candidates.sort_by_key(|(maj, _)| *maj);
+    let (_, ver_dir) = candidates.pop()?;
+    Some((ver_dir.join("bin"), ver_dir.join("lib")))
+}
+
 /// PG 后端操作错误。
 #[derive(Debug, Error)]
 pub enum PgBackendError {
@@ -79,6 +103,8 @@ pub enum PgBackendError {
 struct EmbeddedPgHandle {
     /// `pg_ctl` 可执行文件路径（用于优雅 stop）。
     pg_ctl: PathBuf,
+    /// 自包含 bundle 的 LD_LIBRARY_PATH（runtimelibs:pkglibdir·pg_ctl stop 同样需要）。
+    ld_library_path: String,
     /// PG data 目录（pg_ctl stop -D <data_dir>）。
     data_dir: PathBuf,
     /// postgres 子进程句柄（仅用于 fallback kill）。
@@ -90,6 +116,7 @@ impl EmbeddedPgHandle {
     fn terminate(&self) {
         // 1. pg_ctl stop -m fast（允许当前事务完成后立即关）
         let stop_result = std::process::Command::new(&self.pg_ctl)
+            .env("LD_LIBRARY_PATH", &self.ld_library_path)
             .args([
                 "stop",
                 "-D",
@@ -184,24 +211,52 @@ impl PgMemoryBackend {
             return Self::connect_external(&url).await;
         }
 
-        // ─── 1. 定位包内二进制 ───────────────────────────────────────────────────
-        let bin_dir = home.join("runtime/pg/bin");
-        let initdb_bin  = bin_dir.join("initdb");
+        // ─── 1. 定位包内二进制（自包含 bundle·保留编译期 usr/ 树）─────────────────
+        // assemble_embedded_pg.sh 产物布局：
+        //   runtime/pg/usr/lib/postgresql/<maj>/bin/{initdb,postgres,pg_ctl,psql}
+        //   runtime/pg/usr/lib/postgresql/<maj>/lib/*.so (pkglibdir·含 vector.so)
+        //   runtime/pg/usr/share/postgresql/<maj>/*       (bki/timezone/extension)
+        //   runtime/pg/runtimelibs/*.so                   (自带运行时库·libpq/libxml2 等)
+        // postgres/initdb 的 share/pkglibdir 走编译期相对偏移从二进制实际位置算回 usr/ 树，
+        // 无需 -L/软链；运行时库经 LD_LIBRARY_PATH 注入。
+        let pg_root = home.join("runtime/pg");
+        let (bin_dir, pkglib_dir) =
+            locate_embedded_pg_dirs(&pg_root).ok_or_else(|| {
+                PgBackendError::EmbeddedBinaryMissing(format!(
+                    "cannot find embedded PG under `{}/usr/lib/postgresql/<maj>/bin`; \
+                     run `deploy/embedded-pg/assemble_embedded_pg.sh <home>` on the build host \
+                     and ensure `runtime/pg/` is included in the release tarball/ISO.\n\
+                     Alternatively set AX_DATABASE_URL to use an external PG instance.",
+                    pg_root.display()
+                ))
+            })?;
+        let initdb_bin   = bin_dir.join("initdb");
         let postgres_bin = bin_dir.join("postgres");
-        let pg_ctl_bin  = bin_dir.join("pg_ctl");
+        let pg_ctl_bin   = bin_dir.join("pg_ctl");
 
         for (name, path) in [("initdb", &initdb_bin), ("postgres", &postgres_bin), ("pg_ctl", &pg_ctl_bin)] {
             if !path.exists() {
                 return Err(PgBackendError::EmbeddedBinaryMissing(format!(
-                    "cannot find `{}` at `{}`; \
-                     run `AGENT X/scripts/package-pg-runtime.sh` on the build host \
-                     and ensure `home/runtime/pg/` is included in the release tarball.\n\
-                     Alternatively set AX_DATABASE_URL to use an external PG instance.",
+                    "cannot find `{}` at `{}`; re-run assemble_embedded_pg.sh.",
                     name,
                     path.display()
                 )));
             }
         }
+
+        // 自带运行时库路径：runtimelibs（libpq/libxml2 等）+ pkglibdir（vector.so 依赖）。
+        // 拼接进程已有 LD_LIBRARY_PATH（开发/外部环境兜底，不覆盖）。
+        let runtimelibs = pg_root.join("runtimelibs");
+        let mut ld_paths = vec![
+            runtimelibs.to_string_lossy().into_owned(),
+            pkglib_dir.to_string_lossy().into_owned(),
+        ];
+        if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
+            if !existing.is_empty() {
+                ld_paths.push(existing);
+            }
+        }
+        let ld_library_path = ld_paths.join(":");
 
         // ─── 2. initdb（幂等） ───────────────────────────────────────────────────
         let data_dir = home.join("data/pgvector-db");
@@ -214,6 +269,7 @@ impl PgMemoryBackend {
                 ))
             })?;
             let output = std::process::Command::new(&initdb_bin)
+                .env("LD_LIBRARY_PATH", &ld_library_path)
                 .args([
                     "-D", &data_dir.to_string_lossy(),
                     "--username=postgres",
@@ -257,6 +313,7 @@ impl PgMemoryBackend {
         // 以后台子进程方式运行；Child 句柄传入 EmbeddedPgHandle 用于 fallback kill。
         tracing::info!("[embedded-pg] spawning postgres at {}", postgres_bin.display());
         let child = std::process::Command::new(&postgres_bin)
+            .env("LD_LIBRARY_PATH", &ld_library_path)
             .args([
                 "-D", &data_dir.to_string_lossy(),
                 "-k", &socket_dir.to_string_lossy(),
@@ -276,6 +333,7 @@ impl PgMemoryBackend {
 
         let handle = Arc::new(EmbeddedPgHandle {
             pg_ctl:   pg_ctl_bin,
+            ld_library_path: ld_library_path.clone(),
             data_dir: data_dir.clone(),
             child:    Mutex::new(Some(child)),
         });
