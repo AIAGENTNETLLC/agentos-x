@@ -1,26 +1,42 @@
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    response::IntoResponse,
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
+    },
     routing::{get, post},
     Json, Router,
 };
+use futures::stream::Stream;
 use product_agentx::api::{
     AgentXApiError, AgentXApiService, AgentXRuntimeHeartbeatRequest, BindAgentXAgentRequest,
     CreateAgentXAgentRequest, CreateAgentXRunRequest, RecordAgentXEvidenceRequest,
     RegisterAgentXRuntimeRequest, TestRunAgentXAgentRequest,
 };
+use product_agentx::config::{write_llm_json, LlmConfig, LlmProtocol, LlmSidecarExt};
 use product_agentx::runtime::{ApprovalDecision, RuntimeShell};
 use serde::{Deserialize, Serialize};
-use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{convert::Infallible, env, net::SocketAddr, path::PathBuf, sync::Arc};
+use tokio::sync::broadcast;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt as _;
+
+/// daemon→applet 主动推送通道容量（积压超此值的旧消息丢弃，applet 重连后拿最新）。
+const PUSH_CHANNEL_CAPACITY: usize = 256;
 
 // ─── 对话状态（applet ↔ agentx-api IPC）──────────────────────────────────────
 
-/// 共享应用状态：AgentX API service（agent/runtime 注册） + RuntimeShell（LLM 对话）。
+/// 共享应用状态：AgentX API service（agent/runtime 注册） + RuntimeShell（LLM 对话）
+/// + 主动推送广播通道（daemon → 所有连接的 applet）。
 #[derive(Clone)]
 struct AppState {
     api: AgentXApiService,
     shell: Arc<RuntimeShell>,
+    /// daemon→applet 主动消息广播。`/notify` 发送，`/push`（SSE）订阅。
+    push_tx: broadcast::Sender<String>,
+    /// llm.json 落点（写 LLM 配置 + reload 用）。
+    storage_path: PathBuf,
 }
 
 /// POST /api/v1/ax/chat 请求体
@@ -39,6 +55,34 @@ struct ChatResponse {
     reply: String,
 }
 
+/// POST /api/v1/ax/llm-config 请求体（applet 设置表单）。
+/// 写入 `<home>/llm.json`（0600 原子）后调 `shell.reload_llm()` 立即生效，无需重启。
+#[derive(Debug, Deserialize)]
+struct LlmConfigRequest {
+    /// 协议：openai_chat / openai_responses / anthropic
+    protocol: String,
+    base_url: String,
+    model: String,
+    api_key: String,
+}
+
+/// GET /api/v1/ax/llm-config 响应体（绝不回显 api_key 本体，仅报已配与否）。
+#[derive(Debug, Serialize)]
+struct LlmConfigStatus {
+    configured: bool,
+    protocol: String,
+    base_url: String,
+    model: String,
+    /// api_key 是否已设置（true/false），不回显内容。
+    has_api_key: bool,
+}
+
+/// POST /api/v1/ax/notify 请求体（daemon 主动推一条消息到 applet popup）。
+#[derive(Debug, Deserialize)]
+struct NotifyRequest {
+    text: String,
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -51,9 +95,12 @@ async fn main() {
             .unwrap_or_else(|| "/opt/agentx".to_string())
     });
     let storage_path = PathBuf::from(&home);
+    let (push_tx, _) = broadcast::channel::<String>(PUSH_CHANNEL_CAPACITY);
     let state = AppState {
         api: AgentXApiService::new(),
-        shell: Arc::new(RuntimeShell::new(storage_path)),
+        shell: Arc::new(RuntimeShell::new(storage_path.clone())),
+        push_tx,
+        storage_path,
     };
 
     let bind_addr = bind_addr_from_env();
@@ -99,6 +146,11 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/runs/{run_id}", get(get_run))
         // ── 对话端点：applet 通过此端点连 AgentX LLM 对话 ──
         .route("/api/v1/ax/chat", post(chat))
+        // ── LLM 配置：applet 设置表单读/写 llm.json（写后即时 reload） ──
+        .route("/api/v1/ax/llm-config", get(get_llm_config).post(set_llm_config))
+        // ── 主动推送：daemon POST /notify 广播 → applet GET /push (SSE) 订阅 ──
+        .route("/api/v1/ax/notify", post(notify))
+        .route("/api/v1/ax/push", get(push_stream))
         .with_state(state)
 }
 
@@ -300,6 +352,101 @@ async fn chat(
     Json(ChatResponse { reply }).into_response()
 }
 
+/// GET /api/v1/ax/llm-config — applet 设置表单读当前 LLM 配置（绝不回显 api_key）。
+async fn get_llm_config(State(state): State<AppState>) -> impl IntoResponse {
+    match LlmConfig::load_from_sidecar(&state.storage_path) {
+        Some(cfg) => Json(LlmConfigStatus {
+            configured: !cfg.base_url.trim().is_empty() && !cfg.model.trim().is_empty(),
+            protocol: cfg.protocol.label().to_string(),
+            base_url: cfg.base_url,
+            model: cfg.model,
+            has_api_key: !cfg.api_key.trim().is_empty(),
+        }),
+        None => Json(LlmConfigStatus {
+            configured: false,
+            protocol: "openai_chat".to_string(),
+            base_url: String::new(),
+            model: String::new(),
+            has_api_key: false,
+        }),
+    }
+    .into_response()
+}
+
+/// POST /api/v1/ax/llm-config — applet 设置表单写 LLM 配置。
+/// 写 `<home>/llm.json`（0600 原子）→ `shell.reload_llm()` 清缓存 → 下条消息即用新配置。
+async fn set_llm_config(
+    State(state): State<AppState>,
+    Json(payload): Json<LlmConfigRequest>,
+) -> impl IntoResponse {
+    let protocol = match payload.protocol.trim() {
+        "openai_chat" => LlmProtocol::OpenAiChat,
+        "openai_responses" => LlmProtocol::OpenAiResponses,
+        "anthropic" => LlmProtocol::Anthropic,
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "unsupported_protocol",
+                    "supported": ["openai_chat", "openai_responses", "anthropic"],
+                    "got": other,
+                })),
+            )
+                .into_response()
+        }
+    };
+    if payload.base_url.trim().is_empty() || payload.model.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "base_url 与 model 必填" })),
+        )
+            .into_response();
+    }
+
+    let cfg = LlmConfig {
+        protocol,
+        base_url: payload.base_url.trim().to_string(),
+        api_key: payload.api_key.trim().to_string(),
+        model: payload.model.trim().to_string(),
+        ..Default::default()
+    };
+
+    if let Err(e) = write_llm_json(&state.storage_path, &cfg) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("写 llm.json 失败：{e}") })),
+        )
+            .into_response();
+    }
+    // 清 per-scenario LLM 客户端缓存 → 下次 reply_once_ex 用新配置重建（无需重启）。
+    state.shell.reload_llm();
+
+    Json(serde_json::json!({ "status": "ok", "configured": true })).into_response()
+}
+
+/// POST /api/v1/ax/notify — daemon 主动推一条消息到所有已连接的 applet popup。
+/// 没有订阅者时广播返回 Err（无接收端），按「已接收 0 个 applet」处理，不报错。
+async fn notify(
+    State(state): State<AppState>,
+    Json(payload): Json<NotifyRequest>,
+) -> impl IntoResponse {
+    let receivers = state.push_tx.send(payload.text).unwrap_or(0);
+    Json(serde_json::json!({ "status": "ok", "delivered_to": receivers })).into_response()
+}
+
+/// GET /api/v1/ax/push — applet 经 SSE 订阅 daemon 主动推送，实时把 agent 消息显示到 popup。
+async fn push_stream(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.push_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
+        Ok(text) => Some(Ok(Event::default().data(text))),
+        // 订阅者滞后（lagged）丢了若干旧消息：跳过，不断流。
+        Err(_) => None,
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
 fn api_response<T: serde::Serialize>(
     result: Result<T, AgentXApiError>,
     success_status: StatusCode,
@@ -325,9 +472,13 @@ mod tests {
     use tower::ServiceExt;
 
     fn test_state() -> AppState {
+        let storage_path = PathBuf::from("/tmp/agentx-api-test");
+        let (push_tx, _) = broadcast::channel::<String>(PUSH_CHANNEL_CAPACITY);
         AppState {
             api: AgentXApiService::new(),
-            shell: Arc::new(RuntimeShell::new(PathBuf::from("/tmp/agentx-api-test"))),
+            shell: Arc::new(RuntimeShell::new(storage_path.clone())),
+            push_tx,
+            storage_path,
         }
     }
 

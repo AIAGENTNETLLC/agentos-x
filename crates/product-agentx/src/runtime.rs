@@ -837,6 +837,13 @@ impl RuntimeShell {
         }
     }
 
+    /// 清空 per-scenario LLM 客户端缓存。写入新 llm.json / llm_routing.json 后调用，
+    /// 使下一次 `reply_once_ex` / 自驱推理经 `resilient_for` 用新配置重建客户端（无需重启进程）。
+    /// 用于 applet「设置」表单保存 LLM 配置后立即生效（agentx-api `/api/v1/ax/llm-config`）。
+    pub fn reload_llm(&self) {
+        self.llm_clients.lock().unwrap().clear();
+    }
+
     /// 取或建 per-scenario ResilientLlmClient,缓存复用使断路器跨请求持久。
     fn resilient_for(
         &self,
