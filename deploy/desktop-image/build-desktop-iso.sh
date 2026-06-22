@@ -116,8 +116,12 @@ sudo mount --bind /dev/pts "$WORK_DIR/rootfs/dev/pts"
 sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c "
   export DEBIAN_FRONTEND=noninteractive
   export npm_config_registry=https://registry.npmmirror.com
+  echo 'Acquire::Retries "6";' > /etc/apt/apt.conf.d/80-retries
   apt-get update
-  apt-get install -y --no-install-recommends $DESKTOP_PKGS
+  n=0; until apt-get install -y --no-install-recommends --fix-missing $DESKTOP_PKGS; do
+    n=$((n+1)); [ $n -ge 5 ] && echo 'apt install 重试 5 次仍失败' && exit 100
+    echo "apt install retry $n after mirror flake, sleep 10s"; sleep 10; apt-get update || true
+  done
   apt-get clean
   rm -rf /var/lib/apt/lists/*
 "
