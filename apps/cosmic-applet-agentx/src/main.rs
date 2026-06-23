@@ -7,8 +7,11 @@
 //   · i18n：Fluent 中英可切（lang 按钮）
 // agentx-api 未启动时显示连接失败提示，不崩溃。
 
-mod i18n;
-
+use cosmic_applet_agentx::chat_core::{
+    CapacityInfo, ChatMessage, PROTOCOL_IDS, PROTOCOL_LABELS, build_history, fetch_capacity,
+    fetch_llm_config, push_stream, save_llm_config, send_chat,
+};
+use cosmic_applet_agentx::{fl, i18n};
 use cosmic::{
     Action, Element, Task,
     app::Core,
@@ -20,69 +23,21 @@ use cosmic::{
     },
     widget::{Id, autosize, button, column, container, row, scrollable, space, text, text_input},
 };
-use futures::{SinkExt, StreamExt};
 use std::sync::LazyLock;
 
 /// autosize 容器 ID（cosmic applet 标准范式：让 panel 按钮按内容自适应排版）。
 static AUTOSIZE_MAIN_ID: LazyLock<Id> = LazyLock::new(|| Id::new("agentx-autosize-main"));
 
 const APP_ID: &str = "net.agentnet.CosmicAppletAgentX";
-const API_BASE: &str = "http://127.0.0.1:18086";
 /// popup 宽度（像素）
 const POPUP_WIDTH: f32 = 360.0;
 /// popup 高度（像素）
 const POPUP_HEIGHT: f32 = 520.0;
 
-/// 协议下拉项（idx → API 协议串）。技术 ID 不翻译。
-const PROTOCOL_LABELS: [&str; 3] = ["OpenAI Chat", "OpenAI Responses", "Anthropic"];
-const PROTOCOL_IDS: [&str; 3] = ["openai_chat", "openai_responses", "anthropic"];
-
 fn main() -> cosmic::iced::Result {
     tracing_subscriber::fmt::init();
     i18n::init();
     cosmic::applet::run::<AgentXApplet>(())
-}
-
-// ─── 消息条目 ─────────────────────────────────────────────────────────────────
-
-/// 气泡内容：Greeting 随语言翻译；Text 是真实对话原文不翻译。
-#[derive(Debug, Clone)]
-enum ChatBody {
-    Greeting,
-    Text(String),
-}
-
-#[derive(Debug, Clone)]
-struct ChatMessage {
-    is_user: bool,
-    body: ChatBody,
-}
-
-impl ChatMessage {
-    fn user(text: String) -> Self {
-        Self { is_user: true, body: ChatBody::Text(text) }
-    }
-    fn agent(text: String) -> Self {
-        Self { is_user: false, body: ChatBody::Text(text) }
-    }
-    /// 渲染文字（Greeting 经 i18n，Text 原文）。
-    fn render_text(&self) -> String {
-        match &self.body {
-            ChatBody::Greeting => crate::fl!("greeting"),
-            ChatBody::Text(s) => s.clone(),
-        }
-    }
-}
-
-// ─── 产能数据结构 ────────────────────────────────────────────────────────────
-
-// 手动 serde_json::Value 解析（镜像 fetch_llm_config·applet 无 serde derive 依赖·缺字段给默认）。
-#[derive(Debug, Clone)]
-struct CapacityInfo {
-    subscription_active: bool,
-    balance: f64,
-    period_debited_micros: i64,
-    reason: String,
 }
 
 // ─── popup 视图 ──────────────────────────────────────────────────────────────
@@ -167,7 +122,7 @@ impl cosmic::Application for AgentXApplet {
             core,
             popup: None,
             view: View::Chat,
-            messages: vec![ChatMessage { is_user: false, body: ChatBody::Greeting }],
+            messages: vec![ChatMessage::greeting()],
             input: String::new(),
             waiting: false,
             llm_protocol_idx: 0,
@@ -198,9 +153,9 @@ impl cosmic::Application for AgentXApplet {
         // 状态提示用「●」前缀区分 idle/thinking（纯字符·不依赖 icon theme）。
         let glyph = if self.waiting { "◐" } else { "⬡" };
         let label = if self.waiting {
-            crate::fl!("status-thinking")
+            fl!("status-thinking")
         } else {
-            crate::fl!("status-idle")
+            fl!("status-idle")
         };
 
         // applet.text 渲染的标签 + 撑满 panel 高度的竖向 Space（保证按钮不矮于 panel）。
@@ -277,18 +232,7 @@ impl cosmic::Application for AgentXApplet {
                 self.waiting = true;
 
                 // 构造历史（最近 20 条·不含刚加的这条；Greeting 不进历史）
-                let history: Vec<(bool, String)> = self
-                    .messages
-                    .iter()
-                    .rev()
-                    .skip(1)
-                    .filter(|m| matches!(m.body, ChatBody::Text(_)))
-                    .take(20)
-                    .map(|m| (m.is_user, m.render_text()))
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
+                let history = build_history(&self.messages, 1);
 
                 Task::perform(
                     send_chat(text, history),
@@ -300,7 +244,7 @@ impl cosmic::Application for AgentXApplet {
                 self.waiting = false;
                 let reply_text = match result {
                     Ok(reply) => reply,
-                    Err(e) => crate::fl!("connect-failed", error = e),
+                    Err(e) => fl!("connect-failed", error = e),
                 };
                 self.messages.push(ChatMessage::agent(reply_text));
                 Task::none()
@@ -383,11 +327,11 @@ impl cosmic::Application for AgentXApplet {
                 let model = self.llm_model.trim().to_string();
                 if base_url.is_empty() || model.is_empty() {
                     self.llm_feedback =
-                        Some(crate::fl!("save-failed", error = "base_url / model".to_string()));
+                        Some(fl!("save-failed", error = "base_url / model".to_string()));
                     return Task::none();
                 }
                 self.llm_saving = true;
-                self.llm_feedback = Some(crate::fl!("saving"));
+                self.llm_feedback = Some(fl!("saving"));
                 let api_key = self.llm_api_key.clone();
                 Task::perform(
                     save_llm_config(protocol, base_url, model, api_key),
@@ -402,10 +346,10 @@ impl cosmic::Application for AgentXApplet {
                             self.llm_has_key = true;
                         }
                         self.llm_api_key.clear();
-                        self.llm_feedback = Some(crate::fl!("saved"));
+                        self.llm_feedback = Some(fl!("saved"));
                     }
                     Err(e) => {
-                        self.llm_feedback = Some(crate::fl!("save-failed", error = e));
+                        self.llm_feedback = Some(fl!("save-failed", error = e));
                     }
                 }
                 Task::none()
@@ -442,10 +386,10 @@ impl AgentXApplet {
     fn chat_view(&self) -> Element<'_, Message> {
         // ── 标题栏：标题 + 语言切换 + 产能 + 设置 ──
         let header = row![
-            text(crate::fl!("popup-title")).size(16).width(Length::Fill),
-            button::text(crate::fl!("lang-switch")).on_press(Message::ToggleLanguage),
+            text(fl!("popup-title")).size(16).width(Length::Fill),
+            button::text(fl!("lang-switch")).on_press(Message::ToggleLanguage),
             button::text("产能").on_press(Message::OpenCapacity),
-            button::text(crate::fl!("settings")).on_press(Message::OpenSettings),
+            button::text(fl!("settings")).on_press(Message::OpenSettings),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
@@ -493,15 +437,15 @@ impl AgentXApplet {
 
         // ── 底部输入区 ──
         let send_btn = if self.waiting {
-            button::standard(crate::fl!("sending")).width(Length::Fixed(72.0))
+            button::standard(fl!("sending")).width(Length::Fixed(72.0))
         } else {
-            button::standard(crate::fl!("send"))
+            button::standard(fl!("send"))
                 .on_press(Message::Send)
                 .width(Length::Fixed(72.0))
         };
 
         let input_row = row![
-            text_input(crate::fl!("input-placeholder"), &self.input)
+            text_input(fl!("input-placeholder"), &self.input)
                 .on_input(Message::InputChanged)
                 .on_submit(|_| Message::Send)
                 .width(Length::Fill)
@@ -521,8 +465,8 @@ impl AgentXApplet {
     fn settings_view(&self) -> Element<'_, Message> {
         // ── 标题栏：返回 + 标题 ──
         let header = row![
-            button::text(crate::fl!("back")).on_press(Message::CloseSettings),
-            text(crate::fl!("settings-title")).size(16).width(Length::Fill),
+            button::text(fl!("back")).on_press(Message::CloseSettings),
+            text(fl!("settings-title")).size(16).width(Length::Fill),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
@@ -540,33 +484,33 @@ impl AgentXApplet {
         }
 
         let api_key_placeholder = if self.llm_has_key {
-            crate::fl!("api-key-placeholder-set")
+            fl!("api-key-placeholder-set")
         } else {
-            crate::fl!("api-key-placeholder-unset")
+            fl!("api-key-placeholder-unset")
         };
 
         let save_btn = if self.llm_saving {
-            button::suggested(crate::fl!("saving")).width(Length::Fixed(120.0))
+            button::suggested(fl!("saving")).width(Length::Fixed(120.0))
         } else {
-            button::suggested(crate::fl!("save"))
+            button::suggested(fl!("save"))
                 .on_press(Message::SaveLlm)
                 .width(Length::Fixed(120.0))
         };
 
         let mut form = column![
-            text(crate::fl!("field-protocol")).size(13),
+            text(fl!("field-protocol")).size(13),
             protocol_row,
-            text(crate::fl!("field-base-url")).size(13),
+            text(fl!("field-base-url")).size(13),
             text_input("https://api.example.com/v1", &self.llm_base_url)
                 .on_input(Message::LlmBaseUrlChanged)
                 .width(Length::Fill)
                 .size(14),
-            text(crate::fl!("field-model")).size(13),
+            text(fl!("field-model")).size(13),
             text_input("model-id", &self.llm_model)
                 .on_input(Message::LlmModelChanged)
                 .width(Length::Fill)
                 .size(14),
-            text(crate::fl!("field-api-key")).size(13),
+            text(fl!("field-api-key")).size(13),
             text_input(api_key_placeholder, &self.llm_api_key)
                 .on_input(Message::LlmApiKeyChanged)
                 .password()
@@ -662,148 +606,10 @@ impl AgentXApplet {
     }
 }
 
-// ─── HTTP：对话 ───────────────────────────────────────────────────────────────
-
-async fn send_chat(message: String, history: Vec<(bool, String)>) -> Result<String, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
-
-    let body = serde_json::json!({ "message": message, "history": history });
-
-    let resp = client
-        .post(format!("{API_BASE}/api/v1/ax/chat"))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("agentx-api 未响应（{e}）"))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("HTTP {status}: {body}"));
-    }
-
-    let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    json["reply"]
-        .as_str()
-        .map(|s| s.to_string())
-        .ok_or_else(|| "响应格式异常：缺少 reply 字段".to_string())
-}
-
-// ─── HTTP：LLM 配置 ───────────────────────────────────────────────────────────
-
-/// 拉当前 LLM 配置 → (protocol_idx, base_url, model, has_key)。失败返 None。
-async fn fetch_llm_config() -> Option<(usize, String, String, bool)> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .ok()?;
-    let resp = client
-        .get(format!("{API_BASE}/api/v1/ax/llm-config"))
-        .send()
-        .await
-        .ok()?;
-    let json: serde_json::Value = resp.json().await.ok()?;
-    let protocol = json["protocol"].as_str().unwrap_or("openai_chat");
-    let idx = PROTOCOL_IDS.iter().position(|p| *p == protocol).unwrap_or(0);
-    let base_url = json["base_url"].as_str().unwrap_or("").to_string();
-    let model = json["model"].as_str().unwrap_or("").to_string();
-    let has_key = json["has_api_key"].as_bool().unwrap_or(false);
-    Some((idx, base_url, model, has_key))
-}
-
-/// 拉产能数据 → CapacityInfo。失败返 None（镜像 fetch_llm_config 范式）。
-async fn fetch_capacity() -> Option<CapacityInfo> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .ok()?;
-    let resp = client
-        .get(format!("{API_BASE}/api/v1/ax/capacity"))
-        .send()
-        .await
-        .ok()?;
-    let json: serde_json::Value = resp.json().await.ok()?;
-    Some(CapacityInfo {
-        subscription_active: json["subscription_active"].as_bool().unwrap_or(false),
-        balance: json["balance"].as_f64().unwrap_or(0.0),
-        period_debited_micros: json["period_debited_micros"].as_i64().unwrap_or(0),
-        reason: json["reason"].as_str().unwrap_or("").to_string(),
-    })
-}
-
-async fn save_llm_config(
-    protocol: String,
-    base_url: String,
-    model: String,
-    api_key: String,
-) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let body = serde_json::json!({
-        "protocol": protocol,
-        "base_url": base_url,
-        "model": model,
-        "api_key": api_key,
-    });
-    let resp = client
-        .post(format!("{API_BASE}/api/v1/ax/llm-config"))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("agentx-api 未响应（{e}）"))?;
-    if resp.status().is_success() {
-        Ok(())
-    } else {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        Err(format!("HTTP {status}: {body}"))
-    }
-}
-
-// ─── SSE：daemon 主动推送订阅 ─────────────────────────────────────────────────
+// ─── SSE：daemon 主动推送订阅（薄包装 chat_core::push_stream）──────────────────
 
 /// 长生命周期订阅：连 /api/v1/ax/push（SSE），每条 `data:` 行 → PushReceived。
-/// 连接断开后退避 3s 自动重连。
+/// 实现复用 chat_core，applet 与 sidebar 共享同一套 SSE 重连逻辑。
 fn push_subscription() -> impl futures::Stream<Item = Message> {
-    cosmic::iced::stream::channel(64, |mut output| async move {
-        loop {
-            let _ = stream_push_events(&mut output).await;
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        }
-    })
-}
-
-async fn stream_push_events(
-    output: &mut futures::channel::mpsc::Sender<Message>,
-) -> Result<(), String> {
-    let client = reqwest::Client::new();
-    let resp = client
-        .get(format!("{API_BASE}/api/v1/ax/push"))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut stream = resp.bytes_stream();
-    let mut buf = String::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| e.to_string())?;
-        buf.push_str(&String::from_utf8_lossy(&chunk));
-        // SSE：事件以空行（\n\n）分隔，data: 行携带负载。
-        while let Some(pos) = buf.find("\n\n") {
-            let block: String = buf.drain(..pos + 2).collect();
-            for line in block.lines() {
-                if let Some(data) = line.strip_prefix("data:") {
-                    let text = data.trim().to_string();
-                    if !text.is_empty() {
-                        let _ = output.send(Message::PushReceived(text)).await;
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
+    push_stream(Message::PushReceived)
 }

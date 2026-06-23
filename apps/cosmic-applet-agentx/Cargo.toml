@@ -5,9 +5,20 @@ edition = "2021"
 license = "GPL-3.0-only"
 description = "AgentX agent soul layer — COSMIC panel applet (spike)"
 
+# 共享库：对话核心（数据类型 + daemon IPC + SSE）+ i18n，applet 与 sidebar 共用。
+[lib]
+name = "cosmic_applet_agentx"
+path = "src/lib.rs"
+
+# 顶栏 applet：点击弹 popup。
 [[bin]]
 name = "cosmic-applet-agentx"
 path = "src/main.rs"
+
+# 常驻右侧栏：layer-shell 右侧常驻对话栏（D1.3b 产品签名）。
+[[bin]]
+name = "cosmic-agentx-sidebar"
+path = "src/sidebar.rs"
 
 [dependencies]
 # libcosmic with applet feature — panel applet entry point
