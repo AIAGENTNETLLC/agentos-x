@@ -920,7 +920,7 @@ mod tests {
                         .response_credential_ref
                         .clone()
                         .unwrap_or_else(|| request.credential_ref.clone()),
-                    organization_id: request.organization_id.clone(),
+                    org_no: request.organization_id.clone(),
                     product: request.product,
                     accepted_at: Utc::now(),
                     context: serde_json::json!({"target":"mock-platform"}),
