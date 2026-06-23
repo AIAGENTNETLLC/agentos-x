@@ -351,7 +351,7 @@ mod tests {
     fn op(id: &str, applied: bool) -> StateOpOutcome {
         StateOpOutcome {
             op_id: id.to_string(),
-            op_type: crate::state_store::StateOpType::Update,
+            op_type: crate::self_drive::StateOpType::Update,
             target: format!("entity.{id}"),
             applied,
             detail: serde_json::json!({}),
