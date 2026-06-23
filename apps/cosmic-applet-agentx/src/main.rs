@@ -69,12 +69,24 @@ impl ChatMessage {
     }
 }
 
+// ─── 产能数据结构 ────────────────────────────────────────────────────────────
+
+// 手动 serde_json::Value 解析（镜像 fetch_llm_config·applet 无 serde derive 依赖·缺字段给默认）。
+#[derive(Debug, Clone)]
+struct CapacityInfo {
+    subscription_active: bool,
+    balance: f64,
+    period_debited_micros: i64,
+    reason: String,
+}
+
 // ─── popup 视图 ──────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {
     Chat,
     Settings,
+    Capacity,
 }
 
 // ─── 应用状态 ─────────────────────────────────────────────────────────────────
@@ -99,6 +111,10 @@ struct AgentXApplet {
     llm_saving: bool,
     /// 保存反馈（一行提示，None = 无）。
     llm_feedback: Option<String>,
+
+    // ── 产能视图 ──
+    capacity: Option<CapacityInfo>,
+    capacity_loading: bool,
 }
 
 // ─── 消息类型 ─────────────────────────────────────────────────────────────────
@@ -116,6 +132,8 @@ enum Message {
     // ── 视图切换 ──
     OpenSettings,
     CloseSettings,
+    OpenCapacity,
+    CapacityLoaded(Option<CapacityInfo>),
     ToggleLanguage,
     // ── LLM 设置表单 ──
     LlmProtocolSelected(usize),
@@ -154,6 +172,8 @@ impl cosmic::Application for AgentXApplet {
             llm_has_key: false,
             llm_saving: false,
             llm_feedback: None,
+            capacity: None,
+            capacity_loading: false,
         };
         (app, Task::none())
     }
@@ -170,11 +190,12 @@ impl cosmic::Application for AgentXApplet {
             .into()
     }
 
-    // popup 窗口：对话面板 / 设置面板
+    // popup 窗口：对话面板 / 设置面板 / 产能面板
     fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
         let content = match self.view {
             View::Chat => self.chat_view(),
             View::Settings => self.settings_view(),
+            View::Capacity => self.capacity_view(),
         };
         container(content)
             .width(Length::Fixed(POPUP_WIDTH))
@@ -271,6 +292,18 @@ impl cosmic::Application for AgentXApplet {
             }
             Message::CloseSettings => {
                 self.view = View::Chat;
+                Task::none()
+            }
+            Message::OpenCapacity => {
+                self.view = View::Capacity;
+                self.capacity_loading = true;
+                Task::perform(fetch_capacity(), |r| {
+                    Action::App(Message::CapacityLoaded(r))
+                })
+            }
+            Message::CapacityLoaded(r) => {
+                self.capacity = r;
+                self.capacity_loading = false;
                 Task::none()
             }
             Message::ToggleLanguage => {
@@ -374,10 +407,11 @@ impl AgentXApplet {
     }
 
     fn chat_view(&self) -> Element<'_, Message> {
-        // ── 标题栏：标题 + 语言切换 + 设置 ──
+        // ── 标题栏：标题 + 语言切换 + 产能 + 设置 ──
         let header = row![
             text(crate::fl!("popup-title")).size(16).width(Length::Fill),
             button::text(crate::fl!("lang-switch")).on_press(Message::ToggleLanguage),
+            button::text("产能").on_press(Message::OpenCapacity),
             button::text(crate::fl!("settings")).on_press(Message::OpenSettings),
         ]
         .spacing(6)
@@ -519,6 +553,80 @@ impl AgentXApplet {
             .height(Length::Fixed(POPUP_HEIGHT))
             .into()
     }
+
+    fn capacity_view(&self) -> Element<'_, Message> {
+        // ── 标题栏：返回 + 标题 ──
+        let header = row![
+            button::text("← 返回对话").on_press(Message::CloseSettings),
+            text("产能 / 订阅").size(16).width(Length::Fill),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .padding([10, 12]);
+
+        let body: Element<'_, Message> = if self.capacity_loading {
+            column![text("加载中…").size(14)]
+                .spacing(8)
+                .padding([8, 12])
+                .into()
+        } else {
+            match &self.capacity {
+                None => column![
+                    text("无法连接到 agentx-api，请确认服务已启动。").size(13),
+                    button::standard("刷新").on_press(Message::OpenCapacity),
+                ]
+                .spacing(8)
+                .padding([8, 12])
+                .into(),
+
+                Some(info) => {
+                    // 订阅状态文案
+                    let sub_label = if info.subscription_active {
+                        "✓ 订阅有效"
+                    } else {
+                        "订阅未激活"
+                    };
+
+                    // reason 降级态友好文案
+                    let reason_label = match info.reason.as_str() {
+                        "no_credential" => "尚未登录 / 无凭据".to_string(),
+                        "upstream_error" => "暂时无法连接服务（稍后重试）".to_string(),
+                        "partial_upstream_error" => "部分数据暂不可用".to_string(),
+                        _ => String::new(), // "ok" 或其他：不额外显示
+                    };
+
+                    let debited = info.period_debited_micros as f64 / 1_000_000.0;
+
+                    let mut body_col = column![
+                        text(sub_label).size(14),
+                        text(format!("余额：{:.2} 元", info.balance)).size(14),
+                        text(format!("本月已用：{:.2} 元", debited)).size(14),
+                    ]
+                    .spacing(8)
+                    .padding([8, 12]);
+
+                    if !reason_label.is_empty() {
+                        body_col = body_col.push(text(reason_label).size(13));
+                    }
+
+                    body_col = body_col.push(
+                        row![
+                            button::standard("刷新").on_press(Message::OpenCapacity),
+                            button::standard("返回对话").on_press(Message::CloseSettings),
+                        ]
+                        .spacing(8),
+                    );
+
+                    body_col.into()
+                }
+            }
+        };
+
+        column![header, Self::divider(), scrollable(body).height(Length::Fill)]
+            .width(Length::Fixed(POPUP_WIDTH))
+            .height(Length::Fixed(POPUP_HEIGHT))
+            .into()
+    }
 }
 
 // ─── HTTP：对话 ───────────────────────────────────────────────────────────────
@@ -571,6 +679,26 @@ async fn fetch_llm_config() -> Option<(usize, String, String, bool)> {
     let model = json["model"].as_str().unwrap_or("").to_string();
     let has_key = json["has_api_key"].as_bool().unwrap_or(false);
     Some((idx, base_url, model, has_key))
+}
+
+/// 拉产能数据 → CapacityInfo。失败返 None（镜像 fetch_llm_config 范式）。
+async fn fetch_capacity() -> Option<CapacityInfo> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(format!("{API_BASE}/api/v1/ax/capacity"))
+        .send()
+        .await
+        .ok()?;
+    let json: serde_json::Value = resp.json().await.ok()?;
+    Some(CapacityInfo {
+        subscription_active: json["subscription_active"].as_bool().unwrap_or(false),
+        balance: json["balance"].as_f64().unwrap_or(0.0),
+        period_debited_micros: json["period_debited_micros"].as_i64().unwrap_or(0),
+        reason: json["reason"].as_str().unwrap_or("").to_string(),
+    })
 }
 
 async fn save_llm_config(
