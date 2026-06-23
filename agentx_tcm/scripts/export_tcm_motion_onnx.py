@@ -118,11 +118,27 @@ def main() -> int:
         assert diff < 0.2, f"{name} INT8 量化误差 {diff} 过大"
     print("INT8 推理 OK·与 fp32 输出近似（量化误差有界·NPU 部署形态可用）")
 
+    # ── 实时可行性基准（定位文档 200Hz 推理 5-10ms·CPU onnxruntime fallback）──
+    import time
+
+    feed1 = {n: t.numpy() for n, t in zip(input_names, inputs)}  # batch=1 单拍推理
+    for _ in range(50):  # warmup
+        sess_q.run(output_names, feed1)
+    N = 1000
+    t0 = time.perf_counter()
+    for _ in range(N):
+        sess_q.run(output_names, feed1)
+    lat_ms = (time.perf_counter() - t0) / N * 1000
+    hz = 1000.0 / lat_ms
+    print(f"INT8 CPU 单拍推理延迟：{lat_ms:.3f} ms/次（≈ {hz:.0f} Hz·200Hz 预算 5ms）")
+    assert lat_ms < 5.0, f"CPU 推理 {lat_ms:.3f}ms 超 200Hz 预算(5ms)·NPU 应更快"
+    print("实时可行性 OK：CPU fallback 即满足 200Hz 控制环预算（NPU 更快·有余量）")
+
     os.remove(onnx_path)
     os.remove(int8_path)
     print("=" * 60)
-    print("TCM-Motion ONNX 导出 + INT8 量化 E3 smoke 全部通过 ✓（NPU 部署路径打通）")
-    print("（NPU SDK 加载执行 + 200Hz 实时环 + EtherCAT/CAN 总线 = 硬件/集成·后续）")
+    print("TCM-Motion ONNX 导出 + INT8 量化 + 实时基准 E3 smoke 全部通过 ✓（NPU 部署路径打通）")
+    print("（NPU SDK 加载执行 + 200Hz 实时环硬实时调度 + EtherCAT/CAN 总线 = 硬件/集成·后续）")
     print("=" * 60)
     return 0
 
