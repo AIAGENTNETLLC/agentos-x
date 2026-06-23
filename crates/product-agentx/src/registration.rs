@@ -296,6 +296,39 @@ impl RuntimeCredential {
             organization_id,
         })
     }
+
+    /// 从**树根 agent-identity** register 响应解析 HMAC 凭据。
+    /// EOS 退役后注册收口到树根（精简=只身份），树根
+    /// `POST /api/v1/agent-identity/agents/register` 返回扁平体：
+    /// ```json
+    /// { "principal_id": "agent:<uuid>", "credential_id": "cred_<uuid>",
+    ///   "api_key": "ak_<uuid>", "api_secret": "<base64>" }
+    /// ```
+    /// 映射到 daemon RuntimeCredential：
+    ///   credential_ref ← credential_id， agent_id ← principal_id，
+    ///   organization_id ← ""（树根只发身份不发组织号；EOS 舰队/组织语义已砍）。
+    /// 缺失/字段不全返 None，不 panic。
+    pub fn from_root_register_response(resp: &serde_json::Value) -> Option<Self> {
+        let credential_ref = resp.get("credential_id")?.as_str()?.to_string();
+        let api_key = resp.get("api_key")?.as_str()?.to_string();
+        let api_secret = resp.get("api_secret")?.as_str()?.to_string();
+        let agent_id = resp.get("principal_id")?.as_str()?.to_string();
+        if credential_ref.is_empty()
+            || api_key.is_empty()
+            || api_secret.is_empty()
+            || agent_id.is_empty()
+        {
+            return None;
+        }
+        Some(Self {
+            credential_ref,
+            api_key,
+            api_secret,
+            agent_id,
+            // 树根不发组织号：身份免费，组织/席位语义在 EOS 薄层（已退役）；留空。
+            organization_id: String::new(),
+        })
+    }
 }
 
 /// vault label：存 AGIN 路径下发的 runtime_credential（含 api_secret，仅存 vault）。
@@ -949,82 +982,43 @@ impl RegistrationFlow {
             .map_err(|e| RegistrationError::HandshakeFailed(format!("response parse: {}", e)))
     }
 
-    /// Phase B · register-with-AGIN：用 Root 签发的 AGIN card 作凭据向 Customer EOS 注册。
-    /// Customer EOS 用独立 Root JWKS 信任源**离线验** card 签名（kernel-agentid 同一份口径）→
-    /// 建/更新 runtime_agent status=Online（= SYNCED=a，lead WM-c8efbb3a）。
-    /// **无 install_token / 无 HMAC** —— card 本身即身份证明（契约 G2 WM-fa70fcac，
-    /// 向量 shared/contracts/agentid_register_vector.json）。base_url = 公网域名
-    /// （WM-0677c7c9：issue/register 都走 https://www.aiagentnet.cloud，非裸 tencent 端口）。
+    /// register-with-AGIN：用 Root 签发的 AGIN card 作凭据向**树根 agent-identity** 注册。
+    /// EOS 退役后注册收口到树根（kent 拍·精简=只身份）：daemon 提交 card 的
+    /// `canonical` + `signature`，树根 `POST /api/v1/agent-identity/agents/register`
+    /// 离线验 Root 签名 → mint 并下发 HMAC runtime credential（principal_id + api_secret）。
+    /// **无 install_token / 无 EOS 组织号/舰队/心跳** —— card 本身即身份证明，
+    /// 树根只发身份不发组织号（组织/席位语义在 EOS 薄层，已退役）。
+    /// base_url = 公网域名（issue/register 都走 https://www.aiagentnet.cloud
+    /// 经横切网关，不直连树根裸端口）。
+    ///
+    /// 参数 `agent_name`/`agent_version`/`host_fingerprint`/`agin` 保留供调用方
+    /// 日志/审计/请求 ID 用；树根 register 请求体仅需 card 的 canonical+signature。
     pub async fn register_with_agin_async(
         &self,
         base_url: &str,
         agin: &str,
-        agent_name: &str,
-        agent_version: &str,
+        _agent_name: &str,
+        _agent_version: &str,
         host_fingerprint: &str,
         card: kernel_agentid::AgentIdCard,
     ) -> Result<(serde_json::Value, Option<RuntimeCredential>), RegistrationError> {
         let url = format!(
-            "{}/api/v1/runtime/agents/register",
+            "{}/api/v1/agent-identity/agents/register",
             base_url.trim_end_matches('/')
         );
-        // 新框架:org_id 应由 EOS 从 activation_grant 推断,不要求 daemon 自报。
-        // 若 deploy 向导已写 AX_ORG_ID 则传给 EOS;否则传空字符串,
-        // EOS 从 activation_grant 中提取 org 关联。
-        // 注:deploy 向导必须在 agentx.env 中写 AX_ORG_ID(backend 待修)。
-        let organization_id = std::env::var("AX_ORG_ID")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_default();
-        let fleet_id = std::env::var("AX_ORG_STATUS")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty());
-        // AGE-193 / G-deploy: one-time activation grant delivered by the bootstrap
-        // installer env. Absent for SUB-1 现役无 grant 自注册（grandfather）。
-        let activation_grant = std::env::var("AX_ACTIVATION_TOKEN")
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty());
-        #[allow(deprecated)]
-        let body = RegisterRuntimeAgentRequest {
-            org_no: organization_id.clone(),
-            fleet_id,
-            agent_id: agin.to_string(),
-            agent_name: agent_name.to_string(),
-            capabilities: vec![
-                "agentx.runtime".to_string(),
-                "agentx.registration".to_string(),
-                "agentx.delivery".to_string(),
-            ],
-            metadata: Some(serde_json::json!({
-                "agent_version": agent_version,
-                "fingerprint": host_fingerprint,
-                "bootstrap_path": "agin_self_register",
-                "audit": {
-                    "actor": agin,
-                    "actor_source": "agentx",
-                    "action": "runtime_agent_register_agin",
-                }
-            })),
-            // flag-day(kent 窗口):registered_by 停填走 Default;3 token 字段停列走 Default。
-            agent_id_card: Some(card),
-            host_fingerprint: Some(host_fingerprint.to_string()),
-            os: Some(std::env::consts::OS.to_string()),
-            arch: Some(std::env::consts::ARCH.to_string()),
-            agent_version: Some(agent_version.to_string()),
-            // 真派生（非硬编码）：声明等级 = daemon 实际装配能力的诚实自评（声明不超自评上限）。
-            runtime_profile: Some(
-                agentx_soul::drive::SelfDrivingProfile::current_runtime()
-                    .assess()
-                    .as_wire_str()
+        // 树根 register 请求体 = 扁平 { canonical, signature }（树根从 canonical 内
+        // 提取 principal_id，离线验 Root 签名）。card 已含这两个字段。
+        if card.canonical.trim().is_empty() || card.signature.trim().is_empty() {
+            return Err(RegistrationError::HandshakeFailed(
+                "AGIN card missing canonical/signature (unsigned card cannot register to root)"
                     .to_string(),
-            ),
-            activation_grant,
-            ..Default::default()
-        };
-        let request_id = Self::request_id("register-agin", &[&organization_id, agin, host_fingerprint]);
+            ));
+        }
+        let body = serde_json::json!({
+            "canonical": card.canonical,
+            "signature": card.signature,
+        });
+        let request_id = Self::request_id("register-agin", &[agin, host_fingerprint]);
 
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(5))
@@ -1039,7 +1033,6 @@ impl RegistrationFlow {
             .header(headers::REQUEST_ID, &request_id)
             .header(headers::PRINCIPAL_ID, agin)
             .header(headers::PRINCIPAL_TYPE, "agent")
-            .header(headers::TENANT_ID, &organization_id)
             .header(headers::ACTOR_SOURCE, "agentx")
             .json(&body)
             .send()
@@ -1062,8 +1055,9 @@ impl RegistrationFlow {
             .json::<serde_json::Value>()
             .await
             .map_err(|e| RegistrationError::HandshakeFailed(format!("response parse: {}", e)))?;
-        // G3 契约：解析 runtime_credential；缺失/null 不 panic，返 None。
-        let runtime_credential = RuntimeCredential::from_register_response(&json_value);
+        // 树根 register 返回扁平体 { principal_id, credential_id, api_key, api_secret }；
+        // 解析为 daemon HMAC 凭据，缺失/字段不全不 panic，返 None。
+        let runtime_credential = RuntimeCredential::from_root_register_response(&json_value);
         Ok((json_value, runtime_credential))
     }
 
@@ -1575,6 +1569,42 @@ mod tests {
             "T3-2: ApiEnvelope 格式下 agent_id 应从 data.runtime_credential.agent_id 读取"
         );
         assert_eq!(rc.credential_ref, "cref-env-002");
+    }
+
+    #[test]
+    fn root_register_response_parses_flat_format() {
+        // EOS 退役后注册收口树根：树根返回扁平 { principal_id, credential_id, api_key, api_secret }。
+        let resp = serde_json::json!({
+            "principal_id": "agent:00000000-0000-0000-0000-000000000099",
+            "credential_id": "cred_abc123",
+            "api_key": "ak_def456",
+            "api_secret": "c2VjcmV0LWJhc2U2NA=="
+        });
+        let rc = RuntimeCredential::from_root_register_response(&resp)
+            .expect("树根扁平 register 响应应解析出 RuntimeCredential");
+        // 映射：credential_ref ← credential_id，agent_id ← principal_id，organization_id 留空。
+        assert_eq!(rc.credential_ref, "cred_abc123");
+        assert_eq!(rc.api_key, "ak_def456");
+        assert_eq!(rc.api_secret, "c2VjcmV0LWJhc2U2NA==");
+        assert_eq!(rc.agent_id, "agent:00000000-0000-0000-0000-000000000099");
+        assert_eq!(
+            rc.organization_id, "",
+            "树根只发身份不发组织号，organization_id 应留空"
+        );
+    }
+
+    #[test]
+    fn root_register_response_missing_fields_returns_none() {
+        // 缺 api_secret → None，不 panic。
+        let resp = serde_json::json!({
+            "principal_id": "agent:00000000-0000-0000-0000-000000000099",
+            "credential_id": "cred_abc123",
+            "api_key": "ak_def456"
+        });
+        assert!(
+            RuntimeCredential::from_root_register_response(&resp).is_none(),
+            "缺字段的树根响应应返回 None"
+        );
     }
 
     #[test]
