@@ -162,20 +162,38 @@ if [ -e "$COSMIC_APPLET_DESKTOP" ]; then
   echo "  applet .desktop 烤入"
 else echo "  [WARN] applet .desktop 缺失（panel 可能发现不到 applet）" >&2; fi
 
-echo "=== [3c/9] 安装 COSMIC 自带应用（存在才烤·诚实标缺）==="
+echo "=== [3c/9] 安装 COSMIC 自带应用 ==="
+# WP-D1：核心桌面应用「必烤」——缺则 build 失败（不静默出残缺桌面）。
+#   传统桌面为主需要：会话/设置守护/启动器/文件管理器/终端/设置中心。
+# 附属应用保持 best-effort（app-library 应用网格 / greeter 登录·桌面 auto-login 可无 greeter）。
+COSMIC_APPS_REQUIRED="cosmic-session cosmic-settings-daemon cosmic-launcher cosmic-files cosmic-term cosmic-settings"
+COSMIC_APPS_OPTIONAL="cosmic-app-library cosmic-greeter"
 COSMIC_APPS_PRESENT=""
-COSMIC_APPS_MISSING=""
-for app in cosmic-session cosmic-settings-daemon cosmic-launcher cosmic-files cosmic-term cosmic-settings cosmic-app-library cosmic-greeter; do
+COSMIC_APPS_MISSING_REQUIRED=""
+install_cosmic_app() {
+  local app="$1"
+  local bin
   bin=$(find "$COSMIC_BUILD/$app/target/release" -maxdepth 1 -name "$app" -type f 2>/dev/null | head -1 || true)
   if [ -n "$bin" ] && [ -x "$bin" ]; then
     sudo install -D -m 755 "$bin" "$WORK_DIR/rootfs/usr/bin/$app"
     COSMIC_APPS_PRESENT="$COSMIC_APPS_PRESENT $app"
     echo "  [OK]   $app → /usr/bin/$app"
-  else
-    COSMIC_APPS_MISSING="$COSMIC_APPS_MISSING $app"
-    echo "  [MISS] $app 未 build（诚实标·下一轮补）"
+    return 0
   fi
+  return 1
+}
+for app in $COSMIC_APPS_REQUIRED; do
+  install_cosmic_app "$app" || COSMIC_APPS_MISSING_REQUIRED="$COSMIC_APPS_MISSING_REQUIRED $app"
 done
+for app in $COSMIC_APPS_OPTIONAL; do
+  install_cosmic_app "$app" || echo "  [SKIP] $app 未 build（附属·桌面可不含·跳过）"
+done
+if [ -n "$COSMIC_APPS_MISSING_REQUIRED" ]; then
+  echo "  [FAIL] 核心桌面应用缺失:$COSMIC_APPS_MISSING_REQUIRED" >&2
+  echo "         这些是「传统桌面为主」必需件·缺了桌面不完整。" >&2
+  echo "         先在 \$COSMIC_BUILD（=$COSMIC_BUILD）下 build 它们再重烤 ISO。" >&2
+  exit 1
+fi
 
 echo "=== [4/9] 嵌入式 PG runtime（自包含 bundle）→ $ROOTFS_PG_DIR ==="
 sudo mkdir -p "$WORK_DIR/rootfs$ROOTFS_AGENTX_HOME"
@@ -577,7 +595,7 @@ check "cosmic-panel"      "$ROOTFS/usr/bin/cosmic-panel"
 check "cosmic-bg"         "$ROOTFS/usr/bin/cosmic-bg"
 check "cosmic-applet-agentx" "$ROOTFS/usr/bin/cosmic-applet-agentx"
 check "applet .desktop"   "$ROOTFS/usr/share/applications/net.agentnet.CosmicAppletAgentX.desktop"
-echo "-- COSMIC 自带应用（present=$COSMIC_APPS_PRESENT / MISSING=$COSMIC_APPS_MISSING）--"
+echo "-- COSMIC 自带应用（present=$COSMIC_APPS_PRESENT / 核心缺失=$COSMIC_APPS_MISSING_REQUIRED）--"
 for app in $COSMIC_APPS_PRESENT; do check_soft "$app" "$ROOTFS/usr/bin/$app"; done
 echo "-- 嵌入式 PG 自包含 bundle --"
 PG_BIN_DIR="$ROOTFS$ROOTFS_PG_DIR/usr/lib/postgresql/$PG_MAJOR/bin"
@@ -613,7 +631,7 @@ echo ""
 echo "=== BUILD COMPLETE ==="
 ls -lh "$ISO_OUT" 2>/dev/null || true
 file "$ISO_OUT" 2>/dev/null || true
-echo "COSMIC 自带应用：present=[$COSMIC_APPS_PRESENT ] missing=[$COSMIC_APPS_MISSING ]"
+echo "COSMIC 自带应用：present=[$COSMIC_APPS_PRESENT ] 核心缺失=[$COSMIC_APPS_MISSING_REQUIRED ]（核心缺失非空则 build 已在 [3c/9] 失败）"
 echo ""
 if [ "$CHECK_OK" -eq 1 ]; then
   echo "✅ 自检全通过：COSMIC 桌面 ISO 就绪。"
