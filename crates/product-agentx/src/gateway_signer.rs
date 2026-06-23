@@ -8,11 +8,16 @@
 //!   canonical = im_agent_request(method, path, principal_id, ts, nonce)
 //!             = "im_agent_request:POST:/v1/chat/completions:agent:<uuid>:<ts>:<nonce>"
 //!   signed_payload = "{ts}.{canonical}"
-//!   signature = hex( HMAC-SHA256(api_secret_bytes, signed_payload_bytes) )
+//!   signature = base64( HMAC-SHA256(api_secret_bytes, signed_payload_bytes) )
+//!
+//! 🔴 编码必须是 base64::STANDARD：树根 verify_agent_hmac_in_process 只做
+//! base64::STANDARD.decode（agent-identity-service/src/lib.rs:1788）。发 hex 会被
+//! 当 base64 解成错字节 → verify 静默失败 → 401{valid:false}（不报 encoding 错）。
 //!
 //! 安全：api_secret 绝不写入日志（手动 impl Debug 脱敏）。
 
 use agentx_soul::model_access::client::AgentHmacSigner;
+use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
@@ -78,7 +83,9 @@ impl AgentHmacSigner for GatewayHmacSigner {
         let mut mac = HmacSha256::new_from_slice(self.api_secret.as_bytes())
             .expect("HMAC accepts any key length");
         mac.update(signed_payload.as_bytes());
-        let signature = hex::encode(mac.finalize().into_bytes());
+        // 🔴 base64::STANDARD（非 hex）：树根验签端只 base64::STANDARD.decode。
+        let signature =
+            base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
 
         let mut headers = vec![
             ("x-agent-principal-id".to_string(), self.principal_id.clone()),
@@ -101,7 +108,7 @@ mod tests {
     use super::*;
 
     /// 验证签名可被独立重现（杜绝拼错 canonical/signed_payload）。
-    /// 同时验证：4 个头、signature 为 64 字符小写 hex。
+    /// 同时验证：4 个头、signature 为 base64::STANDARD（树根验签端要求）。
     #[test]
     fn gateway_hmac_signer_sign_headers_verifiable() {
         let signer = GatewayHmacSigner::new(
@@ -133,12 +140,12 @@ mod tests {
         let ts: i64 = ts_str.parse().expect("timestamp must be integer");
         assert!(ts > 0, "timestamp must be positive unix seconds");
 
-        // signature 必须是 64 字符小写 hex（HMAC-SHA256 = 32 bytes = 64 hex chars）。
-        assert_eq!(signature.len(), 64, "signature must be 64 hex chars");
-        assert!(
-            signature.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-            "signature must be lowercase hex, got: {signature}"
-        );
+        // signature 必须是 base64::STANDARD（HMAC-SHA256 = 32 bytes → 44 字符含尾 '='）。
+        // 树根验签端只 base64::STANDARD.decode，必须解出 32 字节。
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&signature)
+            .expect("signature must be valid base64::STANDARD");
+        assert_eq!(decoded.len(), 32, "HMAC-SHA256 raw must be 32 bytes");
 
         // 独立重算 canonical + signed_payload，断言 == 返回的 signature。
         let canonical = kernel_contracts::runtime_hmac_payloads::im_agent_request(
@@ -151,11 +158,12 @@ mod tests {
         let signed_payload = format!("{ts}.{canonical}");
         let mut mac = HmacSha256::new_from_slice(b"test-secret").unwrap();
         mac.update(signed_payload.as_bytes());
-        let expected = hex::encode(mac.finalize().into_bytes());
+        let expected =
+            base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
 
         assert_eq!(
             signature, expected,
-            "signature must match independently computed HMAC-SHA256"
+            "signature must match independently computed HMAC-SHA256 (base64)"
         );
     }
 
