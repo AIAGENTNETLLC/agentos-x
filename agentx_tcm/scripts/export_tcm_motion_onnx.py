@@ -99,9 +99,29 @@ def main() -> int:
     assert out4[0].shape == (4, cfg.num_joints, cfg.motor_cmd_per_joint), out4[0].shape
     print("动态 batch（batch=4）onnxruntime 推理 OK")
 
+    # ── INT8 动态量化（NPU 部署形态·定位文档 ~2.9MB INT8）──────
+    from onnxruntime.quantization import quantize_dynamic, QuantType
+
+    int8_path = os.path.join(tempfile.gettempdir(), "tcm_motion.int8.onnx")
+    quantize_dynamic(onnx_path, int8_path, weight_type=QuantType.QInt8)
+    int8_kb = os.path.getsize(int8_path) / 1024
+    shrink = (1 - int8_kb / size_kb) * 100
+    print(f"INT8 量化 OK：{int8_kb:.1f} KB（fp32 {size_kb:.1f} KB·缩 {shrink:.0f}%）")
+    assert int8_kb < size_kb, "INT8 应小于 fp32"
+
+    # INT8 模型 onnxruntime 推理 + 与 fp32 输出近似（量化误差有界）。
+    sess_q = ort.InferenceSession(int8_path, providers=["CPUExecutionProvider"])
+    q_out = sess_q.run(output_names, feed)
+    for name, fp32_t, q_t in zip(output_names, ref, q_out):
+        diff = np.abs(fp32_t.detach().numpy() - q_t).max()
+        print(f"INT8 vs fp32：{name} 最大差 {diff:.4f}")
+        assert diff < 0.2, f"{name} INT8 量化误差 {diff} 过大"
+    print("INT8 推理 OK·与 fp32 输出近似（量化误差有界·NPU 部署形态可用）")
+
     os.remove(onnx_path)
+    os.remove(int8_path)
     print("=" * 60)
-    print("TCM-Motion ONNX 导出 E3 smoke 全部通过 ✓（NPU 部署路径打通）")
+    print("TCM-Motion ONNX 导出 + INT8 量化 E3 smoke 全部通过 ✓（NPU 部署路径打通）")
     print("（NPU SDK 加载执行 + 200Hz 实时环 + EtherCAT/CAN 总线 = 硬件/集成·后续）")
     print("=" * 60)
     return 0
