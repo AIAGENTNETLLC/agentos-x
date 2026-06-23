@@ -1,6 +1,8 @@
 pub mod agent_comm;
 // B1 协调底座：职能类型（与权限级 AgentRole / 自由文本 persona.role 正交）
 pub mod agent_function;
+// B1 协调底座：职能 agent 进程模型 + 名册 + 真 intra-daemon 路由
+pub mod functional_agent;
 pub mod agent_id;
 pub mod browser_state;
 pub mod api;
