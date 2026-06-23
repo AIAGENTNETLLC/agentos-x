@@ -83,6 +83,44 @@ pub fn mcp_tools_to_capabilities(
         .collect()
 }
 
+/// 推断 builtin 工具的权限级别（注册表元数据·运行时真门仍在 `agentx_soul::security`）。
+fn infer_builtin_permission(name: &str) -> CapabilityPermission {
+    if agentx_soul::security::tool_requires_approval(name) {
+        return CapabilityPermission::Approval;
+    }
+    // 写/执行/对外类标记 → Operator；其余读类 → Low。
+    const OPERATOR_MARKERS: &[&str] = &[
+        "edit", "write", "exec", "powershell", "restart", "delete", "create", "update", "stop",
+        "navigate", "click", "type", "evaluate", "set", "send", "broadcast", "trigger", "invoke",
+        "cron", "remove", "shell", "repl", "worktree",
+    ];
+    let lc = name.to_ascii_lowercase();
+    if OPERATOR_MARKERS.iter().any(|m| lc.contains(m)) {
+        CapabilityPermission::Operator
+    } else {
+        CapabilityPermission::Low
+    }
+}
+
+/// B4：把 agent 的 builtin 工具目录（name, description）转成能力描述（source=Builtin）。
+/// 目录单一源 = `ConversationAutonomyEngine::allowed_tool_names`（防漂移）·权限按 security 分类。
+pub fn builtin_capabilities_from_catalog(catalog: &[(&str, &str)]) -> Vec<CapabilityDescriptor> {
+    catalog
+        .iter()
+        .map(|(name, desc)| {
+            let mut d = CapabilityDescriptor::new(
+                name,
+                name,
+                desc,
+                CapabilitySource::Builtin,
+                infer_builtin_permission(name),
+            );
+            d.when_to_use = desc.to_string();
+            d
+        })
+        .collect()
+}
+
 /// 能力来源形态（决定适配器·见设计文档 §2 适配器矩阵）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -291,6 +329,16 @@ impl CapabilityRegistry {
         }
         n
     }
+
+    /// 把 agent 的 builtin 工具目录登记进表（B4：内建工具也进统一注册表）。返回登记数。
+    pub fn register_builtin(&mut self, catalog: &[(&str, &str)]) -> usize {
+        let caps = builtin_capabilities_from_catalog(catalog);
+        let n = caps.len();
+        for c in caps {
+            self.register(c);
+        }
+        n
+    }
 }
 
 #[cfg(test)]
@@ -413,6 +461,28 @@ mod tests {
         assert_eq!(caps[0].summary, "MCP 工具 do_x"); // 无 description 兜底
         // 非法输入不 panic
         assert!(mcp_tools_to_capabilities("s", &serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn builtin_seed_classifies_permission() {
+        let cat = [
+            ("web.search", "搜索网页返回结果"),
+            ("file.edit", "编辑文件"),
+            ("shell.exec", "执行 shell 命令"),
+            ("file.read", "读文件"),
+        ];
+        let caps = builtin_capabilities_from_catalog(&cat);
+        assert_eq!(caps.len(), 4);
+        let find = |id: &str| caps.iter().find(|c| c.id == id).unwrap();
+        assert_eq!(find("web.search").source, CapabilitySource::Builtin);
+        assert_eq!(find("web.search").permission, CapabilityPermission::Low); // 读类
+        assert_eq!(find("file.read").permission, CapabilityPermission::Low);
+        assert_ne!(find("file.edit").permission, CapabilityPermission::Low); // 写类
+        assert_ne!(find("shell.exec").permission, CapabilityPermission::Low); // 执行类
+        // 登记可检索
+        let mut r = CapabilityRegistry::new();
+        assert_eq!(r.register_builtin(&cat), 4);
+        assert_eq!(r.search("网页").len(), 1);
     }
 
     #[test]

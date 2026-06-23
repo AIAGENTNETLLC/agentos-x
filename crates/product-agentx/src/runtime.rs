@@ -821,6 +821,8 @@ pub struct RuntimeShell {
     /// B1 协调底座：daemon 内职能 agent 名册（运营/财务/客服…多实例·真 intra-daemon 路由）。
     /// 空名册=单 agent 旧行为完全不变；由 `roster/functional_agents.json` 配置驱动建团队。
     functional_roster: std::sync::Mutex<crate::functional_agent::FunctionalAgentRoster>,
+    /// B3/B4 胜任链路：能力注册表（builtin + MCP + 产品能力统一登记·职能 agent 检索消费）。
+    capability_registry: std::sync::Mutex<crate::capability_registry::CapabilityRegistry>,
 }
 
 impl RuntimeShell {
@@ -840,7 +842,50 @@ impl RuntimeShell {
             functional_roster: std::sync::Mutex::new(
                 crate::functional_agent::FunctionalAgentRoster::new(),
             ),
+            capability_registry: std::sync::Mutex::new(
+                crate::capability_registry::CapabilityRegistry::new(),
+            ),
         }
+    }
+
+    /// B3/B4：daemon 启动登记 builtin 工具能力进注册表（单一源=allowed_tool_names·防漂移）。
+    /// 返回登记数。让注册表 live（职能 agent 可检索）；MCP/产品能力后续按需登记。
+    pub fn load_capability_registry(&self) -> usize {
+        let catalog = agentx_soul::conversation::ConversationAutonomyEngine::allowed_tool_names(
+            &agentx_soul::conversation::AgentXConversationInput::default(),
+        );
+        let mut reg = self.capability_registry.lock().unwrap();
+        reg.register_builtin(&catalog)
+    }
+
+    /// B4：按 query 检索能力（id, name, summary）·供职能 agent/tool.search 消费。
+    pub fn capability_search(&self, query: &str) -> Vec<(String, String, String)> {
+        self.capability_registry
+            .lock()
+            .unwrap()
+            .search(query)
+            .iter()
+            .map(|c| (c.id.clone(), c.name.clone(), c.summary.clone()))
+            .collect()
+    }
+
+    /// B4：某职能的能力包（id 列表）·设计文档 §4.3。
+    pub fn capabilities_for_function(
+        &self,
+        function: &crate::agent_function::AgentFunction,
+    ) -> Vec<String> {
+        self.capability_registry
+            .lock()
+            .unwrap()
+            .for_function(function)
+            .iter()
+            .map(|c| c.id.clone())
+            .collect()
+    }
+
+    /// 当前注册能力总数。
+    pub fn capability_count(&self) -> usize {
+        self.capability_registry.lock().unwrap().len()
     }
 
     /// B1：从 `roster/functional_agents.json`（经 state_store）加载并起职能 agent 团队。
@@ -2121,6 +2166,22 @@ impl RuntimeShell {
         let loop_started = std::time::Instant::now();
 
         let mut tick = tokio::time::interval(Duration::from_millis(poll_interval));
+
+        // B3/B4 胜任链路：daemon 启动登记 builtin 工具能力进注册表（让注册表 live·职能 agent 可检索）。
+        let cap_count = self.load_capability_registry();
+        if cap_count > 0 {
+            let ev = serde_json::json!({
+                "agin": &agin,
+                "capabilities": cap_count,
+                "source": "builtin",
+                "loaded_at": Utc::now().to_rfc3339(),
+            });
+            let ev_path = self
+                .storage_path
+                .join("evidence")
+                .join("capability_registry.json");
+            let _ = std::fs::write(&ev_path, serde_json::to_string_pretty(&ev).unwrap_or_default());
+        }
 
         // B1 协调底座：daemon 启动时按配置建职能 agent 团队（缺省=空名册=单 agent 旧行为不变）。
         let roster_spawned = self.load_functional_roster();

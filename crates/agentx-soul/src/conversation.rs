@@ -31,7 +31,7 @@ impl AgentXConversationError {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentXConversationInput {
     pub command_id: String,
     pub agent_id: String,
