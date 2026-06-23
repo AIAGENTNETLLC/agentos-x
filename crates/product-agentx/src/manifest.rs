@@ -124,7 +124,11 @@ pub struct RuntimeActionManifest {
 impl RuntimeActionManifest {
     pub fn l3_local_default() -> Self {
         Self {
-            profile: "L3".to_string(),
+            // 真派生（非硬编码）：profile 串 = daemon 实际装配能力的诚实自评（声明不超自评上限）。
+            profile: agentx_soul::drive::SelfDrivingProfile::current_runtime()
+                .assess()
+                .as_wire_str()
+                .to_string(),
             runtime_profile: RuntimeProfileMetadata::l3_full_agent_runtime(),
             action_classes: vec![
                 "shell_command".to_string(),

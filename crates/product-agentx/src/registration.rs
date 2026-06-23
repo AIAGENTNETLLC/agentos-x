@@ -881,7 +881,13 @@ impl RegistrationFlow {
             os: Some(std::env::consts::OS.to_string()),
             arch: Some(std::env::consts::ARCH.to_string()),
             agent_version: Some(agent_version.to_string()),
-            runtime_profile: Some("L3".to_string()),
+            // 真派生（非硬编码）：声明等级 = daemon 实际装配能力的诚实自评（声明不超自评上限）。
+            runtime_profile: Some(
+                agentx_soul::drive::SelfDrivingProfile::current_runtime()
+                    .assess()
+                    .as_wire_str()
+                    .to_string(),
+            ),
             // Standard HMAC path carries no activation grant (bootstrap-only field).
             activation_grant: None,
             // 停列的 install_token/target_id/install_token_envelope 走 Default(待 backend 步③删字段)。
@@ -1008,7 +1014,13 @@ impl RegistrationFlow {
             os: Some(std::env::consts::OS.to_string()),
             arch: Some(std::env::consts::ARCH.to_string()),
             agent_version: Some(agent_version.to_string()),
-            runtime_profile: Some("L3".to_string()),
+            // 真派生（非硬编码）：声明等级 = daemon 实际装配能力的诚实自评（声明不超自评上限）。
+            runtime_profile: Some(
+                agentx_soul::drive::SelfDrivingProfile::current_runtime()
+                    .assess()
+                    .as_wire_str()
+                    .to_string(),
+            ),
             activation_grant,
             ..Default::default()
         };

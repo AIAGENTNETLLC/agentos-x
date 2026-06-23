@@ -935,6 +935,103 @@ impl RuntimeShell {
             .len()
     }
 
+    /// 召回上限：注入自驱规划 prompt 的「学过的技能」最多几条（防 prompt 爆长）。
+    const SKILL_RECALL_TOP_N: usize = 3;
+    /// 晋级阈值：一条 Draft 技能被真复用且成功累计达到此次数 → 晋级 Active。
+    const SKILL_PROMOTE_SUCCESS_THRESHOLD: u64 = 1;
+
+    /// 🔴 越用越强接通点 ①：按当前 goal 文本从已抽技能库召回 top-N 相关技能。
+    ///
+    /// 不限 `state=Active`（自抽技能恒 `Draft`·若只看 Active 等于库永远召不回·断链根因）。
+    /// 纯读 `skill_store`·不引重 IO。按 goal 命中 trigger_keywords / 步骤动作 / 名称描述打分·
+    /// 取分 > 0 的 top-N。库空 / 无匹配 → 返回空（调用方据此不注入·不 panic）。
+    fn recall_learned_skills(&self, goal: &str, top_n: usize) -> Vec<agent_skill::SkillEntity> {
+        let goal_lower = goal.to_lowercase();
+        let store = self.skill_store.lock().unwrap();
+        let mut scored: Vec<(agent_skill::SkillEntity, f64)> = store
+            .search_skills("", None, None)
+            .into_iter()
+            .map(|skill| {
+                let mut score = 0.0_f64;
+                for kw in &skill.index.trigger_keywords {
+                    if !kw.is_empty() && goal_lower.contains(&kw.to_lowercase()) {
+                        score += 0.3;
+                    }
+                }
+                for step in &skill.steps {
+                    if !step.action.is_empty() && goal_lower.contains(&step.action.to_lowercase()) {
+                        score += 0.2;
+                    }
+                }
+                if !skill.name.is_empty() && goal_lower.contains(&skill.name.to_lowercase()) {
+                    score += 0.2;
+                }
+                // 复用越成功权重越高（越用越强：已被验证的技能优先召回）。
+                score += skill.metrics.success_rate * 0.2;
+                (skill, score)
+            })
+            .filter(|(_, score)| *score > 0.0)
+            .collect();
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        scored.truncate(top_n);
+        scored.into_iter().map(|(s, _)| s).collect()
+    }
+
+    /// 把召回到的技能格式化成注入 system prompt 的简短摘要行（名 + 动作序列摘要）。
+    /// 控制长度：每条技能动作序列最多列前 6 个动作。
+    fn format_learned_skills(skills: &[agent_skill::SkillEntity]) -> Vec<String> {
+        skills
+            .iter()
+            .map(|s| {
+                let actions: Vec<&str> = s
+                    .steps
+                    .iter()
+                    .take(6)
+                    .map(|step| step.action.as_str())
+                    .collect();
+                format!("「{}」: {}", s.name, actions.join(" → "))
+            })
+            .collect()
+    }
+
+    /// 🔴 越用越强接通点 ②：本轮被真复用的技能记一次复用结果（成功/失败）。
+    ///
+    /// `update_metrics`（usage+1·成功累计）→ 达 `SKILL_PROMOTE_SUCCESS_THRESHOLD` 次成功复用且仍
+    /// 为 `Draft` → 晋级 `Active`（经复用验证的技能转正）→ persist 回 `skills/extracted_skills.json`。
+    /// 找不到技能 / persist 失败都不崩（如实告警）。
+    fn record_skill_reuse(&self, skill_id: &str, success: bool, execution_time_ms: u64) {
+        let snapshot = {
+            let mut store = self.skill_store.lock().unwrap();
+            if store.update_metrics(skill_id, success, execution_time_ms).is_none() {
+                return; // 库里没这条·静默
+            }
+            // 达成功复用阈值且仍 Draft → 晋级 Active。
+            if let Some(skill) = store.get_skill(skill_id) {
+                let successes = skill
+                    .metrics
+                    .total_executions
+                    .saturating_sub(skill.metrics.total_failures);
+                if skill.state == agent_skill::SkillState::Draft
+                    && successes >= Self::SKILL_PROMOTE_SUCCESS_THRESHOLD
+                {
+                    let mut promoted = skill.clone();
+                    promoted.state = agent_skill::SkillState::Active;
+                    promoted.metadata.updated_at = chrono::Utc::now();
+                    store.update_skill(skill_id, promoted);
+                }
+            }
+            store.search_skills("", None, None) // 全量快照（持久化用）
+        };
+        if let Ok(json) = serde_json::to_vec(&snapshot) {
+            if let Err(e) = self
+                .state_store
+                .write(std::path::Path::new("skills/extracted_skills.json"), &json)
+            {
+                tracing::warn!("[skill] 复用计数 persist 失败: {e}");
+            }
+        }
+    }
+
     /// B5/L3 状态监控：把一条自驱执行轨迹推入近窗 buffer（有界）并对全窗做异常检测。
     ///
     /// `detect_anomalies` 是纯函数（样本不足返回空·不误判）。返回检出的异常（HighFailureRate /
@@ -1836,6 +1933,7 @@ impl RuntimeShell {
         persona: &crate::persona::AgentPersona,
         function: Option<&crate::agent_function::AgentFunction>,
         capability_ids: &[String],
+        learned_skills: &[String],
     ) -> String {
         let agent_block = format!(
             "你叫 {}，角色：{}，风格：{}。",
@@ -1846,6 +1944,21 @@ impl RuntimeShell {
             &agent_block,
             None, // 自驱无对话用户
         );
+        // 🔴 越用越强接通点 ①：把自驱循环过去学到的相关技能注入规划 prompt。
+        // 让 LLM 下轮规划能看到自己学过的可复用动作序列（库空 → 不注入·不爆长）。
+        let learned_skills_block = if learned_skills.is_empty() {
+            String::new()
+        } else {
+            let lines = learned_skills
+                .iter()
+                .map(|s| format!("- {s}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!(
+                "\n\n【你过去学到的相关技能（可复用·按需参考）】\n{lines}\n\
+                 这些是你之前成功执行总结出的动作序列；若与当前目标契合可优先复用其步骤，否则忽略。"
+            )
+        };
         let function_block = match function {
             Some(f) => {
                 let caps = if capability_ids.is_empty() {
@@ -1865,7 +1978,7 @@ impl RuntimeShell {
             None => String::new(),
         };
         format!(
-            "{base}{function_block}\n\n【自驱模式附加铁律】根据当前目标，调用可用工具推进任务。\
+            "{base}{learned_skills_block}{function_block}\n\n【自驱模式附加铁律】根据当前目标，调用可用工具推进任务。\
              工具执行结果会回灌到对话，多轮直到任务完成或无需更多工具调用为止。\
              铁律：只调已列出的工具；最终给出中文总结回复。"
         )
@@ -1933,8 +2046,11 @@ impl RuntimeShell {
         // ── WP-3 / WP-F2：自驱路径人设注入 ──────────────────────────────────────────────
         // 用传入 persona 拼 agent_block（替代固定 load_agent_persona·让职能 agent 注入自己人设）。
         // function Some 时追加职能身份段（职能 + 办公能力 capability_id 范围）。
+        // 🔴 越用越强接通点 ①：按 goal 召回过去学到的技能注入规划 prompt（库空→空→不注入）。
+        let recalled_skills = self.recall_learned_skills(goal, Self::SKILL_RECALL_TOP_N);
+        let learned_skills_lines = Self::format_learned_skills(&recalled_skills);
         let self_drive_system_text =
-            Self::build_self_drive_system_prompt(persona, function, capability_ids);
+            Self::build_self_drive_system_prompt(persona, function, capability_ids, &learned_skills_lines);
 
         let system_msg = LlmChatMessage::system(self_drive_system_text);
         let user_msg = LlmChatMessage::user(format!(
@@ -1947,6 +2063,8 @@ impl RuntimeShell {
         let mut pending_decisions: Vec<serde_json::Value> = Vec::new();
         let mut final_text = String::new();
         let mut prev_call_sig: Option<String> = None;
+        // 🔴 越用越强接通点 ②：本轮真正成功执行过的工具名集合（用于判定召回技能是否被复用）。
+        let mut succeeded_tools: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         for _turn in 0..MAX_AGENTIC_TURNS {
             let comp = match client.complete_chat(&messages, &tool_catalog).await {
@@ -2019,6 +2137,9 @@ impl RuntimeShell {
                         let result = executor.execute_tool_pub(&call_name, &call_args).await;
                         let result_json = serde_json::to_string(&result.output)
                             .unwrap_or_else(|_| "{}".to_string());
+                        if result.status == "completed" {
+                            succeeded_tools.insert(result.tool_name.clone());
+                        }
                         all_tool_results.push(serde_json::json!({
                             "tool_name": result.tool_name,
                             "status": result.status,
@@ -2029,12 +2150,36 @@ impl RuntimeShell {
             }
         }
 
+        // 🔴 越用越强接通点 ②：判定召回技能是否被真复用并记一次复用结果。
+        // 复用判定：技能所有步骤动作都出现在本轮成功执行的工具集合里（动作序列被真跑通）。
+        // 命中 → update_metrics(success) + 达阈值 Draft→Active 晋级 + persist。
+        let mut reused_skill_ids: Vec<String> = Vec::new();
+        for skill in &recalled_skills {
+            if skill.steps.is_empty() {
+                continue;
+            }
+            let all_steps_ran = skill
+                .steps
+                .iter()
+                .all(|step| succeeded_tools.contains(&step.action));
+            if all_steps_ran {
+                self.record_skill_reuse(
+                    &skill.skill_id,
+                    true,
+                    skill.metrics.avg_execution_time_ms,
+                );
+                reused_skill_ids.push(skill.skill_id.clone());
+            }
+        }
+
         serde_json::json!({
             "status": if pending_decisions.is_empty() { "completed" } else { "partial_pending_l5" },
             "tool_turns": tool_turns,
             "tool_results_count": all_tool_results.len(),
             "pending_decisions_count": pending_decisions.len(),
             "pending_decisions": pending_decisions,
+            "skills_recalled": recalled_skills.len(),
+            "skills_reused": reused_skill_ids,
             "final_text": final_text,
         })
     }

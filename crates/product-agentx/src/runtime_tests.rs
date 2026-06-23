@@ -2773,6 +2773,7 @@ fn wpf2_system_prompt_injects_function_identity_and_capabilities() {
         &persona,
         Some(&AgentFunction::Finance),
         &caps,
+        &[],
     );
     // 含职能身份（中文名）
     assert!(
@@ -2793,10 +2794,15 @@ fn wpf2_system_prompt_injects_function_identity_and_capabilities() {
 fn wpf2_system_prompt_single_agent_path_has_no_function_block() {
     // 单 agent 路径（function=None）：无职能身份段·行为与重构前一致（回归）。
     let persona = crate::persona::AgentPersona::default();
-    let prompt = RuntimeShell::build_self_drive_system_prompt(&persona, None, &[]);
+    let prompt = RuntimeShell::build_self_drive_system_prompt(&persona, None, &[], &[]);
     assert!(!prompt.contains("【职能身份】"), "单 agent 路径不得注入职能身份段");
     assert!(prompt.contains("自驱模式附加铁律"), "单 agent 仍含自驱铁律");
     assert!(prompt.contains(&persona.name), "含 agent 自身人设名字");
+    // 无召回技能（learned_skills 空）→ 不注入「学到的技能」段·不爆长。
+    assert!(
+        !prompt.contains("你过去学到的相关技能"),
+        "空技能库不得注入学到的技能段"
+    );
 }
 
 #[test]
@@ -2864,4 +2870,109 @@ async fn wpf2_reasoning_runs_for_agent_with_inbox() {
     // 再 tick：inbox 已 drain 空 → no-op。
     let ran2 = shell.tick_functional_roster_reasoning(3_000).await;
     assert_eq!(ran2, 0, "drain 后 inbox 空 → 不再跑");
+}
+
+// ── 🔴 越用越强：技能召回注入自驱规划 + Draft→Active 晋级 + profile 真派生 ──────────
+
+#[test]
+fn self_drive_prompt_injects_recalled_learned_skills() {
+    // 接通点 ①：库里有与 goal 契合的技能 → 自驱规划 prompt 注入「学到的技能」段。
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let now = Utc::now();
+    // 抽一条技能（动作序列 set:foo / set:bar）入库。
+    shell.extract_and_store_skill(
+        &clean_success_trace("task-recall", &["set:foo", "set:bar"]),
+        now,
+    );
+    assert_eq!(shell.skill_count(), 1);
+
+    // goal 含技能步骤动作 → 应被召回。
+    let goal = "推进任务：需要 set:foo 然后 set:bar 完成对账";
+    let recalled = shell.recall_learned_skills(goal, 3);
+    assert_eq!(recalled.len(), 1, "goal 命中步骤动作应召回 1 条技能");
+
+    let lines = RuntimeShell::format_learned_skills(&recalled);
+    let persona = crate::persona::AgentPersona::default();
+    let prompt = RuntimeShell::build_self_drive_system_prompt(&persona, None, &[], &lines);
+    assert!(
+        prompt.contains("你过去学到的相关技能"),
+        "有匹配技能时 prompt 必须含学到的技能段: {prompt}"
+    );
+    assert!(prompt.contains("set:foo"), "应含召回技能的动作序列");
+}
+
+#[test]
+fn self_drive_recall_empty_store_does_not_inject_or_panic() {
+    // 接通点 ① 降级：库空 → 召回空 → 不注入·不 panic。
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let recalled = shell.recall_learned_skills("任意目标 set:nothing", 3);
+    assert!(recalled.is_empty(), "空库应召回空");
+    let lines = RuntimeShell::format_learned_skills(&recalled);
+    let persona = crate::persona::AgentPersona::default();
+    let prompt = RuntimeShell::build_self_drive_system_prompt(&persona, None, &[], &lines);
+    assert!(
+        !prompt.contains("你过去学到的相关技能"),
+        "空库不得注入学到的技能段"
+    );
+}
+
+#[test]
+fn skill_reuse_updates_metrics_and_promotes_draft_to_active() {
+    // 接通点 ②：技能被真复用 → update_metrics(成功) + 达阈值 Draft→Active 晋级 + persist。
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let now = Utc::now();
+    let skill_id = shell
+        .extract_and_store_skill(
+            &clean_success_trace("task-reuse", &["set:foo", "set:bar"]),
+            now,
+        )
+        .expect("应抽到技能");
+
+    // 抽出时恒 Draft·指标从零。
+    {
+        let store = shell.skill_store.lock().unwrap();
+        let s = store.get_skill(&skill_id).unwrap();
+        assert_eq!(s.state, agent_skill::SkillState::Draft);
+        assert_eq!(s.metrics.usage_count, 0);
+    }
+
+    // 记一次成功复用 → usage+1·达阈值（1）→ 晋级 Active。
+    shell.record_skill_reuse(&skill_id, true, 5);
+    {
+        let store = shell.skill_store.lock().unwrap();
+        let s = store.get_skill(&skill_id).unwrap();
+        assert_eq!(s.metrics.usage_count, 1, "复用应 usage+1");
+        assert_eq!(s.metrics.total_executions, 1);
+        assert_eq!(s.metrics.total_failures, 0);
+        assert!((s.metrics.success_rate - 1.0).abs() < f64::EPSILON, "全成功 success_rate=1");
+        assert_eq!(
+            s.state,
+            agent_skill::SkillState::Active,
+            "成功复用达阈值应晋级 Active"
+        );
+    }
+
+    // persist 落盘：新 shell 从盘加载得到 Active 技能。
+    let shell2 = RuntimeShell::new(dir.path().to_path_buf());
+    assert_eq!(shell2.load_skill_store(), 1);
+    {
+        let store = shell2.skill_store.lock().unwrap();
+        let s = store.get_skill(&skill_id).unwrap();
+        assert_eq!(s.state, agent_skill::SkillState::Active, "晋级状态应已 persist");
+    }
+}
+
+#[test]
+fn runtime_profile_is_derived_from_assess_not_hardcoded() {
+    // 接通点 ③：声明等级 = current_runtime().assess() 真派生（非硬编码字面量）。
+    let derived = agentx_soul::drive::SelfDrivingProfile::current_runtime()
+        .assess()
+        .as_wire_str();
+    // manifest l3_local_default 的 profile 串应等于派生值（接线后能力齐 → L3）。
+    let manifest = crate::manifest::RuntimeActionManifest::l3_local_default();
+    assert_eq!(manifest.profile, derived, "manifest profile 应来自 assess() 派生");
+    assert_eq!(derived, "L3", "当前装配能力（学习+监控+召回）诚实自评 L3");
 }

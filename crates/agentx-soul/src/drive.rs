@@ -40,6 +40,17 @@ impl SelfDrivingLevel {
     pub fn is_registrable(&self) -> bool {
         !matches!(self, SelfDrivingLevel::L0)
     }
+
+    /// V5.0 线格式等级串（'L0'|'L1'|'L2'|'L3'）。注册/manifest/heartbeat 上报用——
+    /// 让声明值由 [`SelfDrivingProfile::current_runtime`]+[`assess`] 真派生，不再硬编码字面量。
+    pub fn as_wire_str(&self) -> &'static str {
+        match self {
+            SelfDrivingLevel::L0 => "L0",
+            SelfDrivingLevel::L1 => "L1",
+            SelfDrivingLevel::L2 => "L2",
+            SelfDrivingLevel::L3 => "L3",
+        }
+    }
 }
 
 /// Agent 自驱能力画像（V5.0 `SelfDrivingProfile`）。各 flag = daemon **实际装配**的能力，
