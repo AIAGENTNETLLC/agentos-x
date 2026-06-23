@@ -1,3 +1,5 @@
+mod oauth;
+
 use clap::{Parser, Subcommand};
 use product_agentx::{
     config::{ConfigStore, EntitlementConfig, EntitlementSubject, LlmRoutingSidecarExt},
@@ -224,6 +226,16 @@ enum Commands {
         foreground: bool,
         #[arg(long, default_value = "on_failure")]
         restart_policy: String,
+    },
+    /// OAuth 登录（PKCE 授权码流·浏览器登录拿人 JWT·用于订阅/用量 UI）。
+    ///
+    /// 实现 RFC 7636 PKCE S256 授权码流，打开浏览器让用户完成我们树根自有 OIDC 登录，
+    /// 获取人 JWT 后存 $AGENTX_HOME/credentials/oauth_tokens.json（0600）。
+    /// 铁律：JWT 只属于人，绝不入日志，绝不发给 agent。
+    OauthLogin {
+        /// 本地回调监听端口（默认 8765，必须与注册的 redirect_uri 精确匹配）。
+        #[arg(long, default_value = "8765")]
+        port: u16,
     },
 }
 
@@ -4539,6 +4551,9 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 println!("  Batch: {}/{}", report.current_batch, report.total_batches);
             }
         },
+        Commands::OauthLogin { port } => {
+            oauth::login(home, port).await?;
+        }
     }
     Ok(())
 }
