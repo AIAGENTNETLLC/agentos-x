@@ -145,6 +145,97 @@ pub fn skill_to_capability(
     d
 }
 
+/// 外部工具声明（operator 在 `tools/external_tools.json` 声明 API/CLI 类外部工具）。
+///
+/// B3 适配器矩阵的**声明半边**：把声明转成可发现能力（让职能 agent 检索到 ffmpeg 剪辑 /
+/// 图片生成 API 等外部工具）。**执行半边**（真调 HTTP API / spawn CLI）= 适配器运行时·按
+/// `source` 分发·偏集成/真机，不在此。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExternalToolSpec {
+    /// 稳定能力 id（如 `ffmpeg.clip`、`imagegen.create`）。
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub summary: String,
+    /// 形态：`api` / `cli`（其余按 api 兜底）。
+    #[serde(default)]
+    pub source: String,
+    /// 权限：`low` / `operator` / `approval`（默认 operator·外部工具保守）。
+    #[serde(default)]
+    pub permission: String,
+    /// 适用职能 code（空=通用·对所有职能可见）。
+    #[serde(default)]
+    pub functions: Vec<String>,
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    #[serde(default)]
+    pub when_to_use: String,
+}
+
+fn external_source(s: &str) -> CapabilitySource {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "cli" => CapabilitySource::Cli,
+        "mcp" => CapabilitySource::Mcp,
+        _ => CapabilitySource::Api, // api 兜底
+    }
+}
+
+fn external_permission(s: &str) -> CapabilityPermission {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "low" => CapabilityPermission::Low,
+        "approval" => CapabilityPermission::Approval,
+        _ => CapabilityPermission::Operator, // 外部工具默认 operator
+    }
+}
+
+/// B3：解析 `external_tools.json` → 能力描述（声明半边·operator 声明的外部工具变可检索发现）。
+/// 非法 JSON / 非数组 / 空 id 跳过·不崩。
+pub fn external_tools_to_capabilities(json: &str) -> Vec<CapabilityDescriptor> {
+    let specs: Vec<ExternalToolSpec> = match serde_json::from_str(json) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    specs
+        .into_iter()
+        .filter_map(|s| {
+            let id = s.id.trim().to_string();
+            if id.is_empty() {
+                return None;
+            }
+            let name = if s.name.trim().is_empty() {
+                id.clone()
+            } else {
+                s.name.trim().to_string()
+            };
+            let summary = if s.summary.trim().is_empty() {
+                name.clone()
+            } else {
+                s.summary.trim().to_string()
+            };
+            let mut d = CapabilityDescriptor::new(
+                &id,
+                &name,
+                &summary,
+                external_source(&s.source),
+                external_permission(&s.permission),
+            );
+            d.functions = s
+                .functions
+                .iter()
+                .map(|f| AgentFunction::from_str_ci(f))
+                .collect();
+            d.keywords = s.keywords;
+            d.when_to_use = if s.when_to_use.trim().is_empty() {
+                summary
+            } else {
+                s.when_to_use.trim().to_string()
+            };
+            Some(d)
+        })
+        .collect()
+}
+
 /// 能力来源形态（决定适配器·见设计文档 §2 适配器矩阵）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -365,6 +456,16 @@ impl CapabilityRegistry {
         }
         n
     }
+
+    /// 把 operator 声明的外部工具登记进表（B3 适配器矩阵声明半边·API/CLI 类）。返回登记数。
+    pub fn register_external_tools(&mut self, json: &str) -> usize {
+        let caps = external_tools_to_capabilities(json);
+        let n = caps.len();
+        for c in caps {
+            self.register(c);
+        }
+        n
+    }
 }
 
 #[cfg(test)]
@@ -546,5 +647,51 @@ mod tests {
         assert_eq!(hits[0].id, "skill-abc123");
         // skill 无 functions 限定 → 通用对所有职能可见。
         assert!(!r.for_function(&AgentFunction::CustomerService).is_empty());
+    }
+
+    #[test]
+    fn external_tools_declared_become_discoverable() {
+        let json = r#"[
+            {"id":"ffmpeg.clip","name":"视频剪辑","summary":"用 ffmpeg 裁剪转码视频","source":"cli","permission":"operator","functions":["marketing"],"keywords":["剪辑","转码","视频"]},
+            {"id":"imagegen.create","name":"图片生成","summary":"调用图片生成 API 出图","source":"api","keywords":["图片","生成","配图"]},
+            {"id":"  ","name":"空 id 跳过"}
+        ]"#;
+        let caps = external_tools_to_capabilities(json);
+        assert_eq!(caps.len(), 2, "空 id 跳过");
+        let ffmpeg = caps.iter().find(|c| c.id == "ffmpeg.clip").unwrap();
+        assert_eq!(ffmpeg.source, CapabilitySource::Cli);
+        assert_eq!(ffmpeg.permission, CapabilityPermission::Operator);
+        assert!(ffmpeg.functions.contains(&AgentFunction::Marketing));
+        let imagegen = caps.iter().find(|c| c.id == "imagegen.create").unwrap();
+        assert_eq!(imagegen.source, CapabilitySource::Api);
+        assert_eq!(imagegen.permission, CapabilityPermission::Operator); // 默认 operator
+        // 登记 + 检索
+        let mut r = CapabilityRegistry::new();
+        assert_eq!(r.register_external_tools(json), 2);
+        let hits = r.search("配图");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "imagegen.create");
+        // 营销职能看到 ffmpeg（限营销）+ imagegen（通用）；客服只看到通用 imagegen。
+        let mkt: Vec<&str> = r
+            .for_function(&AgentFunction::Marketing)
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert!(mkt.contains(&"ffmpeg.clip"));
+        assert!(mkt.contains(&"imagegen.create"));
+        let cs: Vec<&str> = r
+            .for_function(&AgentFunction::CustomerService)
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert!(!cs.contains(&"ffmpeg.clip"), "ffmpeg 限营销·客服不可见");
+        assert!(cs.contains(&"imagegen.create"), "imagegen 通用·客服可见");
+    }
+
+    #[test]
+    fn external_tools_invalid_json_tolerated() {
+        assert!(external_tools_to_capabilities("not json").is_empty());
+        assert!(external_tools_to_capabilities("{}").is_empty()); // 非数组
+        assert!(external_tools_to_capabilities("[]").is_empty());
     }
 }

@@ -972,6 +972,20 @@ impl RuntimeShell {
         n
     }
 
+    /// B3 适配器矩阵（声明半边）：从 `tools/external_tools.json` 加载 operator 声明的外部工具
+    /// （API/CLI 类）登记进可检索注册表·职能 agent 即可检索发现。返回登记数（缺省=0=无变化）。
+    pub fn load_external_tools(&self) -> usize {
+        let rel = std::path::Path::new("tools/external_tools.json");
+        let json = match self.state_store.read_to_string(rel) {
+            Some(s) => s,
+            None => return 0,
+        };
+        self.capability_registry
+            .lock()
+            .unwrap()
+            .register_external_tools(&json)
+    }
+
     /// B4：按 query 检索能力（id, name, summary）·供职能 agent/tool.search 消费。
     pub fn capability_search(&self, query: &str) -> Vec<(String, String, String)> {
         self.capability_registry
@@ -2357,6 +2371,21 @@ impl RuntimeShell {
                 .storage_path
                 .join("evidence")
                 .join("capability_registry.json");
+            let _ = std::fs::write(&ev_path, serde_json::to_string_pretty(&ev).unwrap_or_default());
+        }
+
+        // B3 适配器矩阵：加载 operator 声明的外部工具（API/CLI·缺省=无声明=无行为变化）。
+        let ext_tools = self.load_external_tools();
+        if ext_tools > 0 {
+            let ev = serde_json::json!({
+                "agin": &agin,
+                "external_tools": ext_tools,
+                "loaded_at": Utc::now().to_rfc3339(),
+            });
+            let ev_path = self
+                .storage_path
+                .join("evidence")
+                .join("external_tools.json");
             let _ = std::fs::write(&ev_path, serde_json::to_string_pretty(&ev).unwrap_or_default());
         }
 

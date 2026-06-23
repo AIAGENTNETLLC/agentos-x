@@ -2662,3 +2662,27 @@ fn extracted_skill_is_discoverable_in_capability_registry() {
         "自提取技能应可被 capability_search 发现"
     );
 }
+
+#[test]
+fn load_external_tools_makes_declared_tools_discoverable() {
+    let dir = tempfile::tempdir().unwrap();
+    // operator 声明外部工具到 tools/external_tools.json。
+    std::fs::create_dir_all(dir.path().join("tools")).unwrap();
+    std::fs::write(
+        dir.path().join("tools/external_tools.json"),
+        r#"[
+            {"id":"ffmpeg.clip","name":"视频剪辑","summary":"用 ffmpeg 剪辑视频","source":"cli","keywords":["剪辑","视频"]},
+            {"id":"stt.transcribe","name":"语音转文字","summary":"音频转写为文本","source":"api","keywords":["转写","字幕"]}
+        ]"#,
+    )
+    .unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    assert_eq!(shell.load_external_tools(), 2, "应加载 2 个外部工具");
+    // 职能 agent 可检索发现声明的外部工具。
+    assert!(shell.capability_search("剪辑").iter().any(|(id, _, _)| id == "ffmpeg.clip"));
+    assert!(shell.capability_search("字幕").iter().any(|(id, _, _)| id == "stt.transcribe"));
+    // 缺省（无声明文件）= 0 = 无行为变化。
+    let empty_dir = tempfile::tempdir().unwrap();
+    let shell2 = RuntimeShell::new(empty_dir.path().to_path_buf());
+    assert_eq!(shell2.load_external_tools(), 0);
+}
