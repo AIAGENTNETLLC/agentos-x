@@ -94,9 +94,53 @@ def main() -> int:
     assert o1["motor_cmd"].shape == (2, 1, single.config.motor_cmd_per_joint)
     print("单关节配置（num_joints=1·E0 闭环神经部分）forward OK")
 
+    # ── E1：LTC ODE 时序递归（隐状态随控制步连续演化·同构核心）──────
+    from agentx_tcm.model.motion import TCMMotionTemporal
+
+    tmodel = TCMMotionTemporal(cfg)
+    print(f"TCMMotionTemporal 参数量 = {tmodel.num_parameters():,}")
+    seq_len = 8
+    seq = [_dummy_sensors(batch, cfg) for _ in range(seq_len)]
+    outputs, h_final = tmodel(seq, dt=0.005)  # 200Hz 控制周期
+    assert len(outputs) == seq_len, f"应逐拍输出 {seq_len} 条·got {len(outputs)}"
+    assert h_final.shape == (batch, cfg.motion_state_dim), h_final.shape
+    for o in outputs:
+        assert o["motor_cmd"].shape == (batch, cfg.num_joints, cfg.motor_cmd_per_joint)
+        assert "hidden" in o
+    # 隐状态应跨拍演化（非无状态映射·有惯性/记忆=与一阶机械系统状态演化同构的体现）。
+    h1 = outputs[0]["hidden"]
+    hN = outputs[-1]["hidden"]
+    assert not torch.allclose(h1, hN), "LTC 隐状态应跨拍演化（时序递归真生效）"
+    print(f"E1 LTC 时序递归 OK：{seq_len} 拍序列·隐状态跨拍演化（同构核心生效）·末态 shape 对")
+
+    # 单步推理路径（200Hz 实时环每拍调一次·保留 h）。
+    h = tmodel.init_hidden(batch)
+    dt_t = torch.full((batch,), 0.005)
+    out_s, h2 = tmodel.forward_step(seq[0], h, dt_t)
+    assert out_s["motor_cmd"].shape == (batch, cfg.num_joints, cfg.motor_cmd_per_joint)
+    assert h2.shape == (batch, cfg.motion_state_dim)
+    print("E1 单步 forward_step OK（200Hz 实时环逐拍调用路径）")
+
+    # 序列可反向训练（轨迹跟踪一步）。
+    opt2 = AdamW(tmodel.parameters(), lr=1e-3)
+    tgt = torch.randn(batch, cfg.num_joints, cfg.motor_cmd_per_joint).tanh()
+    l0 = None
+    for step in range(15):
+        opt2.zero_grad()
+        outs, _ = tmodel(seq, dt=0.005)
+        loss = sum(
+            torch.nn.functional.mse_loss(o["motor_cmd"], tgt) for o in outs
+        ) / len(outs)
+        loss.backward()
+        opt2.step()
+        if step == 0:
+            l0 = loss.item()
+    print(f"E1 序列 tiny train：loss {l0:.4f} → {loss.item():.4f}（降 {(1 - loss.item() / l0) * 100:.1f}%）")
+    assert loss.item() < l0, "序列训练应下降"
+
     print("=" * 60)
-    print("TCM-Motion E0/E1 smoke 全部通过 ✓")
-    print("（MuJoCo 单关节闭环 + LTC↔机械系统同构验证 = 后续·需仿真/训练环境）")
+    print("TCM-Motion E0/E1 smoke 全部通过 ✓（含 LTC 时序递归同构核心）")
+    print("（MuJoCo 单关节闭环 + LTC↔机械系统同构数值验证 = 后续·需仿真/训练环境）")
     print("=" * 60)
     return 0
 

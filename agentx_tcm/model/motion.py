@@ -17,6 +17,8 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from .temporal_dynamics import LiquidTimeConstantCell
+
 
 @dataclass
 class MotionConfig:
@@ -145,6 +147,60 @@ class TCMMotion(nn.Module):
         out = self.selector(motion_state)
         out["motion_state"] = motion_state
         return out
+
+    def num_parameters(self) -> int:
+        return sum(p.numel() for p in self.parameters())
+
+
+class TCMMotionTemporal(nn.Module):
+    """E1 完整 TCM-Motion：encoder → **LTC ODE 时序递归** → selector。
+
+    LTC（Liquid Time-Constant）隐状态 ``h`` 随控制步以连续时间常数演化——**与一阶机械系统的
+    状态演化同构**（这是「LTC↔一阶机械系统同构」论点的工程载体：隐状态 = 系统状态·dt = 控制周期）。
+    处理传感序列（控制环逐拍）：每拍 ``sensors → encode → LTC(dt) → selector → motor_cmd``，
+    隐状态跨拍延续（有惯性/记忆·非无状态映射）。
+
+    单步用 ``forward_step``（200Hz 实时环每拍调一次·保留 ``h``）；离线/训练用 ``forward`` 跑整段序列。
+    时序行为 torch 可验（shape + 隐状态演化）·**MuJoCo 闭环与同构数值验证需仿真/训练·跳过**。
+    """
+
+    def __init__(self, config: MotionConfig = None):
+        super().__init__()
+        self.config = config or MotionConfig()
+        self.encoder = SensorEventEncoder(self.config)
+        self.ltc = LiquidTimeConstantCell(
+            self.config.motion_state_dim, self.config.motion_state_dim
+        )
+        self.selector = MotorActionSelector(self.config)
+
+    def init_hidden(self, batch: int, device=None) -> torch.Tensor:
+        """初始隐状态（系统静止态·零）。"""
+        return torch.zeros(batch, self.config.motion_state_dim, device=device)
+
+    def forward_step(self, sensors: dict, h: torch.Tensor, dt: torch.Tensor):
+        """一拍：sensors + 上一隐状态 → 电机指令 + 新隐状态。
+
+        ``dt``：``[B]``·控制周期秒数（200Hz=0.005）。返回 ``(out_dict, h_new)``。
+        """
+        x = self.encoder(**sensors)
+        h_new = self.ltc(x, h, dt)
+        out = self.selector(h_new)
+        out["hidden"] = h_new
+        return out, h_new
+
+    def forward(self, sensor_seq, dt: float = 0.005):
+        """跑整段传感序列（``list[dict]``·逐拍）。返回 ``(outputs: list[dict], h_final)``。"""
+        if not sensor_seq:
+            return [], None
+        ref = sensor_seq[0]["joint_pos"]
+        batch, device = ref.shape[0], ref.device
+        h = self.init_hidden(batch, device)
+        dt_t = torch.full((batch,), float(dt), device=device)
+        outputs = []
+        for sensors in sensor_seq:
+            out, h = self.forward_step(sensors, h, dt_t)
+            outputs.append(out)
+        return outputs, h
 
     def num_parameters(self) -> int:
         return sum(p.numel() for p in self.parameters())

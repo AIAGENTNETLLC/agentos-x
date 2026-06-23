@@ -12,4 +12,5 @@ from .motion import (
     SensorEventEncoder,
     MotorActionSelector,
     TCMMotion,
+    TCMMotionTemporal,
 )
