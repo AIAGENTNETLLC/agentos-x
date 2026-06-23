@@ -217,17 +217,59 @@ pub struct LlmChatCompletion {
     pub tool_calls: Vec<ToolCall>,
 }
 
+// ─── AgentHmacSigner trait ───────────────────────────────────────────────────
+
+/// soul 层签名注入点。
+///
+/// 实现在 product-agentx（携带 kernel_contracts + hmac 依赖），soul 层零依赖。
+/// 返回值为 `(header-name, header-value)` 对列表（所有字符串均为小写 header 名）。
+pub trait AgentHmacSigner: Send + Sync + std::fmt::Debug {
+    /// 为一次 LLM 请求生成 agent HMAC 头（method 固定 "POST"·path=协议请求路径）。
+    fn sign_headers(&self, method: &str, path: &str) -> Vec<(String, String)>;
+}
+
 // ─── LlmClient ───────────────────────────────────────────────────────────────
 
 pub struct LlmClient {
     endpoint: LlmEndpoint,
     network: Arc<dyn NetworkAccess>,
+    agent_hmac_signer: Option<Arc<dyn AgentHmacSigner>>,
 }
 
 impl LlmClient {
     pub fn new(endpoint: LlmEndpoint, network: Arc<dyn NetworkAccess>) -> Result<Self, LlmError> {
         endpoint.validate()?;
-        Ok(Self { endpoint, network })
+        Ok(Self { endpoint, network, agent_hmac_signer: None })
+    }
+
+    /// HMAC 网关模式：跳过 api_key 验证（api_key 可为空），注入 signer。
+    pub fn new_with_hmac_signer(
+        endpoint: LlmEndpoint,
+        network: Arc<dyn NetworkAccess>,
+        signer: Arc<dyn AgentHmacSigner>,
+    ) -> Result<Self, LlmError> {
+        if endpoint.base_url.trim().is_empty() {
+            return Err(LlmError::MissingBaseUrl);
+        }
+        if endpoint.model.trim().is_empty() {
+            return Err(LlmError::MissingModel);
+        }
+        Ok(Self { endpoint, network, agent_hmac_signer: Some(signer) })
+    }
+
+    /// 注入 HMAC signer（builder 风格）。
+    pub fn with_agent_hmac_signer(mut self, signer: Option<Arc<dyn AgentHmacSigner>>) -> Self {
+        self.agent_hmac_signer = signer;
+        self
+    }
+
+    /// 用新 signer 克隆出一个共享 network 的 LlmClient（供 ResilientLlmClient 传播 signer 用）。
+    pub fn clone_with_hmac_signer(&self, signer: Option<Arc<dyn AgentHmacSigner>>) -> Self {
+        Self {
+            endpoint: self.endpoint.clone(),
+            network: Arc::clone(&self.network),
+            agent_hmac_signer: signer,
+        }
     }
 
     /// 按场景从路由配置中选取 profile 并构建 `LlmClient`。
@@ -266,7 +308,7 @@ impl LlmClient {
     }
 
     pub async fn health_check(&self) -> Result<LlmHealthCheck, LlmError> {
-        let api_key = self.resolve_api_key()?;
+        let api_key = self.resolve_api_key_or_hmac()?;
         let request_url = self.request_url();
         let body = self.request_body_for_messages(
             &[LlmChatMessage::user(HEALTH_PROMPT)],
@@ -310,7 +352,7 @@ impl LlmClient {
         messages: &[LlmChatMessage],
         tools: &[ToolSchema],
     ) -> Result<LlmChatCompletion, LlmError> {
-        let api_key = self.resolve_api_key()?;
+        let api_key = self.resolve_api_key_or_hmac()?;
         let request_url = self.request_url();
         let max_tokens = self.endpoint.effective_max_tokens();
         let temperature = self.endpoint.temperature.or(Some(0.2));
@@ -540,6 +582,32 @@ impl LlmClient {
             .find(|text| !text.trim().is_empty())
     }
 
+    /// 对应协议的请求路径组件（不含 host）。与 request_url 的 path 一致。
+    /// HMAC 签名用的请求 path——**必须 == `request_url()` 的 path 组件**：网关按它实际收到的 path
+    /// 重建 canonical 验签，故从 `request_url()` 解出真 path（去 scheme://host:port），而非按协议硬编码，
+    /// 杜绝 base_url 带路径后缀（如 `/openai`/版本号）时签名 path ≠ 实际请求 path 致网关静默验签失败。
+    fn request_path(&self) -> String {
+        let url = self.request_url();
+        match url.find("://") {
+            Some(i) => {
+                let rest = &url[i + 3..];
+                match rest.find('/') {
+                    Some(j) => rest[j..].to_string(),
+                    None => "/".to_string(),
+                }
+            }
+            None => url,
+        }
+    }
+
+    /// HMAC 模式跳过 api_key（signer 存在时返回空串·auth_headers 不使用它）。
+    fn resolve_api_key_or_hmac(&self) -> Result<String, LlmError> {
+        if self.agent_hmac_signer.is_some() {
+            return Ok(String::new());
+        }
+        self.resolve_api_key()
+    }
+
     fn resolve_api_key(&self) -> Result<String, LlmError> {
         let reference = self.endpoint.api_key.trim();
         if reference.is_empty() {
@@ -550,15 +618,23 @@ impl LlmClient {
 
     fn auth_headers(&self, api_key: String) -> Vec<(String, String)> {
         let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
-        match self.endpoint.protocol.auth_kind() {
-            AuthKind::Bearer => {
-                headers.push(("authorization".into(), format!("Bearer {api_key}")))
-            }
-            AuthKind::AnthropicApiKey => {
-                headers.push(("x-agentnet-api-key".into(), api_key));
-                headers.push(("anthropic-version".into(), ANTHROPIC_VERSION.to_string()));
+
+        // HMAC 网关模式：不发 api_key / Authorization，改用 agent HMAC 签名头。
+        if let Some(signer) = &self.agent_hmac_signer {
+            let hmac_headers = signer.sign_headers("POST", &self.request_path());
+            headers.extend(hmac_headers);
+        } else {
+            match self.endpoint.protocol.auth_kind() {
+                AuthKind::Bearer => {
+                    headers.push(("authorization".into(), format!("Bearer {api_key}")))
+                }
+                AuthKind::AnthropicApiKey => {
+                    headers.push(("x-agentnet-api-key".into(), api_key));
+                    headers.push(("anthropic-version".into(), ANTHROPIC_VERSION.to_string()));
+                }
             }
         }
+
         if let Some(extra) = &self.endpoint.extra_headers {
             for (k, v) in extra {
                 headers.push((k.clone(), v.clone()));
@@ -853,6 +929,26 @@ mod tests {
             LlmClient::new(ep(LlmProtocol::OpenAiChat, "https://x.test", "m"), test_net())
                 .unwrap();
         assert_eq!(c.protocol_label(), "openai_chat");
+    }
+
+    #[test]
+    fn request_path_matches_request_url_path_component() {
+        // HMAC 签名 path 必须 == request_url 实际 path（网关按实收 path 重建 canonical 验签）。
+        for proto in [
+            LlmProtocol::OpenAiChat,
+            LlmProtocol::Anthropic,
+            LlmProtocol::OpenAiResponses,
+        ] {
+            // 网关裸址（契约 base_url）。
+            let c = LlmClient::new(ep(proto, "http://192.0.2.1:18160", "m"), test_net()).unwrap();
+            let url = c.request_url();
+            let path = c.request_path();
+            assert!(path.starts_with('/'), "path 应以 / 开头: {path}");
+            assert!(
+                url.ends_with(&path),
+                "request_url {url} 应以 request_path {path} 结尾（签名 path 必须 == 实际 path）",
+            );
+        }
     }
 
     // ── Retained from prior suite ────────────────────────────────────────────

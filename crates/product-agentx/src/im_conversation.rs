@@ -253,11 +253,44 @@ impl MessageHandlerCtx {
         };
 
         let network: std::sync::Arc<dyn agentx_mechanism::network::NetworkAccess> = std::sync::Arc::new(agentx_mechanism::reqwest_network::ReqwestNetwork::new());
+
+        // 网关模式检测：identity 有 principal_id + api_secret → HMAC signer 待用。
+        // 实际注入条件：api_key 为空（即端点是 share-llm-gateway 无上游 key 模式）。
+        let gateway_signer: Option<std::sync::Arc<dyn agentx_soul::model_access::client::AgentHmacSigner>> =
+            if !self.identity.principal_id.is_empty() && !self.identity.api_secret.is_empty() {
+                Some(std::sync::Arc::new(crate::gateway_signer::GatewayHmacSigner::new(
+                    self.identity.principal_id.clone(),
+                    self.identity.api_secret.clone(),
+                )))
+            } else {
+                None
+            };
+
         let client = if let Some(routing) =
             LlmRoutingConfig::load_from_sidecar(std::path::Path::new(&self.storage_path))
         {
-            agentx_soul::model_access::resilient::ResilientLlmClient::for_scenario(&routing, Scenario::Conversation, std::sync::Arc::clone(&network))
-                .map_err(|e| ImConversationError::Config(e.to_string()))?
+            // 先尝试普通路径；若因 api_key 缺失失败且 signer 可用 → 改用 HMAC 网关路径。
+            match agentx_soul::model_access::resilient::ResilientLlmClient::for_scenario(
+                &routing, Scenario::Conversation, std::sync::Arc::clone(&network),
+            ) {
+                Ok(c) => c,
+                Err(agentx_soul::model_access::client::LlmError::MissingApiKeyRef) if gateway_signer.is_some() => {
+                    agentx_soul::model_access::resilient::ResilientLlmClient::for_scenario_with_hmac_signer(
+                        &routing, Scenario::Conversation, std::sync::Arc::clone(&network),
+                        gateway_signer.as_ref().unwrap().clone(),
+                    ).map_err(|e| ImConversationError::Config(e.to_string()))?
+                }
+                Err(e) => return Err(ImConversationError::Config(e.to_string())),
+            }
+        } else if self.llm_config.api_key.trim().is_empty() {
+            if let Some(signer) = gateway_signer {
+                // 网关模式 + 单端点直连：api_key 为空 + signer 可用 → 跳过 api_key 验证。
+                agentx_soul::model_access::resilient::ResilientLlmClient::from_endpoint_with_hmac_signer(
+                    self.llm_config.clone(), std::sync::Arc::clone(&network), signer,
+                ).map_err(|e| ImConversationError::Config(e.to_string()))?
+            } else {
+                return Err(ImConversationError::Config("llm api_key empty and no HMAC credential available".into()));
+            }
         } else {
             agentx_soul::model_access::resilient::ResilientLlmClient::from_endpoint(self.llm_config.clone(), std::sync::Arc::clone(&network))
                 .map_err(|e| ImConversationError::Config(e.to_string()))?

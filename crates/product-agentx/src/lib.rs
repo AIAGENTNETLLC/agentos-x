@@ -32,6 +32,7 @@ pub mod embedding;
 pub mod evidence;
 pub mod firstboot_apply;
 pub mod identity;
+pub mod gateway_signer;
 pub mod im_conversation;
 pub mod install;
 pub mod install_disk;

@@ -1101,15 +1101,62 @@ impl RuntimeShell {
         }
         let network: std::sync::Arc<dyn agentx_mechanism::network::NetworkAccess> =
             std::sync::Arc::new(agentx_mechanism::reqwest_network::ReqwestNetwork::new());
+
+        // 网关模式检测：从 runtime_credential sidecar 读 principal_id + api_secret。
+        let gateway_signer: Option<std::sync::Arc<dyn agentx_soul::model_access::client::AgentHmacSigner>> = {
+            crate::registration::read_runtime_credential_plaintext(&self.storage_path)
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .and_then(|rc| {
+                    let api_secret = rc.get("api_secret").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                    let agent_id = rc.get("agent_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                    if api_secret.is_empty() || agent_id.is_empty() {
+                        return None;
+                    }
+                    let is_agin = agent_id.contains(':') && !agent_id.starts_with("agent:");
+                    if is_agin {
+                        return None;
+                    }
+                    let principal_id = if agent_id.starts_with("agent:") {
+                        agent_id
+                    } else {
+                        format!("agent:{agent_id}")
+                    };
+                    Some(std::sync::Arc::new(crate::gateway_signer::GatewayHmacSigner::new(
+                        principal_id, api_secret,
+                    )) as std::sync::Arc<dyn agentx_soul::model_access::client::AgentHmacSigner>)
+                })
+        };
+
         let client = if let Some(routing) =
             LlmRoutingConfig::load_from_sidecar(std::path::Path::new(&self.storage_path))
         {
-            ResilientLlmClient::for_scenario(&routing, scenario, network).map_err(|e| e.to_string())?
+            // 先尝试普通路径；若因 api_key 缺失失败且 signer 可用 → 改用 HMAC 网关路径。
+            match ResilientLlmClient::for_scenario(&routing, scenario, network.clone()) {
+                Ok(c) => c,
+                Err(agentx_soul::model_access::client::LlmError::MissingApiKeyRef) if gateway_signer.is_some() => {
+                    ResilientLlmClient::for_scenario_with_hmac_signer(
+                        &routing, scenario, network, gateway_signer.unwrap(),
+                    ).map_err(|e| e.to_string())?
+                }
+                Err(e) => return Err(e.to_string()),
+            }
         } else {
             let llm_config = LlmConfig::load_from_sidecar(std::path::Path::new(&self.storage_path))
                 .unwrap_or_default();
-            ConversationAutonomyEngine::validate_llm_config(&llm_config).map_err(|e| e.to_string())?;
-            ResilientLlmClient::from_endpoint(llm_config, network).map_err(|e| e.to_string())?
+            if llm_config.api_key.trim().is_empty() {
+                if let Some(signer) = gateway_signer {
+                    // 网关模式：api_key 为空 → HMAC 路径（跳过 api_key 验证）。
+                    ResilientLlmClient::from_endpoint_with_hmac_signer(llm_config, network, signer)
+                        .map_err(|e| e.to_string())?
+                } else {
+                    // api_key 空且无 signer → 让 validate 产出清晰错误。
+                    ConversationAutonomyEngine::validate_llm_config(&llm_config).map_err(|e| e.to_string())?;
+                    ResilientLlmClient::from_endpoint(llm_config, network).map_err(|e| e.to_string())?
+                }
+            } else {
+                ConversationAutonomyEngine::validate_llm_config(&llm_config).map_err(|e| e.to_string())?;
+                ResilientLlmClient::from_endpoint(llm_config, network).map_err(|e| e.to_string())?
+            }
         };
         let arc = std::sync::Arc::new(client);
         let mut cache = self.llm_clients.lock().unwrap();

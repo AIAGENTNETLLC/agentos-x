@@ -1,6 +1,6 @@
 //! 链式 LLM 客户端:按 profile_chain 顺序尝试,断路器跳过坏端点,链尾本地兜底。
 use crate::model_access::breaker::CircuitBreaker;
-use crate::model_access::client::{LlmChatCompletion, LlmChatMessage, LlmClient, LlmError};
+use crate::model_access::client::{AgentHmacSigner, LlmChatCompletion, LlmChatMessage, LlmClient, LlmError};
 use crate::model_access::routing::{LlmRoutingConfig, Scenario};
 use crate::capability::ToolSchema;
 use agentx_mechanism::network::NetworkAccess;
@@ -50,6 +50,23 @@ impl ResilientLlmClient {
         })
     }
 
+    /// 网关模式单端点路径：跳过 api_key 验证，注入 HMAC signer。
+    pub fn from_endpoint_with_hmac_signer(
+        endpoint: crate::model_access::client::LlmEndpoint,
+        network: Arc<dyn NetworkAccess>,
+        signer: Arc<dyn AgentHmacSigner>,
+    ) -> Result<Self, LlmError> {
+        let client = LlmClient::new_with_hmac_signer(endpoint, network, signer)?;
+        Ok(Self {
+            links: vec![Link {
+                profile_id: String::from("_direct_hmac"),
+                client,
+                breaker: CircuitBreaker::new(FAILURE_THRESHOLD, COOLDOWN),
+            }],
+            retry_policy: RetryPolicy::default(),
+        })
+    }
+
     pub fn for_scenario(
         routing: &LlmRoutingConfig,
         scenario: Scenario,
@@ -71,8 +88,39 @@ impl ResilientLlmClient {
         Ok(Self { links, retry_policy: RetryPolicy::default() })
     }
 
+    /// 网关模式路由场景路径：跳过 api_key 验证，注入 HMAC signer。
+    pub fn for_scenario_with_hmac_signer(
+        routing: &LlmRoutingConfig,
+        scenario: Scenario,
+        network: Arc<dyn NetworkAccess>,
+        signer: Arc<dyn AgentHmacSigner>,
+    ) -> Result<Self, LlmError> {
+        let chain = routing.profile_chain(scenario);
+        if chain.is_empty() {
+            return Err(LlmError::NoProfile);
+        }
+        let mut links = Vec::new();
+        for p in chain {
+            let client = LlmClient::new_with_hmac_signer(p.endpoint.clone(), network.clone(), Arc::clone(&signer))?;
+            links.push(Link {
+                profile_id: p.id.clone(),
+                client,
+                breaker: CircuitBreaker::new(FAILURE_THRESHOLD, COOLDOWN),
+            });
+        }
+        Ok(Self { links, retry_policy: RetryPolicy::default() })
+    }
+
     pub fn with_retry_policy(mut self, policy: RetryPolicy) -> Self {
         self.retry_policy = policy;
+        self
+    }
+
+    /// 把 agent HMAC signer 传播到链内所有 LlmClient（网关模式接线点）。
+    pub fn with_agent_hmac_signer(mut self, signer: Option<Arc<dyn AgentHmacSigner>>) -> Self {
+        for link in &mut self.links {
+            link.client = link.client.clone_with_hmac_signer(signer.clone());
+        }
         self
     }
 
