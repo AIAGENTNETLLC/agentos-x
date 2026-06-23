@@ -7,3 +7,9 @@ from .feedback_integrator import FeedbackIntegrator
 from .consolidation import ConsolidationEngine
 from .temporal_dynamics import TemporalDynamicsUnit
 from .tcm_model import TCMModel
+from .motion import (
+    MotionConfig,
+    SensorEventEncoder,
+    MotorActionSelector,
+    TCMMotion,
+)
