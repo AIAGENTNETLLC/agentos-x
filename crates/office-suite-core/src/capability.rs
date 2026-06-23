@@ -16,6 +16,8 @@ pub enum OfficeCapabilityCategory {
     Approval,
     /// HR（部门 / 员工 / 考勤 / 请假）。
     Hr,
+    /// 招聘（职位 / 候选人 / 面试 / offer / 录用转入职）。
+    Recruiting,
     /// 日历会议（会议室冲突 / 纪要）。
     Calendar,
     /// 文档知识库。
@@ -44,6 +46,7 @@ impl OfficeCapabilityCategory {
         match self {
             Self::Approval => "approval",
             Self::Hr => "hr",
+            Self::Recruiting => "recruiting",
             Self::Calendar => "calendar",
             Self::Docs => "docs",
             Self::Project => "project",

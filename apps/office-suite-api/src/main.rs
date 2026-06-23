@@ -65,6 +65,7 @@ const SCHEMA_NAMES: &[&str] = &[
     office_ledger::FAPIAO_SCHEMA,     // fapiao（票据库·ledger 落此）
     office_approval::APPROVAL_SCHEMA,
     office_hr::HR_SCHEMA,
+    office_recruiting::RECRUITING_SCHEMA,
     office_calendar::CALENDAR_SCHEMA,
     office_docs::DOCS_SCHEMA,
     office_project::PROJECT_SCHEMA,
@@ -384,6 +385,7 @@ fn build_capability_registry(
     office_finance::register_finance_capabilities(&mut registry)?;
     office_approval::register_approval_capabilities(&mut registry)?;
     office_hr::register_hr_capabilities(&mut registry)?;
+    office_recruiting::register_recruiting_capabilities(&mut registry)?;
     office_project::register_project_capabilities(&mut registry)?;
     office_form::register_form_capabilities(&mut registry)?;
     office_bi::register_bi_capabilities(&mut registry)?;
@@ -451,6 +453,23 @@ async fn run_store_ensure_schemas(
         .ensure_schema()
         .await
         .map_err(|e| BootstrapError::Other(format!("hr.attendance: {e}")))?;
+    // 招聘 store ensure_schema 须按 FK 依赖顺序：job → candidate → interview / offer。
+    office_recruiting::JobStore::new(pool.clone(), ctx)
+        .ensure_schema()
+        .await
+        .map_err(|e| BootstrapError::Other(format!("recruiting.job: {e}")))?;
+    office_recruiting::CandidateStore::new(pool.clone(), ctx)
+        .ensure_schema()
+        .await
+        .map_err(|e| BootstrapError::Other(format!("recruiting.candidate: {e}")))?;
+    office_recruiting::InterviewStore::new(pool.clone(), ctx)
+        .ensure_schema()
+        .await
+        .map_err(|e| BootstrapError::Other(format!("recruiting.interview: {e}")))?;
+    office_recruiting::OfferStore::new(pool.clone(), ctx)
+        .ensure_schema()
+        .await
+        .map_err(|e| BootstrapError::Other(format!("recruiting.offer: {e}")))?;
     office_calendar::CalendarStore::new(pool.clone(), ctx)
         .ensure_schema()
         .await
@@ -659,6 +678,8 @@ async fn dispatch_to_crate(
         office_form::dispatch(cap_id, args, ctx, backend).await
     } else if cap_id.starts_with("office.hr.") {
         office_hr::dispatch(cap_id, args, ctx, backend).await
+    } else if cap_id.starts_with("office.recruiting.") {
+        office_recruiting::dispatch(cap_id, args, ctx, backend).await
     } else if cap_id.starts_with("office.contract.") {
         office_ledger::dispatch(cap_id, args, ctx, backend).await
     } else if cap_id.starts_with("office.docs.") {

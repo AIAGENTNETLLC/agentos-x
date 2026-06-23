@@ -4985,6 +4985,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-recruiting"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "office-suite-core",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "office-suite-api"
 version = "0.1.0"
 dependencies = [
@@ -5002,6 +5017,7 @@ dependencies = [
  "office-ledger",
  "office-mail",
  "office-project",
+ "office-recruiting",
  "office-suite-core",
  "serde",
  "serde_json",
@@ -5577,6 +5593,7 @@ dependencies = [
  "office-ledger",
  "office-mail",
  "office-project",
+ "office-recruiting",
  "office-suite-core",
  "rand 0.8.6",
  "reqwest",

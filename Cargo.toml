@@ -14,6 +14,7 @@ members = [
   "crates/office-finance",
   "crates/office-approval",
   "crates/office-hr",
+  "crates/office-recruiting",
   "crates/office-calendar",
   "crates/office-docs",
   "crates/office-project",
