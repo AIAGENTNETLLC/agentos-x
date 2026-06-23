@@ -275,7 +275,12 @@ enum PlatformAction {
 #[derive(Subcommand)]
 enum SystemAction {
     InstallService,
-    UninstallService,
+    UninstallService {
+        /// 🔴 不可逆：连同本地卸载一起，通知树根**彻底注销 agent 身份**（删 principal·吊销 HMAC 凭据 + AGIN card）。
+        /// 仅显式带此 flag 才远端注销；不带则只卸载本地 service（身份保留，可重装复用）。
+        #[arg(long)]
+        decommission: bool,
+    },
     EnableAutoStart,
     DisableAutoStart,
     ServiceStatus,
@@ -518,6 +523,20 @@ fn resolve_home(home: &str) -> PathBuf {
     } else {
         PathBuf::from(home)
     }
+}
+
+/// 退场②：读 runtime_credential 明文 sidecar → 取 (principal_id, api_secret) 用于自签注销。
+/// principal_id = runtime_credential.agent_id（树根 register 下发的 principal）。
+/// 缺失/字段不全/secret 空返 None（api_secret 绝不打印/回显）。
+fn read_decommission_credential(home: &std::path::Path) -> Option<(String, String)> {
+    let raw = product_agentx::registration::read_runtime_credential_plaintext(home)?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let principal_id = v.get("agent_id").and_then(|x| x.as_str())?.trim().to_string();
+    let api_secret = v.get("api_secret").and_then(|x| x.as_str())?.trim().to_string();
+    if principal_id.is_empty() || api_secret.is_empty() {
+        return None;
+    }
+    Some((principal_id, api_secret))
 }
 
 #[tokio::main]
@@ -2674,10 +2693,68 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                         ))?;
                     }
                 }
-                SystemAction::UninstallService => {
+                SystemAction::UninstallService { decommission } => {
+                    // 🔴 退场②强守护：远端注销（删 principal·不可逆）仅在显式 --decommission 下执行。
+                    // 默认（无 flag）只卸载本地 service，agent 身份保留（可重装复用）。
+                    if decommission {
+                        eprintln!(
+                            "⚠️  --decommission: 将永久注销 agent 身份（删除 principal·吊销 HMAC 凭据 + AGIN card）——此操作不可逆。"
+                        );
+                        match read_decommission_credential(&home) {
+                            Some((principal_id, api_secret)) => {
+                                // 根 URL：ROOT_IDENTITY_URL > 公网网关默认（经横切网关，不直连树根裸端口）。
+                                let base_url = kernel_config::root_identity_url()
+                                    .map(|v| v.trim_end_matches('/').to_string())
+                                    .unwrap_or_else(|| "https://www.aiagentnet.cloud".to_string());
+                                let flow = RegistrationFlow::new(home.join("registration"));
+                                let rt = tokio::runtime::Builder::new_current_thread()
+                                    .enable_all()
+                                    .build()?;
+                                match rt.block_on(flow.decommission_self_async(
+                                    &base_url,
+                                    &principal_id,
+                                    &api_secret,
+                                )) {
+                                    Ok(result) if result.accepted => {
+                                        println!(
+                                            "Remote decommission accepted (principal={}, HTTP {})",
+                                            result.principal_id, result.http_status
+                                        );
+                                    }
+                                    Ok(result) => {
+                                        // 注销失败不阻断本地卸载：身份可能仍在树根，提示人工跟进。
+                                        eprintln!(
+                                            "⚠️  Remote decommission NOT accepted (HTTP {}): {} — continuing local uninstall; agent identity may still exist on root.",
+                                            result.http_status,
+                                            result.reason.as_deref().unwrap_or("unknown")
+                                        );
+                                    }
+                                    Err(e) => {
+                                        eprintln!(
+                                            "⚠️  Remote decommission errored: {} — continuing local uninstall; agent identity may still exist on root.",
+                                            e
+                                        );
+                                    }
+                                }
+                            }
+                            None => {
+                                eprintln!(
+                                    "⚠️  --decommission requested but no runtime credential found (principal_id/api_secret) — cannot self-sign decommission. Skipping remote decommission; local uninstall continues."
+                                );
+                            }
+                        }
+                    }
+
                     sys.load_state()?;
                     let service = sys.state().service.clone();
                     sys.uninstall_service()?;
+                    // 显式注销时，连本地注册产物一并 purge（身份已远端删除，本地不留残）。
+                    if decommission {
+                        let flow = RegistrationFlow::new(home.join("registration"));
+                        if let Err(e) = flow.unregister() {
+                            eprintln!("⚠️  local registration purge failed: {}", e);
+                        }
+                    }
                     println!("Service uninstalled");
                     if let Some(service) = service.as_ref() {
                         println!("  Name: {}", service.service_name);

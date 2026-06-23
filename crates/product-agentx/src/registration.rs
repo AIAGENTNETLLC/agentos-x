@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use kernel_contracts::{
@@ -240,6 +241,24 @@ pub enum RegistrationError {
 pub struct RegistrationFlow {
     storage_path: std::path::PathBuf,
     skip_remote_handshake: bool,
+}
+
+/// 退场②（彻底注销身份·不可逆）远端注销结果。
+/// daemon 用自己的 api_secret 对 `decommission_agent(principal_id)` canonical 签 HMAC 自证，
+/// 经横切网关 `POST /authn/v1/agents/{principal_id}/decommission` 透传树根 → 树根验签后
+/// revoke HMAC 凭据 + 吊销 AGIN card。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecommissionResult {
+    /// 被注销的 principal_id（= runtime_credential.agent_id）。
+    pub principal_id: String,
+    /// 网关返回的 HTTP 状态码。
+    pub http_status: u16,
+    /// 树根/网关是否接受注销（2xx）。
+    pub accepted: bool,
+    /// 注销发起时刻。
+    pub decommissioned_at: DateTime<Utc>,
+    /// 失败/非 2xx 时的脱敏原因（成功为 None）。
+    pub reason: Option<String>,
 }
 
 /// G3 契约：register-with-AGIN 响应体中的 runtime_credential 字段（backend 上 server 后下发）。
@@ -1451,6 +1470,102 @@ impl RegistrationFlow {
         Ok(conn)
     }
 
+    /// 退场②：通知**树根**彻底注销本 agent 身份（不可逆·删 principal）。
+    ///
+    /// 读 runtime_credential（principal_id + api_secret），对 canonical
+    /// `decommission_agent(principal_id)` 签 HMAC 自证（**signed_payload = canonical 本身**，
+    /// 无 ts/nonce——见 kernel-contracts `decommission_agent` 注释「无需 timestamp/nonce，
+    /// 与 share_demand_submit 同论证：principal 绑定 + 终态幂等」），
+    /// sig = **base64::STANDARD**（HMAC-SHA256；树根验签端只 base64::STANDARD.decode，发 hex 会 401），
+    /// POST 到横切网关 `{base}/authn/v1/agents/{principal_id}/decommission`（透传转调树根）。
+    ///
+    /// 头与 register/gateway_signer 一致：`x-agent-principal-id` + `x-agent-signature`。
+    ///
+    /// **失败不 panic**：注销失败（网络/网关/树根拒）返回 `DecommissionResult{accepted:false,..}`，
+    /// 调用方可重试或本地仍 purge（本地 unregister 与远端注销解耦）。
+    /// 仅 IO/构造 client 这类本地致命错才返 Err。
+    ///
+    /// `base_url` = 公网域名（默认 https://www.aiagentnet.cloud，经网关，不直连树根裸端口）。
+    pub async fn decommission_self_async(
+        &self,
+        base_url: &str,
+        principal_id: &str,
+        api_secret: &str,
+    ) -> Result<DecommissionResult, RegistrationError> {
+        let now = Utc::now();
+        // signed_payload = canonical 本身（decommission_agent 无 ts/nonce）。
+        let canonical = runtime_hmac_payloads::decommission_agent(principal_id);
+        let mut mac = HmacSha256::new_from_slice(api_secret.as_bytes())
+            .map_err(|e| RegistrationError::HandshakeFailed(format!("signature init: {}", e)))?;
+        mac.update(canonical.as_bytes());
+        // 🔴 base64::STANDARD（非 hex）：树根验签端只 base64::STANDARD.decode。
+        let signature =
+            base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+
+        let url = format!(
+            "{}/authn/v1/agents/{}/decommission",
+            base_url.trim_end_matches('/'),
+            principal_id,
+        );
+        let request_id = Self::request_id("decommission", &[principal_id]);
+
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(15))
+            .no_proxy()
+            .build()
+            .map_err(|e| RegistrationError::HandshakeFailed(format!("http client: {}", e)))?;
+
+        let send_result = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header(headers::REQUEST_ID, &request_id)
+            .header(headers::PRINCIPAL_ID, principal_id)
+            .header(headers::PRINCIPAL_TYPE, "agent")
+            .header(headers::ACTOR_SOURCE, "agentx")
+            .header("x-agent-principal-id", principal_id)
+            .header("x-agent-signature", &signature)
+            .send()
+            .await;
+
+        // 失败不 panic：网络/网关错 → accepted=false，调用方仍可本地 purge。
+        let resp = match send_result {
+            Ok(resp) => resp,
+            Err(e) => {
+                return Ok(DecommissionResult {
+                    principal_id: principal_id.to_string(),
+                    http_status: 0,
+                    accepted: false,
+                    decommissioned_at: now,
+                    reason: Some(Self::sanitize_error_message(&format!(
+                        "decommission request failed: {}",
+                        e
+                    ))),
+                });
+            }
+        };
+
+        let http_status = resp.status().as_u16();
+        if resp.status().is_success() {
+            Ok(DecommissionResult {
+                principal_id: principal_id.to_string(),
+                http_status,
+                accepted: true,
+                decommissioned_at: now,
+                reason: None,
+            })
+        } else {
+            let body_text = resp.text().await.unwrap_or_default();
+            Ok(DecommissionResult {
+                principal_id: principal_id.to_string(),
+                http_status,
+                accepted: false,
+                decommissioned_at: now,
+                reason: Some(Self::summarize_rejection_body(&body_text)),
+            })
+        }
+    }
+
     pub fn unregister(&self) -> Result<(), RegistrationError> {
         let path = self.registration_path();
         if path.exists() {
@@ -2246,5 +2361,126 @@ mod tests {
 
         flow.unregister().unwrap();
         assert!(flow.load_registration().is_err());
+    }
+
+    // ===== 退场②：decommission_self_async 远端注销 =====
+
+    /// 启动一个最小 mock：捕获原始 HTTP 请求（含 request line + 全头 + body），返回指定状态。
+    fn start_raw_mock(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let sink = captured.clone();
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buffer = Vec::new();
+                let mut temp = [0u8; 1024];
+                loop {
+                    let read = match stream.read(&mut temp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    buffer.extend_from_slice(&temp[..read]);
+                    if buffer.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                sink.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&buffer).to_string());
+                write_json_response(&mut stream, status, body);
+            }
+        });
+        (format!("http://{}", addr), captured, handle)
+    }
+
+    /// decommission_self_async：签名可独立重现 + POST 到正确网关 path + 200 → accepted。
+    #[test]
+    fn decommission_self_async_signs_and_posts_correct_path() {
+        let principal_id = "agent:test-uuid";
+        let api_secret = "decommission-secret";
+
+        let (base, captured, handle) = start_raw_mock("200 OK", r#"{"decommissioned":true}"#);
+        let dir = tempfile::tempdir().unwrap();
+        let flow = RegistrationFlow::new(dir.path().to_path_buf());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = rt
+            .block_on(flow.decommission_self_async(&base, principal_id, api_secret))
+            .expect("decommission should not error on 200");
+
+        handle.join().unwrap();
+
+        // 结果断言：accepted + principal_id 透传。
+        assert!(result.accepted, "200 must be accepted");
+        assert_eq!(result.http_status, 200);
+        assert_eq!(result.principal_id, principal_id);
+        assert!(result.reason.is_none());
+
+        let raw = captured.lock().unwrap()[0].clone();
+        let request_line = raw.lines().next().unwrap();
+        // POST 到正确网关 path（principal_id 在 path 段，URL-encode 这里无特殊字符）。
+        assert!(
+            request_line
+                .starts_with(&format!("POST /authn/v1/agents/{}/decommission ", principal_id)),
+            "wrong request line: {request_line}"
+        );
+
+        // 提取 x-agent-signature 头。
+        let sig = raw
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                (k.trim().eq_ignore_ascii_case("x-agent-signature")).then(|| v.trim().to_string())
+            })
+            .expect("x-agent-signature header must be present");
+
+        // 独立重算：canonical = decommission_agent(principal)（无 ts/nonce），sig = base64::STANDARD(HMAC).
+        let canonical = runtime_hmac_payloads::decommission_agent(principal_id);
+        let mut mac = HmacSha256::new_from_slice(api_secret.as_bytes()).unwrap();
+        mac.update(canonical.as_bytes());
+        let expected =
+            base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+        assert_eq!(sig, expected, "signature must match base64::STANDARD HMAC of canonical");
+
+        // base64::STANDARD 解出 32 字节（树根验签端要求）。
+        let decoded = base64::engine::general_purpose::STANDARD.decode(&sig).unwrap();
+        assert_eq!(decoded.len(), 32, "HMAC-SHA256 raw must be 32 bytes");
+
+        // principal_id 头也带上。
+        assert!(
+            raw.lines().any(|l| l
+                .to_ascii_lowercase()
+                .starts_with("x-agent-principal-id:")),
+            "x-agent-principal-id header must be present"
+        );
+    }
+
+    /// decommission 非 2xx：不 panic，accepted=false，带脱敏 reason（调用方可本地仍 purge）。
+    #[test]
+    fn decommission_self_async_non_2xx_not_accepted_no_panic() {
+        let (base, _captured, handle) =
+            start_raw_mock("401 Unauthorized", r#"{"message":"bad signature"}"#);
+        let dir = tempfile::tempdir().unwrap();
+        let flow = RegistrationFlow::new(dir.path().to_path_buf());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = rt
+            .block_on(flow.decommission_self_async(&base, "agent:x", "secret"))
+            .expect("non-2xx returns Ok(result), not Err");
+        handle.join().unwrap();
+
+        assert!(!result.accepted, "401 must not be accepted");
+        assert_eq!(result.http_status, 401);
+        assert!(result.reason.is_some());
     }
 }
