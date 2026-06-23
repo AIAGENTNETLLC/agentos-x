@@ -57,6 +57,9 @@ pub fn build_office_capability_registry() -> Result<OfficeCapabilityRegistry, Ca
     office_recruiting::register_recruiting_capabilities(&mut reg).map_err(map_err)?;
     office_customerservice::register_customerservice_capabilities(&mut reg).map_err(map_err)?;
     office_asset::register_asset_capabilities(&mut reg).map_err(map_err)?;
+    office_governance::register_governance_capabilities(&mut reg).map_err(map_err)?;
+    office_org::register_org_capabilities(&mut reg).map_err(map_err)?;
+    office_mailbox::register_mailbox_capabilities(&mut reg).map_err(map_err)?;
     office_calendar::register_calendar_capabilities(&mut reg).map_err(map_err)?;
     office_docs::register_docs_capabilities(&mut reg).map_err(map_err)?;
     office_project::register_project_capabilities(&mut reg).map_err(map_err)?;
@@ -207,6 +210,9 @@ fn office_category_functions(cat: OfficeCapabilityCategory) -> Vec<AgentFunction
         C::Recruiting => vec![AgentFunction::Recruiting],
         C::CustomerService => vec![AgentFunction::CustomerService],
         C::Asset => vec![AgentFunction::Administration],
+        C::Governance => vec![AgentFunction::Administration],
+        C::Org => vec![AgentFunction::Administration],
+        C::Mailbox => vec![AgentFunction::Administration],
         C::Calendar => vec![AgentFunction::Administration],
         C::Docs => vec![],
         C::Project => vec![AgentFunction::Operations],
@@ -229,6 +235,9 @@ fn office_category_keyword(cat: OfficeCapabilityCategory) -> &'static str {
         C::Recruiting => "招聘职位候选人面试offer",
         C::CustomerService => "客服工单客户满意度sla",
         C::Asset => "资产库设备许可证凭证登记",
+        C::Governance => "治理审计合规策略",
+        C::Org => "组织成员名册角色",
+        C::Mailbox => "邮箱申请审批账号",
         C::Calendar => "日历会议日程",
         C::Docs => "文档知识库",
         C::Project => "项目绩效okr",
@@ -316,6 +325,9 @@ mod tests {
             OfficeCapabilityCategory::Recruiting,
             OfficeCapabilityCategory::CustomerService,
             OfficeCapabilityCategory::Asset,
+            OfficeCapabilityCategory::Governance,
+            OfficeCapabilityCategory::Org,
+            OfficeCapabilityCategory::Mailbox,
             OfficeCapabilityCategory::Calendar,
             OfficeCapabilityCategory::Docs,
             OfficeCapabilityCategory::Project,

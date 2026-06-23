@@ -4952,6 +4952,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-governance"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "office-suite-core",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "office-hr"
 version = "0.1.0"
 dependencies = [
@@ -5000,6 +5015,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-mailbox"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "office-suite-core",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "office-org"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "office-suite-core",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "office-project"
 version = "0.1.0"
 dependencies = [
@@ -5045,9 +5090,12 @@ dependencies = [
  "office-fapiao",
  "office-finance",
  "office-form",
+ "office-governance",
  "office-hr",
  "office-ledger",
  "office-mail",
+ "office-mailbox",
+ "office-org",
  "office-project",
  "office-recruiting",
  "office-suite-core",
@@ -5623,9 +5671,12 @@ dependencies = [
  "office-fapiao",
  "office-finance",
  "office-form",
+ "office-governance",
  "office-hr",
  "office-ledger",
  "office-mail",
+ "office-mailbox",
+ "office-org",
  "office-project",
  "office-recruiting",
  "office-suite-core",

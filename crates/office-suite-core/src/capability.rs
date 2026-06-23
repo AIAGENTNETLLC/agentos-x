@@ -40,6 +40,12 @@ pub enum OfficeCapabilityCategory {
     Bi,
     /// 邮件（消费 MAIL 契约发审批通知 / 会议邀请 / 系统通知 + 查邮箱·薄客户端不重造邮件语义）。
     Mail,
+    /// 治理审计（审计事件 / 合规记录 / 治理策略·EOS 退役后重裁·device/fleet 已砸）。
+    Governance,
+    /// 组织成员（最小成员名册·人和 agent 平等·credentials 归树根·不持）。
+    Org,
+    /// 邮箱申请（申请 / 审批 / 已开通账号·真 provision 调 MAIL）。
+    Mailbox,
     /// Forge 任务 / 代码 / 文档。
     Forge,
 }
@@ -62,6 +68,9 @@ impl OfficeCapabilityCategory {
             Self::Contract => "contract",
             Self::Bi => "bi",
             Self::Mail => "mail",
+            Self::Governance => "governance",
+            Self::Org => "org",
+            Self::Mailbox => "mailbox",
             Self::Forge => "forge",
         }
     }

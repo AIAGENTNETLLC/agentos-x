@@ -1,0 +1,32 @@
+[package]
+name = "office-org"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 组织成员（org）。
+# 照 office-asset / office-customerservice 范式建的新能力域：组织成员名册
+#   add/update/remove/query/list（人和 agent 平等·principal_id）。
+# 单租户：组织号取自 office-suite-core InstanceContext（TEXT 列保留便于审计·无跨 schema FK）。
+# 独立 org_directory schema（同内置 PG 进程·与 hr/recruiting/governance/office/… 隔离）。
+#
+# 按新模型重裁（EOS 退役·身份类归树根）：
+# - agent-credentials / controlled-secrets = 身份类归树根 agent-identity（不在 office）。
+# - fleet = 舰队遗产砸。
+# - office 侧只留**最小成员视图** = 组织成员名册（不持 credentials·那归树根）。
+#
+# 诚实标：
+# - 单表 org_member（状态机 active→suspended→removed）·照 office-asset AssetStatus 写法。
+# - DB 集成测试需 PG·本机离线 cargo check 走运行时查询（非 query! 宏）；真链验证待宇 Linux。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

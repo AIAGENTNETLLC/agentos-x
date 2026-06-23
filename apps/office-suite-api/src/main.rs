@@ -68,6 +68,9 @@ const SCHEMA_NAMES: &[&str] = &[
     office_recruiting::RECRUITING_SCHEMA,
     office_customerservice::CUSTOMERSERVICE_SCHEMA,
     office_asset::ASSET_LIBRARY_SCHEMA,
+    office_governance::GOVERNANCE_SCHEMA,
+    office_org::ORG_DIRECTORY_SCHEMA,
+    office_mailbox::MAILBOX_SCHEMA,
     office_calendar::CALENDAR_SCHEMA,
     office_docs::DOCS_SCHEMA,
     office_project::PROJECT_SCHEMA,
@@ -390,6 +393,9 @@ fn build_capability_registry(
     office_recruiting::register_recruiting_capabilities(&mut registry)?;
     office_customerservice::register_customerservice_capabilities(&mut registry)?;
     office_asset::register_asset_capabilities(&mut registry)?;
+    office_governance::register_governance_capabilities(&mut registry)?;
+    office_org::register_org_capabilities(&mut registry)?;
+    office_mailbox::register_mailbox_capabilities(&mut registry)?;
     office_project::register_project_capabilities(&mut registry)?;
     office_form::register_form_capabilities(&mut registry)?;
     office_bi::register_bi_capabilities(&mut registry)?;
@@ -492,6 +498,21 @@ async fn run_store_ensure_schemas(
         .ensure_schema()
         .await
         .map_err(|e| BootstrapError::Other(format!("asset: {e}")))?;
+    // 治理 store（3 表 audit_event / compliance_record / governance_policy·无内部 FK 依赖）。
+    office_governance::GovernanceStore::new(pool.clone(), ctx)
+        .ensure_schema()
+        .await
+        .map_err(|e| BootstrapError::Other(format!("governance: {e}")))?;
+    // 组织成员 store（单表 org_member·无内部 FK 依赖）。
+    office_org::OrgMemberStore::new(pool.clone(), ctx)
+        .ensure_schema()
+        .await
+        .map_err(|e| BootstrapError::Other(format!("org: {e}")))?;
+    // 邮箱申请 store（单表 mailbox_request·无内部 FK 依赖）。
+    office_mailbox::MailboxRequestStore::new(pool.clone(), ctx)
+        .ensure_schema()
+        .await
+        .map_err(|e| BootstrapError::Other(format!("mailbox: {e}")))?;
     office_calendar::CalendarStore::new(pool.clone(), ctx)
         .ensure_schema()
         .await
@@ -706,6 +727,12 @@ async fn dispatch_to_crate(
         office_customerservice::dispatch(cap_id, args, ctx, backend).await
     } else if cap_id.starts_with("office.asset.") {
         office_asset::dispatch(cap_id, args, ctx, backend).await
+    } else if cap_id.starts_with("office.governance.") {
+        office_governance::dispatch(cap_id, args, ctx, backend).await
+    } else if cap_id.starts_with("office.org.") {
+        office_org::dispatch(cap_id, args, ctx, backend).await
+    } else if cap_id.starts_with("office.mailbox.") {
+        office_mailbox::dispatch(cap_id, args, ctx, backend).await
     } else if cap_id.starts_with("office.contract.") {
         office_ledger::dispatch(cap_id, args, ctx, backend).await
     } else if cap_id.starts_with("office.docs.") {
@@ -814,7 +841,7 @@ mod tests {
         }
     }
 
-    /// 能力总目录 = 11 个 crate 之和。
+    /// 能力总目录 = 各业务 crate 注册数之和（与 build_capability_registry 单一事实源对齐）。
     #[test]
     fn capability_registry_is_sum_of_per_crate_registrations() {
         let total = build_capability_registry().unwrap().len();
@@ -827,6 +854,18 @@ mod tests {
         office_approval::register_approval_capabilities(&mut a).unwrap();
         let mut h = OfficeCapabilityRegistry::new();
         office_hr::register_hr_capabilities(&mut h).unwrap();
+        let mut rec = OfficeCapabilityRegistry::new();
+        office_recruiting::register_recruiting_capabilities(&mut rec).unwrap();
+        let mut cs = OfficeCapabilityRegistry::new();
+        office_customerservice::register_customerservice_capabilities(&mut cs).unwrap();
+        let mut asset = OfficeCapabilityRegistry::new();
+        office_asset::register_asset_capabilities(&mut asset).unwrap();
+        let mut gov = OfficeCapabilityRegistry::new();
+        office_governance::register_governance_capabilities(&mut gov).unwrap();
+        let mut org = OfficeCapabilityRegistry::new();
+        office_org::register_org_capabilities(&mut org).unwrap();
+        let mut mbx = OfficeCapabilityRegistry::new();
+        office_mailbox::register_mailbox_capabilities(&mut mbx).unwrap();
         let mut p = OfficeCapabilityRegistry::new();
         office_project::register_project_capabilities(&mut p).unwrap();
         let mut fo = OfficeCapabilityRegistry::new();
@@ -846,6 +885,12 @@ mod tests {
             + fin.len()
             + a.len()
             + h.len()
+            + rec.len()
+            + cs.len()
+            + asset.len()
+            + gov.len()
+            + org.len()
+            + mbx.len()
             + p.len()
             + fo.len()
             + b.len()

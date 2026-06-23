@@ -1,0 +1,33 @@
+[package]
+name = "office-mailbox"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 邮箱申请（mailbox）。
+# 照 office-customerservice 范式建的新能力域：邮箱账号申请单 + 审批状态机
+#   pending→approved→provisioned/rejected。
+# 单租户：组织号取自 office-suite-core InstanceContext（TEXT 列保留便于审计·无跨 schema FK）。
+# 独立 mailbox schema（同内置 PG 进程·与 hr/recruiting/governance/org/office/… 隔离）。
+#
+# 按新模型重裁（EOS 退役·邮件语义归 MAIL）：
+# - 申请单 + 审批走 office。
+# - 真 provision 调 MAIL（codex-mail 域·不重造邮件语义）。
+# 🔴 真 provision 调 MAIL 留 TODO：approve 后置 status=approved·实际调 MAIL provision 端点
+#    = TODO(MAIL·待 codex-mail 确认 provision 端点)。骨架先做申请+审批状态机·不假接 MAIL。
+#
+# 诚实标：
+# - 单表 mailbox_request（状态机 pending→approved→provisioned/rejected）·照 office-customerservice 写法。
+# - DB 集成测试需 PG·本机离线 cargo check 走运行时查询（非 query! 宏）；真链验证待宇 Linux。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
