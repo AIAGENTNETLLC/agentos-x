@@ -151,6 +151,8 @@ fn agentx_router(state: AppState) -> Router {
         // ── 主动推送：daemon POST /notify 广播 → applet GET /push (SSE) 订阅 ──
         .route("/api/v1/ax/notify", post(notify))
         .route("/api/v1/ax/push", get(push_stream))
+        // ── 产能数据：订阅权益 + 本月用量合并（WP-3a #15 数据层）──
+        .route("/api/v1/ax/capacity", get(get_capacity))
         .with_state(state)
 }
 
@@ -447,6 +449,162 @@ async fn push_stream(
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
+// ─── 产能数据端点（WP-3a #15）────────────────────────────────────────────────
+
+/// 从 runtime_credential JSON 串提取 principal_id，规范为 `agent:<uuid>` 格式。
+/// 返回 None 表示凭据缺失或 agent_id 字段空。
+fn extract_principal_id(rc_json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(rc_json).ok()?;
+    let agent_id = v.get("agent_id").and_then(|x| x.as_str()).unwrap_or("");
+    if agent_id.is_empty() {
+        return None;
+    }
+    // agent_id 三种形态：
+    //   ① 裸 UUID → 补 agent: 前缀
+    //   ② agent:<uuid> → 直接用
+    //   ③ AGIN 串（含多个 :，如 agentnet:agnt-…）→ 不是 principal_id，返 None
+    if agent_id.starts_with("agent:") {
+        Some(agent_id.to_string())
+    } else if agent_id.contains(':') {
+        // AGIN 串，不是 principal_id
+        None
+    } else {
+        Some(format!("agent:{agent_id}"))
+    }
+}
+
+/// `agent:<uuid>` → path-safe 编码（`:` → `%3A`，UUID 字符均合法无需编码）。
+fn encode_principal_id_for_path(pid: &str) -> String {
+    pid.replace(':', "%3A")
+}
+
+/// GET /api/v1/ax/capacity — 读本机凭据，代理查树根订阅权益 + 本月用量，合并返回。
+/// 凭据缺失或树根查询失败均降级返回（200），不 500，不透出树根 error body。
+async fn get_capacity(State(state): State<AppState>) -> impl IntoResponse {
+    // ① 读凭据 + 提取 principal_id
+    let rc_json = product_agentx::registration::read_runtime_credential_plaintext(&state.storage_path);
+    let principal_id = rc_json.as_deref().and_then(extract_principal_id);
+
+    let Some(pid) = principal_id else {
+        return Json(serde_json::json!({
+            "subscription_active": false,
+            "reason": "no_credential",
+        }))
+        .into_response();
+    };
+
+    // ② 树根 base URL
+    let root_base = std::env::var("ROOT_IDENTITY_BASE_URL")
+        .unwrap_or_else(|_| "http://192.0.2.1:18130".to_string());
+    let root_base = root_base.trim_end_matches('/').to_string();
+
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .no_proxy()
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => {
+            return Json(serde_json::json!({
+                "principal_id": pid,
+                "subscription_active": false,
+                "reason": "upstream_error",
+            }))
+            .into_response();
+        }
+    };
+
+    // ③-a  entitlements/check?principal_id={pid}（query param，url-encode `:` → %3A）
+    let pid_encoded = encode_principal_id_for_path(&pid);
+    let entitlements_url = format!(
+        "{}/api/v1/entitlements/check?principal_id={}",
+        root_base, pid_encoded
+    );
+    let ent_value: Option<serde_json::Value> = async {
+        let resp = client.get(&entitlements_url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<serde_json::Value>().await.ok()
+    }
+    .await;
+
+    // ③-b  consumption-wallet/{pid_encoded}/usage（path 参数，`:` → %3A）
+    let usage_url = format!(
+        "{}/api/v1/consumption-wallet/{}/usage",
+        root_base, pid_encoded
+    );
+    let usage_value: Option<serde_json::Value> = async {
+        let resp = client.get(&usage_url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<serde_json::Value>().await.ok()
+    }
+    .await;
+
+    // ④ 合并响应（脱敏：不透出树根 error body）
+    let merged = build_capacity_response(&pid, ent_value.as_ref(), usage_value.as_ref());
+    Json(merged).into_response()
+}
+
+/// 纯函数：合并 entitlements + usage 两份树根响应，构造 applet 友好 JSON。
+/// 两份均可为 None（降级），不透出原始 error body。
+fn build_capacity_response(
+    principal_id: &str,
+    ent: Option<&serde_json::Value>,
+    usage: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let subscription_active = ent
+        .and_then(|v| v.get("active"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let balance_micros: i64 = ent
+        .and_then(|v| v.get("balance_micros"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+
+    let balance: f64 = ent
+        .and_then(|v| v.get("balance"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(balance_micros as f64 / 1_000_000.0);
+
+    let ent_reason = ent
+        .and_then(|v| v.get("reason"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("ok")
+        .to_string();
+
+    let period_debited_micros: i64 = usage
+        .and_then(|v| v.get("period_debited_micros"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+
+    let period_credited_micros: i64 = usage
+        .and_then(|v| v.get("period_credited_micros"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+
+    let reason = if ent.is_none() && usage.is_none() {
+        "upstream_error"
+    } else if ent.is_none() || usage.is_none() {
+        "partial_upstream_error"
+    } else {
+        &ent_reason
+    };
+
+    serde_json::json!({
+        "principal_id": principal_id,
+        "subscription_active": subscription_active,
+        "balance": balance,
+        "balance_micros": balance_micros,
+        "period_debited_micros": period_debited_micros,
+        "period_credited_micros": period_credited_micros,
+        "reason": reason,
+    })
+}
+
 fn api_response<T: serde::Serialize>(
     result: Result<T, AgentXApiError>,
     success_status: StatusCode,
@@ -498,5 +656,122 @@ mod tests {
                 .unwrap();
             assert_ne!(response.status(), StatusCode::NOT_FOUND, "{path}");
         }
+    }
+
+    // ─── capacity 端点单测 ────────────────────────────────────────────────────
+
+    /// principal_id 规范化：裸 UUID → `agent:<uuid>`
+    #[test]
+    fn test_extract_principal_id_bare_uuid() {
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let rc = serde_json::json!({ "agent_id": uuid, "api_key": "k", "api_secret": "s", "credential_ref": "c", "organization_id": "o" });
+        let result = extract_principal_id(&rc.to_string());
+        assert_eq!(result, Some(format!("agent:{uuid}")));
+    }
+
+    /// principal_id 规范化：已带 `agent:` 前缀 → 原样返回
+    #[test]
+    fn test_extract_principal_id_already_prefixed() {
+        let pid = "agent:550e8400-e29b-41d4-a716-446655440000";
+        let rc = serde_json::json!({ "agent_id": pid, "api_key": "k", "api_secret": "s", "credential_ref": "c", "organization_id": "o" });
+        let result = extract_principal_id(&rc.to_string());
+        assert_eq!(result, Some(pid.to_string()));
+    }
+
+    /// principal_id 规范化：AGIN 串（含多个 `:`）→ None（fallback card，不当 principal_id）
+    #[test]
+    fn test_extract_principal_id_agin_string_returns_none() {
+        let rc = serde_json::json!({ "agent_id": "agentnet:agnt-abc123:xyz", "api_key": "k", "api_secret": "s", "credential_ref": "c", "organization_id": "o" });
+        let result = extract_principal_id(&rc.to_string());
+        assert_eq!(result, None);
+    }
+
+    /// principal_id 规范化：agent_id 空 → None
+    #[test]
+    fn test_extract_principal_id_empty_returns_none() {
+        let rc = serde_json::json!({ "agent_id": "", "api_key": "k", "api_secret": "s", "credential_ref": "c", "organization_id": "o" });
+        let result = extract_principal_id(&rc.to_string());
+        assert_eq!(result, None);
+    }
+
+    /// `:` 编码：`agent:<uuid>` → path-safe 格式
+    #[test]
+    fn test_encode_principal_id_for_path() {
+        let pid = "agent:550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(
+            encode_principal_id_for_path(pid),
+            "agent%3A550e8400-e29b-41d4-a716-446655440000"
+        );
+    }
+
+    /// 合并响应：给定两份完整 mock JSON → 断言字段正确，无 upstream error body 泄露
+    #[test]
+    fn test_build_capacity_response_full() {
+        let ent = serde_json::json!({
+            "principal_id": "agent:abc",
+            "active": true,
+            "balance_micros": 4_500_000i64,
+            "balance": 4.5,
+            "reason": "ok"
+        });
+        let usage = serde_json::json!({
+            "principal_id": "agent:abc",
+            "balance_micros": 4_500_000i64,
+            "period_debited_micros": 500_000i64,
+            "period_credited_micros": 5_000_000i64,
+        });
+        let result = build_capacity_response("agent:abc", Some(&ent), Some(&usage));
+        assert_eq!(result["principal_id"], "agent:abc");
+        assert_eq!(result["subscription_active"], true);
+        assert_eq!(result["balance_micros"], 4_500_000i64);
+        assert!((result["balance"].as_f64().unwrap() - 4.5).abs() < 1e-9);
+        assert_eq!(result["period_debited_micros"], 500_000i64);
+        assert_eq!(result["period_credited_micros"], 5_000_000i64);
+        assert_eq!(result["reason"], "ok");
+        // 脱敏：不含树根 error body 或原始结构
+        assert!(result.get("error").is_none());
+        assert!(result.get("data").is_none());
+    }
+
+    /// 合并响应：两个上游均失败 → upstream_error，不 500
+    #[test]
+    fn test_build_capacity_response_both_upstream_fail() {
+        let result = build_capacity_response("agent:abc", None, None);
+        assert_eq!(result["subscription_active"], false);
+        assert_eq!(result["reason"], "upstream_error");
+        assert_eq!(result["balance_micros"], 0i64);
+    }
+
+    /// 合并响应：仅 usage 失败 → partial_upstream_error，subscription 仍正确
+    #[test]
+    fn test_build_capacity_response_usage_fail() {
+        let ent = serde_json::json!({ "active": true, "balance_micros": 1_000_000i64, "balance": 1.0, "reason": "ok" });
+        let result = build_capacity_response("agent:abc", Some(&ent), None);
+        assert_eq!(result["subscription_active"], true);
+        assert_eq!(result["period_debited_micros"], 0i64);
+        assert_eq!(result["reason"], "partial_upstream_error");
+    }
+
+    /// 凭据缺失路径：/api/v1/ax/capacity 返回 200 + subscription_active=false
+    #[tokio::test]
+    async fn test_capacity_route_no_credential_returns_200() {
+        // storage_path 指向不存在路径 → read_runtime_credential_plaintext 返 None → 降级
+        let app = agentx_router(test_state());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ax/capacity")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["subscription_active"], false);
+        assert_eq!(json["reason"], "no_credential");
+        // 不含 500 或任何 error body
+        assert!(json.get("error").is_none());
     }
 }

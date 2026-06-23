@@ -221,6 +221,7 @@ dependencies = [
  "dirs 5.0.1",
  "futures",
  "product-agentx",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",
