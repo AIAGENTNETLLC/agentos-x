@@ -1316,7 +1316,7 @@ mod tests {
     fn passes_backend_shared_signing_vector() {
         let raw = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../../../地基/代码/kernel-agentid/test-vectors/agentid_signing_vector.json"
+            "/../../vendor/kernel-agentid/test-vectors/agentid_signing_vector.json"
         ))
         .expect("shared vector must exist");
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
@@ -1507,7 +1507,7 @@ mod tests {
     fn register_card_aligns_with_shared_register_vector() {
         let raw = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../../../地基/代码/kernel-agentid/test-vectors/agentid_register_vector.json"
+            "/../../vendor/kernel-agentid/test-vectors/agentid_register_vector.json"
         ))
         .expect("shared register vector must exist");
         let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
