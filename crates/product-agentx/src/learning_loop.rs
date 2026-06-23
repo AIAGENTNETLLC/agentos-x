@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::self_drive::ReasoningOutcome;
+use crate::state_store::StateOpOutcome;
 
 /// 执行结果分类（协议 `'success' | 'failure' | 'partial'`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -105,6 +106,49 @@ impl ExecutionTrace {
             total_time_ms,
             tools_used: vec![],
             skills_used: vec![],
+            timestamp_ms,
+        }
+    }
+
+    /// 从 reasoning cycle 的 StateOp 执行结果建轨迹（L3 接线：让学习闭环消费自驱循环真实产出
+    /// `CycleReport`）。`executed` = 各 StateOp 是否 applied·`rejected_count` = 被拒数。
+    /// 仍是纯逻辑（不调 LLM）；接进 daemon 自驱主循环那步需真机验。
+    pub fn from_cycle_report(
+        trace_id: &str,
+        task_id: &str,
+        agent_id: &str,
+        executed: &[StateOpOutcome],
+        rejected_count: usize,
+        total_time_ms: u64,
+        timestamp_ms: u64,
+    ) -> Self {
+        let mut steps = Vec::new();
+        for (i, o) in executed.iter().enumerate() {
+            steps.push(ExecutionStep {
+                step_id: o.op_id.clone(),
+                order: (i as u32) + 1,
+                action: o.target.clone(),
+                duration_ms: 0,
+                success: o.applied,
+                skill_id: None,
+            });
+        }
+        let any_applied = executed.iter().any(|o| o.applied);
+        let any_failed = executed.iter().any(|o| !o.applied) || rejected_count > 0;
+        let result = match (any_applied, any_failed) {
+            (true, true) => ExecutionResult::Partial,
+            (false, true) => ExecutionResult::Failure,
+            _ => ExecutionResult::Success,
+        };
+        Self {
+            trace_id: trace_id.to_string(),
+            task_id: task_id.to_string(),
+            agent_id: agent_id.to_string(),
+            steps,
+            result,
+            total_time_ms,
+            tools_used: Vec::new(),
+            skills_used: Vec::new(),
             timestamp_ms,
         }
     }
@@ -303,6 +347,40 @@ pub fn extract_skill_from_trace(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn op(id: &str, applied: bool) -> StateOpOutcome {
+        StateOpOutcome {
+            op_id: id.to_string(),
+            op_type: crate::state_store::StateOpType::Update,
+            target: format!("entity.{id}"),
+            applied,
+            detail: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn from_cycle_report_classifies_and_feeds_evaluate() {
+        // 全成功 → Success·无 memorable（干净成功不冗余）
+        let ok = ExecutionTrace::from_cycle_report(
+            "tr1", "task1", "agent1", &[op("a", true), op("b", true)], 0, 100, 1,
+        );
+        assert_eq!(ok.result, ExecutionResult::Success);
+        assert_eq!(ok.steps.len(), 2);
+        assert_eq!(ok.steps[0].step_id, "a");
+        assert!(ok.steps[1].success);
+        assert!(evaluate(&ok).memorable.is_empty());
+
+        // 部分失败 → Partial·应产 memorable
+        let partial = ExecutionTrace::from_cycle_report(
+            "tr2", "task1", "agent1", &[op("a", true), op("b", false)], 0, 100, 1,
+        );
+        assert_eq!(partial.result, ExecutionResult::Partial);
+        assert!(!evaluate(&partial).memorable.is_empty());
+
+        // 无执行 + 有被拒 → Failure
+        let fail = ExecutionTrace::from_cycle_report("tr3", "task1", "agent1", &[], 2, 100, 1);
+        assert_eq!(fail.result, ExecutionResult::Failure);
+    }
 
     fn step(id: &str, order: u32, success: bool) -> ExecutionStep {
         ExecutionStep {
