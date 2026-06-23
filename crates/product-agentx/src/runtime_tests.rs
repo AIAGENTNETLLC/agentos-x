@@ -2646,6 +2646,55 @@ fn load_skill_store_roundtrips_from_disk() {
 }
 
 #[test]
+fn b2_vertical_slice_competence_chain_composes() {
+    // B2 竖切「胜任链路」接线半（确定性·LLM 自主决策半另需运行时）：
+    // 工具声明 → 可发现 → 职能 agent 检索 → 多步任务成功 → 复合技能自动提取 → 技能回流可发现。
+    let dir = tempfile::tempdir().unwrap();
+    // ① operator 声明一个外部工具（发票识别 API·限财务职能）。
+    std::fs::create_dir_all(dir.path().join("tools")).unwrap();
+    std::fs::write(
+        dir.path().join("tools/external_tools.json"),
+        r#"[{"id":"ext.invoice_ocr","name":"发票识别","summary":"OCR 识别发票图片提取金额抬头","source":"api","functions":["finance"],"keywords":["发票","识别","ocr"]}]"#,
+    )
+    .unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    // ② 工具进可检索注册表。
+    assert_eq!(shell.load_external_tools(), 1);
+    // ③ 财务职能 agent 检索到它（职能能力包）·客服看不到（限财务）。
+    let finance = shell.capabilities_for_function(&crate::agent_function::AgentFunction::Finance);
+    assert!(
+        finance.contains(&"ext.invoice_ocr".to_string()),
+        "财务 agent 应检索到发票识别工具"
+    );
+    assert!(
+        !shell
+            .capabilities_for_function(&crate::agent_function::AgentFunction::CustomerService)
+            .contains(&"ext.invoice_ocr".to_string()),
+        "工具限财务·客服不应检索到"
+    );
+    // ④ 用工具完成一个多步任务（成功轨迹）→ 学习自动提取复合技能。
+    let trace = clean_success_trace(
+        "invoice-batch",
+        &["ext.invoice_ocr", "office.ledger.record", "office.fapiao.verify"],
+    );
+    let skill_id = shell
+        .extract_and_store_skill(&trace, Utc::now())
+        .expect("多步成功任务应自动提取复合技能");
+    assert_eq!(shell.skill_count(), 1);
+    // ⑤ 学到的复合技能回流·变可检索（下次可复用·闭合胜任链路）。
+    let found = shell.capability_search("invoice-batch");
+    assert!(
+        found.iter().any(|(id, _, _)| id == &skill_id),
+        "自提取复合技能应可被检索发现（学习→技能→回流可复用）"
+    );
+    // ⑥ 成功轨迹经状态监控不报异常（行为健康）。
+    assert!(
+        shell.observe_trace_and_detect(trace).is_empty(),
+        "单条成功轨迹不应报异常"
+    );
+}
+
+#[test]
 fn extracted_skill_is_discoverable_in_capability_registry() {
     let dir = tempfile::tempdir().unwrap();
     let shell = RuntimeShell::new(dir.path().to_path_buf());
