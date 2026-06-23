@@ -150,8 +150,8 @@ impl cosmic::Application for AgentXApplet {
             PanelAnchor::Top | PanelAnchor::Bottom
         );
 
-        // 状态提示用「●」前缀区分 idle/thinking（纯字符·不依赖 icon theme）。
-        let glyph = if self.waiting { "◐" } else { "⬡" };
+        // 🔴 D1.5 真机实测：⬡/◐ glyph 不在面板字体里→渲成豆腐块「○」。
+        // label(status-idle/thinking)本身已含「AgentX 待命/思考中」自足·去掉 glyph 零字体依赖。
         let label = if self.waiting {
             fl!("status-thinking")
         } else {
@@ -163,7 +163,7 @@ impl cosmic::Application for AgentXApplet {
             + 2 * self.core.applet.suggested_padding(true).1) as f32;
 
         let content = row![
-            self.core.applet.text(format!("{glyph} {label}")),
+            self.core.applet.text(label),
             container(space::vertical().height(Length::Fixed(panel_height)))
         ]
         .align_y(Alignment::Center)
