@@ -297,9 +297,9 @@ impl RuntimeCredential {
         })
     }
 
-    /// 从**树根 agent-identity** register 响应解析 HMAC 凭据。
-    /// EOS 退役后注册收口到树根（精简=只身份），树根
-    /// `POST /api/v1/agent-identity/agents/register` 返回扁平体：
+    /// 从**树根 agent-identity** register 响应解析 HMAC 凭据（经横切网关透传）。
+    /// EOS 退役后注册收口到树根（精简=只身份），经网关
+    /// `POST /authn/v1/agents/register`（透传转调树根）返回扁平体：
     /// ```json
     /// { "principal_id": "agent:<uuid>", "credential_id": "cred_<uuid>",
     ///   "api_key": "ak_<uuid>", "api_secret": "<base64>" }
@@ -984,7 +984,7 @@ impl RegistrationFlow {
 
     /// register-with-AGIN：用 Root 签发的 AGIN card 作凭据向**树根 agent-identity** 注册。
     /// EOS 退役后注册收口到树根（kent 拍·精简=只身份）：daemon 提交 card 的
-    /// `canonical` + `signature`，树根 `POST /api/v1/agent-identity/agents/register`
+    /// `canonical` + `signature`，经横切网关 `POST /authn/v1/agents/register`（透传转调树根）
     /// 离线验 Root 签名 → mint 并下发 HMAC runtime credential（principal_id + api_secret）。
     /// **无 install_token / 无 EOS 组织号/舰队/心跳** —— card 本身即身份证明，
     /// 树根只发身份不发组织号（组织/席位语义在 EOS 薄层，已退役）。
@@ -1002,8 +1002,11 @@ impl RegistrationFlow {
         host_fingerprint: &str,
         card: kernel_agentid::AgentIdCard,
     ) -> Result<(serde_json::Value, Option<RuntimeCredential>), RegistrationError> {
+        // 🔴 走横切网关对外路径 /authn/v1/agents/register（与 issue 的 /authn/v1/agent-id/issue
+        // 一致·2.0.2 产品不直连树根经网关·网关 proxy_register 纯透传转调树根·shape 不变·
+        // 横切共享平台/代码/authn-gateway/src/main.rs:86）。不用树根内部路径 /api/v1/agent-identity/*。
         let url = format!(
-            "{}/api/v1/agent-identity/agents/register",
+            "{}/authn/v1/agents/register",
             base_url.trim_end_matches('/')
         );
         // 树根 register 请求体 = 扁平 { canonical, signature }（树根从 canonical 内
