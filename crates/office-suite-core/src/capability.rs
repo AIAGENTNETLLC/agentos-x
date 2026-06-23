@@ -18,6 +18,10 @@ pub enum OfficeCapabilityCategory {
     Hr,
     /// 招聘（职位 / 候选人 / 面试 / offer / 录用转入职）。
     Recruiting,
+    /// 客服（工单 / 客户档案 / 满意度 / SLA·知识库复用 docs）。
+    CustomerService,
+    /// 统一资产库（文件 / 设备 / 许可证 / 凭证引用登记检索）。
+    Asset,
     /// 日历会议（会议室冲突 / 纪要）。
     Calendar,
     /// 文档知识库。
@@ -47,6 +51,8 @@ impl OfficeCapabilityCategory {
             Self::Approval => "approval",
             Self::Hr => "hr",
             Self::Recruiting => "recruiting",
+            Self::CustomerService => "customerservice",
+            Self::Asset => "asset",
             Self::Calendar => "calendar",
             Self::Docs => "docs",
             Self::Project => "project",

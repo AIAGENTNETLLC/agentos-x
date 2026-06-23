@@ -19,6 +19,8 @@ office-finance = { path = "../../crates/office-finance" }
 office-approval = { path = "../../crates/office-approval" }
 office-hr = { path = "../../crates/office-hr" }
 office-recruiting = { path = "../../crates/office-recruiting" }
+office-customerservice = { path = "../../crates/office-customerservice" }
+office-asset = { path = "../../crates/office-asset" }
 office-calendar = { path = "../../crates/office-calendar" }
 office-docs = { path = "../../crates/office-docs" }
 office-project = { path = "../../crates/office-project" }

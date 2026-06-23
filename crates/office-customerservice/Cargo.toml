@@ -1,0 +1,30 @@
+[package]
+name = "office-customerservice"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 客服（customerservice）。
+# 照 office-recruiting / office-hr 范式建的新能力域：工单受理/分派/响应/升级/关闭
+#   + 客户档案 upsert/查询 + CSAT 满意度记录 + SLA 扫描。
+# 单租户：组织号取自 office-suite-core InstanceContext（TEXT 列保留便于审计·无跨 schema FK）。
+# 独立 customerservice schema（同内置 PG 进程·与 hr/recruiting/office/fapiao/gating/memory 隔离）。
+#
+# 诚实标：
+# - 4 张表（ticket/ticket_message/customer/csat）状态机照 office-recruiting JobStatus 写法。
+# - 知识库复用 office-docs（不重造·不出能力）。
+# - 🔴 IM 边能力（channel=im 自动建单 / ticket.respond → IM 发声）留 TODO：依赖 IM 对接 M5。
+#   骨架先做 manual 全链（create/respond 只落 ticket_message·IM 投递留 TODO 标诚实）。
+# - DB 集成测试需 PG·本机离线 cargo check 走运行时查询（非 query! 宏）；真链验证待宇 Linux。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

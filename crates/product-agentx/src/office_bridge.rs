@@ -55,6 +55,8 @@ pub fn build_office_capability_registry() -> Result<OfficeCapabilityRegistry, Ca
     office_approval::register_approval_capabilities(&mut reg).map_err(map_err)?;
     office_hr::register_hr_capabilities(&mut reg).map_err(map_err)?;
     office_recruiting::register_recruiting_capabilities(&mut reg).map_err(map_err)?;
+    office_customerservice::register_customerservice_capabilities(&mut reg).map_err(map_err)?;
+    office_asset::register_asset_capabilities(&mut reg).map_err(map_err)?;
     office_calendar::register_calendar_capabilities(&mut reg).map_err(map_err)?;
     office_docs::register_docs_capabilities(&mut reg).map_err(map_err)?;
     office_project::register_project_capabilities(&mut reg).map_err(map_err)?;
@@ -203,6 +205,8 @@ fn office_category_functions(cat: OfficeCapabilityCategory) -> Vec<AgentFunction
         C::Approval => vec![AgentFunction::Administration],
         C::Hr => vec![AgentFunction::Recruiting, AgentFunction::Administration],
         C::Recruiting => vec![AgentFunction::Recruiting],
+        C::CustomerService => vec![AgentFunction::CustomerService],
+        C::Asset => vec![AgentFunction::Administration],
         C::Calendar => vec![AgentFunction::Administration],
         C::Docs => vec![],
         C::Project => vec![AgentFunction::Operations],
@@ -223,6 +227,8 @@ fn office_category_keyword(cat: OfficeCapabilityCategory) -> &'static str {
         C::Approval => "审批",
         C::Hr => "人力人事",
         C::Recruiting => "招聘职位候选人面试offer",
+        C::CustomerService => "客服工单客户满意度sla",
+        C::Asset => "资产库设备许可证凭证登记",
         C::Calendar => "日历会议日程",
         C::Docs => "文档知识库",
         C::Project => "项目绩效okr",
@@ -307,6 +313,9 @@ mod tests {
         for cat in [
             OfficeCapabilityCategory::Approval,
             OfficeCapabilityCategory::Hr,
+            OfficeCapabilityCategory::Recruiting,
+            OfficeCapabilityCategory::CustomerService,
+            OfficeCapabilityCategory::Asset,
             OfficeCapabilityCategory::Calendar,
             OfficeCapabilityCategory::Docs,
             OfficeCapabilityCategory::Project,

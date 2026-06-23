@@ -13,6 +13,8 @@ office-suite-core = { path = "../office-suite-core" }
 office-approval = { path = "../office-approval" }
 office-hr = { path = "../office-hr" }
 office-recruiting = { path = "../office-recruiting" }
+office-customerservice = { path = "../office-customerservice" }
+office-asset = { path = "../office-asset" }
 office-calendar = { path = "../office-calendar" }
 office-docs = { path = "../office-docs" }
 office-project = { path = "../office-project" }

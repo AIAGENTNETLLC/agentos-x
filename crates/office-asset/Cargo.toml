@@ -1,0 +1,32 @@
+[package]
+name = "office-asset"
+version = "0.1.0"
+edition = "2021"
+
+# AgentOS X 办公套件 · 统一资产库（asset_library）。
+# 照 office-recruiting / office-hr 范式建的新能力域：登记/检索公司资产
+#   （文件 / 设备 / 许可证 / 凭证引用等）+ 更新 + 分配给 principal + 退役。
+# 单租户：组织号取自 office-suite-core InstanceContext（TEXT 列保留便于审计·无跨 schema FK）。
+# 独立 asset_library schema（同内置 PG 进程·与 hr/recruiting/customerservice/office/… 隔离）。
+#
+# 落点判断（诚实标）：落**新 crate office-asset**（独立 asset_library schema），不扩 office-docs。
+#   理由：office-docs 是文档/知识库域（OfficeCapabilityCategory::Docs·doc 生命周期）；统一资产库
+#   登记设备/许可证/凭证引用是**独立资产域**，需独立 capability 前缀 office.asset.* + 独立分类，
+#   与 docs 语义不同。ref_uri 软指向文件/凭证（含 office-docs doc_ref），不持有被指资源生命周期。
+#
+# 诚实标：
+# - 单表 asset·状态机 active→retired（照 office-recruiting JobStatus 写法·简单二态）。
+# - DB 集成测试需 PG·本机离线 cargo check 走运行时查询（非 query! 宏）；真链验证待宇 Linux。
+
+[dependencies]
+office-suite-core = { path = "../office-suite-core" }
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

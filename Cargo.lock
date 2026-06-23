@@ -4828,6 +4828,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-asset"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "office-suite-core",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "office-bi"
 version = "0.1.0"
 dependencies = [
@@ -4844,6 +4859,21 @@ dependencies = [
 
 [[package]]
 name = "office-calendar"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "office-suite-core",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "office-customerservice"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -5007,8 +5037,10 @@ dependencies = [
  "chrono",
  "kernel-config",
  "office-approval",
+ "office-asset",
  "office-bi",
  "office-calendar",
+ "office-customerservice",
  "office-docs",
  "office-fapiao",
  "office-finance",
@@ -5583,8 +5615,10 @@ dependencies = [
  "kernel-principal",
  "libc",
  "office-approval",
+ "office-asset",
  "office-bi",
  "office-calendar",
+ "office-customerservice",
  "office-docs",
  "office-fapiao",
  "office-finance",
