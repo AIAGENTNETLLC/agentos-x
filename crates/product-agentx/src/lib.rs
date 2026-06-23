@@ -3,6 +3,8 @@ pub mod agent_comm;
 pub mod agent_function;
 // B1 协调底座：职能 agent 进程模型 + 名册 + 真 intra-daemon 路由
 pub mod functional_agent;
+// B3/B4 胜任链路：能力注册表 + 富能力描述（替 stub tool.search·职能能力包/检索）
+pub mod capability_registry;
 pub mod agent_id;
 pub mod browser_state;
 pub mod api;
