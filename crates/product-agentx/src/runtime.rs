@@ -1,6 +1,6 @@
 use crate::capability::{CapabilityBootstrap, ExecutionStatus, SkillRunReceipt, SkillRunRequest};
 use crate::command::{
-    Command as RuntimeCommand, CommandManager, CommandResult, CommandStatus, CommandType,
+    Command as RuntimeCommand, CommandManager, CommandResult, CommandType,
 };
 use crate::config::{CommandPolicy, LlmConfig, RuntimeMode};
 use crate::conversation::{
@@ -18,9 +18,11 @@ use crate::embedding::LocalDeterministicEmbedding;
 use crate::memory::{MemoryEntry, MemoryManager, MemoryRecallQuery, MemoryType};
 use crate::nl_execution::NaturalLanguageExecutionKernel;
 use crate::platform::{
-    ControlledCommandDecision, ControlledCommandPolicy, HostAssetProfile, PlatformClient,
-    PlatformTask, TaskAckStatus, TaskPriority,
+    ControlledCommandDecision, HostAssetProfile, PlatformTask, TaskPriority,
 };
+// runtime_tests.rs（use super::*）依赖此名；lib 路径经各方法本地 use 引用。
+#[allow(unused_imports)]
+use crate::platform::ControlledCommandPolicy;
 use crate::self_drive::{
     DecisionGate, FiredTrigger, LlmStatePlanner, PlanConstraints, ReasonContext, SelfDriveEngine,
     TriggerAction,
@@ -2570,7 +2572,9 @@ impl RuntimeShell {
         if cmd_mgr.profile().is_none() && !agin.is_empty() {
             cmd_mgr.init_profile(&agin);
         }
-        let mut platform_client = self.platform_client_for_mode(runtime_mode);
+        // EOS 数据面退役：daemon 不再建/持 EOS runtime 客户端做 heartbeat/poll/receipts
+        // （端点 /api/v1/runtime/agents 已 502）。agent 身份走树根 HMAC（registration 已收口），
+        // 任务源 = 自驱触发 + IM 感知通道。PlatformClient 仍由 delivery/coordinator/tool_executor 用。
         let mut cap_bootstrap = CapabilityBootstrap::new(self.storage_path.join("capability"));
         // T2-1 PG 接线 + T2-2 真嵌入（有 LLM Embedding profile）。
         // PG/embedding 不可用时静默降级到纯内存 + LocalDeterministicEmbedding。
@@ -2830,37 +2834,10 @@ impl RuntimeShell {
                     serde_json::to_string_pretty(&hb).unwrap_or_default(),
                 );
                 self.record_runtime_state(&mut sync_mgr, &hb, runtime_mode);
-                if let Some(client) = platform_client.as_mut() {
-                    match client
-                        .send_heartbeat_http(
-                            &agin,
-                            &instance_id,
-                            &Self::platform_status(hb.status),
-                            hb.uptime_seconds,
-                            hb.task_count,
-                        )
-                        .await
-                    {
-                        Ok(response) => {
-                            error_count = 0;
-                            let ev_path = self.storage_path.join("evidence").join(format!(
-                                "platform-heartbeat-{}.json",
-                                Utc::now().timestamp()
-                            ));
-                            let _ = std::fs::create_dir_all(ev_path.parent().unwrap());
-                            let _ = std::fs::write(
-                                &ev_path,
-                                serde_json::to_string_pretty(&response).unwrap_or_default(),
-                            );
-                        }
-                        Err(error) => {
-                            self.persist_runtime_error(
-                                "platform_heartbeat_failed",
-                                &Self::redact_sensitive_text(&error.to_string()),
-                            );
-                        }
-                    }
-                }
+                // EOS 数据面已退役（kent 拍：砍独立 runtime 注册表/心跳）。
+                // 心跳只落本地状态文件（上方 hb_path + record_runtime_state），不再 POST
+                // EOS /api/v1/runtime/agents/{agin}/heartbeats（已 502 死端点）。
+                // agent 身份走树根 HMAC（registration 已收口）；任务源 = 自驱 + IM 感知通道。
 
                 let old_hbs: Vec<_> = std::fs::read_dir(&heartbeat_dir)
                     .unwrap_or_else(|_| std::fs::read_dir(".").unwrap())
@@ -2889,24 +2866,9 @@ impl RuntimeShell {
                 }
             }
 
-            if let Some(client) = platform_client.as_mut() {
-                match self
-                    .poll_platform_tasks_async(client, &agin, &mut cmd_mgr, agent_config.as_ref())
-                    .await
-                {
-                    Ok(received) => {
-                        if received > 0 {
-                            error_count = 0;
-                        }
-                    }
-                    Err(error) => {
-                        self.persist_runtime_error(
-                            "platform_task_poll_failed",
-                            &Self::redact_sensitive_text(&error.to_string()),
-                        );
-                    }
-                }
-            }
+            // EOS 任务 poll 已退役：不再 poll EOS /api/v1/runtime/agents 拉任务（端点 502）。
+            // daemon 任务源 = 自驱触发（run_self_drive_cycle，下方每 tick）+ IM 感知通道
+            // （spawn_im_channel_client，@我即自驱触发）。本地 cmd_mgr + pending tasks 保留。
 
             // T4-3：降级态暂停 command 执行（heartbeat + self-drive 继续）。
             // 正常态才执行命令；降级态只保留心跳+自检循环，避免持续触发失败路径。
@@ -2921,7 +2883,8 @@ impl RuntimeShell {
                     }
                 }
 
-                match self.execute_next_command(&mut cmd_mgr, platform_client.as_mut(), &agin) {
+                // EOS 数据面退役：命令本地执行保留，但不再向 EOS ack/回执。
+                match self.execute_next_command(&mut cmd_mgr, &agin) {
                     Ok(Some(result)) => {
                         task_counter += 1;
                         error_count = 0;
@@ -3235,35 +3198,9 @@ impl RuntimeShell {
         });
     }
 
-    fn platform_client_for_mode(&self, runtime_mode: RuntimeMode) -> Option<PlatformClient> {
-        if !matches!(
-            runtime_mode,
-            RuntimeMode::PlatformConnected | RuntimeMode::Hybrid
-        ) {
-            return None;
-        }
-        let mut client = PlatformClient::new(self.storage_path.join("platform"));
-        match client.load_session() {
-            Ok(()) if client.is_connected() => Some(client),
-            Ok(()) => None,
-            Err(error) => {
-                self.persist_runtime_error("platform_session_load_failed", &error.to_string());
-                None
-            }
-        }
-    }
-
-    fn platform_status(status: ShellStatus) -> String {
-        match status {
-            ShellStatus::Idle => "idle",
-            ShellStatus::Busy => "online",
-            ShellStatus::Starting => "online",
-            ShellStatus::Stopping => "offline",
-            ShellStatus::Error => "error",
-        }
-        .to_string()
-    }
-
+    // platform-task → runtime-command 映射：EOS poll 退役后 lib 无调用方（单测仍覆盖契约），
+    // 保留供 IM/自驱触发的任务转命令路径复用。
+    #[allow(dead_code)]
     fn runtime_command_type_from_platform_task(task_type: &str) -> CommandType {
         match task_type {
             "diagnostic" | "health_check" | "runtime.status" | "runtime.diagnostic" => {
@@ -3292,6 +3229,7 @@ impl RuntimeShell {
         }
     }
 
+    #[allow(dead_code)]
     fn platform_command_receipt_result(
         command_type: &str,
         decision: ControlledCommandDecision,
@@ -3313,6 +3251,7 @@ impl RuntimeShell {
         })
     }
 
+    #[allow(dead_code)]
     fn runtime_command_from_platform_task(task: PlatformTask, target_agin: &str) -> RuntimeCommand {
         let command_type = Self::runtime_command_type_from_platform_task(&task.task_type);
         let priority = match task.priority {
@@ -3348,14 +3287,6 @@ impl RuntimeShell {
 
     fn runtime_io_error(kind: std::io::ErrorKind, message: impl Into<String>) -> RuntimeError {
         RuntimeError::Io(std::io::Error::new(kind, message.into()))
-    }
-
-    fn skill_receipt_ack_status(status: ExecutionStatus) -> TaskAckStatus {
-        match status {
-            ExecutionStatus::Completed => TaskAckStatus::Completed,
-            ExecutionStatus::Rejected => TaskAckStatus::Rejected,
-            ExecutionStatus::Failed => TaskAckStatus::Failed,
-        }
     }
 
     fn skill_receipt_success(status: ExecutionStatus) -> bool {
@@ -3485,364 +3416,11 @@ impl RuntimeShell {
         Ok(Some(receipt))
     }
 
-    /// async 版 poll_platform_tasks — run_daemon_loop 专用（.await poll_tasks_http + ack_task_http）。
-    async fn poll_platform_tasks_async(
-        &self,
-        client: &mut PlatformClient,
-        agin: &str,
-        cmd_mgr: &mut CommandManager,
-        agent_config: Option<&AgentRuntimeConfig>,
-    ) -> Result<usize, crate::platform::PlatformError> {
-        let tasks = client.poll_tasks_http().await?;
-        let mut accepted = 0usize;
-        for task in tasks {
-            let task_id = task.task_id.clone();
-            if task.task_type == "agentx.conversation" {
-                match self.execute_agentx_conversation_task(&task, agin, agent_config).await {
-                    Ok(result) => {
-                        client
-                            .ack_task_http(
-                                &task_id,
-                                agin,
-                                TaskAckStatus::Completed,
-                                Some(Self::sanitize_json_for_local_persistence(&result)),
-                                None,
-                            )
-                            .await?;
-                    }
-                    Err(error) => {
-                        client
-                            .ack_task_http(
-                                &task_id,
-                                agin,
-                                TaskAckStatus::Failed,
-                                Some(serde_json::json!({
-                                    "reply_text": "AgentX autonomous conversation failed before a model-backed reply could be produced.",
-                                    "risk_level": "low",
-                                    "approval_required": false,
-                                    "evidence_refs": ["runtime_receipt"],
-                                    "error_code": Self::runtime_error_code(&error),
-                                })),
-                                Some(Self::redact_sensitive_text(&error.to_string())),
-                            )
-                            .await?;
-                    }
-                }
-                accepted += 1;
-                continue;
-            }
-            // B1.5: policy gate — nl.run/skill/未知 task_type 不再绕过 ControlledCommandPolicy。
-            if let Some(reject_reason) = Self::gate_runtime_task_type(&task.task_type) {
-                let rejection_body = serde_json::json!({
-                    "task_id": task_id,
-                    "task_type": task.task_type,
-                    "accepted": false,
-                    "result": "rejected",
-                    "reject_reason": reject_reason,
-                    "im_tone": reject_reason.im_tone(),
-                    "evidence_refs": ["task_rejected"],
-                });
-                let _ = EvidenceStore::new(self.storage_path.clone()).save_evidence(
-                    &DeliveryEvidence::new(
-                        EvidenceType::TaskRejected,
-                        agin,
-                        env!("CARGO_PKG_VERSION"),
-                        "AgentX runtime policy gate rejected task",
-                        rejection_body.clone(),
-                    ),
-                );
-                client
-                    .ack_task_http(
-                        &task_id,
-                        agin,
-                        TaskAckStatus::Failed,
-                        Some(rejection_body),
-                        Some(format!("rejected by policy: {reject_reason:?}")),
-                    )
-                    .await?;
-                continue;
-            }
-            match self.execute_skill_kernel_for_task(&task_id, &task.task_type, &task.payload, agin).await
-            {
-                Ok(Some(receipt)) => {
-                    let status = Self::skill_receipt_ack_status(receipt.status);
-                    let error = if Self::skill_receipt_success(receipt.status) {
-                        None
-                    } else {
-                        Some("AgentX skill execution was rejected by policy".to_string())
-                    };
-                    client
-                        .ack_task_http(
-                            &task_id,
-                            agin,
-                            status,
-                            Some(Self::sanitize_json_for_local_persistence(
-                                &serde_json::to_value(&receipt).unwrap_or_default(),
-                            )),
-                            error,
-                        )
-                        .await?;
-                    if Self::skill_receipt_success(receipt.status) {
-                        accepted += 1;
-                    }
-                    continue;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    client
-                        .ack_task_http(
-                            &task_id,
-                            agin,
-                            TaskAckStatus::Failed,
-                            Some(serde_json::json!({
-                                "task_id": task_id,
-                                "policy_decision": "skill_executor_failed",
-                                "evidence_refs": ["runtime_receipt"],
-                            })),
-                            Some(Self::redact_sensitive_text(&error.to_string())),
-                        )
-                        .await?;
-                    continue;
-                }
-            }
-            if let Some(existing) = cmd_mgr.find_command(&task_id) {
-                if matches!(
-                    existing.status,
-                    CommandStatus::Pending | CommandStatus::Running
-                ) {
-                    client
-                        .ack_task_http(
-                            &task_id,
-                            agin,
-                            TaskAckStatus::Accepted,
-                            Some(serde_json::json!({"queued": true, "duplicate": true})),
-                            None,
-                        )
-                        .await?;
-                }
-                continue;
-            }
-            let command_decision = ControlledCommandPolicy::classify_for_runtime(&task.task_type);
-            if !command_decision.direct_execution_allowed() {
-                client
-                    .ack_task_http(
-                        &task_id,
-                        agin,
-                        TaskAckStatus::Rejected,
-                        Some(Self::platform_command_receipt_result(
-                            &task.task_type,
-                            command_decision,
-                            agin,
-                        )),
-                        Some(Self::redact_sensitive_text(
-                            &ControlledCommandPolicy::rejection_reason(
-                                &task.task_type,
-                                command_decision,
-                            ),
-                        )),
-                    )
-                    .await?;
-                continue;
-            }
-            let task_type = task.task_type.clone();
-            let command = Self::runtime_command_from_platform_task(task, agin);
-            match cmd_mgr.enqueue(command) {
-                Ok(_) => {
-                    accepted += 1;
-                    client
-                        .ack_task_http(
-                            &task_id,
-                            agin,
-                            TaskAckStatus::Accepted,
-                            Some(Self::platform_command_receipt_result(
-                                &task_type,
-                                command_decision,
-                                agin,
-                            )),
-                            None,
-                        )
-                        .await?;
-                }
-                Err(error) => {
-                    client
-                        .ack_task_http(
-                            &task_id,
-                            agin,
-                            TaskAckStatus::Rejected,
-                            None,
-                            Some(Self::redact_sensitive_text(&error.to_string())),
-                        )
-                        .await?;
-                }
-            }
-        }
-        let _ = cmd_mgr.save_state();
-        Ok(accepted)
-    }
-
-    async fn poll_platform_tasks(
-        &self,
-        client: &mut PlatformClient,
-        agin: &str,
-        cmd_mgr: &mut CommandManager,
-        agent_config: Option<&AgentRuntimeConfig>,
-    ) -> Result<usize, crate::platform::PlatformError> {
-        let tasks = client.poll_tasks()?;
-        let mut accepted = 0usize;
-        for task in tasks {
-            let task_id = task.task_id.clone();
-            if task.task_type == "agentx.conversation" {
-                // 同步路径不执行对话任务（对话任务需 async；daemon 走 poll_platform_tasks_async）。
-                client.ack_task(
-                    &task_id,
-                    agin,
-                    TaskAckStatus::Failed,
-                    Some(serde_json::json!({
-                        "reply_text": "agentx.conversation requires async runtime",
-                        "risk_level": "low",
-                        "approval_required": false,
-                        "evidence_refs": [],
-                        "error_code": "sync_path_unsupported",
-                    })),
-                    Some("sync poll_platform_tasks cannot execute conversation tasks".to_string()),
-                )?;
-                continue;
-            }
-            // B1.5: policy gate — nl.run/skill/未知 task_type 不再绕过 ControlledCommandPolicy。
-            if let Some(reject_reason) = Self::gate_runtime_task_type(&task.task_type) {
-                let rejection_body = serde_json::json!({
-                    "task_id": task_id,
-                    "task_type": task.task_type,
-                    "accepted": false,
-                    "result": "rejected",
-                    "reject_reason": reject_reason,
-                    "im_tone": reject_reason.im_tone(),
-                    "evidence_refs": ["task_rejected"],
-                });
-                let _ = EvidenceStore::new(self.storage_path.clone()).save_evidence(
-                    &DeliveryEvidence::new(
-                        EvidenceType::TaskRejected,
-                        agin,
-                        env!("CARGO_PKG_VERSION"),
-                        "AgentX runtime policy gate rejected task",
-                        rejection_body.clone(),
-                    ),
-                );
-                client.ack_task(
-                    &task_id,
-                    agin,
-                    TaskAckStatus::Failed,
-                    Some(rejection_body),
-                    Some(format!("rejected by policy: {reject_reason:?}")),
-                )?;
-                continue;
-            }
-            match self.execute_skill_kernel_for_task(&task_id, &task.task_type, &task.payload, agin).await
-            {
-                Ok(Some(receipt)) => {
-                    let status = Self::skill_receipt_ack_status(receipt.status);
-                    let error = if Self::skill_receipt_success(receipt.status) {
-                        None
-                    } else {
-                        Some("AgentX skill execution was rejected by policy".to_string())
-                    };
-                    client.ack_task(
-                        &task_id,
-                        agin,
-                        status,
-                        Some(Self::sanitize_json_for_local_persistence(
-                            &serde_json::to_value(&receipt).unwrap_or_default(),
-                        )),
-                        error,
-                    )?;
-                    if Self::skill_receipt_success(receipt.status) {
-                        accepted += 1;
-                    }
-                    continue;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    client.ack_task(
-                        &task_id,
-                        agin,
-                        TaskAckStatus::Failed,
-                        Some(serde_json::json!({
-                            "task_id": task_id,
-                            "policy_decision": "skill_executor_failed",
-                            "evidence_refs": ["runtime_receipt"],
-                        })),
-                        Some(Self::redact_sensitive_text(&error.to_string())),
-                    )?;
-                    continue;
-                }
-            }
-            if let Some(existing) = cmd_mgr.find_command(&task_id) {
-                if matches!(
-                    existing.status,
-                    CommandStatus::Pending | CommandStatus::Running
-                ) {
-                    client.ack_task(
-                        &task_id,
-                        agin,
-                        TaskAckStatus::Accepted,
-                        Some(serde_json::json!({"queued": true, "duplicate": true})),
-                        None,
-                    )?;
-                }
-                continue;
-            }
-            let command_decision = ControlledCommandPolicy::classify_for_runtime(&task.task_type);
-            if !command_decision.direct_execution_allowed() {
-                client.ack_task(
-                    &task_id,
-                    agin,
-                    TaskAckStatus::Rejected,
-                    Some(Self::platform_command_receipt_result(
-                        &task.task_type,
-                        command_decision,
-                        agin,
-                    )),
-                    Some(Self::redact_sensitive_text(
-                        &ControlledCommandPolicy::rejection_reason(
-                            &task.task_type,
-                            command_decision,
-                        ),
-                    )),
-                )?;
-                continue;
-            }
-            let task_type = task.task_type.clone();
-            let command = Self::runtime_command_from_platform_task(task, agin);
-            match cmd_mgr.enqueue(command) {
-                Ok(_) => {
-                    accepted += 1;
-                    client.ack_task(
-                        &task_id,
-                        agin,
-                        TaskAckStatus::Accepted,
-                        Some(Self::platform_command_receipt_result(
-                            &task_type,
-                            command_decision,
-                            agin,
-                        )),
-                        None,
-                    )?;
-                }
-                Err(error) => {
-                    client.ack_task(
-                        &task_id,
-                        agin,
-                        TaskAckStatus::Rejected,
-                        None,
-                        Some(Self::redact_sensitive_text(&error.to_string())),
-                    )?;
-                }
-            }
-        }
-        let _ = cmd_mgr.save_state();
-        Ok(accepted)
-    }
-
+    // [已删] poll_platform_tasks_async / poll_platform_tasks：
+    // EOS 任务 poll 数据面（poll_tasks_http/ack_task_http → /api/v1/runtime/agents，已 502 退役）。
+    // daemon 任务源现 = 自驱触发（run_self_drive_cycle）+ IM 感知通道（spawn_im_channel_client）。
+    // 对话执行单元 execute_agentx_conversation_task 保留（IM/自驱路径与单测复用）。
+    #[allow(dead_code)]
     async fn execute_agentx_conversation_task(
         &self,
         task: &PlatformTask,
@@ -4053,11 +3631,11 @@ impl RuntimeShell {
         serde_json::to_value(receipt).map_err(RuntimeError::Serde)
     }
 
+    // EOS 数据面退役：本地命令执行保留，EOS ack/receipt 上报已删（platform_client 参数移除）。
     fn execute_next_command(
         &self,
         cmd_mgr: &mut CommandManager,
-        mut platform_client: Option<&mut PlatformClient>,
-        agin: &str,
+        _agin: &str,
     ) -> Result<Option<CommandResult>, crate::command::CommandError> {
         if let Some(command) = cmd_mgr.running_commands().first().cloned() {
             if matches!(
@@ -4082,31 +3660,11 @@ impl RuntimeShell {
                         let command_result =
                             CommandResult::success(&stdout, started.elapsed().as_millis() as u64);
                         cmd_mgr.complete_running(&command.command_id, command_result.clone())?;
-                        if let Some(client) = platform_client.as_mut() {
-                            let _ = client.ack_command(
-                                &command.command_id,
-                                agin,
-                                true,
-                                Some(Self::sanitize_json_for_local_persistence(
-                                    &serde_json::to_value(&command_result).unwrap_or_default(),
-                                )),
-                                None,
-                            );
-                        }
                         return Ok(Some(command_result));
                     }
                     Err(error) => {
                         let redacted_error = Self::redact_sensitive_text(&error.to_string());
                         cmd_mgr.fail_running(&command.command_id, &redacted_error)?;
-                        if let Some(client) = platform_client.as_mut() {
-                            let _ = client.ack_command(
-                                &command.command_id,
-                                agin,
-                                false,
-                                None,
-                                Some(redacted_error.clone()),
-                            );
-                        }
                         return Err(crate::command::CommandError::ExecutionFailed(
                             redacted_error,
                         ));
@@ -4115,44 +3673,8 @@ impl RuntimeShell {
             }
         }
 
-        let command_id = cmd_mgr
-            .running_commands()
-            .first()
-            .map(|command| command.command_id.clone());
-        let result = cmd_mgr.execute_next();
-        if let (Some(command_id), Some(client)) = (command_id, platform_client.as_mut()) {
-            match &result {
-                Ok(Some(command_result)) => {
-                    let _ = client.ack_command(
-                        &command_id,
-                        agin,
-                        command_result.is_success(),
-                        Some(Self::sanitize_json_for_local_persistence(
-                            &serde_json::to_value(command_result).unwrap_or_default(),
-                        )),
-                        None,
-                    );
-                }
-                Err(error) => {
-                    if matches!(
-                        cmd_mgr
-                            .find_command(&command_id)
-                            .map(|command| command.status),
-                        Some(CommandStatus::Failed)
-                    ) {
-                        let _ = client.ack_command(
-                            &command_id,
-                            agin,
-                            false,
-                            None,
-                            Some(Self::redact_sensitive_text(&error.to_string())),
-                        );
-                    }
-                }
-                Ok(None) => {}
-            }
-        }
-        result
+        // EOS 数据面退役：本地执行下一条命令，不再向 EOS ack_command 上报回执。
+        cmd_mgr.execute_next()
     }
 
     fn heartbeat_with_task_count(
@@ -4293,6 +3815,8 @@ impl RuntimeShell {
         }
     }
 
+    // 对话错误分类：EOS poll 退役后无 lib 调用方，保留供 IM/自驱对话路径复用。
+    #[allow(dead_code)]
     fn runtime_error_code(error: &RuntimeError) -> &'static str {
         let text = error.to_string();
         if text.contains("llm_not_configured") {
@@ -5006,6 +4530,8 @@ impl RuntimeShell {
     }
 
     /// 由 policy gate 触发的拒绝路径：写 TaskRejected evidence + 把任务文件归档到 failed 目录。
+    /// EOS poll 退役后此 no-trace 包装无调用方（保留对称 API；带 trace 版仍在本地任务路径用）。
+    #[allow(dead_code)]
     fn reject_task_by_policy(
         &self,
         task_id: &str,

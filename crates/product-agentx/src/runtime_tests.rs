@@ -1205,7 +1205,7 @@ fn test_execute_next_command_acks_local_result_without_platform() {
     .unwrap();
     mgr.poll().unwrap();
     let result = shell
-        .execute_next_command(&mut mgr, None, "agin-test")
+        .execute_next_command(&mut mgr, "agin-test")
         .unwrap()
         .unwrap();
     assert!(result.is_success());
@@ -1237,7 +1237,7 @@ fn test_execute_next_command_runs_agentx_llm_complete() {
     mgr.poll().unwrap();
 
     let result = shell
-        .execute_next_command(&mut mgr, None, "agin-test")
+        .execute_next_command(&mut mgr, "agin-test")
         .unwrap()
         .unwrap();
 
