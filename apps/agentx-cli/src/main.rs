@@ -18,7 +18,7 @@ use product_agentx::{
     lifecycle::{LifecyclePhase, LifecycleSupervisor},
     manifest::HostGuardianPackageManifest,
     platform::{PlatformClient, TaskAckStatus},
-    registration::{AgentRole, RegistrationFlow, RuntimeConnectMode},
+    registration::RegistrationFlow,
     runtime::{RestartPolicy, RuntimeShell},
     setup::SetupWizard,
     system::{ServiceConfig, ServiceScope, SystemIntegration},
@@ -2160,21 +2160,31 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             }
         }
         Commands::Register {
-            organization_id,
-            fleet_id,
+            organization_id: _organization_id,
+            fleet_id: _fleet_id,
             endpoint,
             credential_ref,
-            mode,
+            mode: _mode,
         } => {
-            let identity_bootstrap = IdentityBootstrap::new(home.join("identity"));
-            let identity = identity_bootstrap.load()?;
-
+            // EOS 退役收口（kent 拍·精简=只身份）：`agentx register` 走树根 agent-identity。
+            // 路径 = bootstrap_agent_id（向 Root issue AGIN card）→ register_with_agin_async
+            //        （提交 card 的 canonical+signature 到 POST /api/v1/agent-identity/agents/register）。
+            // 旧 EOS `/api/v1/runtime/agents/register` HMAC handshake 已退役（502），不再调用。
+            // organization_id/fleet_id/mode 是 EOS 组织号/舰队/连接语义遗物：树根只发身份不发组织号，
+            // 故此处不再使用（组织/席位语义在已退役的 EOS 薄层）。保留 clap 参数仅为向后兼容 CLI 调用。
             let flow = RegistrationFlow::new(home.join("registration"));
-            let connect_mode = match mode.as_str() {
-                "platform_connected" => RuntimeConnectMode::PlatformConnected,
-                "hybrid" => RuntimeConnectMode::Hybrid,
-                _ => RuntimeConnectMode::Standalone,
-            };
+
+            // 根 URL 解析：--endpoint > ROOT_IDENTITY_URL > 公网网关默认。
+            let root_agin_url = endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(|v| v.trim_end_matches('/').to_string())
+                .or_else(|| {
+                    kernel_config::root_identity_url()
+                        .map(|v| v.trim_end_matches('/').to_string())
+                })
+                .unwrap_or_else(|| "https://www.aiagentnet.cloud".to_string());
 
             if let Some(credential_ref) = credential_ref.as_deref() {
                 let config_store = ConfigStore::new(home.join("config"));
@@ -2189,20 +2199,38 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 )?;
             }
 
-            let result = match flow
-                .register_async(
-                    &identity.agin,
-                    &identity.issuer,
-                    &identity.version,
-                    &identity.fingerprint,
-                    connect_mode,
-                    endpoint.as_deref(),
-                    organization_id.as_deref(),
-                    fleet_id.as_deref(),
+            // 步 1：issue —— 采锚 + CSPRNG uuid → Root /agent-id/issue → 签证 AGIN card（落明文 sidecar）。
+            let outcome = product_agentx::agent_id::bootstrap_agent_id(&home, &root_agin_url).await;
+            let identity = product_agentx::agent_id::AgentIdentity::from_outcome(&outcome);
+            let signed_card = match &outcome {
+                product_agentx::agent_id::SelfRegisterOutcome::Signed(card) => {
+                    product_agentx::agent_id::verify_agent_id_card(card)
+                        .map_err(|e| format!("AGIN self-verify failed: {e}"))?;
+                    println!("AGIN bootstrap: root_signed");
+                    println!("  AGIN: {}", card.agin);
+                    println!("  local_id: {}", identity.local_id);
+                    println!("  assurance: {}", card.assurance_level.as_str());
+                    card.clone()
+                }
+                product_agentx::agent_id::SelfRegisterOutcome::UnsignedLocal { reason, .. } => {
+                    eprintln!("Registration failed: AGIN issue not signed: {reason}");
+                    return Err(format!("AGIN issue failed (unsigned_local): {reason}").into());
+                }
+            };
+
+            // 步 2：register —— 用 AGIN card（canonical+signature）向树根注册，mint HMAC runtime 凭据。
+            let (resp, runtime_credential) = match flow
+                .register_with_agin_async(
+                    &root_agin_url,
+                    &signed_card.agin,
+                    "agentx-daemon",
+                    env!("CARGO_PKG_VERSION"),
+                    &identity.local_id,
+                    signed_card.to_kernel_card(),
                 )
                 .await
             {
-                Ok(result) => result,
+                Ok(pair) => pair,
                 Err(err) => {
                     eprintln!(
                         "Registration failed: {}",
@@ -2210,45 +2238,44 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                             &err.to_string()
                         )
                     );
-                    if let Ok(persisted) = flow.load_registration() {
-                        if let Some(detail) = persisted.failure_detail {
-                            eprintln!("  Failure Kind: {:?}", detail.kind);
-                            eprintln!("  Retryable: {}", detail.retryable);
-                            eprintln!("  Remediation: {}", detail.remediation);
-                            if let Some(status) = detail.http_status {
-                                eprintln!("  HTTP Status: {}", status);
-                            }
-                        }
-                    }
                     return Err(Box::new(err));
                 }
             };
 
-            if let Some(ref org_id) = result.organization_id {
-                flow.bind_organization(
-                    org_id,
-                    org_id,
-                    AgentRole::Worker,
-                    result.environment.as_deref().unwrap_or("production"),
-                )?;
-            }
-            if let (Some(fid), Some(org)) = (
-                result.fleet_id.as_deref(),
-                result.organization_id.as_deref(),
-            ) {
-                flow.bind_fleet(fid, fid, org)?;
-            }
-            if let (Some(org), Some(credential_ref), Some(endpoint)) = (
-                result.organization_id.as_deref(),
-                result.credential_ref.as_deref(),
-                result.platform_endpoint.as_deref(),
-            ) {
-                flow.connect_platform(endpoint, org, result.fleet_id.as_deref(), credential_ref)?;
+            // 落 HMAC runtime 凭据（principal_id + api_secret），0600。
+            if let Some(rc) = runtime_credential.as_ref() {
+                let rc_path = home.join("credentials").join("runtime_credential.json");
+                if let Some(parent) = rc_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                if let Ok(rc_json) = serde_json::to_string_pretty(rc) {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&rc_path)
+                        .and_then(|mut f| f.write_all(rc_json.as_bytes()))?;
+                }
             }
 
+            let status = resp
+                .get("status")
+                .and_then(|s| s.as_str())
+                .unwrap_or("registered");
             println!("Registration completed");
-            println!("  Status: {:?}", result.status);
-            println!("  AGIN: {}", result.agin);
+            println!("  Status: {status}");
+            println!("  AGIN: {}", signed_card.agin);
+            println!(
+                "  Runtime credential: {}",
+                if runtime_credential.is_some() {
+                    "minted"
+                } else {
+                    "not_returned"
+                }
+            );
         }
         Commands::Upgrade { to_version } => {
             let identity_bootstrap = IdentityBootstrap::new(home.join("identity"));
@@ -3630,20 +3657,67 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             runtime_config.runtime_mode = product_agentx::config::RuntimeMode::PlatformConnected;
             config_store.save_config(&runtime_config)?;
 
-            let identity_bootstrap = IdentityBootstrap::new(home.join("identity"));
-            let identity = identity_bootstrap.load()?;
-            let registration = RegistrationFlow::new(home.join("registration"))
-                .register_async(
-                    &identity.agin,
-                    &identity.issuer,
-                    &identity.version,
-                    &identity.fingerprint,
-                    RuntimeConnectMode::PlatformConnected,
-                    Some(&entrypoint.endpoint),
-                    Some(&entrypoint.organization_id),
-                    entrypoint.fleet_id.as_deref(),
+            // EOS 退役收口：注册走树根 agent-identity（issue AGIN card → register_with_agin_async）。
+            // 旧 EOS `/api/v1/runtime/agents/register` HMAC handshake 已退役（502），不再调用。
+            // ⚠️ 注意：本入口后续的 PlatformClient.authenticate_http / send_heartbeat_http /
+            // poll_tasks_http 仍打 EOS `/api/v1/runtime/agents` 运行时数据面（platform.rs:76-80），
+            // 那条数据面 EOS 耦合是独立议题，不在本次 register/decommission 收口范围内（见交接报告）。
+            let root_agin_url = kernel_config::root_identity_url()
+                .map(|v| v.trim_end_matches('/').to_string())
+                .unwrap_or_else(|| entrypoint.endpoint.trim_end_matches('/').to_string());
+            let flow = RegistrationFlow::new(home.join("registration"));
+            let agin_outcome =
+                product_agentx::agent_id::bootstrap_agent_id(&home, &root_agin_url).await;
+            let agin_identity =
+                product_agentx::agent_id::AgentIdentity::from_outcome(&agin_outcome);
+            let signed_card = match &agin_outcome {
+                product_agentx::agent_id::SelfRegisterOutcome::Signed(card) => {
+                    product_agentx::agent_id::verify_agent_id_card(card)
+                        .map_err(|e| format!("AGIN self-verify failed: {e}"))?;
+                    card.clone()
+                }
+                product_agentx::agent_id::SelfRegisterOutcome::UnsignedLocal { reason, .. } => {
+                    return Err(
+                        format!("container entrypoint: AGIN issue unsigned_local: {reason}").into(),
+                    );
+                }
+            };
+            let (register_resp, runtime_credential) = flow
+                .register_with_agin_async(
+                    &root_agin_url,
+                    &signed_card.agin,
+                    &entrypoint.name,
+                    &entrypoint.version,
+                    &agin_identity.local_id,
+                    signed_card.to_kernel_card(),
                 )
                 .await?;
+            if let Some(rc) = runtime_credential.as_ref() {
+                let rc_path = home.join("credentials").join("runtime_credential.json");
+                if let Some(parent) = rc_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
+                if let Ok(rc_json) = serde_json::to_string_pretty(rc) {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&rc_path)
+                        .and_then(|mut f| f.write_all(rc_json.as_bytes()))?;
+                }
+            }
+            let register_status = register_resp
+                .get("status")
+                .and_then(|s| s.as_str())
+                .unwrap_or("registered")
+                .to_string();
+
+            // 运行时数据面身份仍来自 IdentityBootstrap（EOS runtime API 遗留，独立议题）。
+            let identity_bootstrap = IdentityBootstrap::new(home.join("identity"));
+            let identity = identity_bootstrap.load()?;
             let mut client = PlatformClient::new(home.join("platform"));
             let platform_endpoint = product_agentx::platform::PlatformEndpoint::try_from_base_url(
                 &entrypoint.endpoint,
@@ -3674,9 +3748,9 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                     "endpoint": entrypoint.endpoint,
                     "organization_id": entrypoint.organization_id,
                     "fleet_id": entrypoint.fleet_id,
-                    "registration_status": registration.status,
-                    "registration_receipt_id": registration.receipt_id,
-                    "runtime_binding_id": registration.binding_id,
+                    "registration_status": register_status,
+                    "registration_agin": signed_card.agin,
+                    "runtime_credential_minted": runtime_credential.is_some(),
                     "platform_credential_ref": client.session().credential_ref,
                     "daemon_started": !entrypoint.no_daemon,
                     "heartbeat_acknowledged": heartbeat.acknowledged,
