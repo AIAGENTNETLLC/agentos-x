@@ -846,12 +846,10 @@ impl RuntimeShell {
     /// B1：从 `roster/functional_agents.json`（经 state_store）加载并起职能 agent 团队。
     /// 返回起的数量。文件缺失/坏 = 0 = 空名册 = 旧行为不变（绝不让坏配置崩 daemon）。
     pub fn load_functional_roster(&self) -> usize {
-        let json = match self
-            .state_store
-            .read_to_string("roster/functional_agents.json")
-        {
-            Ok(s) => s,
-            Err(_) => return 0,
+        let rel = std::path::Path::new("roster/functional_agents.json");
+        let json = match self.state_store.read_to_string(rel) {
+            Some(s) => s,
+            None => return 0,
         };
         let specs = crate::functional_agent::parse_roster_config(&json);
         if specs.is_empty() {
