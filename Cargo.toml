@@ -8,7 +8,6 @@ members = [
   "crates/product-agentx",
   "crates/agentx-mechanism",
   "crates/agentx-soul",
-  "crates/agentx-interaction",
   "crates/office-suite-core",
   "crates/office-ledger",
   "crates/office-fapiao",

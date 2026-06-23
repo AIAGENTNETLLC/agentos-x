@@ -8,12 +8,9 @@
 //!   - `AGENTX_INSTALL_DRY_RUN=1`：只打印命令不真写盘（CI/测试用）。
 //!   - 每步失败明确 [`DiskInstallError`]，且经 [`MountGuard`] Drop 兜底卸载，不留半挂载。
 //!
-//! 与 GUI 状态机的关系：
-//!   - GUI 侧 [`agentx_interaction::gui::installer::DiskInfo`] 是「展示模型」（name/model/size_gb/is_live_medium），
-//!     不含设备路径。本模块的 [`BlockDevice`] 是「物理模型」（含 `/dev/...` 路径），是真正写盘所需。
-//!   - P0-2 在后台线程调用 [`DiskInstaller::install`]，通过 `progress_cb` 回调把 (step_name, percent)
-//!     回灌到 `installer_ui` 的 `InstallerEvent::ProgressTick`。
-//!   - 物理设备 → 展示模型的转换由调用方（P0-2）按 index 对齐完成；本模块只暴露物理模型 + 安装编排。
+//! 写盘后端：本模块只暴露物理模型（[`BlockDevice`]，含 `/dev/...` 路径）+ 安装编排。
+//!   - `DiskInstaller::install` 通过 `progress_cb` 回调把 (step_name, percent) 回灌给调用方。
+//!   - COSMIC 桌面路线下，装盘由 `deploy/desktop-image/install-to-disk.sh` 驱动；本模块提供 Rust 侧编排能力。
 
 use std::path::PathBuf;
 use std::process::Command;

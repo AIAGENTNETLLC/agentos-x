@@ -2,8 +2,7 @@
 //!
 //! T8：OS 内置「系统健康」一屏的后端采集。从 /proc（meminfo/stat/uptime）+ statvfs
 //! 采系统资源，从 `EvidenceStore` 取最近动作，组装成 `DashboardSnapshot`（product-agentx
-//! 本地结构·不依赖 agentx-interaction 图形 crate·保持依赖方向）。cli 桥把本快照映射成
-//! GUI 的 `agentx_interaction::gui::dashboard::DashboardState`（与 InstallProgress 同范式）。
+//! 本地结构·不依赖任何图形 crate·保持依赖方向）。消费方（COSMIC applet / 上层）按需读取本快照。
 //!
 //! 设计纪律：
 //!   - 纯文本解析（parse_meminfo / parse_proc_stat_cpu / parse_proc_uptime）是纯函数，

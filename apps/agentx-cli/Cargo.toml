@@ -13,9 +13,6 @@ product-agentx = { path = "../../crates/product-agentx" }
 office-suite-core = { path = "../../crates/office-suite-core" }
 agentx-soul = { path = "../../crates/agentx-soul" }
 agentx-mechanism = { path = "../../crates/agentx-mechanism" }
-# GUI shell（AgentXGuiShell installer/firstboot/shell 模式）。
-# 图形后端 cfg(target_os="linux") 门控；cli 只在 Gui 子命令调，Linux build 才真编译后端。
-agentx-interaction = { path = "../../crates/agentx-interaction" }
 agent-runtime = { path = "../../vendor/agent-runtime" }
 agent-protocol = { path = "../../vendor/agent-protocol" }
 kernel-contracts = { path = "../../vendor/kernel-contracts" }
