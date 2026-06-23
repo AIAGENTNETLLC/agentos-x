@@ -2662,6 +2662,9 @@ impl RuntimeShell {
             RuntimeMode::PlatformConnected | RuntimeMode::Hybrid
         ) {
             self.spawn_im_conversation_client(agent_config.as_ref());
+            // rendezvous 感知通道（契约 v1.0）：多会话长连 → 把 IM 消息当自驱触发源
+            // （@我才进 REASONING·防失控）。与上面逐会话反应式 im_conversation 正交并存。
+            self.spawn_im_channel_client(agent_config.as_ref());
         }
 
         let mut heartbeat_counter: u64 = 0;
@@ -3156,6 +3159,74 @@ impl RuntimeShell {
                     "status": "started",
                     "principal_id": client.principal_id(),
                     "im_base_url": &im_base_url,
+                    "at": Utc::now().to_rfc3339(),
+                })
+                .to_string(),
+            );
+            client.run().await;
+        });
+    }
+
+    /// rendezvous 感知通道客户端（契约 v1.0·im_channel.rs）：多会话长连 WSS /agent/stream，
+    /// 把每条 IM 消息当自驱触发源（@我才进 REASONING·防失控）。有 runtime_credential + 已配 LLM
+    /// 才连，缺任一 → 记 evidence(skipped) 后跳过，不阻断 daemon。IM 端点未上（M1-M5 在建）时
+    /// 长连会快速失败并指数退避重连，等 M5 真链联调，不影响 daemon 其它功能。
+    fn spawn_im_channel_client(&self, agent_config: Option<&AgentRuntimeConfig>) {
+        // 必须 provisioned + 已配 LLM + 有明文 runtime_credential（与 im_conversation 同前置）。
+        if agent_config.is_none() {
+            return;
+        }
+        let Some(llm_config) =
+            LlmConfig::load_from_sidecar(std::path::Path::new(&self.storage_path))
+        else {
+            return;
+        };
+        if crate::registration::read_runtime_credential_plaintext(&self.storage_path).is_none() {
+            return;
+        }
+        // IM_BASE：契约 v1.0 指定 env AGENTX_IM_BASE_URL（默认 https://www.aiagentnet.cloud）。
+        let im_base_url = std::env::var("AGENTX_IM_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "https://www.aiagentnet.cloud".to_string());
+
+        let storage_path = self.storage_path.clone();
+        let evidence_path = self
+            .storage_path
+            .join("evidence")
+            .join("im_channel_client.json");
+
+        tokio::spawn(async move {
+            let mut client = match crate::im_channel::ImChannelClient::from_plaintext_sidecar(
+                &im_base_url,
+                llm_config,
+                storage_path,
+            ) {
+                Ok(client) => client,
+                Err(error) => {
+                    let _ = std::fs::create_dir_all(evidence_path.parent().unwrap());
+                    let _ = std::fs::write(
+                        &evidence_path,
+                        serde_json::json!({
+                            "status": "skipped",
+                            "reason": error.to_string(),
+                            "channel": "rendezvous_agent_stream",
+                            "at": Utc::now().to_rfc3339(),
+                        })
+                        .to_string(),
+                    );
+                    return;
+                }
+            };
+            let _ = std::fs::create_dir_all(evidence_path.parent().unwrap());
+            let _ = std::fs::write(
+                &evidence_path,
+                serde_json::json!({
+                    "status": "started",
+                    "channel": "rendezvous_agent_stream",
+                    "principal_id": client.principal_id(),
+                    "im_base_url": &im_base_url,
+                    "perception_gate": "mentioned_or_direct_only",
                     "at": Utc::now().to_rfc3339(),
                 })
                 .to_string(),

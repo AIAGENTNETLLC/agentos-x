@@ -3022,6 +3022,70 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    /// im.send：agent 自驱推理里主动发一条 IM 消息（rendezvous·HMAC POST·幂等）。
+    ///
+    /// 低风险（发消息非高危）：复用 `im_channel::send_message`（共享 HMAC canonical），
+    /// principal_id + api_secret 从 0600 明文 runtime_credential sidecar 读（与 im_channel 同源）。
+    /// IM_BASE 从 env AGENTX_IM_BASE_URL（默认 https://www.aiagentnet.cloud）。
+    async fn im_send(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(conversation_id) =
+            required_string_arg(args, &["conversation_id", "conversation"])
+        else {
+            return failed_tool("im.send", "conversation_id is required");
+        };
+        let Some(text) = required_string_arg(args, &["text", "message", "content"]) else {
+            return failed_tool("im.send", "text is required");
+        };
+        let reply_to = optional_string_arg(args, &["reply_to"]);
+
+        // 凭据 + principal_id：从明文 sidecar 读（缺失 → not provisioned·非 panic）。
+        let identity = match build_im_channel_identity(&self.storage_path) {
+            Ok(id) => id,
+            Err(reason) => return failed_tool("im.send", &reason),
+        };
+
+        let im_base_url = std::env::var("AGENTX_IM_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "https://www.aiagentnet.cloud".to_string());
+
+        let http = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => return failed_tool("im.send", &e.to_string()),
+        };
+
+        let client_msg_id = format!("imsend-{}", uuid::Uuid::new_v4());
+        match crate::im_channel::send_message(
+            &http,
+            &im_base_url,
+            &identity,
+            &conversation_id,
+            &text,
+            reply_to.as_deref(),
+            &client_msg_id,
+        )
+        .await
+        {
+            Ok(value) => AgentXConversationToolResult {
+                tool_name: "im.send".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "conversation_id": conversation_id,
+                    "client_msg_id": client_msg_id,
+                    "result": value,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("im.send", &e.to_string()),
+        }
+    }
+
     // ─── WP-4 透明工具：persona.view / persona.correct ────────────────────────
 
     /// persona.view：读取 agent 对指定用户（或参数中传入用户）的已观察人设。
@@ -3353,6 +3417,7 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "repl" => self.repl_exec(args).await,
             "schedule.cron" => self.schedule_cron(args),
             "im.ask" => self.im_ask(args),
+            "im.send" => self.im_send(args).await,
             // 浏览器工具族（headless Chromium CDP 控制·开机零配置联网能力）
             "browser.navigate" => self.browser_navigate(args).await,
             "browser.snapshot" => self.browser_snapshot(args).await,
@@ -3470,6 +3535,43 @@ fn reqwest_error_brief(error: &reqwest::Error) -> String {
     } else {
         "request failed".to_string()
     }
+}
+
+/// 从 0600 明文 runtime_credential sidecar 读 principal_id + api_secret，构造 IM rendezvous 身份。
+/// 与 `im_channel::ImChannelClient::from_plaintext_sidecar` 同源（agent_id 三态归一 + AGIN card fallback）。
+/// 缺凭据 → Err(reason)（im.send 转成 failed_tool）。
+fn build_im_channel_identity(
+    storage_path: &std::path::Path,
+) -> Result<crate::im_channel::ImChannelIdentity, String> {
+    let blob = crate::registration::read_runtime_credential_plaintext(storage_path)
+        .ok_or_else(|| "runtime_credential plaintext sidecar absent (run registration first)".to_string())?;
+    let rc: serde_json::Value =
+        serde_json::from_str(&blob).map_err(|e| format!("runtime_credential.json parse: {e}"))?;
+    let api_secret = rc
+        .get("api_secret")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if api_secret.is_empty() {
+        return Err("runtime_credential api_secret empty".to_string());
+    }
+    let agent_id = rc
+        .get("agent_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let is_agin = agent_id.contains(':') && !agent_id.starts_with("agent:");
+    let principal_id = if agent_id.is_empty() || is_agin {
+        crate::agent_id::load_agent_id_card_plaintext(storage_path)
+            .and_then(|card| card.principal_id)
+            .filter(|p| !p.trim().is_empty())
+            .ok_or_else(|| "agent principal_id absent (run registration first)".to_string())?
+    } else if agent_id.starts_with("agent:") {
+        agent_id
+    } else {
+        format!("agent:{agent_id}")
+    };
+    Ok(crate::im_channel::ImChannelIdentity::new(principal_id, api_secret))
 }
 
 fn failed_tool(tool_name: &str, error: &str) -> AgentXConversationToolResult {
