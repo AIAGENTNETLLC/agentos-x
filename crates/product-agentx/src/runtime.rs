@@ -1016,15 +1016,23 @@ impl RuntimeShell {
         self.capability_registry.lock().unwrap().len()
     }
 
-    /// B1：从 `roster/functional_agents.json`（经 state_store）加载并起职能 agent 团队。
+    /// B1/B6：从 `roster/functional_agents.json`（经 state_store）加载并起职能 agent 团队。
     /// 返回起的数量。文件缺失/坏 = 0 = 空名册 = 旧行为不变（绝不让坏配置崩 daemon）。
+    ///
+    /// 支持两种配置：① 数组（operator 手写每个职能/名字）② 简写裸字符串 `"builtin-workforce"`
+    /// → 起标准六职能团队（运营/财务/客服/营销/行政/招聘·B6 团队定义·免手写）。
     pub fn load_functional_roster(&self) -> usize {
         let rel = std::path::Path::new("roster/functional_agents.json");
         let json = match self.state_store.read_to_string(rel) {
             Some(s) => s,
             None => return 0,
         };
-        let specs = crate::functional_agent::parse_roster_config(&json);
+        let trimmed = json.trim();
+        let specs = if trimmed == "\"builtin-workforce\"" || trimmed == "builtin-workforce" {
+            crate::functional_agent::builtin_workforce_specs()
+        } else {
+            crate::functional_agent::parse_roster_config(&json)
+        };
         if specs.is_empty() {
             return 0;
         }

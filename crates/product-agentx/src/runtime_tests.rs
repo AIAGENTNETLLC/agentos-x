@@ -2686,3 +2686,29 @@ fn load_external_tools_makes_declared_tools_discoverable() {
     let shell2 = RuntimeShell::new(empty_dir.path().to_path_buf());
     assert_eq!(shell2.load_external_tools(), 0);
 }
+
+#[test]
+fn builtin_workforce_shorthand_spawns_standard_team() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("roster")).unwrap();
+    // 简写裸字符串 → 起标准六职能团队（B6·免手写）。
+    std::fs::write(
+        dir.path().join("roster/functional_agents.json"),
+        "\"builtin-workforce\"",
+    )
+    .unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    assert_eq!(shell.load_functional_roster(), 6, "标准团队=六职能");
+    let snapshot = shell.functional_roster_snapshot();
+    assert_eq!(snapshot.len(), 6);
+    // 数组形式仍走原路径（向后兼容）。
+    let dir2 = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir2.path().join("roster")).unwrap();
+    std::fs::write(
+        dir2.path().join("roster/functional_agents.json"),
+        r#"[{"function":"finance","name":"小财"}]"#,
+    )
+    .unwrap();
+    let shell2 = RuntimeShell::new(dir2.path().to_path_buf());
+    assert_eq!(shell2.load_functional_roster(), 1);
+}

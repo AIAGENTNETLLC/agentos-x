@@ -36,6 +36,21 @@ pub fn parse_roster_config(json: &str) -> Vec<FunctionalAgentSpec> {
     serde_json::from_str::<Vec<FunctionalAgentSpec>>(json).unwrap_or_default()
 }
 
+/// B6：标准职能团队的 spec（运营/财务/客服/营销/行政/招聘·一职能一实例·默认中文名）。
+///
+/// operator 不必手写名册 JSON：用 `"builtin-workforce"` 简写即 spawn 这套标准团队
+/// （见 daemon `load_functional_roster`）。每个 agent 的角色能力包 = `capabilities_for_function`
+/// （设计文档 §4.3）·persona 取默认（operator 可后续覆盖）·协作行为由各 agent LLM 自驱（运行时）。
+pub fn builtin_workforce_specs() -> Vec<FunctionalAgentSpec> {
+    AgentFunction::builtin_workforce()
+        .into_iter()
+        .map(|f| FunctionalAgentSpec {
+            function: f.code(),
+            name: Some(f.display_zh()),
+        })
+        .collect()
+}
+
 /// 职能 agent 生命周期相位（语义对齐自驱循环 REASONING↔WAITING）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FunctionalAgentPhase {
@@ -398,5 +413,20 @@ mod tests {
         assert!(r.set_phase(&id, FunctionalAgentPhase::Reasoning));
         assert_eq!(r.get(&id).unwrap().phase, FunctionalAgentPhase::Reasoning);
         assert!(!r.set_phase("nope-1", FunctionalAgentPhase::Idle));
+    }
+
+    #[test]
+    fn builtin_workforce_specs_define_six_functions() {
+        let specs = builtin_workforce_specs();
+        assert_eq!(specs.len(), 6, "标准团队=六职能");
+        // spawn 出来覆盖运营/财务/客服/营销/行政/招聘全部六职能·各一实例。
+        let mut r = FunctionalAgentRoster::new();
+        assert_eq!(r.spawn_from_specs(&specs), 6);
+        for f in AgentFunction::builtin_workforce() {
+            assert_eq!(r.by_function(&f).len(), 1, "{:?} 应有一个实例", f);
+        }
+        // persona.role 落职能中文名（喂 LLM 自我认知）。
+        let finance = &r.by_function(&AgentFunction::Finance)[0];
+        assert_eq!(finance.persona.role, AgentFunction::Finance.display_zh());
     }
 }
