@@ -2481,3 +2481,60 @@ fn summarize_tool_args_redacts_and_truncates() {
     assert!(s.chars().count() <= 201, "应截断到 200 字符 + 省略号: {}", s.chars().count());
     assert!(s.ends_with('…'));
 }
+
+// ── B5/L3 状态监控接主循环（observe_trace_and_detect）────────────────────────
+
+#[test]
+fn observe_trace_and_detect_flags_high_failure_rate() {
+    use crate::learning_loop::{ExecutionResult, ExecutionTrace};
+    use crate::self_monitor::AnomalyKind;
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let failing = |i: u64| ExecutionTrace {
+        trace_id: format!("t{i}"),
+        task_id: "task".into(),
+        agent_id: "a".into(),
+        steps: Vec::new(),
+        result: ExecutionResult::Failure,
+        total_time_ms: 0,
+        tools_used: Vec::new(),
+        skills_used: Vec::new(),
+        timestamp_ms: i,
+    };
+    // 样本不足（<min_samples=5）→ 不误判，返回空。
+    let mut last = Vec::new();
+    for i in 0..4 {
+        last = shell.observe_trace_and_detect(failing(i));
+    }
+    assert!(last.is_empty(), "样本不足不应报异常");
+    // 满 5 条·失败率 100% → HighFailureRate（跨周期累积真生效）。
+    let anomalies = shell.observe_trace_and_detect(failing(4));
+    assert!(
+        anomalies.iter().any(|a| a.kind == AnomalyKind::HighFailureRate),
+        "5 条全失败应检出 HighFailureRate"
+    );
+}
+
+#[test]
+fn observe_trace_window_bounded_and_no_false_anomaly_on_success() {
+    use crate::learning_loop::{ExecutionResult, ExecutionTrace};
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let ok = |i: u64| ExecutionTrace {
+        trace_id: format!("t{i}"),
+        task_id: "task".into(),
+        agent_id: "a".into(),
+        steps: Vec::new(),
+        result: ExecutionResult::Success,
+        total_time_ms: 0,
+        tools_used: Vec::new(),
+        skills_used: Vec::new(),
+        timestamp_ms: i,
+    };
+    // 推入远超窗容量·不 panic（有界 buffer）·全成功无异常。
+    let mut last = Vec::new();
+    for i in 0..(MONITOR_TRACE_WINDOW as u64 + 10) {
+        last = shell.observe_trace_and_detect(ok(i));
+    }
+    assert!(last.is_empty(), "全成功轨迹不应报异常");
+}

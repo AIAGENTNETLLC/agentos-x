@@ -91,11 +91,11 @@ impl SelfDrivingProfile {
 
     /// 当前 daemon 编译期实际装配的能力（诚实投影，单一事实点）。
     ///
-    /// 现状：always-on WAITING + Periodic/GoalDriven 触发 + 目标(agent_tasks) +
-    /// 计划(LlmStatePlanner) + IDLE(builtin-periodic) + 自主决策(Reasoner/DecisionGate)
+    /// 现状（诚实投影）：always-on WAITING + Periodic/GoalDriven 触发 + 目标(agent_tasks) +
+    /// 计划(LlmStatePlanner) + IDLE(builtin-periodic) + 自主决策(Reasoner/DecisionGate) [L2 基座]
     /// + **学习闭环**(B5：run_self_drive_reasoning 每轮 from_cycle_report→evaluate→存 Semantic 教训)
-    /// → 仍 L2（assess 要 learning「与」monitoring 同时具备）。
-    /// **状态监控**(self_monitor 跨周期异常检测) 未接主循环——接通后置 has_self_monitoring=true 即升 L3。
+    /// + **状态监控**(B5：observe_trace_and_detect 跨周期近窗 detect_anomalies→存 Semantic 预警+升 L5)
+    /// → **L3**（学习闭环「与」状态监控同时真接自驱主循环）。
     pub fn current_runtime() -> Self {
         Self {
             has_waiting: true,
@@ -106,8 +106,8 @@ impl SelfDrivingProfile {
             has_autonomous_decision: true,
             // 诚实投影：学习闭环已接 daemon 自驱 reasoning cycle（B5·真接非占位）。
             has_learning_loop: true,
-            // 状态监控尚未接主循环（self_monitor 需跨周期 outcome 累积·下批接）。
-            has_self_monitoring: false,
+            // 诚实投影：状态监控已接自驱主循环（B5·跨周期近窗异常检测·真接非占位）。
+            has_self_monitoring: true,
         }
     }
 }

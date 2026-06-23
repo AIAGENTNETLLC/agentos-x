@@ -823,7 +823,13 @@ pub struct RuntimeShell {
     functional_roster: std::sync::Mutex<crate::functional_agent::FunctionalAgentRoster>,
     /// B3/B4 胜任链路：能力注册表（builtin + MCP + 产品能力统一登记·职能 agent 检索消费）。
     capability_registry: std::sync::Mutex<crate::capability_registry::CapabilityRegistry>,
+    /// B5/L3 状态监控：近窗执行轨迹环形 buffer（自驱每轮 cycle 推入·detect_anomalies 检测行为异常）。
+    /// 有界 [`MONITOR_TRACE_WINDOW`]·空=无历史不误判·跨周期累积让 self_monitor 真接主循环。
+    recent_traces: std::sync::Mutex<std::collections::VecDeque<crate::learning_loop::ExecutionTrace>>,
 }
+
+/// 自我监控近窗 buffer 容量（保留最近 N 条自驱执行轨迹做异常检测）。
+const MONITOR_TRACE_WINDOW: usize = 20;
 
 impl RuntimeShell {
     pub fn new(storage_path: PathBuf) -> Self {
@@ -845,7 +851,28 @@ impl RuntimeShell {
             capability_registry: std::sync::Mutex::new(
                 crate::capability_registry::CapabilityRegistry::new(),
             ),
+            recent_traces: std::sync::Mutex::new(std::collections::VecDeque::new()),
         }
+    }
+
+    /// B5/L3 状态监控：把一条自驱执行轨迹推入近窗 buffer（有界）并对全窗做异常检测。
+    ///
+    /// `detect_anomalies` 是纯函数（样本不足返回空·不误判）。返回检出的异常（HighFailureRate /
+    /// RecurringFailure）·调用方据此存预警记忆 + 升级 L5 审查。让 self_monitor 真接自驱主循环。
+    pub fn observe_trace_and_detect(
+        &self,
+        trace: crate::learning_loop::ExecutionTrace,
+    ) -> Vec<crate::self_monitor::Anomaly> {
+        let mut buf = self.recent_traces.lock().unwrap();
+        buf.push_back(trace);
+        while buf.len() > MONITOR_TRACE_WINDOW {
+            buf.pop_front();
+        }
+        let window: Vec<crate::learning_loop::ExecutionTrace> = buf.iter().cloned().collect();
+        crate::self_monitor::detect_anomalies(
+            &window,
+            &crate::self_monitor::SelfMonitorConfig::default(),
+        )
     }
 
     /// B3/B4：daemon 启动登记 builtin 工具能力进注册表（单一源=allowed_tool_names·防漂移）。
@@ -1433,9 +1460,11 @@ impl RuntimeShell {
         };
 
         // ── StateOp 规划层（WP7b：agent 自有 StateStore）─────────────────────────
-        // B5/L3 学习闭环（additive 观察者·不改 reasoning）：cycle 产出真实轨迹 → 评估 →
-        // memorable 信号则在下方与 episodic 一并存为 Semantic 教训记忆（跨周期越用越会）。
+        // B5/L3（additive 观察者·不改 reasoning）：cycle 产出真实轨迹 →
+        //   ① 学习闭环 evaluate → memorable 存 Semantic 教训（越用越会）
+        //   ② 状态监控 observe_trace_and_detect → 跨周期异常（失败率/反复失败）存 Semantic 预警 + 升 L5 审查
         let mut learning_lesson: Option<String> = None;
+        let mut monitor_warning: Option<String> = None;
         let stateop_result =
             match run_reasoning_cycle(&planner, &mut store, &gate, &goal, &constraints, now_ms).await {
                 Ok(report) => {
@@ -1455,11 +1484,23 @@ impl RuntimeShell {
                     if !eval.memorable.is_empty() {
                         learning_lesson = Some(eval.summary.clone());
                     }
+                    // 状态监控：推入近窗 buffer 并检测跨周期行为异常（trace 在此 move 进 buffer）。
+                    let anomalies = self.observe_trace_and_detect(trace);
+                    if !anomalies.is_empty() {
+                        monitor_warning = Some(
+                            anomalies
+                                .iter()
+                                .map(|a| a.detail.clone())
+                                .collect::<Vec<_>>()
+                                .join("；"),
+                        );
+                    }
                     serde_json::json!({
                         "stateop_executed": report.executed.len(),
                         "stateop_pending_decision": report.pending_decisions.len(),
                         "stateop_rejected": report.rejected.len(),
                         "learning_memorable": eval.memorable.len(),
+                        "monitor_anomalies": anomalies.len(),
                     })
                 }
                 Err(e) => serde_json::json!({
@@ -1501,6 +1542,18 @@ impl RuntimeShell {
             )
             .with_tags(vec!["self_drive", "learning", "lesson"]);
             let _ = memory.store(lesson_entry).await;
+        }
+        // B5/L3：状态监控检出的跨周期异常存为 Semantic 预警（agent 跨周期可 recall·预防复发）。
+        if let Some(warning) = &monitor_warning {
+            tracing::warn!("[self-monitor] 自驱行为异常: {warning}");
+            let warn_entry = MemoryEntry::new(
+                MemoryType::Semantic,
+                &format!("monitor.self_drive.{now_ms}"),
+                &format!("自我监控预警: {warning}"),
+                agin,
+            )
+            .with_tags(vec!["self_drive", "self_monitor", "anomaly"]);
+            let _ = memory.store(warn_entry).await;
         }
         let _ = memory.save_state();
         // 推进任务：pending→in_progress + 追加进度（不伪造 completed）。

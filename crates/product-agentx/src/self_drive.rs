@@ -773,12 +773,13 @@ mod self_driving_level_tests {
     }
 
     #[test]
-    fn current_runtime_profile_assesses_as_l2() {
-        // 当前 daemon 实际装配能力（诚实投影）：waiting + triggers + 目标/计划/IDLE/决策齐，
-        // 但无 L3 学习闭环/状态监控 → L2。WP-L6 接 L3 后此处自然升 L3。
+    fn current_runtime_profile_assesses_as_l3() {
+        // 当前 daemon 实际装配能力（诚实投影）：L2 基座（waiting+triggers+目标/计划/IDLE/决策）
+        // + 学习闭环（from_cycle_report→evaluate）+ 状态监控（observe_trace_and_detect 跨周期）
+        // 全部真接自驱主循环 → L3。
         assert_eq!(
             SelfDrivingProfile::current_runtime().assess(),
-            SelfDrivingLevel::L2
+            SelfDrivingLevel::L3
         );
     }
 
