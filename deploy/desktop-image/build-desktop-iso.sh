@@ -101,9 +101,11 @@ sudo debootstrap \
   "$SUITE" "$WORK_DIR/rootfs" \
   "$MIRROR"
 
-echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs）==="
+echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs / 托盘后端）==="
 # fonts-noto-cjk（中文 UI）+ libpipewire(COSMIC screencopy) + mesa-va + nodejs/npm
-DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm"
+# + 顶栏右翼托盘后端：network-manager(网络托盘+WiFi) / pipewire+pipewire-pulse+wireplumber(音量托盘)
+#   / bluez(蓝牙托盘)。缺则对应 applet 出图标却无数据/不可控。
+DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager pipewire pipewire-pulse wireplumber bluez"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -195,6 +197,48 @@ if [ -n "$COSMIC_APPS_MISSING_REQUIRED" ]; then
   exit 1
 fi
 
+echo "=== [3d/9] 安装 COSMIC 系统 applet（顶栏左/中/右三区 + Dock 必需）==="
+# panel 要发现并加载托盘 applet，必须烤入对应 binary（/usr/bin）+ .desktop（/usr/share/applications）。
+# 这些是顶栏托盘（网络/音量/蓝牙/电量/时间/工作区/通知/输入法/电源）+ Dock(app-list) 的必需件，
+# 缺则 panel 上空有占位却没图标 → 桌面残缺。故全部「必烤」（缺则 [FAIL] + exit 1）。
+#
+# binary 名 vs 目录名差异：applet 目录多为 cosmic-applet-<x>（binary 同名），
+#   但 cosmic-app-list 目录=cosmic-app-list、binary=cosmic-app-list（非 cosmic-applet-app-list）。
+# 故：binary 用 find 在 cosmic-applets/target/release 按 binary 名找；
+#     .desktop 用 glob 在各 applet data/ 下找 com.system76.*.desktop（net.agentnet.* 已在 [3b] 烤）。
+COSMIC_APPLETS_SRC="$COSMIC_BUILD/cosmic-applets"
+COSMIC_APPLETS_RELEASE="$COSMIC_APPLETS_SRC/target/release"
+# 必装 binary 清单（顶栏托盘 + Dock 必需）
+COSMIC_SYS_APPLETS="cosmic-app-list cosmic-applet-workspaces cosmic-applet-status-area cosmic-applet-input-sources cosmic-applet-network cosmic-applet-bluetooth cosmic-applet-audio cosmic-applet-battery cosmic-applet-notifications cosmic-applet-time cosmic-applet-power"
+COSMIC_SYS_APPLETS_MISSING=""
+for applet in $COSMIC_SYS_APPLETS; do
+  bin=$(find "$COSMIC_APPLETS_RELEASE" -maxdepth 1 -name "$applet" -type f 2>/dev/null | head -1 || true)
+  if [ -n "$bin" ] && [ -x "$bin" ]; then
+    sudo install -D -m 755 "$bin" "$WORK_DIR/rootfs/usr/bin/$applet"
+    echo "  [OK]   $applet binary → /usr/bin/$applet"
+  else
+    COSMIC_SYS_APPLETS_MISSING="$COSMIC_SYS_APPLETS_MISSING $applet"
+    echo "  [FAIL] $applet binary 未在 $COSMIC_APPLETS_RELEASE 下找到" >&2
+  fi
+done
+# .desktop（X-CosmicApplet=true·panel 据此发现）：在各 applet 子目录 data/ 下找 com.system76.*.desktop
+COSMIC_APPLET_DESKTOPS=$(find "$COSMIC_APPLETS_SRC" -path "*/data/com.system76.*.desktop" -type f 2>/dev/null || true)
+if [ -n "$COSMIC_APPLET_DESKTOPS" ]; then
+  for desk in $COSMIC_APPLET_DESKTOPS; do
+    sudo install -D -m 644 "$desk" "$WORK_DIR/rootfs/usr/share/applications/$(basename "$desk")"
+    echo "  [OK]   $(basename "$desk") → /usr/share/applications/"
+  done
+else
+  echo "  [FAIL] 未在 $COSMIC_APPLETS_SRC 各 applet data/ 下找到任何 com.system76.*.desktop" >&2
+  COSMIC_SYS_APPLETS_MISSING="$COSMIC_SYS_APPLETS_MISSING (no-.desktop)"
+fi
+if [ -n "$COSMIC_SYS_APPLETS_MISSING" ]; then
+  echo "  [FAIL] COSMIC 系统 applet 缺失:$COSMIC_SYS_APPLETS_MISSING" >&2
+  echo "         这些是顶栏托盘 + Dock 必需件·缺则 panel 三区/托盘残缺。" >&2
+  echo "         先在 \$COSMIC_BUILD/cosmic-applets（=$COSMIC_APPLETS_SRC）下 cargo build --release 全部 applet 再重烤。" >&2
+  exit 1
+fi
+
 echo "=== [4/9] 嵌入式 PG runtime（自包含 bundle）→ $ROOTFS_PG_DIR ==="
 sudo mkdir -p "$WORK_DIR/rootfs$ROOTFS_AGENTX_HOME"
 if [ -n "$PG_RUNTIME" ]; then
@@ -211,12 +255,19 @@ sudo mkdir -p "$WORK_DIR/rootfs/usr/local/lib/agentx"
 # panel config writer（加载 AgentX applet 到 top bar·plugins_center 必须 Some([...])）
 sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentx/setup-cosmic-panel.sh" >/dev/null <<'PANELEOF'
 #!/bin/bash
-# 为当前用户写 COSMIC panel 配置，把 AgentX applet 嵌入 top bar 中央。
+# 为当前用户写 COSMIC panel 配置（宇真机验证通过的版本）：
+#   顶栏 Panel：左翼=app-list/工作区，中央=AgentX applet，右翼=系统托盘（输入法/网络/蓝牙/音量/电量/通知/时间/电源）
+#   底部 Dock：居中 app-list，圆角悬浮。
+# cosmic-config：每 key 一文件，写到用户 ~/.config/cosmic。
 set -e
 CFG=${XDG_CONFIG_HOME:-$HOME/.config}/cosmic
-rm -rf "$CFG/com.system76.CosmicPanel" "$CFG/com.system76.CosmicPanel.Panel"
-mkdir -p "$CFG/com.system76.CosmicPanel/v1" "$CFG/com.system76.CosmicPanel.Panel/v1"
-printf "%s" "[\"Panel\"]" > "$CFG/com.system76.CosmicPanel/v1/entries"
+rm -rf "$CFG/com.system76.CosmicPanel" "$CFG/com.system76.CosmicPanel.Panel" "$CFG/com.system76.CosmicPanel.Dock"
+mkdir -p "$CFG/com.system76.CosmicPanel/v1" "$CFG/com.system76.CosmicPanel.Panel/v1" "$CFG/com.system76.CosmicPanel.Dock/v1"
+
+# 两面板都登记
+printf "%s" "[\"Panel\", \"Dock\"]" > "$CFG/com.system76.CosmicPanel/v1/entries"
+
+# ── 顶栏 Panel ───────────────────────────────────────────────────────────────
 P="$CFG/com.system76.CosmicPanel.Panel/v1"
 printf "%s" "\"Panel\""      > "$P/name"
 printf "%s" "Top"            > "$P/anchor"
@@ -227,7 +278,7 @@ printf "%s" "L"              > "$P/size"
 printf "%s" "All"            > "$P/output"
 printf "%s" "ThemeDefault"   > "$P/background"
 printf "%s" "Some([\"net.agentnet.CosmicAppletAgentX\"])" > "$P/plugins_center"
-printf "%s" "None"           > "$P/plugins_wings"
+printf "%s" "Some(([\"com.system76.CosmicAppList\", \"com.system76.CosmicAppletWorkspaces\"], [\"com.system76.CosmicAppletStatusArea\", \"com.system76.CosmicAppletInputSources\", \"com.system76.CosmicAppletNetwork\", \"com.system76.CosmicAppletBluetooth\", \"com.system76.CosmicAppletAudio\", \"com.system76.CosmicAppletBattery\", \"com.system76.CosmicAppletNotifications\", \"com.system76.CosmicAppletTime\", \"com.system76.CosmicAppletPower\"]))" > "$P/plugins_wings"
 printf "%s" "true"           > "$P/expand_to_edges"
 printf "%s" "4"              > "$P/padding"
 printf "%s" "4"              > "$P/spacing"
@@ -236,8 +287,55 @@ printf "%s" "None"           > "$P/autohide"
 printf "%s" "0"              > "$P/border_radius"
 printf "%s" "0"              > "$P/margin"
 printf "%s" "1.0"            > "$P/opacity"
+
+# ── 底部 Dock ────────────────────────────────────────────────────────────────
+D="$CFG/com.system76.CosmicPanel.Dock/v1"
+printf "%s" "\"Dock\""       > "$D/name"
+printf "%s" "Bottom"         > "$D/anchor"
+printf "%s" "true"           > "$D/anchor_gap"
+printf "%s" "Top"            > "$D/layer"
+printf "%s" "XL"             > "$D/size"
+printf "%s" "All"            > "$D/output"
+printf "%s" "ThemeDefault"   > "$D/background"
+printf "%s" "OnDemand"       > "$D/keyboard_interactivity"
+printf "%s" "Some([\"com.system76.CosmicAppList\"])" > "$D/plugins_center"
+printf "%s" "None"           > "$D/plugins_wings"
+printf "%s" "false"          > "$D/expand_to_edges"
+printf "%s" "8"              > "$D/padding"
+printf "%s" "8"              > "$D/spacing"
+printf "%s" "true"           > "$D/exclusive_zone"
+printf "%s" "None"           > "$D/autohide"
+printf "%s" "16"             > "$D/border_radius"
+printf "%s" "8"              > "$D/margin"
+printf "%s" "0.9"            > "$D/opacity"
 PANELEOF
 sudo chmod 755 "$WORK_DIR/rootfs/usr/local/lib/agentx/setup-cosmic-panel.sh"
+
+# ── 壁纸：build 时用 ImageMagick 生成渐变 PNG（替死黑桌面）──────────────────────
+WALLPAPER_DIR="$WORK_DIR/rootfs/usr/share/backgrounds/agentos-x"
+sudo mkdir -p "$WALLPAPER_DIR"
+if command -v convert >/dev/null 2>&1; then
+  sudo convert -size 2560x1440 gradient:'#1B7A8C-#0d1b2a' "$WALLPAPER_DIR/wallpaper.png"
+  echo "  壁纸渐变 PNG 生成 → /usr/share/backgrounds/agentos-x/wallpaper.png"
+else
+  echo "  [FAIL] ImageMagick(convert) 未安装·无法生成壁纸（apt install imagemagick）" >&2
+  exit 1
+fi
+
+# bg config writer（写 ~/.config/cosmic/com.system76.CosmicBackground·指向上面那张壁纸）
+sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentx/setup-cosmic-bg.sh" >/dev/null <<'BGEOF'
+#!/bin/bash
+# 为当前用户写 COSMIC 桌面壁纸配置（指向 build 时生成的渐变 PNG·替死黑）。
+set -e
+CFG=${XDG_CONFIG_HOME:-$HOME/.config}/cosmic
+rm -rf "$CFG/com.system76.CosmicBackground"
+mkdir -p "$CFG/com.system76.CosmicBackground/v1"
+B="$CFG/com.system76.CosmicBackground/v1"
+printf "%s" "true"    > "$B/same-on-all"
+printf "%s" "[All]"   > "$B/backgrounds"
+printf "%s" '(output: "all", source: Path("/usr/share/backgrounds/agentos-x/wallpaper.png"), filter_by_theme: false, rotation_frequency: 3600, filter_method: Lanczos, scaling_mode: Zoom, sampling_method: Alphanumeric)' > "$B/all"
+BGEOF
+sudo chmod 755 "$WORK_DIR/rootfs/usr/local/lib/agentx/setup-cosmic-bg.sh"
 
 # COSMIC 会话启动脚本：KMS compositor → bg → panel(+applet)。
 # 优先用 cosmic-session（若烤入·标准会话编排）；否则手动按序拉起（run-winit-session 同款）。
@@ -252,8 +350,9 @@ export XDG_SESSION_TYPE=wayland
 export COSMIC_BACKEND=kms
 export LIBSEAT_BACKEND=${LIBSEAT_BACKEND:-seatd}
 export RUST_LOG=${RUST_LOG:-warn}
-# panel 加载 applet 的配置
+# panel 加载 applet 的配置 + 壁纸配置（会话启动时写到当前用户 ~/.config/cosmic）
 bash /usr/local/lib/agentx/setup-cosmic-panel.sh || true
+bash /usr/local/lib/agentx/setup-cosmic-bg.sh || true
 
 # 标准会话编排（cosmic-session 拉起 comp/panel/bg/settings-daemon）；缺则手动。
 if command -v cosmic-session >/dev/null 2>&1; then
@@ -499,9 +598,17 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   chown -R agentx:agentx /opt/agentx /home/agentx
 
   # enable services
-  systemctl enable systemd-networkd.service  || true
+  # 网络：桌面用 NetworkManager（WiFi/网络托盘 applet 后端·cosmic-applet-network 依赖它）。
+  #   与 systemd-networkd 二选一——同时跑两者抢同一网卡会冲突，故 NetworkManager 全面接管，
+  #   禁用 systemd-networkd（及 [6c/9] 的 .network DHCP 文件由 NM 自带 DHCP 取代）。
+  systemctl disable systemd-networkd.service || true
+  systemctl enable  NetworkManager.service   || true
   systemctl enable systemd-resolved.service  || true
   systemctl enable systemd-timesyncd.service || true
+  # 蓝牙托盘后端（cosmic-applet-bluetooth 依赖 bluetooth.service / bluez）
+  systemctl enable bluetooth.service         || true
+  # 音量托盘后端 pipewire/pipewire-pulse/wireplumber 是 user 服务（--user），
+  #   COSMIC 桌面会话内由用户 systemd 自起，无需在 system 层 enable。
   systemctl enable seatd.service             || true
   systemctl enable agentx-pg-init.service
   systemctl enable agentx-firewall.service
@@ -518,16 +625,10 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
 '
 for m in dev sys proc; do sudo umount -lf "$WORK_DIR/rootfs/$m" 2>/dev/null || true; done
 
-echo "=== [6c/9] 默认 DHCP 网络 + NTP + 横幅 ==="
-sudo mkdir -p "$WORK_DIR/rootfs/etc/systemd/network"
-sudo tee "$WORK_DIR/rootfs/etc/systemd/network/10-dhcp-en.network" >/dev/null <<'EOF'
-[Match]
-Name=en* eth* wl*
-[Network]
-DHCP=yes
-[DHCPv4]
-RouteMetric=100
-EOF
+echo "=== [6c/9] 默认 DHCP 网络（NetworkManager 接管）+ NTP + 横幅 ==="
+# 网络已由 NetworkManager 全面接管（[6b/9] 启用 NM·禁用 systemd-networkd）：
+#   NM 自带 DHCP·有线插上即连·WiFi 经 cosmic-applet-network 选网。
+#   不再写 systemd-networkd 的 .network（networkd 已禁·该文件不会生效），避免双管网卡冲突。
 sudo tee "$WORK_DIR/rootfs/etc/systemd/timesyncd.conf" >/dev/null <<'EOF'
 [Time]
 NTP=ntp.aliyun.com cn.pool.ntp.org
@@ -595,6 +696,11 @@ check "cosmic-panel"      "$ROOTFS/usr/bin/cosmic-panel"
 check "cosmic-bg"         "$ROOTFS/usr/bin/cosmic-bg"
 check "cosmic-applet-agentx" "$ROOTFS/usr/bin/cosmic-applet-agentx"
 check "applet .desktop"   "$ROOTFS/usr/share/applications/net.agentnet.CosmicAppletAgentX.desktop"
+echo "-- COSMIC 系统 applet（顶栏托盘 + Dock·全必烤）--"
+for applet in $COSMIC_SYS_APPLETS; do check "$applet" "$ROOTFS/usr/bin/$applet"; done
+echo "-- 壁纸 + bg config --"
+check "wallpaper.png"     "$ROOTFS/usr/share/backgrounds/agentos-x/wallpaper.png"
+check "setup-cosmic-bg.sh" "$ROOTFS/usr/local/lib/agentx/setup-cosmic-bg.sh"
 echo "-- COSMIC 自带应用（present=$COSMIC_APPS_PRESENT / 核心缺失=$COSMIC_APPS_MISSING_REQUIRED）--"
 for app in $COSMIC_APPS_PRESENT; do check_soft "$app" "$ROOTFS/usr/bin/$app"; done
 echo "-- 嵌入式 PG 自包含 bundle --"
