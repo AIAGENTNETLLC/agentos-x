@@ -122,6 +122,11 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c "
     n=\$((n+1)); [ \$n -ge 5 ] && echo apt-install-failed-after-5-retries && exit 100
     echo apt install retry \$n after mirror flake, sleep 10s; sleep 10; apt-get update || true
   done
+  # headless Chromium（browser.* + web.search 零配置搜索·两版功能对等必装·playwright@1.50.1 钉版本·
+  #   npmmirror 国内镜像绕被墙 Google CDN·--with-deps 经 apt 装运行时依赖故须在删 apt lists 前）
+  export PLAYWRIGHT_BROWSERS_PATH=/opt/agentx/browsers
+  export PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
+  npx -y playwright@1.50.1 install --with-deps chromium-headless-shell
   apt-get clean
   rm -rf /var/lib/apt/lists/*
 "
