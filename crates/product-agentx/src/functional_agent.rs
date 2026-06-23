@@ -14,10 +14,27 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
+use serde::Deserialize;
 
 use crate::agent_comm::{AgentMessage, ChannelType};
 use crate::agent_function::AgentFunction;
 use crate::persona::AgentPersona;
+
+/// 职能 agent 名册配置条目（`AGENTX_HOME/roster/functional_agents.json` 的一项）。
+/// 最小形态：声明职能 + 可选名字（其余 persona 字段用默认）。
+#[derive(Debug, Clone, Deserialize)]
+pub struct FunctionalAgentSpec {
+    /// 职能（认中文名/英文 code/别名·见 [`AgentFunction::from_str_ci`]）。
+    pub function: String,
+    /// 可选实例名字（落 persona.name·UI/日志友好）。
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// 宽松解析名册配置 JSON（数组）。解析失败返回空（缺省=空名册=零行为变化·不让坏配置崩 daemon）。
+pub fn parse_roster_config(json: &str) -> Vec<FunctionalAgentSpec> {
+    serde_json::from_str::<Vec<FunctionalAgentSpec>>(json).unwrap_or_default()
+}
 
 /// 职能 agent 生命周期相位（语义对齐自驱循环 REASONING↔WAITING）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +232,41 @@ impl FunctionalAgentRoster {
         self.route(AgentMessage::new_direct(sender, &chosen, payload));
         Some(chosen)
     }
+
+    /// 按配置批量起职能 agent，返回成功起的数量。配置驱动 daemon 启动时建团队。
+    pub fn spawn_from_specs(&mut self, specs: &[FunctionalAgentSpec]) -> usize {
+        let mut n = 0;
+        for spec in specs {
+            let function = AgentFunction::from_str_ci(&spec.function);
+            let mut persona = AgentPersona::default();
+            if let Some(name) = &spec.name {
+                if !name.trim().is_empty() {
+                    persona.name = name.trim().to_string();
+                }
+            }
+            // persona.role 落职能中文名（喂 LLM 自我认知·与强类型 function 一致）。
+            persona.role = function.display_zh();
+            self.spawn(function, persona);
+            n += 1;
+        }
+        n
+    }
+
+    /// 推进名册一拍：取走每个活跃 agent 的待收消息（最小「处理一步」·返回本拍处理的消息总数）。
+    /// 当前是消费 inbox 的占位步（真自驱 LLM 循环 per-agent 是后续片）；空名册=0=no-op。
+    pub fn tick(&mut self) -> usize {
+        let active_ids: Vec<String> = self
+            .agents
+            .values()
+            .filter(|a| a.is_active())
+            .map(|a| a.id.clone())
+            .collect();
+        let mut processed = 0;
+        for id in active_ids {
+            processed += self.drain_inbox(&id).len();
+        }
+        processed
+    }
 }
 
 #[cfg(test)]
@@ -297,6 +349,45 @@ mod tests {
         assert!(r
             .dispatch_to_function(&AgentFunction::Finance, "forge", "x")
             .is_none());
+    }
+
+    #[test]
+    fn config_drives_roster_build() {
+        let json = r#"[
+            {"function": "客服", "name": "客服小美"},
+            {"function": "finance"},
+            {"function": "客服"}
+        ]"#;
+        let specs = parse_roster_config(json);
+        assert_eq!(specs.len(), 3);
+        let mut r = FunctionalAgentRoster::new();
+        assert_eq!(r.spawn_from_specs(&specs), 3);
+        assert_eq!(r.active_count(), 3);
+        assert_eq!(r.by_function(&AgentFunction::CustomerService).len(), 2);
+        // persona 落了名字 + 职能中文角色
+        let cs1 = r.get("customer_service-1").unwrap();
+        assert_eq!(cs1.persona.name, "客服小美");
+        assert_eq!(cs1.persona.role, "客服");
+    }
+
+    #[test]
+    fn bad_config_yields_empty_no_crash() {
+        assert!(parse_roster_config("not json").is_empty());
+        assert!(parse_roster_config("{}").is_empty());
+        assert!(parse_roster_config("").is_empty());
+    }
+
+    #[test]
+    fn tick_drains_active_inboxes() {
+        let mut r = FunctionalAgentRoster::new();
+        assert_eq!(r.tick(), 0); // 空名册 no-op
+        let fin = r.spawn(AgentFunction::Finance, persona("财务"));
+        let cs = r.spawn(AgentFunction::CustomerService, persona("客服"));
+        r.route(AgentMessage::new_direct(&fin, &cs, "工单1"));
+        r.route(AgentMessage::new_direct(&fin, &cs, "工单2"));
+        assert_eq!(r.tick(), 2); // 处理了客服 inbox 的 2 条
+        assert_eq!(r.inbox_len(&cs), 0);
+        assert_eq!(r.tick(), 0); // 再 tick 无待收
     }
 
     #[test]

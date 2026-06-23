@@ -818,6 +818,9 @@ pub struct RuntimeShell {
     state_store: std::sync::Arc<dyn agentx_mechanism::state_store::RuntimeStateStore>,
     /// 机制层进程控制窄口（WP-7 Slice 2）：进程存活检测/信号/spawn 经此，不直接 `libc`/`Command`。
     process_control: std::sync::Arc<dyn agentx_mechanism::process::ProcessControl>,
+    /// B1 协调底座：daemon 内职能 agent 名册（运营/财务/客服…多实例·真 intra-daemon 路由）。
+    /// 空名册=单 agent 旧行为完全不变；由 `roster/functional_agents.json` 配置驱动建团队。
+    functional_roster: std::sync::Mutex<crate::functional_agent::FunctionalAgentRoster>,
 }
 
 impl RuntimeShell {
@@ -834,7 +837,69 @@ impl RuntimeShell {
             llm_clients: std::sync::Mutex::new(std::collections::HashMap::new()),
             state_store,
             process_control,
+            functional_roster: std::sync::Mutex::new(
+                crate::functional_agent::FunctionalAgentRoster::new(),
+            ),
         }
+    }
+
+    /// B1：从 `roster/functional_agents.json`（经 state_store）加载并起职能 agent 团队。
+    /// 返回起的数量。文件缺失/坏 = 0 = 空名册 = 旧行为不变（绝不让坏配置崩 daemon）。
+    pub fn load_functional_roster(&self) -> usize {
+        let json = match self
+            .state_store
+            .read_to_string("roster/functional_agents.json")
+        {
+            Ok(s) => s,
+            Err(_) => return 0,
+        };
+        let specs = crate::functional_agent::parse_roster_config(&json);
+        if specs.is_empty() {
+            return 0;
+        }
+        let mut roster = self.functional_roster.lock().unwrap();
+        roster.spawn_from_specs(&specs)
+    }
+
+    /// B1：daemon 主循环每拍推进职能 agent 名册一步（消费各 agent 待收消息）。
+    /// 返回本拍处理的消息数；空名册=0=no-op。
+    pub fn tick_functional_roster(&self) -> usize {
+        self.functional_roster.lock().unwrap().tick()
+    }
+
+    /// B1：把一条任务按职能派给某活跃职能 agent 实例（负载均衡）。返回被选中的 agent id。
+    pub fn dispatch_to_functional_agent(
+        &self,
+        function: &crate::agent_function::AgentFunction,
+        sender: &str,
+        payload: &str,
+    ) -> Option<String> {
+        self.functional_roster
+            .lock()
+            .unwrap()
+            .dispatch_to_function(function, sender, payload)
+    }
+
+    /// B1：当前职能 agent 名册快照（id, 职能码, 相位）·供状态/evidence。
+    pub fn functional_roster_snapshot(&self) -> Vec<(String, String, &'static str)> {
+        use crate::functional_agent::FunctionalAgentPhase as P;
+        self.functional_roster
+            .lock()
+            .unwrap()
+            .list()
+            .iter()
+            .map(|a| {
+                let phase = match a.phase {
+                    P::Spawned => "spawned",
+                    P::Idle => "idle",
+                    P::Reasoning => "reasoning",
+                    P::Running => "running",
+                    P::Waiting => "waiting",
+                    P::Stopped => "stopped",
+                };
+                (a.id.clone(), a.function.code(), phase)
+            })
+            .collect()
     }
 
     /// 清空 per-scenario LLM 客户端缓存。写入新 llm.json / llm_routing.json 后调用，
@@ -2059,8 +2124,30 @@ impl RuntimeShell {
 
         let mut tick = tokio::time::interval(Duration::from_millis(poll_interval));
 
+        // B1 协调底座：daemon 启动时按配置建职能 agent 团队（缺省=空名册=单 agent 旧行为不变）。
+        let roster_spawned = self.load_functional_roster();
+        if roster_spawned > 0 {
+            let snapshot = self.functional_roster_snapshot();
+            let ev = serde_json::json!({
+                "agin": &agin,
+                "spawned": roster_spawned,
+                "roster": snapshot.iter().map(|(id, func, phase)| {
+                    serde_json::json!({"id": id, "function": func, "phase": phase})
+                }).collect::<Vec<_>>(),
+                "loaded_at": Utc::now().to_rfc3339(),
+            });
+            let ev_path = self
+                .storage_path
+                .join("evidence")
+                .join("functional_roster.json");
+            let _ = std::fs::write(&ev_path, serde_json::to_string_pretty(&ev).unwrap_or_default());
+        }
+
         loop {
             tick.tick().await;
+
+            // B1：每拍推进职能 agent 名册一步（消费各 agent 待收消息）；空名册=no-op。
+            let _ = self.tick_functional_roster();
 
             if shutdown_path.exists() {
                 let _ = std::fs::remove_file(&shutdown_path);
