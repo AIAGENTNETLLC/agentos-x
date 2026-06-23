@@ -826,6 +826,9 @@ pub struct RuntimeShell {
     /// B5/L3 状态监控：近窗执行轨迹环形 buffer（自驱每轮 cycle 推入·detect_anomalies 检测行为异常）。
     /// 有界 [`MONITOR_TRACE_WINDOW`]·空=无历史不误判·跨周期累积让 self_monitor 真接主循环。
     recent_traces: std::sync::Mutex<std::collections::VecDeque<crate::learning_loop::ExecutionTrace>>,
+    /// B5 复合 Skill 引擎：从成功执行自动提取的可复用技能库（draft·skill_id=动作序列哈希 dedup）。
+    /// 启动从 `skills/extracted_skills.json` 加载·每次成功提取后 persist·跨周期/重启累积。
+    skill_store: std::sync::Mutex<agent_skill::SkillStore>,
 }
 
 /// 自我监控近窗 buffer 容量（保留最近 N 条自驱执行轨迹做异常检测）。
@@ -852,7 +855,65 @@ impl RuntimeShell {
                 crate::capability_registry::CapabilityRegistry::new(),
             ),
             recent_traces: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            skill_store: std::sync::Mutex::new(agent_skill::SkillStore::new()),
         }
+    }
+
+    /// B5 复合 Skill 引擎：daemon 启动从盘加载已提取技能（跨重启累积）。返回加载数。
+    pub fn load_skill_store(&self) -> usize {
+        let rel = std::path::Path::new("skills/extracted_skills.json");
+        let json = match self.state_store.read_to_string(rel) {
+            Some(s) => s,
+            None => return 0,
+        };
+        let skills: Vec<agent_skill::SkillEntity> = match serde_json::from_str(&json) {
+            Ok(v) => v,
+            Err(_) => return 0, // 损坏的技能库不崩 daemon·从零起
+        };
+        let mut store = self.skill_store.lock().unwrap();
+        let mut n = 0usize;
+        for skill in skills {
+            store.create_skill(skill);
+            n += 1;
+        }
+        n
+    }
+
+    /// B5 复合 Skill 引擎：从一条执行轨迹尝试提取可复用技能并入库 + persist。
+    ///
+    /// 仅干净成功且 ≥2 步的轨迹产出技能（`extract_skill_from_trace`）·skill_id=动作序列哈希
+    /// → 同序列稳定同 id（dedup/复用累计）。返回提取到的 skill_id（None=本轮无可提取技能）。
+    pub fn extract_and_store_skill(
+        &self,
+        trace: &crate::learning_loop::ExecutionTrace,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<String> {
+        let skill = crate::learning_loop::extract_skill_from_trace(trace, now)?;
+        let skill_id = skill.skill_id.clone();
+        let snapshot = {
+            let mut store = self.skill_store.lock().unwrap();
+            store.create_skill(skill);
+            store.search_skills("", None, None) // 全量快照（持久化用）
+        };
+        // persist 到盘（失败如实告警不崩·技能丢失不影响 daemon）。
+        if let Ok(json) = serde_json::to_vec(&snapshot) {
+            if let Err(e) = self
+                .state_store
+                .write(std::path::Path::new("skills/extracted_skills.json"), &json)
+            {
+                tracing::warn!("[skill] 提取技能 persist 失败: {e}");
+            }
+        }
+        Some(skill_id)
+    }
+
+    /// 当前已提取技能数（evidence/自知用）。
+    pub fn skill_count(&self) -> usize {
+        self.skill_store
+            .lock()
+            .unwrap()
+            .search_skills("", None, None)
+            .len()
     }
 
     /// B5/L3 状态监控：把一条自驱执行轨迹推入近窗 buffer（有界）并对全窗做异常检测。
@@ -1484,6 +1545,9 @@ impl RuntimeShell {
                     if !eval.memorable.is_empty() {
                         learning_lesson = Some(eval.summary.clone());
                     }
+                    // 复合 Skill 引擎：成功≥2步轨迹自动提取可复用技能入库（borrow·在 move 前）。
+                    let extracted_skill =
+                        self.extract_and_store_skill(&trace, chrono::Utc::now());
                     // 状态监控：推入近窗 buffer 并检测跨周期行为异常（trace 在此 move 进 buffer）。
                     let anomalies = self.observe_trace_and_detect(trace);
                     if !anomalies.is_empty() {
@@ -1501,6 +1565,7 @@ impl RuntimeShell {
                         "stateop_rejected": report.rejected.len(),
                         "learning_memorable": eval.memorable.len(),
                         "monitor_anomalies": anomalies.len(),
+                        "skill_extracted": extracted_skill,
                     })
                 }
                 Err(e) => serde_json::json!({
@@ -2273,6 +2338,21 @@ impl RuntimeShell {
                 .storage_path
                 .join("evidence")
                 .join("capability_registry.json");
+            let _ = std::fs::write(&ev_path, serde_json::to_string_pretty(&ev).unwrap_or_default());
+        }
+
+        // B5 复合 Skill 引擎：daemon 启动从盘加载已提取技能（跨重启累积·缺省=空库=无行为变化）。
+        let skill_loaded = self.load_skill_store();
+        if skill_loaded > 0 {
+            let ev = serde_json::json!({
+                "agin": &agin,
+                "skills_loaded": skill_loaded,
+                "loaded_at": Utc::now().to_rfc3339(),
+            });
+            let ev_path = self
+                .storage_path
+                .join("evidence")
+                .join("skill_store.json");
             let _ = std::fs::write(&ev_path, serde_json::to_string_pretty(&ev).unwrap_or_default());
         }
 

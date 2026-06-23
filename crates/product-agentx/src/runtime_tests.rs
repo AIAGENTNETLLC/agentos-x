@@ -2538,3 +2538,101 @@ fn observe_trace_window_bounded_and_no_false_anomaly_on_success() {
     }
     assert!(last.is_empty(), "全成功轨迹不应报异常");
 }
+
+// ── B5 复合 Skill 引擎接主循环（extract_and_store_skill / load_skill_store）──────
+
+fn clean_success_trace(task: &str, actions: &[&str]) -> crate::learning_loop::ExecutionTrace {
+    use crate::learning_loop::{ExecutionResult, ExecutionStep, ExecutionTrace};
+    let steps = actions
+        .iter()
+        .enumerate()
+        .map(|(i, a)| ExecutionStep {
+            step_id: format!("s{}", i + 1),
+            order: (i as u32) + 1,
+            action: a.to_string(),
+            duration_ms: 1,
+            success: true,
+            skill_id: None,
+        })
+        .collect();
+    ExecutionTrace {
+        trace_id: format!("trace-{task}"),
+        task_id: task.to_string(),
+        agent_id: "agent-1".into(),
+        steps,
+        result: ExecutionResult::Success,
+        total_time_ms: actions.len() as u64,
+        tools_used: Vec::new(),
+        skills_used: Vec::new(),
+        timestamp_ms: 1,
+    }
+}
+
+#[test]
+fn extract_and_store_skill_from_clean_success_and_dedup() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let now = Utc::now();
+    // 干净成功 ≥2 步 → 提取一条技能。
+    let trace = clean_success_trace("task-a", &["set:foo", "set:bar"]);
+    let id1 = shell.extract_and_store_skill(&trace, now);
+    assert!(id1.is_some(), "干净成功≥2步应提取技能");
+    assert_eq!(shell.skill_count(), 1);
+    // 同动作序列 → 同 skill_id（dedup·复用累计不增条数）。
+    let trace2 = clean_success_trace("task-a2", &["set:foo", "set:bar"]);
+    let id2 = shell.extract_and_store_skill(&trace2, now);
+    assert_eq!(id1, id2, "同动作序列应稳定同 skill_id");
+    assert_eq!(shell.skill_count(), 1, "dedup·不增条数");
+    // 不同动作序列 → 新技能。
+    let trace3 = clean_success_trace("task-b", &["set:x", "set:y", "set:z"]);
+    assert!(shell.extract_and_store_skill(&trace3, now).is_some());
+    assert_eq!(shell.skill_count(), 2);
+}
+
+#[test]
+fn extract_skill_skips_non_qualifying_traces() {
+    use crate::learning_loop::{ExecutionResult, ExecutionStep, ExecutionTrace};
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let now = Utc::now();
+    // 单步（<2）→ 不提取。
+    let single = clean_success_trace("t-single", &["set:only"]);
+    assert!(shell.extract_and_store_skill(&single, now).is_none());
+    // 失败轨迹 → 不提取。
+    let failed = ExecutionTrace {
+        trace_id: "tf".into(),
+        task_id: "t-fail".into(),
+        agent_id: "agent-1".into(),
+        steps: vec![
+            ExecutionStep { step_id: "s1".into(), order: 1, action: "a".into(), duration_ms: 1, success: true, skill_id: None },
+            ExecutionStep { step_id: "s2".into(), order: 2, action: "b".into(), duration_ms: 1, success: false, skill_id: None },
+        ],
+        result: ExecutionResult::Failure,
+        total_time_ms: 2,
+        tools_used: Vec::new(),
+        skills_used: Vec::new(),
+        timestamp_ms: 1,
+    };
+    assert!(shell.extract_and_store_skill(&failed, now).is_none());
+    assert_eq!(shell.skill_count(), 0);
+}
+
+#[test]
+fn load_skill_store_roundtrips_from_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Utc::now();
+    // 第一个 shell 提取并 persist。
+    {
+        let shell = RuntimeShell::new(dir.path().to_path_buf());
+        shell.extract_and_store_skill(
+            &clean_success_trace("task-a", &["set:foo", "set:bar"]),
+            now,
+        );
+        assert_eq!(shell.skill_count(), 1);
+    }
+    // 同 storage 新 shell（模拟重启）→ 从盘加载到同一条技能。
+    let shell2 = RuntimeShell::new(dir.path().to_path_buf());
+    assert_eq!(shell2.skill_count(), 0, "未 load 前为空");
+    assert_eq!(shell2.load_skill_store(), 1, "从盘加载 1 条");
+    assert_eq!(shell2.skill_count(), 1);
+}
