@@ -1046,6 +1046,106 @@ impl RuntimeShell {
         self.functional_roster.lock().unwrap().tick()
     }
 
+    /// WP-F2：daemon 主循环每拍真驱动职能 agent 跑 LLM reasoning（取代占位 `tick_functional_roster`）。
+    ///
+    /// 🔴 std::sync::Mutex 不可跨 await：严格「持锁→drain+clone→释放锁→无锁 await」。
+    /// 1. 拿锁，遍历活跃 agent，对每个 `drain_inbox` 取本拍消息，clone 出
+    ///    `(id, function, persona, msgs)`，**立刻 drop 锁**（绝不持锁 await，否则死锁/Send 编译错）。
+    /// 2. 释放锁后，仅对 **inbox 非空** 的 agent 跑 reasoning（空=skip·不空转烧 LLM 配额）：
+    ///    算能力包 → set_phase(Reasoning) → goal=本拍消息 payload 拼接 →
+    ///    `run_agentic_loop_with(.., Some(function), capability_ids, ..)` → 写 evidence → set_phase(Idle)。
+    ///
+    /// 返回本拍真跑了 reasoning 的 agent 数；空名册 / 全空 inbox = 0 = no-op。
+    pub async fn tick_functional_roster_reasoning(&self, now_ms: u64) -> usize {
+        // ── 临界区：drain + clone，立即释放锁（绝不跨 await）──────────────────────────────
+        let batches: Vec<(
+            String,
+            crate::agent_function::AgentFunction,
+            crate::persona::AgentPersona,
+            Vec<crate::agent_comm::AgentMessage>,
+        )> = {
+            let mut roster = self.functional_roster.lock().unwrap();
+            let active_ids: Vec<String> = roster
+                .list()
+                .iter()
+                .filter(|a| a.is_active())
+                .map(|a| a.id.clone())
+                .collect();
+            let mut out = Vec::new();
+            for id in active_ids {
+                // function/persona 必须在锁内 clone 出来（drain_inbox 后 get 借用冲突，先取元信息）。
+                let meta = roster
+                    .get(&id)
+                    .map(|a| (a.function.clone(), a.persona.clone()));
+                let Some((function, persona)) = meta else {
+                    continue;
+                };
+                let msgs = roster.drain_inbox(&id);
+                out.push((id, function, persona, msgs));
+            }
+            out
+        }; // ← 锁在此释放，下面全程无锁 await
+
+        let mut ran = 0usize;
+        for (id, function, persona, msgs) in batches {
+            // inbox 空 = no-op，不调 LLM（六 agent 不空转烧配额）。
+            if msgs.is_empty() {
+                continue;
+            }
+
+            let capability_ids = self.capabilities_for_function(&function);
+
+            // 进入 reasoning 相位（短临界区重拿锁）。
+            {
+                let mut roster = self.functional_roster.lock().unwrap();
+                roster.set_phase(&id, crate::functional_agent::FunctionalAgentPhase::Reasoning);
+            }
+
+            // goal = 本拍 drain 的消息 payload 拼接（发件人 → 内容）。
+            let goal = msgs
+                .iter()
+                .map(|m| format!("[来自 {}] {}", m.sender_agin, m.payload))
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            let receipt = self
+                .run_agentic_loop_with(
+                    &goal,
+                    &id,
+                    &persona,
+                    Some(&function),
+                    &capability_ids,
+                    now_ms,
+                )
+                .await;
+
+            // 写 evidence（按 agent id 一份·便于巡检）。
+            let ev = serde_json::json!({
+                "agent_id": &id,
+                "function": function.code(),
+                "messages_consumed": msgs.len(),
+                "capability_ids": &capability_ids,
+                "receipt": receipt,
+                "ran_at": Utc::now().to_rfc3339(),
+            });
+            let ev_dir = self.storage_path.join("evidence");
+            let _ = std::fs::create_dir_all(&ev_dir);
+            let ev_path =
+                ev_dir.join(format!("functional_reasoning_{}.json", id.replace(':', "_")));
+            let _ = std::fs::write(&ev_path, serde_json::to_string_pretty(&ev).unwrap_or_default());
+
+            // 回到 Idle（短临界区重拿锁）。
+            {
+                let mut roster = self.functional_roster.lock().unwrap();
+                roster.set_phase(&id, crate::functional_agent::FunctionalAgentPhase::Idle);
+            }
+
+            ran += 1;
+        }
+
+        ran
+    }
+
     /// B1：把一条任务按职能派给某活跃职能 agent 实例（负载均衡）。返回被选中的 agent id。
     pub fn dispatch_to_functional_agent(
         &self,
@@ -1730,10 +1830,76 @@ impl RuntimeShell {
     /// - High-risk calls（且无 operator 放行）→ 挂起为 DecisionRequest，本轮不执行。
     /// - MAX_AGENTIC_TURNS 上限防止无限循环。
     /// - 返回 receipt JSON（tool_turns / tool_results / pending_decisions）。
+    /// WP-F2 纯函数：拼自驱 system prompt（单 agent 与职能 agent 共用·可独立测）。
+    /// `function` Some 时追加职能身份段（职能中文名 + 办公能力 capability_id 范围）。
+    fn build_self_drive_system_prompt(
+        persona: &crate::persona::AgentPersona,
+        function: Option<&crate::agent_function::AgentFunction>,
+        capability_ids: &[String],
+    ) -> String {
+        let agent_block = format!(
+            "你叫 {}，角色：{}，风格：{}。",
+            persona.name, persona.role, persona.style
+        );
+        // 自驱场景附加铁律
+        let base = agentx_soul::conversation::ConversationAutonomyEngine::build_system_prompt(
+            &agent_block,
+            None, // 自驱无对话用户
+        );
+        let function_block = match function {
+            Some(f) => {
+                let caps = if capability_ids.is_empty() {
+                    "（暂无办公能力配置）".to_string()
+                } else {
+                    capability_ids.join("、")
+                };
+                format!(
+                    "\n\n【职能身份】你是「{}」职能 agent，负责该职能范围内的工作。\
+                     你可调用的办公能力（capability_id）：{}。\
+                     调用办公能力统一用 office.dispatch 工具，按 capability_id 区分；\
+                     写类操作需经人工审批（高风险动作会被挂起等机主放行）。",
+                    f.display_zh(),
+                    caps
+                )
+            }
+            None => String::new(),
+        };
+        format!(
+            "{base}{function_block}\n\n【自驱模式附加铁律】根据当前目标，调用可用工具推进任务。\
+             工具执行结果会回灌到对话，多轮直到任务完成或无需更多工具调用为止。\
+             铁律：只调已列出的工具；最终给出中文总结回复。"
+        )
+    }
+
     async fn run_self_drive_agentic_loop(
         &self,
         goal: &str,
         agin: &str,
+        now_ms: u64,
+    ) -> serde_json::Value {
+        // 单 agent 自驱 = 薄壳：用 agent 自身人设、无职能、无能力范围限定，
+        // 完整复用参数化公共体 `run_agentic_loop_with`。行为与重构前一致（回归保）。
+        let persona = crate::persona::load_agent_persona(&self.storage_path);
+        self.run_agentic_loop_with(goal, agin, &persona, None, &[], now_ms)
+            .await
+    }
+
+    /// WP-F2 参数化 reasoning 公共体：单 agent 自驱与职能 agent 自驱共用同一循环。
+    ///
+    /// 差异化由参数承载，循环体（complete_chat → assess_action_risk → Low 执行 / High 挂 L5）完全一致：
+    /// - `persona`：拼 system prompt 的 agent_block（自我认知）。
+    /// - `function`：`Some` 时追加职能身份段（你是某职能 agent + 你的办公能力 capability_id 范围）。
+    /// - `capability_ids`：该职能的办公能力 id 列表（仅用于 prompt 范围约束·硬门在执行侧 gating+审批）。
+    /// - `agin`：executor 与 memory 隔离用的 agent id（职能 agent 用自己的 id）。
+    ///
+    /// 工具集保持**全量**（office.dispatch 通用·capability_id 由 prompt 限定·硬门在执行侧）。
+    async fn run_agentic_loop_with(
+        &self,
+        goal: &str,
+        agin: &str,
+        persona: &crate::persona::AgentPersona,
+        function: Option<&crate::agent_function::AgentFunction>,
+        capability_ids: &[String],
         now_ms: u64,
     ) -> serde_json::Value {
         const MAX_AGENTIC_TURNS: usize = 6;
@@ -1764,26 +1930,11 @@ impl RuntimeShell {
 
         let executor = SystemAgentXToolExecutor::new(agin, self.storage_path.clone());
 
-        // ── WP-3：自驱路径人设注入 ──────────────────────────────────────────────────────
-        // 自驱无明确对话用户，使用 agent 自身人设为主（无用户人设段 → 传 None → 使用默认提示）。
-        // 失败时退化用原始自驱 system 文本，不阻断。
-        let self_drive_system_text: String = {
-            let agent_persona = crate::persona::load_agent_persona(&self.storage_path);
-            let agent_block = format!(
-                "你叫 {}，角色：{}，风格：{}。",
-                agent_persona.name, agent_persona.role, agent_persona.style
-            );
-            // 自驱场景附加铁律
-            let base = agentx_soul::conversation::ConversationAutonomyEngine::build_system_prompt(
-                &agent_block,
-                None, // 自驱无对话用户
-            );
-            format!(
-                "{base}\n\n【自驱模式附加铁律】根据当前目标，调用可用工具推进任务。\
-                 工具执行结果会回灌到对话，多轮直到任务完成或无需更多工具调用为止。\
-                 铁律：只调已列出的工具；最终给出中文总结回复。"
-            )
-        };
+        // ── WP-3 / WP-F2：自驱路径人设注入 ──────────────────────────────────────────────
+        // 用传入 persona 拼 agent_block（替代固定 load_agent_persona·让职能 agent 注入自己人设）。
+        // function Some 时追加职能身份段（职能 + 办公能力 capability_id 范围）。
+        let self_drive_system_text =
+            Self::build_self_drive_system_prompt(persona, function, capability_ids);
 
         let system_msg = LlmChatMessage::system(self_drive_system_text);
         let user_msg = LlmChatMessage::user(format!(
@@ -2481,8 +2632,10 @@ impl RuntimeShell {
         loop {
             tick.tick().await;
 
-            // B1：每拍推进职能 agent 名册一步（消费各 agent 待收消息）；空名册=no-op。
-            let _ = self.tick_functional_roster();
+            // WP-F2：每拍真驱动职能 agent 跑各自 LLM reasoning（按角色注入能力）；
+            // 名册空 / 全空 inbox = no-op（不空转烧配额）。
+            let roster_now_ms = Utc::now().timestamp_millis().max(0) as u64;
+            let _ = self.tick_functional_roster_reasoning(roster_now_ms).await;
 
             if shutdown_path.exists() {
                 let _ = std::fs::remove_file(&shutdown_path);

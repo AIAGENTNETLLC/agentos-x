@@ -2761,3 +2761,107 @@ fn builtin_workforce_shorthand_spawns_standard_team() {
     let shell2 = RuntimeShell::new(dir2.path().to_path_buf());
     assert_eq!(shell2.load_functional_roster(), 1);
 }
+
+// ── WP-F2：职能 agent 真跑 LLM reasoning + 按角色注入能力 ───────────────────────────────
+
+#[test]
+fn wpf2_system_prompt_injects_function_identity_and_capabilities() {
+    use crate::agent_function::AgentFunction;
+    let persona = crate::persona::AgentPersona::default();
+    let caps = vec!["office.finance.invoice".to_string(), "office.finance.tax".to_string()];
+    let prompt = RuntimeShell::build_self_drive_system_prompt(
+        &persona,
+        Some(&AgentFunction::Finance),
+        &caps,
+    );
+    // 含职能身份（中文名）
+    assert!(
+        prompt.contains(&AgentFunction::Finance.display_zh()),
+        "prompt 必须含职能中文名: {prompt}"
+    );
+    assert!(prompt.contains("【职能身份】"), "prompt 必须含职能身份段");
+    // 含全部 capability_id
+    assert!(prompt.contains("office.finance.invoice"));
+    assert!(prompt.contains("office.finance.tax"));
+    // 指明走 office.dispatch
+    assert!(prompt.contains("office.dispatch"));
+    // 仍保留自驱铁律段
+    assert!(prompt.contains("自驱模式附加铁律"));
+}
+
+#[test]
+fn wpf2_system_prompt_single_agent_path_has_no_function_block() {
+    // 单 agent 路径（function=None）：无职能身份段·行为与重构前一致（回归）。
+    let persona = crate::persona::AgentPersona::default();
+    let prompt = RuntimeShell::build_self_drive_system_prompt(&persona, None, &[]);
+    assert!(!prompt.contains("【职能身份】"), "单 agent 路径不得注入职能身份段");
+    assert!(prompt.contains("自驱模式附加铁律"), "单 agent 仍含自驱铁律");
+    assert!(prompt.contains(&persona.name), "含 agent 自身人设名字");
+}
+
+#[test]
+fn wpf2_capabilities_for_function_returns_office_caps() {
+    // load_capability_registry 后·某职能能力包注入正确（非空·含办公能力）。
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let registered = shell.load_capability_registry();
+    assert!(registered > 0, "注册表应登记了 builtin + office 能力");
+    let caps = shell.capabilities_for_function(&crate::agent_function::AgentFunction::Finance);
+    assert!(!caps.is_empty(), "财务职能能力包不应为空");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wpf2_reasoning_empty_inbox_is_noop_no_llm_call() {
+    // inbox 全空 → 不跑 reasoning（返回 0）·不调 LLM（六 agent 不空转烧配额）。
+    let dir = tempfile::tempdir().unwrap();
+    let roster_dir = dir.path().join("roster");
+    std::fs::create_dir_all(&roster_dir).unwrap();
+    std::fs::write(
+        roster_dir.join("functional_agents.json"),
+        "\"builtin-workforce\"",
+    )
+    .unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    assert_eq!(shell.load_functional_roster(), 6, "起六职能团队");
+    // 没有投递任何消息 → 全空 inbox → no-op
+    let ran = shell.tick_functional_roster_reasoning(1_000).await;
+    assert_eq!(ran, 0, "inbox 全空必须 no-op·不调 LLM");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wpf2_reasoning_runs_for_agent_with_inbox() {
+    // 有消息的职能 agent → 进入 reasoning（无 llm.json → resilient_for Err →
+    // run_agentic_loop_with 返回 llm_not_configured·但确实跑了该 agent → ran=1·写 evidence）。
+    let dir = tempfile::tempdir().unwrap();
+    let roster_dir = dir.path().join("roster");
+    std::fs::create_dir_all(&roster_dir).unwrap();
+    std::fs::write(
+        roster_dir.join("functional_agents.json"),
+        "\"builtin-workforce\"",
+    )
+    .unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    assert_eq!(shell.load_functional_roster(), 6);
+    // 给财务派一条任务（落 finance-1 inbox）。
+    let chosen = shell
+        .dispatch_to_functional_agent(
+            &crate::agent_function::AgentFunction::Finance,
+            "forge",
+            "请处理本月对账",
+        )
+        .expect("应派到 finance-1");
+    assert_eq!(chosen, "finance-1");
+    let ran = shell.tick_functional_roster_reasoning(2_000).await;
+    assert_eq!(ran, 1, "唯一有消息的 finance-1 应跑 reasoning");
+    // 写了 per-agent evidence。
+    let ev = dir
+        .path()
+        .join("evidence")
+        .join("functional_reasoning_finance-1.json");
+    assert!(ev.exists(), "应写 finance-1 reasoning evidence");
+    let body = std::fs::read_to_string(&ev).unwrap();
+    assert!(body.contains("\"messages_consumed\": 1"));
+    // 再 tick：inbox 已 drain 空 → no-op。
+    let ran2 = shell.tick_functional_roster_reasoning(3_000).await;
+    assert_eq!(ran2, 0, "drain 后 inbox 空 → 不再跑");
+}
