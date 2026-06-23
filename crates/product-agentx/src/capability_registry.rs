@@ -121,6 +121,30 @@ pub fn builtin_capabilities_from_catalog(catalog: &[(&str, &str)]) -> Vec<Capabi
         .collect()
 }
 
+/// B5：把一条自提取的复合技能转成能力描述（source=Skill），让职能 agent 能**检索发现**
+/// 自己从成功经验学到的技能（闭合「学习→技能→可发现」回路）。
+///
+/// 取原语（与 [`mcp_tools_to_capabilities`]/[`builtin_capabilities_from_catalog`] 同范式·不耦合
+/// agent_skill 类型）：`skill_id`/`name`/`summary`(技能描述)/`keywords`(触发词)。draft 技能尚未经
+/// 复用验证 → [`CapabilityPermission::Operator`]（过 operator 门·避免未验证技能被直执）。
+pub fn skill_to_capability(
+    skill_id: &str,
+    name: &str,
+    summary: &str,
+    keywords: &[String],
+) -> CapabilityDescriptor {
+    let mut d = CapabilityDescriptor::new(
+        skill_id,
+        name,
+        summary,
+        CapabilitySource::Skill,
+        CapabilityPermission::Operator,
+    );
+    d.when_to_use = summary.to_string();
+    d.keywords = keywords.to_vec();
+    d
+}
+
 /// 能力来源形态（决定适配器·见设计文档 §2 适配器矩阵）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -135,6 +159,8 @@ pub enum CapabilitySource {
     Cli,
     /// agent 运行时内建工具（file.*/web.*/browser.*…）。
     Builtin,
+    /// 从成功经验自动提取的可复用复合技能（learning_loop·draft 可进化可回流）。
+    Skill,
 }
 
 /// 能力权限/风险级别（决定是否过审批门·设计文档 §4.6）。
@@ -500,5 +526,25 @@ mod tests {
         assert_eq!(back.id, "x.y");
         assert_eq!(back.when_to_use, "当需要 X 时");
         assert_eq!(back.source, CapabilitySource::Cli);
+    }
+
+    #[test]
+    fn extracted_skill_becomes_discoverable_capability() {
+        let d = skill_to_capability(
+            "skill-abc123",
+            "auto-skill::task-a",
+            "从 task-a 的成功执行自动抽取的 2 步可复用序列",
+            &["记账".to_string(), "凭证".to_string()],
+        );
+        assert_eq!(d.source, CapabilitySource::Skill);
+        assert_eq!(d.permission, CapabilityPermission::Operator); // draft 过 operator 门
+        // 登记进表 + 可检索（职能 agent 发现自学技能）。
+        let mut r = CapabilityRegistry::new();
+        assert!(r.register(d));
+        let hits = r.search("凭证");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "skill-abc123");
+        // skill 无 functions 限定 → 通用对所有职能可见。
+        assert!(!r.for_function(&AgentFunction::CustomerService).is_empty());
     }
 }

@@ -2635,4 +2635,30 @@ fn load_skill_store_roundtrips_from_disk() {
     assert_eq!(shell2.skill_count(), 0, "未 load 前为空");
     assert_eq!(shell2.load_skill_store(), 1, "从盘加载 1 条");
     assert_eq!(shell2.skill_count(), 1);
+    // 加载的技能同步进可检索能力注册表（职能 agent 可发现）。
+    assert!(
+        shell2
+            .capability_search("task-a")
+            .iter()
+            .any(|(cid, _, _)| cid.starts_with("skill-")),
+        "重启加载的技能应可被检索发现"
+    );
+}
+
+#[test]
+fn extracted_skill_is_discoverable_in_capability_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let id = shell
+        .extract_and_store_skill(
+            &clean_success_trace("task-disco", &["set:a", "set:b"]),
+            Utc::now(),
+        )
+        .expect("应提取技能");
+    // 自提取技能应即刻作为能力被职能 agent 检索发现（闭合 学习→技能→可发现）。
+    let hits = shell.capability_search("task-disco");
+    assert!(
+        hits.iter().any(|(cid, _, _)| cid == &id),
+        "自提取技能应可被 capability_search 发现"
+    );
 }

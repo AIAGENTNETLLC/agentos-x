@@ -870,13 +870,30 @@ impl RuntimeShell {
             Ok(v) => v,
             Err(_) => return 0, // 损坏的技能库不崩 daemon·从零起
         };
-        let mut store = self.skill_store.lock().unwrap();
         let mut n = 0usize;
-        for skill in skills {
-            store.create_skill(skill);
-            n += 1;
+        {
+            let mut store = self.skill_store.lock().unwrap();
+            for skill in &skills {
+                store.create_skill(skill.clone());
+                n += 1;
+            }
+        }
+        // B5：加载的技能同步登记进可检索能力注册表（职能 agent 可发现自学技能）。
+        for skill in &skills {
+            self.register_skill_as_capability(skill);
         }
         n
+    }
+
+    /// B5：把一条复合技能登记进可检索能力注册表（source=Skill·闭合「学习→技能→可发现」）。
+    fn register_skill_as_capability(&self, skill: &agent_skill::SkillEntity) {
+        let desc = crate::capability_registry::skill_to_capability(
+            &skill.skill_id,
+            &skill.name,
+            &skill.description,
+            &skill.index.trigger_keywords,
+        );
+        self.capability_registry.lock().unwrap().register(desc);
     }
 
     /// B5 复合 Skill 引擎：从一条执行轨迹尝试提取可复用技能并入库 + persist。
@@ -890,6 +907,8 @@ impl RuntimeShell {
     ) -> Option<String> {
         let skill = crate::learning_loop::extract_skill_from_trace(trace, now)?;
         let skill_id = skill.skill_id.clone();
+        // 登记进可检索能力注册表（职能 agent 可发现自学技能·闭合学习→技能→可发现）。
+        self.register_skill_as_capability(&skill);
         let snapshot = {
             let mut store = self.skill_store.lock().unwrap();
             store.create_skill(skill);
