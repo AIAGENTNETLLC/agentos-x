@@ -13,8 +13,75 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::agent_function::AgentFunction;
+
+/// 把字符串规范化为 id 安全片段（小写·非字母数字→下划线·折叠·去首尾下划线）。
+fn slug(s: &str) -> String {
+    let mut out = String::new();
+    let mut prev_us = false;
+    for ch in s.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_us = false;
+        } else if !prev_us {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+/// B3 暴露层核心：把一个 MCP server 的 `tools/list` 结果转成能力描述。
+///
+/// 任何 MCP server 的工具经此自动变成注册表里的统一能力（设计文档 §2「统一契约 MCP」）。
+/// `tools_list_result` = MCP `tools/list` 响应（含 `tools` 数组·每项 `{name, description, inputSchema}`）。
+/// 外部工具默认 [`CapabilityPermission::Operator`]（执行类·过 operator 门·保守安全·后续按工具
+/// annotation 细化为 Low/Approval）。id = `mcp.<server>.<tool>`。
+pub fn mcp_tools_to_capabilities(
+    server_name: &str,
+    tools_list_result: &Value,
+) -> Vec<CapabilityDescriptor> {
+    let tools = tools_list_result
+        .get("tools")
+        .and_then(|t| t.as_array())
+        .cloned()
+        .or_else(|| tools_list_result.as_array().cloned())
+        .unwrap_or_default();
+    let server_slug = slug(server_name);
+    tools
+        .iter()
+        .filter_map(|t| {
+            let name = t.get("name")?.as_str()?.trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            let desc = t
+                .get("description")
+                .and_then(|d| d.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let id = format!("mcp.{}.{}", server_slug, slug(&name));
+            let summary = if desc.is_empty() {
+                format!("MCP 工具 {}", name)
+            } else {
+                desc.clone()
+            };
+            let mut d = CapabilityDescriptor::new(
+                &id,
+                &name,
+                &summary,
+                CapabilitySource::Mcp,
+                CapabilityPermission::Operator,
+            );
+            d.when_to_use = desc;
+            d.keywords = vec![server_name.to_string(), name];
+            Some(d)
+        })
+        .collect()
+}
 
 /// 能力来源形态（决定适配器·见设计文档 §2 适配器矩阵）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +281,16 @@ impl CapabilityRegistry {
             .filter(|c| c.visible_to(function))
             .collect()
     }
+
+    /// 把一个 MCP server 的 `tools/list` 结果登记进表（B3：外部 MCP 工具自动入表）。返回登记数。
+    pub fn register_mcp_tools(&mut self, server_name: &str, tools_list_result: &Value) -> usize {
+        let caps = mcp_tools_to_capabilities(server_name, tools_list_result);
+        let n = caps.len();
+        for c in caps {
+            self.register(c);
+        }
+        n
+    }
 }
 
 #[cfg(test)]
@@ -301,6 +378,41 @@ mod tests {
             r.get("office.fapiao.issue").unwrap().permission,
             CapabilityPermission::Approval
         );
+    }
+
+    #[test]
+    fn mcp_tools_become_capabilities() {
+        let tools_list = serde_json::json!({
+            "tools": [
+                {"name": "transcribe_audio", "description": "把音频文件转写为带时间戳的文本"},
+                {"name": "detect_language", "description": "检测音频语言"},
+                {"name": "", "description": "空名应被跳过"}
+            ]
+        });
+        let caps = mcp_tools_to_capabilities("speech-kit", &tools_list);
+        assert_eq!(caps.len(), 2); // 空名跳过
+        assert_eq!(caps[0].id, "mcp.speech_kit.transcribe_audio");
+        assert_eq!(caps[0].source, CapabilitySource::Mcp);
+        assert_eq!(caps[0].permission, CapabilityPermission::Operator);
+        assert_eq!(caps[0].summary, "把音频文件转写为带时间戳的文本");
+
+        // 登记进表 + 可检索
+        let mut r = CapabilityRegistry::new();
+        assert_eq!(r.register_mcp_tools("speech-kit", &tools_list), 2);
+        let hits = r.search("转写");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "mcp.speech_kit.transcribe_audio");
+    }
+
+    #[test]
+    fn mcp_bare_array_and_missing_desc_tolerated() {
+        let bare = serde_json::json!([{"name": "do_x"}]);
+        let caps = mcp_tools_to_capabilities("srv", &bare);
+        assert_eq!(caps.len(), 1);
+        assert_eq!(caps[0].id, "mcp.srv.do_x");
+        assert_eq!(caps[0].summary, "MCP 工具 do_x"); // 无 description 兜底
+        // 非法输入不 panic
+        assert!(mcp_tools_to_capabilities("s", &serde_json::json!({})).is_empty());
     }
 
     #[test]
