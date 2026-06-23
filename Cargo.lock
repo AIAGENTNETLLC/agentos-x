@@ -5015,21 +5015,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "office-mailbox"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "office-suite-core",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 1.0.69",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "office-org"
 version = "0.1.0"
 dependencies = [
@@ -5094,7 +5079,6 @@ dependencies = [
  "office-hr",
  "office-ledger",
  "office-mail",
- "office-mailbox",
  "office-org",
  "office-project",
  "office-recruiting",
@@ -5675,7 +5659,6 @@ dependencies = [
  "office-hr",
  "office-ledger",
  "office-mail",
- "office-mailbox",
  "office-org",
  "office-project",
  "office-recruiting",

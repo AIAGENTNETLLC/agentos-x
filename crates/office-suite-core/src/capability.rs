@@ -44,8 +44,6 @@ pub enum OfficeCapabilityCategory {
     Governance,
     /// 组织成员（最小成员名册·人和 agent 平等·credentials 归树根·不持）。
     Org,
-    /// 邮箱申请（申请 / 审批 / 已开通账号·真 provision 调 MAIL）。
-    Mailbox,
     /// Forge 任务 / 代码 / 文档。
     Forge,
 }
@@ -70,7 +68,6 @@ impl OfficeCapabilityCategory {
             Self::Mail => "mail",
             Self::Governance => "governance",
             Self::Org => "org",
-            Self::Mailbox => "mailbox",
             Self::Forge => "forge",
         }
     }

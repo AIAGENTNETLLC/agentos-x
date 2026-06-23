@@ -17,7 +17,6 @@ office-customerservice = { path = "../office-customerservice" }
 office-asset = { path = "../office-asset" }
 office-governance = { path = "../office-governance" }
 office-org = { path = "../office-org" }
-office-mailbox = { path = "../office-mailbox" }
 office-calendar = { path = "../office-calendar" }
 office-docs = { path = "../office-docs" }
 office-project = { path = "../office-project" }

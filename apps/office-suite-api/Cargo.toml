@@ -23,7 +23,6 @@ office-customerservice = { path = "../../crates/office-customerservice" }
 office-asset = { path = "../../crates/office-asset" }
 office-governance = { path = "../../crates/office-governance" }
 office-org = { path = "../../crates/office-org" }
-office-mailbox = { path = "../../crates/office-mailbox" }
 office-calendar = { path = "../../crates/office-calendar" }
 office-docs = { path = "../../crates/office-docs" }
 office-project = { path = "../../crates/office-project" }
