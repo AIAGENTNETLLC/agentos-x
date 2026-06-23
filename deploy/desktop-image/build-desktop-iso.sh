@@ -61,6 +61,8 @@ COSMIC_PANEL="$COSMIC_BUILD/cosmic-panel/target/release/cosmic-panel"
 COSMIC_BG="$COSMIC_BUILD/cosmic-bg/target/release/cosmic-bg"
 COSMIC_APPLET="$COSMIC_BUILD/cosmic-applet-agentx-src/target/release/cosmic-applet-agentx"
 COSMIC_APPLET_DESKTOP="$COSMIC_BUILD/cosmic-applet-agentx-src/data/net.agentnet.CosmicAppletAgentX.desktop"
+# WP-D1.3b：agent 常驻右侧栏（cosmic-applet-agentx 同 crate 第二 bin·与 applet 同 target/release 目录）。
+COSMIC_SIDEBAR="$(dirname "$COSMIC_APPLET")/cosmic-agentx-sidebar"
 
 # ── 嵌入式 PG ────────────────────────────────────────────────────────────────
 PG_RUNTIME="${PG_RUNTIME:-}"
@@ -153,6 +155,26 @@ sudo install -D -m 755 "$COSMIC_COMP"  "$WORK_DIR/rootfs/usr/bin/cosmic-comp"
 sudo install -D -m 755 "$COSMIC_PANEL" "$WORK_DIR/rootfs/usr/bin/cosmic-panel"
 sudo install -D -m 755 "$COSMIC_BG"    "$WORK_DIR/rootfs/usr/bin/cosmic-bg"
 sudo install -D -m 755 "$COSMIC_APPLET" "$WORK_DIR/rootfs/usr/bin/cosmic-applet-agentx"
+# WP-D1.3b：agent 常驻右侧栏（layer-shell·开机自启常驻右侧）。缺则 build 失败（产品签名件）。
+if [ -x "$COSMIC_SIDEBAR" ]; then
+  sudo install -D -m 755 "$COSMIC_SIDEBAR" "$WORK_DIR/rootfs/usr/bin/cosmic-agentx-sidebar"
+  # XDG autostart：cosmic-session 启动时自动拉起常驻侧栏。
+  sudo install -D -m 644 /dev/stdin \
+    "$WORK_DIR/rootfs/etc/xdg/autostart/cosmic-agentx-sidebar.desktop" <<'SIDEBARDESKTOP'
+[Desktop Entry]
+Type=Application
+Name=AgentX 侧栏
+Name[en]=AgentX Sidebar
+Comment=AgentX agent 对话常驻侧栏
+Exec=cosmic-agentx-sidebar
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=COSMIC;
+SIDEBARDESKTOP
+  echo "  cosmic-agentx-sidebar 烤入 + XDG autostart"
+else
+  echo "  [FAIL] cosmic-agentx-sidebar 缺失（产品签名件·先 build cosmic-applet-agentx 出两 bin）→ $COSMIC_SIDEBAR" >&2
+  exit 1
+fi
 # DRM master 兜底（SSH/无 VT ownership 时 cosmic-comp 直接 IOCTL_SET_MASTER 需 cap_sys_admin·
 # 真物理 VT boot 经 seatd/logind 本可拿 master，此 setcap 为通用兜底·wm 验证配方）
 sudo setcap cap_sys_admin+ep "$WORK_DIR/rootfs/usr/bin/cosmic-comp" 2>/dev/null || \
