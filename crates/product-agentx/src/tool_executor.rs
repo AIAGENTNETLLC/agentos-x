@@ -39,6 +39,11 @@ pub struct SystemAgentXToolExecutor {
     /// None = PG 不可用，工具返回友好降级消息，不崩溃。
     /// 由 im_conversation.rs 通过 with_pool() 注入（复用进程级 conv_pool）。
     pool: Option<std::sync::Arc<sqlx::PgPool>>,
+    /// WP-F2.5 职能隔离硬门：本 agent 允许 dispatch 的 office.* capability_id 白名单。
+    /// None = 不设门（通用 agent·可调全部 office 能力）；Some(set) = 只许 set 内 office 能力
+    /// （职能 agent·按 `capabilities_for_function` 裁的能力包）。office.dispatch 在 prefix/char
+    /// 校验后、发请求前查此集——防 Finance agent 越权调 office.recruiting.*（提示词软约束→硬门）。
+    office_allowlist: Option<std::collections::HashSet<String>>,
 }
 
 impl SystemAgentXToolExecutor {
@@ -49,7 +54,24 @@ impl SystemAgentXToolExecutor {
             // 不预先启动 Chromium，首次调用浏览器工具时 lazy init
             browser: BrowserState::new(),
             pool: None,
+            office_allowlist: None,
         }
+    }
+
+    /// WP-F2.5：注入职能 agent 的 office 能力白名单（builder 风格）。
+    ///
+    /// `capability_ids` = 该职能 `capabilities_for_function` 的全量能力包；本方法只取其中
+    /// `office.` 前缀的子集构成硬门集合。职能 agent 跑 agentic 循环时调用 → office.dispatch
+    /// 只放行该集合内的能力。通用 agent（无 function）不调用 → 白名单为 None → 不设门。
+    /// 注意：职能若无任何 office 能力 → 集合为空 → 硬拒所有 office.dispatch（正确的职能隔离）。
+    pub fn with_office_allowlist(mut self, capability_ids: &[String]) -> Self {
+        let set: std::collections::HashSet<String> = capability_ids
+            .iter()
+            .filter(|id| id.starts_with("office."))
+            .cloned()
+            .collect();
+        self.office_allowlist = Some(set);
+        self
     }
 
     /// 注入 PG 连接池（builder 风格·供 im_conversation.rs 调用）。
@@ -3282,6 +3304,18 @@ impl SystemAgentXToolExecutor {
                 "capability_id contains illegal characters",
             );
         }
+        // WP-F2.5 职能隔离硬门：职能 agent 只能 dispatch 自己能力包内的 office 能力。
+        // None = 通用 agent 不设门；Some(set) 且不含此 capability_id → 越权·硬拒（不发请求）。
+        if let Some(allow) = &self.office_allowlist {
+            if !allow.contains(capability_id.as_str()) {
+                return failed_tool(
+                    "office.dispatch",
+                    &format!(
+                        "capability_id \"{capability_id}\" not in this agent's function scope"
+                    ),
+                );
+            }
+        }
         // dispatch body = args.args（缺省空对象）。
         let body = args.get("args").cloned().unwrap_or_else(|| json!({}));
 
@@ -5246,6 +5280,50 @@ mod persona_tool_tests {
     async fn office_dispatch_missing_capability_fails() {
         let result = office_executor().office_dispatch(&json!({ "args": {} })).await;
         assert_eq!(result.status, "failed");
+    }
+
+    // ── WP-F2.5 职能隔离硬门单测 ──────────────────────────────────────────────
+    #[tokio::test]
+    async fn office_dispatch_rejects_out_of_function_scope() {
+        // Finance agent 能力包只含 office.finance.* / office.ledger.*；越权调 office.recruiting.*
+        // 必须在发起任何网络请求前被硬拒（职能隔离·不是提示词软约束）。
+        let allow = vec![
+            "office.finance.report".to_string(),
+            "office.ledger.record".to_string(),
+        ];
+        let exec = office_executor().with_office_allowlist(&allow);
+        let result = exec
+            .office_dispatch(&json!({ "capability_id": "office.recruiting.offer.issue", "args": {} }))
+            .await;
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("function scope"));
+    }
+
+    #[tokio::test]
+    async fn office_dispatch_empty_allowlist_denies_all_office() {
+        // 职能无任何 office 能力（白名单非 office 项过滤后为空）→ 硬拒所有 office.dispatch。
+        let exec = office_executor().with_office_allowlist(&["task.create".to_string()]);
+        let result = exec
+            .office_dispatch(&json!({ "capability_id": "office.finance.report", "args": {} }))
+            .await;
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("function scope"));
+    }
+
+    #[tokio::test]
+    async fn office_dispatch_no_allowlist_is_ungated_for_general_agent() {
+        // 通用 agent（无白名单·office_allowlist=None）：硬门放行，继续走到网络层。
+        // 这里不挂 mock server，故请求会落到默认 base 然后网络错——但状态是"failed/unreachable"
+        // 而非"function scope"，证明硬门没拦（区别于上面两个 scope 拒绝）。
+        let _guard = office_env_lock();
+        std::env::set_var("OFFICE_SUITE_API_BASE_URL", "http://127.0.0.1:1");
+        let result = office_executor()
+            .office_dispatch(&json!({ "capability_id": "office.finance.report", "args": {} }))
+            .await;
+        std::env::remove_var("OFFICE_SUITE_API_BASE_URL");
+        assert_eq!(result.status, "failed");
+        // 不是被职能门拦的（是网络不可达），证明 None 白名单不设门。
+        assert!(!result.error.unwrap().contains("function scope"));
     }
 
     #[tokio::test]

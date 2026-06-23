@@ -2043,7 +2043,12 @@ impl RuntimeShell {
         };
         let tool_catalog = ConversationAutonomyEngine::tool_catalog(&dummy_input);
 
-        let executor = SystemAgentXToolExecutor::new(agin, self.storage_path.clone());
+        let mut executor = SystemAgentXToolExecutor::new(agin, self.storage_path.clone());
+        // WP-F2.5 职能隔离硬门：职能 agent（function Some）只许 dispatch 自己能力包内的 office 能力；
+        // 通用 agent（function None）不设门。capability_ids 为该职能 capabilities_for_function 全量包。
+        if function.is_some() {
+            executor = executor.with_office_allowlist(capability_ids);
+        }
 
         // ── WP-3 / WP-F2：自驱路径人设注入 ──────────────────────────────────────────────
         // 用传入 persona 拼 agent_block（替代固定 load_agent_persona·让职能 agent 注入自己人设）。
