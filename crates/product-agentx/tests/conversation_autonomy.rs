@@ -163,7 +163,9 @@ async fn enterprise_os_read_only_tools_cover_knowledge_business_and_workflow() {
     assert_eq!(requests.len(), 3);
     for request in requests.iter() {
         let lowered = request.to_ascii_lowercase();
-        assert!(lowered.contains("x-principal-id: agent-1"));
+        // canonical 命名（kernel_contracts::headers::PRINCIPAL_ID = "x-agentnet-principal-id"·
+        // 与 x-agentnet-* 家族一致·org_no/canonical 改名后真值）。
+        assert!(lowered.contains("x-agentnet-principal-id: agent-1"));
         assert!(lowered.contains("x-agentnet-principal-type: agent"));
         assert!(lowered.contains("x-agentnet-org-no: org-1"));
         assert!(lowered.contains("x-agentnet-api-key: test-key"));
