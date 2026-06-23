@@ -1433,13 +1433,35 @@ impl RuntimeShell {
         };
 
         // ── StateOp 规划层（WP7b：agent 自有 StateStore）─────────────────────────
+        // B5/L3 学习闭环（additive 观察者·不改 reasoning）：cycle 产出真实轨迹 → 评估 →
+        // memorable 信号则在下方与 episodic 一并存为 Semantic 教训记忆（跨周期越用越会）。
+        let mut learning_lesson: Option<String> = None;
         let stateop_result =
             match run_reasoning_cycle(&planner, &mut store, &gate, &goal, &constraints, now_ms).await {
-                Ok(report) => serde_json::json!({
-                    "stateop_executed": report.executed.len(),
-                    "stateop_pending_decision": report.pending_decisions.len(),
-                    "stateop_rejected": report.rejected.len(),
-                }),
+                Ok(report) => {
+                    let trace = crate::learning_loop::ExecutionTrace::from_cycle_report(
+                        &format!("self_drive.{now_ms}"),
+                        task_goal
+                            .as_ref()
+                            .map(|(id, _)| id.as_str())
+                            .unwrap_or(base_goal.as_str()),
+                        agin,
+                        &report.executed,
+                        report.rejected.len(),
+                        0,
+                        now_ms,
+                    );
+                    let eval = crate::learning_loop::evaluate(&trace);
+                    if !eval.memorable.is_empty() {
+                        learning_lesson = Some(eval.summary.clone());
+                    }
+                    serde_json::json!({
+                        "stateop_executed": report.executed.len(),
+                        "stateop_pending_decision": report.pending_decisions.len(),
+                        "stateop_rejected": report.rejected.len(),
+                        "learning_memorable": eval.memorable.len(),
+                    })
+                }
                 Err(e) => serde_json::json!({
                     "stateop_error": Self::redact_sensitive_text(&e),
                 }),
@@ -1469,6 +1491,17 @@ impl RuntimeShell {
         )
         .with_tags(vec!["self_drive", "reasoning"]);
         let _ = memory.store(entry).await;
+        // B5/L3：把本轮学习到的教训存为 Semantic 记忆（下轮 recall 可喂进规划·越用越会）。
+        if let Some(lesson) = &learning_lesson {
+            let lesson_entry = MemoryEntry::new(
+                MemoryType::Semantic,
+                &format!("lesson.self_drive.{now_ms}"),
+                lesson,
+                agin,
+            )
+            .with_tags(vec!["self_drive", "learning", "lesson"]);
+            let _ = memory.store(lesson_entry).await;
+        }
         let _ = memory.save_state();
         // 推进任务：pending→in_progress + 追加进度（不伪造 completed）。
         let task_id = task_goal.as_ref().map(|(id, _)| id.clone());

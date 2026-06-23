@@ -93,7 +93,9 @@ impl SelfDrivingProfile {
     ///
     /// 现状：always-on WAITING + Periodic/GoalDriven 触发 + 目标(agent_tasks) +
     /// 计划(LlmStatePlanner) + IDLE(builtin-periodic) + 自主决策(Reasoner/DecisionGate)
-    /// → L2。L3 的学习闭环/状态监控未实现（G1 WP-L6），接通后把对应 flag 置 true 即升 L3。
+    /// + **学习闭环**(B5：run_self_drive_reasoning 每轮 from_cycle_report→evaluate→存 Semantic 教训)
+    /// → 仍 L2（assess 要 learning「与」monitoring 同时具备）。
+    /// **状态监控**(self_monitor 跨周期异常检测) 未接主循环——接通后置 has_self_monitoring=true 即升 L3。
     pub fn current_runtime() -> Self {
         Self {
             has_waiting: true,
@@ -102,7 +104,9 @@ impl SelfDrivingProfile {
             has_plan_mgmt: true,
             has_idle_check: true,
             has_autonomous_decision: true,
-            has_learning_loop: false,
+            // 诚实投影：学习闭环已接 daemon 自驱 reasoning cycle（B5·真接非占位）。
+            has_learning_loop: true,
+            // 状态监控尚未接主循环（self_monitor 需跨周期 outcome 累积·下批接）。
             has_self_monitoring: false,
         }
     }
