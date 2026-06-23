@@ -658,8 +658,8 @@ mod tests {
     fn snapshot_from_row_falls_back_org_and_fingerprint() {
         let cfg = test_cfg();
         let mut row = license_row(Some(Utc::now()), None, "fp-hash");
-        // organization_id 缺省回落到配置
-        row.organization_id = None;
+        // org_no 缺省回落到配置（org_no flag-day 改名后字段=org_no·非 organization_id）
+        row.org_no = None;
         // license_payload 不带指纹 → 回落配置
         row.license_payload = json!({"plan_id": "p-x"});
         let snap = snapshot_from_license_row(&row, &cfg);
