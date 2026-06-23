@@ -855,7 +855,14 @@ impl RuntimeShell {
             &agentx_soul::conversation::AgentXConversationInput::default(),
         );
         let mut reg = self.capability_registry.lock().unwrap();
-        reg.register_builtin(&catalog)
+        let mut n = reg.register_builtin(&catalog);
+        // B3/B4：把办公套件能力也登记进可检索注册表（职能 agent 按任务检索办公能力·source=Office）。
+        // 失败如实告警不崩（注册表少办公能力·不影响 daemon 起来）。
+        match crate::office_bridge::register_office_into_search_registry(&mut reg) {
+            Ok(office_n) => n += office_n,
+            Err(e) => tracing::warn!("[office] 可检索注册表 seed 办公能力失败: {e}"),
+        }
+        n
     }
 
     /// B4：按 query 检索能力（id, name, summary）·供职能 agent/tool.search 消费。

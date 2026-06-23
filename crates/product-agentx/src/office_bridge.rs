@@ -20,10 +20,15 @@ use crate::capability::{
     CapabilityBinding, CapabilityBootstrap, CapabilityCategory, CapabilityDescriptor,
     CapabilityError, CapabilityType,
 };
+use crate::capability_registry::{
+    CapabilityDescriptor as SearchCapabilityDescriptor, CapabilityPermission, CapabilityRegistry,
+    CapabilitySource as SearchCapabilitySource,
+};
 use crate::command::{ActionClass, SafetyLevel};
 use crate::command::CommandType;
 use crate::manifest::RuntimeProfileMetadata;
 use crate::capability::CapabilitySafetyDeclaration;
+use crate::agent_function::AgentFunction;
 use chrono::Utc;
 use office_suite_core::{OfficeCapability, OfficeCapabilityCategory, OfficeCapabilityRegistry};
 
@@ -177,6 +182,117 @@ pub fn register_office_capabilities_into_agent(
     Ok(count)
 }
 
+// ───────────────────────────────────────────────────────────────────────────
+// B3/B4：办公能力 → 可检索能力注册表（capability_registry）
+//
+// 与上面的 `register_office_capabilities_into_agent`（旧 CapabilityBootstrap·让 agent
+// **枚举自知** binding/safety 重描述符）正交：这里把办公能力翻译成 `capability_registry`
+// 的**富检索描述符**（说明书/技能卡·source=Office），让职能 agent **按任务检索发现**
+// 办公能力（设计文档 §4.4「按任务检索」+ §4.3「职能 → 能力包」）。
+// ───────────────────────────────────────────────────────────────────────────
+
+/// office 能力分类 → 适用职能（设计文档 §4.3「职能 → 能力包」）。
+///
+/// 空 Vec = **通用**（对所有职能可见·见 [`SearchCapabilityDescriptor::visible_to`]）——
+/// 文档/表单/邮件/Forge 任务·代码跨职能，故留空（绝不用 `vec![General]`：那只对 General
+/// 职能可见，反而把通用能力关进单一职能）。
+fn office_category_functions(cat: OfficeCapabilityCategory) -> Vec<AgentFunction> {
+    use OfficeCapabilityCategory as C;
+    match cat {
+        C::Approval => vec![AgentFunction::Administration],
+        C::Hr => vec![AgentFunction::Recruiting, AgentFunction::Administration],
+        C::Calendar => vec![AgentFunction::Administration],
+        C::Docs => vec![],
+        C::Project => vec![AgentFunction::Operations],
+        C::Form => vec![],
+        C::Fapiao => vec![AgentFunction::Finance],
+        C::Finance => vec![AgentFunction::Finance],
+        C::Contract => vec![AgentFunction::Finance, AgentFunction::Administration],
+        C::Bi => vec![AgentFunction::Operations, AgentFunction::Finance],
+        C::Mail => vec![],
+        C::Forge => vec![],
+    }
+}
+
+/// office 能力分类 → 中文检索关键词（补 english id 之外的中文同义词·助中文按任务检索）。
+fn office_category_keyword(cat: OfficeCapabilityCategory) -> &'static str {
+    use OfficeCapabilityCategory as C;
+    match cat {
+        C::Approval => "审批",
+        C::Hr => "人力人事",
+        C::Calendar => "日历会议日程",
+        C::Docs => "文档知识库",
+        C::Project => "项目绩效okr",
+        C::Form => "表单",
+        C::Fapiao => "发票财税开票",
+        C::Finance => "财务记账",
+        C::Contract => "合同",
+        C::Bi => "报表数据看板",
+        C::Mail => "邮件",
+        C::Forge => "任务代码",
+    }
+}
+
+/// office 能力的检索权限级别（注册表元数据·真门仍在执行侧 office-suite-api / 审批门）。
+///
+/// approval_required → Approval；只读类（查询/列表/汇总/报表）→ Low；其余业务写 → Operator。
+fn office_search_permission(cap: &OfficeCapability) -> CapabilityPermission {
+    if cap.approval_required {
+        return CapabilityPermission::Approval;
+    }
+    const READ_MARKERS: &[&str] = &[
+        "query", "list", "search", "summary", "get", "report", "view", "read", "detail",
+    ];
+    let lc = cap.id.to_ascii_lowercase();
+    if READ_MARKERS.iter().any(|m| lc.contains(m)) {
+        CapabilityPermission::Low
+    } else {
+        CapabilityPermission::Operator
+    }
+}
+
+/// 把一条 office 能力翻译成**可检索**富能力描述（capability_registry 描述符）。
+fn office_to_search_descriptor(cap: &OfficeCapability) -> SearchCapabilityDescriptor {
+    // 检索关键词 = id 各 english 片段（去 "office" 前缀）+ 分类 english 名 + 分类中文词。
+    let mut keywords: Vec<String> = cap
+        .id
+        .split('.')
+        .filter(|s| !s.is_empty() && *s != "office")
+        .map(|s| s.to_string())
+        .collect();
+    keywords.push(cap.category.as_str().to_string());
+    keywords.push(office_category_keyword(cap.category).to_string());
+    SearchCapabilityDescriptor {
+        functions: office_category_functions(cap.category),
+        keywords,
+        when_to_use: cap.description.clone(),
+        ..SearchCapabilityDescriptor::new(
+            &cap.id,
+            &cap.id,
+            &cap.description,
+            SearchCapabilitySource::Office,
+            office_search_permission(cap),
+        )
+    }
+}
+
+/// B3/B4 落地：把全套办公能力登记进**可检索能力注册表**，职能 agent 即可按任务检索办公能力。
+///
+/// 与 [`register_office_capabilities_into_agent`]（旧 Bootstrap·agent 枚举自知）正交互补。
+/// 返回**新增**登记数（同 id 覆盖不计·与 [`CapabilityRegistry::register`] 语义一致）。
+pub fn register_office_into_search_registry(
+    reg: &mut CapabilityRegistry,
+) -> Result<usize, CapabilityError> {
+    let office_reg = build_office_capability_registry()?;
+    let mut count = 0usize;
+    for cap in office_reg.list() {
+        if reg.register(office_to_search_descriptor(cap)) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +348,59 @@ mod tests {
         let binding = issue.binding.as_ref().unwrap();
         assert_eq!(binding.handler_kind, "office.suite_api");
         assert!(binding.command_type.is_none());
+    }
+
+    #[test]
+    fn office_caps_searchable_in_registry() {
+        let mut reg = CapabilityRegistry::new();
+        let n = register_office_into_search_registry(&mut reg).expect("seed office search registry");
+        assert!(n >= 12, "至少每域一条·got {n}");
+        assert_eq!(reg.len(), n);
+        // 全部来源标 Office。
+        assert!(reg.list().iter().all(|c| c.source == SearchCapabilitySource::Office));
+        // 按任务检索：中文/english 关键词都能命中办公能力。
+        assert!(reg.search("审批").iter().any(|c| c.id.starts_with("office.approval.")));
+        assert!(reg.search("发票").iter().any(|c| c.id.starts_with("office.fapiao.")));
+        assert!(!reg.search("forge").is_empty());
+    }
+
+    #[test]
+    fn office_search_permission_and_functions_mapped() {
+        let mut reg = CapabilityRegistry::new();
+        register_office_into_search_registry(&mut reg).unwrap();
+        // 开票=高危→Approval。
+        let issue = reg
+            .get("office.fapiao.invoice.issue")
+            .expect("fapiao issue");
+        assert_eq!(issue.permission, CapabilityPermission::Approval);
+        // 财税能力归 Finance 职能包；客服职能看不到（除非通用）。
+        assert!(issue.functions.contains(&AgentFunction::Finance));
+        let cs_ids: Vec<String> = reg
+            .for_function(&AgentFunction::CustomerService)
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        assert!(
+            !cs_ids.contains(&"office.fapiao.invoice.issue".to_string()),
+            "财税限财务·客服不应看到开票"
+        );
+        // 文档/邮件/Forge=通用(functions 空)→任何职能都能检索到。
+        let forge_visible_to_cs = reg
+            .for_function(&AgentFunction::CustomerService)
+            .iter()
+            .any(|c| c.id.starts_with("office.forge."));
+        assert!(forge_visible_to_cs, "Forge 任务·代码应通用对所有职能可见");
+    }
+
+    #[test]
+    fn office_search_permission_heuristic() {
+        // 只读类→Low；业务写→Operator；approval_required→Approval。
+        let q = OfficeCapability::new("office.x.query", OfficeCapabilityCategory::Hr, "查");
+        assert_eq!(office_search_permission(&q), CapabilityPermission::Low);
+        let w = OfficeCapability::new("office.x.create", OfficeCapabilityCategory::Hr, "建");
+        assert_eq!(office_search_permission(&w), CapabilityPermission::Operator);
+        let a = OfficeCapability::new("office.x.issue", OfficeCapabilityCategory::Fapiao, "开")
+            .with_approval_required();
+        assert_eq!(office_search_permission(&a), CapabilityPermission::Approval);
     }
 }
