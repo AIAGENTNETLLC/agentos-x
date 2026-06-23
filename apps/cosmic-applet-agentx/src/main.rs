@@ -12,14 +12,19 @@ mod i18n;
 use cosmic::{
     Action, Element, Task,
     app::Core,
+    applet::cosmic_panel_config::PanelAnchor,
     iced::{
         Alignment, Length, Subscription,
         platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup},
         window,
     },
-    widget::{button, column, container, row, scrollable, text, text_input},
+    widget::{Id, autosize, button, column, container, row, scrollable, space, text, text_input},
 };
 use futures::{SinkExt, StreamExt};
+use std::sync::LazyLock;
+
+/// autosize 容器 ID（cosmic applet 标准范式：让 panel 按钮按内容自适应排版）。
+static AUTOSIZE_MAIN_ID: LazyLock<Id> = LazyLock::new(|| Id::new("agentx-autosize-main"));
 
 const APP_ID: &str = "net.agentnet.CosmicAppletAgentX";
 const API_BASE: &str = "http://127.0.0.1:18086";
@@ -178,16 +183,44 @@ impl cosmic::Application for AgentXApplet {
         (app, Task::none())
     }
 
-    // Panel bar 按钮：button::standard 确保有固定大小，不依赖 icon theme
+    // Panel bar 按钮（COSMIC applet 标准范式·对标 cosmic-applet-time）：
+    //   · 用 self.core.applet.text(...) 渲染「⬡ AgentX」——文字按 panel 高度正确排版，永不被裁切。
+    //   · 纯文字 glyph，不依赖系统 icon theme（根除「空心圆占位图标」：无主题时 symbolic icon 渲不出）。
+    //   · button::custom + theme::Button::AppletIcon = COSMIC 原生扁平 applet 风（无突兀胶囊背景）。
+    //   · 内嵌一个按 panel 高度撑满的竖向 Space，确保按钮撑开到 panel 高度、文字垂直居中不挤压。
+    //   · autosize 让按钮按内容自适应宽度，和旁边系统 applet 排版一致。
     fn view(&self) -> Element<'_, Message> {
+        let horizontal = matches!(
+            self.core.applet.anchor,
+            PanelAnchor::Top | PanelAnchor::Bottom
+        );
+
+        // 状态提示用「●」前缀区分 idle/thinking（纯字符·不依赖 icon theme）。
+        let glyph = if self.waiting { "◐" } else { "⬡" };
         let label = if self.waiting {
             crate::fl!("status-thinking")
         } else {
             crate::fl!("status-idle")
         };
-        button::standard(label)
-            .on_press(Message::TogglePopup)
-            .into()
+
+        // applet.text 渲染的标签 + 撑满 panel 高度的竖向 Space（保证按钮不矮于 panel）。
+        let panel_height = (self.core.applet.suggested_size(true).1
+            + 2 * self.core.applet.suggested_padding(true).1) as f32;
+
+        let content = row![
+            self.core.applet.text(format!("{glyph} {label}")),
+            container(space::vertical().height(Length::Fixed(panel_height)))
+        ]
+        .align_y(Alignment::Center)
+        .spacing(4);
+
+        let pad = self.core.applet.suggested_padding(true).0;
+        let btn = button::custom(content)
+            .padding(if horizontal { [0, pad] } else { [pad, 0] })
+            .on_press_down(Message::TogglePopup)
+            .class(cosmic::theme::Button::AppletIcon);
+
+        autosize::autosize(btn, AUTOSIZE_MAIN_ID.clone()).into()
     }
 
     // popup 窗口：对话面板 / 设置面板 / 产能面板
