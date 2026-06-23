@@ -196,6 +196,25 @@ impl FunctionalAgentRoster {
     pub fn inbox_len(&self, id: &str) -> usize {
         self.inbox.get(id).map(|v| v.len()).unwrap_or(0)
     }
+
+    /// 主动调度：把一条任务派给指定职能的某活跃实例（多实例时选 inbox 最少的=最闲的·负载均衡）。
+    /// 返回被选中的 agent id；该职能无活跃实例时返回 `None`（调用方可据此动态起一个再派）。
+    /// 这是 Forge 主动调度器「按职能路由任务 → 职能 agent」的进程内核心原语。
+    pub fn dispatch_to_function(
+        &mut self,
+        function: &AgentFunction,
+        sender: &str,
+        payload: &str,
+    ) -> Option<String> {
+        let chosen = self
+            .agents
+            .values()
+            .filter(|a| a.is_active() && &a.function == function)
+            .min_by_key(|a| self.inbox.get(&a.id).map(|v| v.len()).unwrap_or(0))
+            .map(|a| a.id.clone())?;
+        self.route(AgentMessage::new_direct(sender, &chosen, payload));
+        Some(chosen)
+    }
 }
 
 #[cfg(test)]
@@ -260,6 +279,24 @@ mod tests {
         let n = r.route(AgentMessage::new_direct(&fin, &cs, "hi"));
         assert_eq!(n, 0);
         assert_eq!(r.by_function(&AgentFunction::CustomerService).len(), 0);
+    }
+
+    #[test]
+    fn dispatch_picks_least_loaded_instance() {
+        let mut r = FunctionalAgentRoster::new();
+        let cs1 = r.spawn(AgentFunction::CustomerService, persona("客服A"));
+        let cs2 = r.spawn(AgentFunction::CustomerService, persona("客服B"));
+        // 先给 cs1 塞一条 → cs1 更忙
+        r.route(AgentMessage::new_direct("sys", &cs1, "preload"));
+        let chosen = r
+            .dispatch_to_function(&AgentFunction::CustomerService, "forge", "新工单")
+            .unwrap();
+        assert_eq!(chosen, cs2); // 选更闲的 cs2
+        assert_eq!(r.inbox_len(&cs2), 1);
+        // 无该职能活跃实例 → None
+        assert!(r
+            .dispatch_to_function(&AgentFunction::Finance, "forge", "x")
+            .is_none());
     }
 
     #[test]
