@@ -370,6 +370,8 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             // WP-4 透明工具：用户查看/纠正 agent 对自己的理解
             json!({"tool_name": "persona.view", "risk": "low", "args": {"user_principal_id": "user:<uuid>"}}),
             json!({"tool_name": "persona.correct", "risk": "low", "args": {"user_principal_id": "user:<uuid>", "correction": {"style": "直接说结论，不用废话"}}}),
+            // WP-F1 办公套件能力执行桥：先用 tool.search/办公能力检索找 capability_id，再 office.dispatch 调办公能力
+            json!({"tool_name": "office.dispatch", "risk": "low", "args": {"capability_id": "office.<domain>.<action>", "args": {}}}),
         ];
         if operator_direct_execution_enabled() {
             allowed_tools.extend([
@@ -471,6 +473,8 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             // WP-4 透明工具：用户查看/纠正 agent 对自己的理解（§一.4 平等透明）
             ("persona.view", "Returns the agent's current understanding of the specified user (observed persona + user corrections). Low risk, read-only. Args: {user_principal_id: \"user:<uuid>\"}."),
             ("persona.correct", "Writes a user correction override layer to the agent's understanding of this user. Low risk — the user is correcting their own profile. Args: {user_principal_id: \"user:<uuid>\", correction: {\"style\": \"...\"}}."),
+            // WP-F1 办公套件能力执行桥
+            ("office.dispatch", "Invokes an office-suite capability (approval / HR / calendar / docs / project / form / BI / mail / invoice / finance / contract / Forge) via the local office-suite-api. First discover the capability_id with tool.search or the office capability search, then call this. Read capabilities (query/list/get/report/summary) run autonomously; write capabilities (issue/create/record/decide/sign/update/delete) are High-risk and require approval. Args: {capability_id: \"office.<domain>.<action>\", args: {...}}."),
         ];
         if operator_direct_execution_enabled() {
             tools.extend([

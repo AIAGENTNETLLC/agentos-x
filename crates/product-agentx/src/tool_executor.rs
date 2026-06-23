@@ -3180,6 +3180,119 @@ impl SystemAgentXToolExecutor {
             error: None,
         }
     }
+
+    /// office.dispatch：通用办公套件能力执行桥（WP-F1）。
+    ///
+    /// agent 经 `tool.search` / 办公能力检索发现 `capability_id`（形如
+    /// `office.fapiao.invoice.issue`），再用本工具把 `args` POST 到本地 office-suite-api
+    /// `POST {base}/api/v1/office/dispatch/{capability_id}`，由办公进程执行（gating +
+    /// approval_required 门在 office-suite-api 侧；写类能力在 agent 侧另有审批门
+    /// `assess_action_risk`／`tool_requires_approval`）。
+    ///
+    /// - `base` = `office_bridge::office_suite_api_endpoint()`（env `OFFICE_SUITE_API_BASE_URL`
+    ///   覆盖·默认 `http://127.0.0.1:18090`，与 office-suite-api 默认 bind 一致）。
+    /// - SSRF 防线：`base` 是固定/环境受控（**非** agent 传入），故不走 `validate_public_fetch_url`
+    ///   （它会拒 loopback）；改为校验 agent 传入的 `capability_id` 必须以 `office.` 开头且只含
+    ///   能力 id 合法字符（防路径穿越/注入到非 office 路由）。`.no_proxy()` + 10s 超时 + 禁重定向。
+    /// - 返回：office dispatch 的 JSON（200 直返；非 200 / 网络错 → 结构化错误 Value·不 panic·
+    ///   错误体只带状态码与简短原因，不回灌内部细节）。
+    /// risk：写类 capability（issue/create/record/decide/sign/update/delete/credit_note 等）
+    /// 经 `assess_action_risk` 判 High → 审批门；读类（query/list/get/report/summary）放行。
+    async fn office_dispatch(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(capability_id) = required_string_arg(args, &["capability_id", "capability"]) else {
+            return failed_tool("office.dispatch", "capability_id is required");
+        };
+        // capability_id 校验：必须 office. 前缀 + 仅 [a-z0-9._-]（防穿越到非 office 路由 / SSRF）。
+        if !capability_id.starts_with("office.") {
+            return failed_tool(
+                "office.dispatch",
+                "capability_id must start with \"office.\"",
+            );
+        }
+        if !capability_id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+        {
+            return failed_tool(
+                "office.dispatch",
+                "capability_id contains illegal characters",
+            );
+        }
+        // dispatch body = args.args（缺省空对象）。
+        let body = args.get("args").cloned().unwrap_or_else(|| json!({}));
+
+        let base = crate::office_bridge::office_suite_api_endpoint();
+        let base = base.trim_end_matches('/');
+        let url = format!("{base}/api/v1/office/dispatch/{capability_id}");
+
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+        {
+            Ok(c) => c,
+            Err(error) => return failed_tool("office.dispatch", &error.to_string()),
+        };
+
+        match client.post(&url).json(&body).send().await {
+            Ok(response) => {
+                let status = response.status();
+                let value: serde_json::Value = match response.json().await {
+                    Ok(v) => v,
+                    // 办公端非 JSON 响应（理论上不该发生）：不回灌正文，只报状态。
+                    Err(_) => json!({ "raw": "non-JSON response from office-suite-api" }),
+                };
+                if status.is_success() {
+                    AgentXConversationToolResult {
+                        tool_name: "office.dispatch".to_string(),
+                        status: "completed".to_string(),
+                        output: json!({
+                            "capability_id": capability_id,
+                            "status": status.as_u16(),
+                            "result": value,
+                        }),
+                        evidence_refs: vec![
+                            "office_receipt".to_string(),
+                            "runtime_receipt".to_string(),
+                        ],
+                        error: None,
+                    }
+                } else {
+                    // 非 200（含 license_denied / unknown_capability / requires_human_approval /
+                    // bad_request / no_database）：结构化错误·不 panic·把办公端的 status 字段透出供 agent 重试。
+                    let office_status = value
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("error")
+                        .to_string();
+                    AgentXConversationToolResult {
+                        tool_name: "office.dispatch".to_string(),
+                        status: "failed".to_string(),
+                        output: json!({
+                            "capability_id": capability_id,
+                            "status": status.as_u16(),
+                            "office_status": office_status,
+                            "result": value,
+                        }),
+                        evidence_refs: vec![
+                            "office_receipt".to_string(),
+                            "runtime_receipt".to_string(),
+                        ],
+                        error: Some(format!(
+                            "office-suite-api returned status={} ({office_status})",
+                            status.as_u16()
+                        )),
+                    }
+                }
+            }
+            // 网络错（office-suite-api 未挂载 / 连不上）：结构化错误·不泄漏内部细节。
+            Err(error) => failed_tool(
+                "office.dispatch",
+                &format!("office-suite-api unreachable: {}", reqwest_error_brief(&error)),
+            ),
+        }
+    }
 }
 
 #[async_trait]
@@ -3252,6 +3365,8 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             // WP-4 透明工具：用户查看/纠正 agent 对自己的理解
             "persona.view" => self.persona_view(args).await,
             "persona.correct" => self.persona_correct(args).await,
+            // WP-F1 办公套件能力执行桥：经本地 office-suite-api 调办公能力
+            "office.dispatch" => self.office_dispatch(args).await,
             other => failed_tool(other, "tool is not in the AgentX server guardian allowlist"),
         }
     }
@@ -3344,6 +3459,17 @@ fn file_digest(path: &Path) -> Result<FileDigest, std::io::Error> {
         size: Some(data.len() as u64),
         sha256: Some(hex::encode(hasher.finalize())),
     })
+}
+
+/// 把 reqwest 错误压成「类别 + 简短原因」，不回灌可能含内网拓扑/连接细节的完整链。
+fn reqwest_error_brief(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        "request timed out".to_string()
+    } else if error.is_connect() {
+        "connection refused".to_string()
+    } else {
+        "request failed".to_string()
+    }
 }
 
 fn failed_tool(tool_name: &str, error: &str) -> AgentXConversationToolResult {
@@ -4908,6 +5034,157 @@ mod persona_tool_tests {
             msg.contains("了解") || msg.contains("unavailable") || msg.contains("不可用"),
             "冷启动消息应友好提示，实际: {msg}"
         );
+    }
+
+    // ── WP-F1 office.dispatch 执行桥单测 ───────────────────────────────────────
+
+    fn office_executor() -> SystemAgentXToolExecutor {
+        SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir())
+    }
+
+    // 改全局 env（OFFICE_SUITE_API_BASE_URL）的测试必须串行，否则多线程下互相覆盖。
+    static OFFICE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn office_env_lock() -> std::sync::MutexGuard<'static, ()> {
+        OFFICE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 起一个极简 mock office-suite-api：accept 一条连接，读完请求头+body，
+    /// 把请求行（含 path）回写进 captured，返回 canned 200 JSON。返回监听地址。
+    async fn spawn_mock_office_api(
+        canned_status: &'static str,
+        canned_body: &'static str,
+        captured: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    ) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            // 只服务一条连接即可（每个测试一次 dispatch）。
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                // 拆请求行（第一行）和 body（空行之后）。
+                let request_line = raw.lines().next().unwrap_or("").to_string();
+                let body = raw
+                    .split("\r\n\r\n")
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_string();
+                captured.lock().unwrap().push((request_line, body));
+                let resp = format!(
+                    "HTTP/1.1 {canned_status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{canned_body}",
+                    canned_body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.flush().await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn office_dispatch_posts_to_correct_path_and_returns_result() {
+        let _guard = office_env_lock();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let base = spawn_mock_office_api(
+            "200 OK",
+            r#"{"status":"ok","capability_id":"office.hr.employee.list","result":{"rows":[]}}"#,
+            captured.clone(),
+        )
+        .await;
+        std::env::set_var("OFFICE_SUITE_API_BASE_URL", &base);
+
+        let result = office_executor()
+            .office_dispatch(&json!({
+                "capability_id": "office.hr.employee.list",
+                "args": {"limit": 5}
+            }))
+            .await;
+
+        std::env::remove_var("OFFICE_SUITE_API_BASE_URL");
+        assert_eq!(result.status, "completed", "got: {:?}", result);
+        // POST 到 /api/v1/office/dispatch/{cap}。
+        let cap = captured.lock().unwrap();
+        let (req_line, body) = &cap[0];
+        assert!(
+            req_line.starts_with("POST /api/v1/office/dispatch/office.hr.employee.list"),
+            "request line: {req_line}"
+        );
+        // body = args.args。
+        assert!(body.contains("\"limit\":5"), "body: {body}");
+        // 结果透出 office 端 result。
+        assert_eq!(
+            result.output["result"]["result"]["rows"],
+            json!([]),
+            "got: {:?}",
+            result.output
+        );
+    }
+
+    #[tokio::test]
+    async fn office_dispatch_rejects_non_office_prefix() {
+        // 不该发起任何网络请求即被拒（SSRF/乱调防线）。
+        let result = office_executor()
+            .office_dispatch(&json!({ "capability_id": "evil.command.run", "args": {} }))
+            .await;
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("office."));
+    }
+
+    #[tokio::test]
+    async fn office_dispatch_rejects_illegal_chars() {
+        let result = office_executor()
+            .office_dispatch(&json!({ "capability_id": "office.hr/../../etc", "args": {} }))
+            .await;
+        assert_eq!(result.status, "failed");
+    }
+
+    #[tokio::test]
+    async fn office_dispatch_missing_capability_fails() {
+        let result = office_executor().office_dispatch(&json!({ "args": {} })).await;
+        assert_eq!(result.status, "failed");
+    }
+
+    #[tokio::test]
+    async fn office_dispatch_surfaces_non_2xx_as_failed() {
+        let _guard = office_env_lock();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let base = spawn_mock_office_api(
+            "403 Forbidden",
+            r#"{"status":"license_denied","reason":"no license"}"#,
+            captured.clone(),
+        )
+        .await;
+        std::env::set_var("OFFICE_SUITE_API_BASE_URL", &base);
+
+        let result = office_executor()
+            .office_dispatch(&json!({
+                "capability_id": "office.fapiao.invoice.issue",
+                "args": {"amount": 100}
+            }))
+            .await;
+
+        std::env::remove_var("OFFICE_SUITE_API_BASE_URL");
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.output["office_status"], json!("license_denied"));
+    }
+
+    #[test]
+    fn office_dispatch_write_capability_triggers_approval_gate() {
+        use agentx_soul::security::{assess_action_risk, ActionRisk};
+        // 写类（issue）→ High（审批门）。
+        let high = assess_action_risk(
+            "office.dispatch",
+            &json!({"capability_id": "office.fapiao.invoice.issue"}),
+        );
+        assert_eq!(high, ActionRisk::High);
+        // 读类（list）→ Low（放行）。
+        let low = assess_action_risk(
+            "office.dispatch",
+            &json!({"capability_id": "office.hr.employee.list"}),
+        );
+        assert_eq!(low, ActionRisk::Low);
     }
 }
 

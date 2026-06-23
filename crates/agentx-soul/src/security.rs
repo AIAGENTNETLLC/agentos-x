@@ -193,6 +193,23 @@ pub fn assess_action_risk(tool_name: &str, args: &Value) -> ActionRisk {
             }
         }
 
+        // ── office.dispatch: 按 capability_id 动作词判本次效果（WP-F1）─────────
+        // 写类办公能力（开票/记账/合同签署/审批决定/建删改）→ High（需审批）；
+        // 读类（query/list/get/report/summary）→ Low。真执行门仍在 office-suite-api
+        // 侧（gating + approval_required），这里是 agent 侧的免费档确认触发器。
+        "office.dispatch" => {
+            let cap = args
+                .get("capability_id")
+                .or_else(|| args.get("capability"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if office_capability_is_write(cap) {
+                ActionRisk::High
+            } else {
+                ActionRisk::Low
+            }
+        }
+
         // ── Worktree: always High (repo mutation) ────────────────────────────
         "worktree.create" | "worktree.remove" => ActionRisk::High,
 
@@ -347,6 +364,45 @@ fn is_system_or_production_path(path: &str) -> bool {
         return true;
     }
     false
+}
+
+/// office.dispatch 的 capability_id 是否为「写类」高危动作（WP-F1·确认触发器）。
+///
+/// 命中写动作词（issue/create/record/decide/sign/update/delete/credit_note/submit/
+/// approve/reject/cancel/mint/post）→ true（High·需审批）；只读类（query/list/get/
+/// report/summary/search/view/read/detail）→ false（Low·放行）。两者皆不命中 →
+/// 保守判 true（默认走审批·宁多弹一次确认不漏放写）。
+pub fn office_capability_is_write(capability_id: &str) -> bool {
+    let lc = capability_id.to_ascii_lowercase();
+    const READ_MARKERS: &[&str] = &[
+        "query", "list", "get", "report", "summary", "search", "view", "read", "detail",
+    ];
+    const WRITE_MARKERS: &[&str] = &[
+        "issue",
+        "create",
+        "record",
+        "decide",
+        "sign",
+        "update",
+        "delete",
+        "credit_note",
+        "submit",
+        "approve",
+        "reject",
+        "cancel",
+        "mint",
+        "post",
+        "revoke",
+        "void",
+    ];
+    if WRITE_MARKERS.iter().any(|m| lc.contains(m)) {
+        return true;
+    }
+    if READ_MARKERS.iter().any(|m| lc.contains(m)) {
+        return false;
+    }
+    // 既非明确读也非明确写 → 保守判写（默认走审批）。
+    true
 }
 
 /// Inlined equivalent of ControlledCommandPolicy::is_high_risk_command_type.
@@ -813,6 +869,54 @@ mod assess_action_risk_tests {
                 "worktree.remove",
                 &json!({"repo": "/project", "path": "/wt"})
             ),
+            ActionRisk::High
+        );
+    }
+
+    // ── office.dispatch（WP-F1）─────────────────────────────────────────────────
+
+    #[test]
+    fn office_dispatch_write_capabilities_are_high() {
+        for cap in [
+            "office.fapiao.invoice.issue",
+            "office.finance.ledger.record",
+            "office.contract.create",
+            "office.approval.decide",
+            "office.contract.sign",
+            "office.hr.employee.update",
+            "office.docs.document.delete",
+            "office.fapiao.credit_note.create",
+        ] {
+            assert_eq!(
+                assess_action_risk("office.dispatch", &json!({"capability_id": cap})),
+                ActionRisk::High,
+                "{cap} should be High"
+            );
+        }
+    }
+
+    #[test]
+    fn office_dispatch_read_capabilities_are_low() {
+        for cap in [
+            "office.hr.employee.list",
+            "office.bi.report.get",
+            "office.approval.query",
+            "office.finance.ledger.summary",
+            "office.docs.document.search",
+        ] {
+            assert_eq!(
+                assess_action_risk("office.dispatch", &json!({"capability_id": cap})),
+                ActionRisk::Low,
+                "{cap} should be Low"
+            );
+        }
+    }
+
+    #[test]
+    fn office_dispatch_unknown_action_defaults_to_high() {
+        // 既非明确读也非明确写 → 保守判 High（默认走审批）。
+        assert_eq!(
+            assess_action_risk("office.dispatch", &json!({"capability_id": "office.mail.send"})),
             ActionRisk::High
         );
     }
