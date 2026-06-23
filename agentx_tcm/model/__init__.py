@@ -13,4 +13,5 @@ from .motion import (
     MotorActionSelector,
     TCMMotion,
     TCMMotionTemporal,
+    OnnxMotionWrapper,
 )

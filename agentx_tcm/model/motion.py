@@ -20,6 +20,23 @@ from torch import nn
 from .temporal_dynamics import LiquidTimeConstantCell
 
 
+class _RMSNorm(nn.Module):
+    """RMSNorm 原语实现（ONNX / NPU 可移植）。
+
+    用 ``mul/mean/rsqrt/mul`` 原语，避开融合算子 ``aten::rms_norm``（ONNX opset 17 与多数 NPU
+    工具链不支持）。数值等价 ``nn.RMSNorm``（elementwise_affine·weight 初值 1）。
+    """
+
+    def __init__(self, dim: int, eps: float = 1e-6):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(dim))
+        self.eps = eps
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        norm = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps)
+        return norm * self.weight
+
+
 @dataclass
 class MotionConfig:
     """TCM-Motion 维度配置（一节点 = 一只手/脚·关节数可调）。"""
@@ -63,7 +80,7 @@ class SensorEventEncoder(nn.Module):
             nn.SiLU(),
             nn.Linear(config.hidden_dim, config.motion_state_dim),
         )
-        self.norm = nn.RMSNorm(config.motion_state_dim)
+        self.norm = _RMSNorm(config.motion_state_dim)
 
     def forward(
         self,
@@ -150,6 +167,31 @@ class TCMMotion(nn.Module):
 
     def num_parameters(self) -> int:
         return sum(p.numel() for p in self.parameters())
+
+
+class OnnxMotionWrapper(nn.Module):
+    """ONNX 导出适配（E3 NPU 部署半边）：把 ``TCMMotion`` 的 dict/kwargs I/O 摊成纯 tensor I/O。
+
+    ONNX 不支持 ``**kwargs`` / dict 返回·故包一层固定位置参数 + tuple 返回，便于
+    ``torch.onnx.export``。导出后由 NPU runtime（T527/RK3576 SDK·CPU onnxruntime 作 fallback）
+    加载执行。这是无状态单拍映射（sensors → 指令）；带 LTC 隐状态的 200Hz 实时路径见
+    ``TCMMotionTemporal.forward_step``（h 作额外 I/O·NPU 侧外部保留 h）。
+    """
+
+    def __init__(self, model: "TCMMotion"):
+        super().__init__()
+        self.model = model
+
+    def forward(self, joint_pos, joint_vel, joint_torque, target_pose, imu, tactile):
+        out = self.model(
+            joint_pos=joint_pos,
+            joint_vel=joint_vel,
+            joint_torque=joint_torque,
+            target_pose=target_pose,
+            imu=imu,
+            tactile=tactile,
+        )
+        return out["motor_cmd"], out["impedance"], out["safety_stop"]
 
 
 class TCMMotionTemporal(nn.Module):
