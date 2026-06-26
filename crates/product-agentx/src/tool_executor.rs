@@ -8,16 +8,11 @@ use agentx_soul::conversation::{
     AgentXConversationToolExecutor, AgentXConversationToolResult, ConversationAutonomyEngine,
 };
 use crate::browser_state::BrowserState;
-use crate::platform::{
-    runtime_agent_api_key, runtime_agent_api_secret, HostAssetProfile, PlatformClient,
-    PlatformSession,
-};
+use crate::platform::HostAssetProfile;
 use async_trait::async_trait;
 use chrono::Utc;
 // chromiumoxide ScreenshotParams（browser.screenshot 用）
 use chromiumoxide::page::ScreenshotParams;
-use hmac::{Hmac, Mac};
-use kernel_contracts::headers;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
@@ -26,8 +21,6 @@ use std::process::Command as ProcessCommand;
 use std::process::Stdio;
 use std::time::Instant;
 use tokio::process::Command as TokioCommand;
-
-type HmacSha256 = Hmac<Sha256>;
 
 pub struct SystemAgentXToolExecutor {
     instance_id: String,
@@ -206,140 +199,6 @@ impl SystemAgentXToolExecutor {
                 "im_macos_dmg_artifact".to_string(),
             ],
             error: artifact.err().map(|error| error.to_string()),
-        }
-    }
-
-    async fn enterprise_knowledge_search(
-        &self,
-        args: &serde_json::Value,
-    ) -> AgentXConversationToolResult {
-        let Some(query) = required_string_arg(args, &["query", "text"]) else {
-            return failed_enterprise_tool("enterprise.knowledge.search", "query is required");
-        };
-        let limit = limit_arg(args, 5, 20);
-        let context = match self.enterprise_os_context(args) {
-            Ok(context) => context,
-            Err(error) => return failed_enterprise_tool("enterprise.knowledge.search", &error),
-        };
-        let params = vec![
-            (
-                "organization_id".to_string(),
-                context.organization_id.clone(),
-            ),
-            ("query".to_string(), query.clone()),
-            ("limit".to_string(), limit.to_string()),
-        ];
-        let signature_payload = format!("knowledge_search:{}:{}", context.organization_id, query);
-        match self.enterprise_os_get_json(
-            &context,
-            "/api/v1/knowledge/search",
-            &params,
-            &signature_payload,
-        ).await {
-            Ok(response) => AgentXConversationToolResult {
-                tool_name: "enterprise.knowledge.search".to_string(),
-                status: "completed".to_string(),
-                output: json!({
-                    "organization_id": context.organization_id,
-                    "query": query,
-                    "limit": limit,
-                    "response": response,
-                }),
-                evidence_refs: vec![
-                    "enterprise_knowledge_search".to_string(),
-                    "enterprise_os_permission_audit".to_string(),
-                    "runtime_receipt".to_string(),
-                ],
-                error: None,
-            },
-            Err(error) => failed_enterprise_tool("enterprise.knowledge.search", &error),
-        }
-    }
-
-    async fn enterprise_business_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
-        let Some(query) = required_string_arg(args, &["query", "text"]) else {
-            return failed_enterprise_tool("enterprise.business.search", "query is required");
-        };
-        let context = match self.enterprise_os_context(args) {
-            Ok(context) => context,
-            Err(error) => return failed_enterprise_tool("enterprise.business.search", &error),
-        };
-        let params = vec![
-            (
-                "organization_id".to_string(),
-                context.organization_id.clone(),
-            ),
-            ("query".to_string(), query.clone()),
-        ];
-        let signature_payload = format!("global_search:{}", context.organization_id);
-        match self.enterprise_os_get_json(&context, "/api/v1/search", &params, &signature_payload).await {
-            Ok(response) => AgentXConversationToolResult {
-                tool_name: "enterprise.business.search".to_string(),
-                status: "completed".to_string(),
-                output: json!({
-                    "organization_id": context.organization_id,
-                    "query": query,
-                    "response": response,
-                }),
-                evidence_refs: vec![
-                    "enterprise_business_search".to_string(),
-                    "enterprise_os_permission_audit".to_string(),
-                    "runtime_receipt".to_string(),
-                ],
-                error: None,
-            },
-            Err(error) => failed_enterprise_tool("enterprise.business.search", &error),
-        }
-    }
-
-    async fn enterprise_workflow_approvals_summary(
-        &self,
-        args: &serde_json::Value,
-    ) -> AgentXConversationToolResult {
-        let status =
-            optional_string_arg(args, &["status"]).unwrap_or_else(|| "pending".to_string());
-        let limit = limit_arg(args, 10, 50);
-        let context = match self.enterprise_os_context(args) {
-            Ok(context) => context,
-            Err(error) => {
-                return failed_enterprise_tool("enterprise.workflow.approvals.summary", &error)
-            }
-        };
-        let mut params = vec![
-            (
-                "organization_id".to_string(),
-                context.organization_id.clone(),
-            ),
-            ("limit".to_string(), limit.to_string()),
-            ("offset".to_string(), "0".to_string()),
-        ];
-        if !status.trim().is_empty() {
-            params.push(("status".to_string(), status.clone()));
-        }
-        let signature_payload = format!("list_approvals:{}", context.organization_id);
-        match self.enterprise_os_get_json(
-            &context,
-            "/api/v1/approvals",
-            &params,
-            &signature_payload,
-        ).await {
-            Ok(response) => AgentXConversationToolResult {
-                tool_name: "enterprise.workflow.approvals.summary".to_string(),
-                status: "completed".to_string(),
-                output: json!({
-                    "organization_id": context.organization_id,
-                    "status": status,
-                    "limit": limit,
-                    "response": response,
-                }),
-                evidence_refs: vec![
-                    "enterprise_workflow_approval_read_model".to_string(),
-                    "enterprise_os_permission_audit".to_string(),
-                    "runtime_receipt".to_string(),
-                ],
-                error: None,
-            },
-            Err(error) => failed_enterprise_tool("enterprise.workflow.approvals.summary", &error),
         }
     }
 
@@ -1712,9 +1571,6 @@ impl SystemAgentXToolExecutor {
             "lsp.diagnostics",
             "service.restart",
             "delivery.im_macos_dmg.check",
-            "enterprise.knowledge.search",
-            "enterprise.business.search",
-            "enterprise.workflow.approvals.summary",
             // 浏览器工具族（browser.*）：headless Chromium CDP 控制
             "browser.navigate",
             "browser.snapshot",
@@ -2723,116 +2579,6 @@ impl SystemAgentXToolExecutor {
         }
     }
 
-    fn enterprise_os_context(
-        &self,
-        args: &serde_json::Value,
-    ) -> Result<EnterpriseOsToolContext, String> {
-        let session = self.platform_session();
-        let base_url = optional_string_arg(args, &["base_url", "enterprise_os_base_url"])
-            // 规范名 ROOT_EOS_URL（弃用别名 AGENTX_ENTERPRISE_OS_BASE_URL）；canonical-only。
-            .or_else(|| kernel_config::root_eos_url())
-            .or_else(|| std::env::var("AX_GATEWAY_URL").ok())
-            .or_else(|| {
-                session
-                    .as_ref()
-                    .map(|session| session.endpoint.base_url.clone())
-            })
-            .map(|value| value.trim().trim_end_matches('/').to_string())
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| "EnterpriseOS base URL is not configured".to_string())?;
-        if !enterprise_os_base_url_allowed(&base_url) {
-            return Err(
-                "EnterpriseOS base URL must use https or loopback http for AgentX tools"
-                    .to_string(),
-            );
-        }
-        let organization_id = optional_string_arg(args, &["organization_id"])
-            .or_else(|| std::env::var("AX_ORG_ID").ok())
-            .or_else(|| {
-                session
-                    .as_ref()
-                    .and_then(|session| session.organization_id.clone())
-            })
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "organization_id is required for EnterpriseOS tool calls".to_string())?;
-        let agent_id = optional_string_arg(args, &["agent_id"])
-            .or_else(|| {
-                session
-                    .as_ref()
-                    .and_then(|session| session.agent_id.clone())
-            })
-            .unwrap_or_else(|| self.instance_id.clone());
-        let api_key = runtime_agent_api_key()
-            .or_else(|| session.as_ref().and_then(|session| session.token.clone()))
-            .ok_or_else(|| "agent API key is required for EnterpriseOS tool calls".to_string())?;
-        let api_secret = runtime_agent_api_secret()
-            .or_else(|| {
-                session
-                    .as_ref()
-                    .and_then(|session| session.refresh_token.clone())
-            })
-            .ok_or_else(|| {
-                "agent API secret is required for EnterpriseOS tool calls".to_string()
-            })?;
-        Ok(EnterpriseOsToolContext {
-            base_url,
-            organization_id,
-            agent_id,
-            api_key,
-            api_secret,
-        })
-    }
-
-    fn platform_session(&self) -> Option<PlatformSession> {
-        let mut client = PlatformClient::new(self.storage_path.join("platform"));
-        client.load_session().ok()?;
-        Some(client.session().clone())
-    }
-
-    async fn enterprise_os_get_json(
-        &self,
-        context: &EnterpriseOsToolContext,
-        path: &str,
-        query: &[(String, String)],
-        signature_payload: &str,
-    ) -> Result<serde_json::Value, String> {
-        let timestamp = Utc::now().timestamp().to_string();
-        let mut mac = HmacSha256::new_from_slice(context.api_secret.as_bytes())
-            .map_err(|error| format!("signature init failed: {error}"))?;
-        mac.update(format!("{timestamp}.{signature_payload}").as_bytes());
-        let signature = hex::encode(mac.finalize().into_bytes());
-        let url = format!("{}{}", context.base_url, path);
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .no_proxy()
-            // 禁止跟随重定向：EOS base_url 返 3xx 不跟跳，避免被重定向到内网越权端点。
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| error.to_string())?;
-        let response = client
-            .get(&url)
-            .query(query)
-            .header("x-agentnet-client", "agentx/0.1.0")
-            .header(headers::REQUEST_ID, request_id_for_tool(path, query))
-            .header(headers::PRINCIPAL_ID, &context.agent_id)
-            .header(headers::PRINCIPAL_TYPE, "agent")
-            .header(headers::TENANT_ID, &context.organization_id)
-            .header(headers::ACTOR_SOURCE, "agentx")
-            .header(headers::AGENT_API_KEY, &context.api_key)
-            .header(headers::AGENT_TIMESTAMP, &timestamp)
-            .header(headers::AGENT_SIGNATURE, signature)
-            .send()
-            .await
-            .map_err(|error| error.to_string())?;
-        let status = response.status();
-        let text = response.text().await.map_err(|error| error.to_string())?;
-        if !status.is_success() {
-            return Err(format!("EnterpriseOS returned status {status}: {text}"));
-        }
-        serde_json::from_str(&text)
-            .map_err(|error| format!("EnterpriseOS JSON parse failed: {error}"))
-    }
-
     // ===== WP6（V3.2 自主驱动配套工具：schedule.cron + im.ask）=====
 
     fn schedule_store_path(&self) -> std::path::PathBuf {
@@ -3411,11 +3157,6 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "grep" => self.file_grep(args),
             "web.fetch" => self.web_fetch(args).await,
             "service.restart" => self.service_restart(args).await,
-            "enterprise.knowledge.search" => self.enterprise_knowledge_search(args).await,
-            "enterprise.business.search" => self.enterprise_business_search(args).await,
-            "enterprise.workflow.approvals.summary" => {
-                self.enterprise_workflow_approvals_summary(args).await
-            }
             "file.edit" => self.file_edit(args),
             "web.search" => self.web_search(args).await,
             "shell.powershell" => self.shell_powershell(args).await,
@@ -3472,23 +3213,8 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
 }
 
 
-struct EnterpriseOsToolContext {
-    base_url: String,
-    organization_id: String,
-    agent_id: String,
-    api_key: String,
-    api_secret: String,
-}
-
 fn required_string_arg(args: &serde_json::Value, keys: &[&str]) -> Option<String> {
     optional_string_arg(args, keys).filter(|value| !value.trim().is_empty())
-}
-
-fn optional_string_arg(args: &serde_json::Value, keys: &[&str]) -> Option<String> {
-    keys.iter()
-        .find_map(|key| args.get(*key).and_then(coerce_string_value))
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }
 
 fn limit_arg(args: &serde_json::Value, default: usize, max: usize) -> usize {
@@ -3502,37 +3228,11 @@ fn limit_arg(args: &serde_json::Value, default: usize, max: usize) -> usize {
         .clamp(1, max)
 }
 
-fn enterprise_os_base_url_allowed(base_url: &str) -> bool {
-    base_url.starts_with("https://")
-        || base_url.starts_with("http://127.0.0.1")
-        || base_url.starts_with("http://localhost")
-        || base_url.starts_with("http://[::1]")
-}
-
-fn request_id_for_tool(path: &str, query: &[(String, String)]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(path.as_bytes());
-    for (key, value) in query {
-        hasher.update(key.as_bytes());
-        hasher.update(value.as_bytes());
-    }
-    format!("agentx-tool-{}", hex::encode(hasher.finalize()))
-}
-
-fn failed_enterprise_tool(tool_name: &str, error: &str) -> AgentXConversationToolResult {
-    AgentXConversationToolResult {
-        tool_name: tool_name.to_string(),
-        status: "failed".to_string(),
-        output: json!({
-            "source": "enterprise_os",
-            "error": error,
-        }),
-        evidence_refs: vec![
-            "enterprise_os_permission_audit".to_string(),
-            "runtime_receipt".to_string(),
-        ],
-        error: Some(error.to_string()),
-    }
+fn optional_string_arg(args: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| args.get(*key).and_then(coerce_string_value))
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 #[derive(Debug)]

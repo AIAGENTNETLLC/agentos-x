@@ -365,9 +365,6 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             json!({"tool_name": "schedule.cron", "risk": "low", "args": {"interval_ms": 3600000, "prompt": "self-check pending goals and re-plan"}}),
             json!({"tool_name": "im.ask", "risk": "low", "args": {"question": "Need your decision on X", "urgency": "normal"}}),
             json!({"tool_name": "im.send", "risk": "low", "args": {"conversation_id": "conv-<id>", "text": "message to send", "reply_to": "msg-<id>"}}),
-            json!({"tool_name": "enterprise.knowledge.search", "risk": "low", "args": {"query": "keyword", "limit": 5}}),
-            json!({"tool_name": "enterprise.business.search", "risk": "low", "args": {"query": "task, member, approval, runtime, evidence"}}),
-            json!({"tool_name": "enterprise.workflow.approvals.summary", "risk": "low", "args": {"status": "pending", "limit": 10}}),
             // WP-4 透明工具：用户查看/纠正 agent 对自己的理解
             json!({"tool_name": "persona.view", "risk": "low", "args": {"user_principal_id": "user:<uuid>"}}),
             json!({"tool_name": "persona.correct", "risk": "low", "args": {"user_principal_id": "user:<uuid>", "correction": {"style": "直接说结论，不用废话"}}}),
@@ -469,9 +466,6 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             ("schedule.cron", "Schedules a recurring self-check or goal-review prompt."),
             ("im.ask", "Sends a question to the human owner via IM and waits for a reply."),
             ("im.send", "Proactively sends a text message to an IM conversation via the rendezvous channel (HMAC-signed, idempotent). Low risk. Use this to actively reply or post into a conversation the agent is aware of. Args: {conversation_id: \"conv-<id>\", text: \"...\", reply_to?: \"msg-<id>\"}."),
-            ("enterprise.knowledge.search", "Searches the enterprise knowledge base."),
-            ("enterprise.business.search", "Searches enterprise business objects (tasks, members, approvals, etc.)."),
-            ("enterprise.workflow.approvals.summary", "Returns a summary of pending workflow approvals."),
             // WP-4 透明工具：用户查看/纠正 agent 对自己的理解（§一.4 平等透明）
             ("persona.view", "Returns the agent's current understanding of the specified user (observed persona + user corrections). Low risk, read-only. Args: {user_principal_id: \"user:<uuid>\"}."),
             ("persona.correct", "Writes a user correction override layer to the agent's understanding of this user. Low risk — the user is correcting their own profile. Args: {user_principal_id: \"user:<uuid>\", correction: {\"style\": \"...\"}}."),

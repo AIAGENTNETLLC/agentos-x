@@ -5,11 +5,7 @@ use product_agentx::conversation::{
     AgentXConversationToolResult, ConversationAutonomyEngine, SystemAgentXToolExecutor,
 };
 use serde_json::json;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
 use tokio;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -105,81 +101,6 @@ async fn model_output_executes_safe_tools_and_builds_reply_receipt() {
     assert!(receipt
         .evidence_refs
         .contains(&"runtime_receipt".to_string()));
-}
-
-#[tokio::test]
-async fn enterprise_os_read_only_tools_cover_knowledge_business_and_workflow() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let (base_url, requests, handle) = start_enterprise_os_mock(3);
-    // 规范名 ROOT_EOS_URL（弃用别名 AGENTX_ENTERPRISE_OS_BASE_URL）。
-    std::env::set_var("ROOT_EOS_URL", &base_url);
-    std::env::set_var("AX_ORG_ID", "org-1");
-    std::env::set_var("AX_AUTH_KEY", "test-key");
-    std::env::set_var("AX_AUTH_TOKEN", "test-secret");
-    let temp = tempfile::tempdir().unwrap();
-    let executor = SystemAgentXToolExecutor::new("agent-1", temp.path().to_path_buf());
-    let output = AgentXConversationModelOutput::parse(
-        r#"{
-            "reply_text": "我会同时读取知识库、业务对象和审批流程状态。",
-            "risk_level": "low",
-            "approval_required": false,
-            "tool_calls": [
-                {"tool_name": "enterprise.knowledge.search", "args": {"query": "Runtime 异常", "limit": 3}},
-                {"tool_name": "enterprise.business.search", "args": {"query": "Runtime 异常"}},
-                {"tool_name": "enterprise.workflow.approvals.summary", "args": {"status": "pending", "limit": 2}}
-            ],
-            "next_actions": ["把知识命中、业务对象和审批点合并回 IM receipt"]
-        }"#,
-    )
-    .unwrap();
-
-    let receipt =
-        ConversationAutonomyEngine::receipt_from_model_output(&input(), output, &executor)
-            .await
-            .unwrap();
-
-    handle.join().unwrap();
-    std::env::remove_var("ROOT_EOS_URL");
-    std::env::remove_var("AX_ORG_ID");
-    std::env::remove_var("AX_AUTH_KEY");
-    std::env::remove_var("AX_AUTH_TOKEN");
-    assert_eq!(receipt.risk_level, "low");
-    assert!(!receipt.approval_required);
-    assert_eq!(receipt.error_code, None);
-    assert_eq!(receipt.tool_calls.len(), 3);
-    assert!(receipt
-        .evidence_refs
-        .contains(&"enterprise_knowledge_search".to_string()));
-    assert!(receipt
-        .evidence_refs
-        .contains(&"enterprise_business_search".to_string()));
-    assert!(receipt
-        .evidence_refs
-        .contains(&"enterprise_workflow_approval_read_model".to_string()));
-    assert!(receipt
-        .evidence_refs
-        .contains(&"enterprise_os_permission_audit".to_string()));
-    let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 3);
-    for request in requests.iter() {
-        let lowered = request.to_ascii_lowercase();
-        // canonical 命名（kernel_contracts::headers::PRINCIPAL_ID = "x-agentnet-principal-id"·
-        // 与 x-agentnet-* 家族一致·org_no/canonical 改名后真值）。
-        assert!(lowered.contains("x-agentnet-principal-id: agent-1"));
-        assert!(lowered.contains("x-agentnet-principal-type: agent"));
-        assert!(lowered.contains("x-agentnet-org-no: org-1"));
-        assert!(lowered.contains("x-agentnet-api-key: test-key"));
-        assert!(lowered.contains("x-agentnet-signature:"));
-    }
-    assert!(requests
-        .iter()
-        .any(|request| request.starts_with("GET /api/v1/knowledge/search")));
-    assert!(requests
-        .iter()
-        .any(|request| request.starts_with("GET /api/v1/search")));
-    assert!(requests
-        .iter()
-        .any(|request| request.starts_with("GET /api/v1/approvals")));
 }
 
 #[test]
@@ -426,65 +347,6 @@ async fn high_risk_human_request_sets_receipt_approval_even_when_model_refuses()
         .contains(&"policy_decision".to_string()));
 }
 
-fn start_enterprise_os_mock(
-    expected_requests: usize,
-) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let captured = requests.clone();
-    let handle = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while captured.lock().unwrap().len() < expected_requests && Instant::now() < deadline {
-            let Ok((mut stream, _)) = listener.accept() else {
-                thread::sleep(Duration::from_millis(10));
-                continue;
-            };
-            let request = read_http_request(&mut stream);
-            let body = if request.starts_with("GET /api/v1/knowledge/search") {
-                json!({
-                    "results": [{"id": "article-1", "title": "Runtime 异常处理手册"}],
-                    "total": 1
-                })
-            } else if request.starts_with("GET /api/v1/search") {
-                json!({
-                    "items": [{"resource_type": "runtime_receipt", "title": "Runtime 异常回执"}],
-                    "total": 1
-                })
-            } else if request.starts_with("GET /api/v1/approvals") {
-                json!({
-                    "items": [{"id": "approval-1", "title": "Runtime 高风险动作审批", "status": "pending"}],
-                    "total": 1,
-                    "limit": 2,
-                    "offset": 0
-                })
-            } else {
-                json!({"error": "unexpected path"})
-            };
-            captured.lock().unwrap().push(request);
-            write_json_response(&mut stream, &body);
-        }
-    });
-    (base_url, requests, handle)
-}
-
-fn read_http_request(stream: &mut TcpStream) -> String {
-    let mut buffer = [0u8; 8192];
-    let n = stream.read(&mut buffer).unwrap();
-    String::from_utf8_lossy(&buffer[..n]).to_string()
-}
-
-fn write_json_response(stream: &mut TcpStream, body: &serde_json::Value) {
-    let body = body.to_string();
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    stream.write_all(response.as_bytes()).unwrap();
-}
-
 // ── T1-2 回归测试：execute_tool_calls 在 tokio 运行时上下文中正确 async 执行 ─────
 //
 // 历史：旧代码 SystemAgentXToolExecutor::execute_tool 内部调用 reqwest::blocking::Client，
@@ -493,65 +355,25 @@ fn write_json_response(stream: &mut TcpStream, body: &serde_json::Value) {
 // 本身是 async fn，可在 tokio 上下文中直接 await，不再需要 spawn_blocking。
 //
 // 本测试：在 #[tokio::test]（即 tokio 运行时内）直接 await execute_tool_calls，
-// 调用 enterprise.knowledge.search（内部用 reqwest async）。
-// 期望：不 panic，返回 AgentXConversationToolResult（completed 或 failed）。
+// 调用一个内部用 reqwest async 的工具（web.fetch·指向本地保留端口必失败但不 panic）。
+// 期望：不 panic，返回 AgentXConversationToolResult（failed·网络不可达）。
+// 注：原用已退役的 enterprise.knowledge.search（EOS 退役后删）·改用 web.fetch 保住
+// 「async reqwest 工具在 tokio 上下文直接 await 不 panic」这一回归本意。
 #[tokio::test]
 async fn t1_2_execute_tool_calls_in_tokio_context_does_not_panic() {
-    // 启动 mock Enterprise OS endpoint（阻塞式 TCP，在独立 thread）。
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-
-    // 用标准 thread（非 tokio）运行 mock server，处理 1 次请求后退出。
-    let mock_handle = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let mut buf = [0u8; 4096];
-                    let _ = stream.read(&mut buf);
-                    let body = json!({
-                        "results": [{"id": "doc-1", "title": "AgentX runtime doc"}],
-                        "total": 1
-                    })
-                    .to_string();
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                         Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    );
-                    let _ = stream.write_all(response.as_bytes());
-                    return;
-                }
-                Err(_) => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-            }
-        }
-    });
-
-    // 设置环境变量（enterprise.knowledge.search 需要）。
-    // 使用 ENV_LOCK 避免与其他使用同名 env var 的测试并发干扰。
-    let _env_guard = ENV_LOCK.lock().unwrap();
-    // 规范名 ROOT_EOS_URL（弃用别名 AGENTX_ENTERPRISE_OS_BASE_URL）。
-    std::env::set_var("ROOT_EOS_URL", &base_url);
-    std::env::set_var("AX_ORG_ID", "org-t1-2");
-    std::env::set_var("AX_AUTH_KEY", "test-key-t1-2");
-    std::env::set_var("AX_AUTH_TOKEN", "test-secret-t1-2");
-
     let temp = tempfile::tempdir().unwrap();
     let storage_path = temp.path().to_path_buf();
     let agent_id = "agent:t1-2-regression".to_string();
 
-    // 构造包含 enterprise.knowledge.search 调用的模型输出。
+    // web.fetch 内部用 reqwest async client·指向本地保留端口（必连不上→failed）·
+    // 关键是在 #[tokio::test] 运行时内直接 await 不 panic。
     let model_output = AgentXConversationModelOutput::parse(
         r#"{
-            "reply_text": "T1-2 回归：验证 async 工具在 tokio 上下文中直接 await 执行不 panic。",
+            "reply_text": "T1-2 回归：验证 async reqwest 工具在 tokio 上下文中直接 await 执行不 panic。",
             "risk_level": "low",
             "approval_required": false,
             "tool_calls": [
-                {"tool_name": "enterprise.knowledge.search", "args": {"query": "runtime test", "limit": 1}}
+                {"tool_name": "web.fetch", "args": {"url": "https://127.0.0.1:1/"}}
             ],
             "next_actions": []
         }"#,
@@ -563,27 +385,13 @@ async fn t1_2_execute_tool_calls_in_tokio_context_does_not_panic() {
     let tool_results =
         ConversationAutonomyEngine::execute_tool_calls(&model_output, &executor).await;
 
-    // 清理环境变量（在 ENV_LOCK 持有期间清理）。
-    std::env::remove_var("ROOT_EOS_URL");
-    std::env::remove_var("AX_ORG_ID");
-    std::env::remove_var("AX_AUTH_KEY");
-    std::env::remove_var("AX_AUTH_TOKEN");
-    drop(_env_guard); // 显式释放锁，让其他 env 测试继续
-
-    mock_handle.join().unwrap();
-
-    // 额外验证：工具调用有返回结果（不是空 vec）。
+    // 工具调用有返回结果（不是空 vec），且没 panic。
+    assert_eq!(tool_results.len(), 1, "T1-2：web.fetch 应返回 1 条 tool result");
     assert_eq!(
-        tool_results.len(),
-        1,
-        "T1-2：enterprise.knowledge.search 应返回 1 条 tool result"
+        tool_results[0].tool_name, "web.fetch",
+        "T1-2：tool result tool_name 应为 web.fetch"
     );
-    // 工具名应匹配。
-    assert_eq!(
-        tool_results[0].tool_name, "enterprise.knowledge.search",
-        "T1-2：tool result tool_name 应为 enterprise.knowledge.search"
-    );
-    // status 可以是 completed 或 failed（取决于 mock 响应是否可解析）。
+    // status 可以是 completed 或 failed（本地保留端口必 failed），关键是没 panic。
     assert!(
         tool_results[0].status == "completed" || tool_results[0].status == "failed",
         "T1-2：tool result status 应为 completed 或 failed，实际为 {}",
