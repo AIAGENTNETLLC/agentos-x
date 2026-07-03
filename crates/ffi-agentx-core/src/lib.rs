@@ -1,6 +1,6 @@
 use product_agentx::{
     delivery::{
-        DeliveryManager, ECOMMDeliveryConfig, EnterpriseOSDeliveryConfig, IMDeliveryConfig,
+        DeliveryManager, ECOMMDeliveryConfig, IMDeliveryConfig,
     },
     identity::IdentityBootstrap,
     lifecycle::{LifecyclePhase, LifecycleSupervisor},
@@ -422,69 +422,6 @@ pub extern "C" fn agentx_system_auto_start(home_path: *const i8, enable: i32) ->
             0
         }
         Err(_) => -1,
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn agentx_delivery_bind_eos(
-    home_path: *const i8,
-    organization_id: *const i8,
-    fleet_id: *const i8,
-    api_endpoint: *const i8,
-    auth_token_ref: *const i8,
-) -> *mut i8 {
-    let home = match cstr_to_string(home_path) {
-        Some(s) => s,
-        None => return std::ptr::null_mut(),
-    };
-    let org_id = match cstr_to_string(organization_id) {
-        Some(s) => s,
-        None => return std::ptr::null_mut(),
-    };
-    let fleet = match cstr_to_string(fleet_id) {
-        Some(s) => s,
-        None => return std::ptr::null_mut(),
-    };
-    let endpoint = match cstr_to_string(api_endpoint) {
-        Some(s) => s,
-        None => return std::ptr::null_mut(),
-    };
-    let token = match cstr_to_string(auth_token_ref) {
-        Some(s) => s,
-        None => return std::ptr::null_mut(),
-    };
-
-    let mut mgr = DeliveryManager::new(std::path::PathBuf::from(&home).join("delivery"));
-    let _ = mgr.load_profile();
-
-    if mgr.profile().is_none() {
-        let bootstrap = IdentityBootstrap::new(std::path::PathBuf::from(&home).join("identity"));
-        if let Ok(identity) = bootstrap.load() {
-            let _ = mgr.create_profile(
-                &identity.agin,
-                &identity.version,
-                product_agentx::delivery::DeliveryMode::MultiProduct,
-            );
-        }
-    }
-
-    let fleet_id_opt = if fleet.is_empty() { None } else { Some(fleet) };
-
-    match mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-        organization_id: org_id,
-        fleet_id: fleet_id_opt,
-        api_endpoint: endpoint,
-        auth_token_ref: token,
-        task_poll_interval_ms: 5000,
-        command_endpoint: String::new(),
-        event_webhook: None,
-        role: product_agentx::registration::AgentRole::Worker,
-    }) {
-        Ok(result) => {
-            let json = serde_json::to_string(&result).unwrap_or_default();
-            string_to_cstr_or_null(json)
-        }
-        Err(_) => std::ptr::null_mut(),
     }
 }
 

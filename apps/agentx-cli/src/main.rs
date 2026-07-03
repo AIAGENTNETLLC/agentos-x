@@ -148,10 +148,6 @@ enum Commands {
         #[arg(long)]
         peer: String,
     },
-    Comm {
-        #[command(subcommand)]
-        action: CommAction,
-    },
     Memory {
         #[command(subcommand)]
         action: MemoryAction,
@@ -373,25 +369,6 @@ enum ConflictAction {
 }
 
 #[derive(Subcommand)]
-enum CommAction {
-    Init {
-        #[arg(long)]
-        agin: String,
-    },
-    Report,
-    Send {
-        #[arg(long)]
-        recipient: String,
-        #[arg(long)]
-        payload: String,
-    },
-    Subscribe {
-        #[arg(long)]
-        topic: String,
-    },
-}
-
-#[derive(Subcommand)]
 enum MemoryAction {
     Init {
         #[arg(long)]
@@ -431,6 +408,45 @@ enum SkillAction {
         skill_id: String,
         #[arg(long, default_value = "{}")]
         context: String,
+    },
+    /// D-9 人工录入一条 skill 到 pg skill_embeddings 表（state=Active·extraction_method=Manual）。
+    ///
+    /// 用法示例：
+    ///   agentx skill create \
+    ///     --name "客服工单搜索" \
+    ///     --description "按关键词搜索客户工单并返回列表" \
+    ///     --function customer_service \
+    ///     --keyword "工单" --keyword "ticket" \
+    ///     --step "调用工单搜索API|office.customerservice.ticket.search|返回非空数组|true" \
+    ///     --step "格式化结果|office.customerservice.ticket.format|JSON合法|false" \
+    ///     --created-by "user:alice"
+    ///
+    /// --step 格式：description|action|validation|critical(true/false)
+    /// --function 支持中英文：customer_service/客服/finance/财务/...（未知值落 Custom）
+    /// --skill-id 缺省时自动生成 manual-<timestamp>
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        description: String,
+        #[arg(long)]
+        skill_id: Option<String>,
+        #[arg(long, default_value = "agin-local")]
+        agent_id: String,
+        /// 可重复·职能类型（customer_service/finance/hr/...·支持中文·未知落 Custom）
+        #[arg(long)]
+        function: Vec<String>,
+        /// 可重复·格式 "description|action|validation|critical(true/false)"
+        #[arg(long)]
+        step: Vec<String>,
+        /// 可重复·触发关键词
+        #[arg(long)]
+        keyword: Vec<String>,
+        /// 可重复·场景模式
+        #[arg(long)]
+        pattern: Vec<String>,
+        #[arg(long, default_value = "user:cli")]
+        created_by: String,
     },
 }
 
@@ -3339,52 +3355,6 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             println!("  Conflicts: {}", record.entries_conflicted);
             println!("  Skipped: {}", record.entries_skipped);
         }
-        Commands::Comm { action } => match action {
-            CommAction::Init { agin } => {
-                let mut mgr =
-                    product_agentx::agent_comm::AgentCommManager::new(home.join("agent_comm"));
-                mgr.init_profile(&agin);
-                mgr.save_state()?;
-                println!("Communication initialized for {}", agin);
-            }
-            CommAction::Report => {
-                let mut mgr =
-                    product_agentx::agent_comm::AgentCommManager::new(home.join("agent_comm"));
-                let _ = mgr.load_state();
-                let report = mgr.generate_report();
-                println!("Communication Report");
-                println!("  Sent: {}", report.total_sent);
-                println!("  Received: {}", report.total_received);
-                println!("  Acked: {}", report.total_acked);
-                println!("  Failed: {}", report.total_failed);
-                println!("  Pending: {}", report.pending_count);
-                println!("  Peers: {}", report.known_peers);
-            }
-            CommAction::Send { recipient, payload } => {
-                let mut mgr =
-                    product_agentx::agent_comm::AgentCommManager::new(home.join("agent_comm"));
-                let _ = mgr.load_state();
-                let agin = mgr
-                    .profile()
-                    .map(|p| p.agent_agin.clone())
-                    .unwrap_or_default();
-                let msg = product_agentx::agent_comm::AgentMessage::new_direct(
-                    &agin, &recipient, &payload,
-                );
-                let msg_id = mgr.send(msg)?;
-                mgr.save_state()?;
-                println!("Message sent: {}", msg_id);
-            }
-            CommAction::Subscribe { topic } => {
-                let mut mgr =
-                    product_agentx::agent_comm::AgentCommManager::new(home.join("agent_comm"));
-                let _ = mgr.load_state();
-                let sub_id =
-                    mgr.subscribe(product_agentx::agent_comm::ChannelType::Topic, Some(&topic));
-                mgr.save_state()?;
-                println!("Subscribed to topic '{}': {}", topic, sub_id);
-            }
-        },
         Commands::Memory { action } => match action {
             MemoryAction::Init { agin } => {
                 let mut mgr = product_agentx::memory::MemoryManager::new(home.join("memory"));
@@ -3489,6 +3459,92 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                     available_tools: Vec::new(),
                 }).await?;
                 println!("{}", serde_json::to_string_pretty(&receipt)?);
+            }
+            SkillAction::Create {
+                name,
+                description,
+                skill_id,
+                agent_id,
+                function,
+                step,
+                keyword,
+                pattern,
+                created_by,
+            } => {
+                use product_agentx::skill_manual::{
+                    create_manual_skill, ManualSkillInput, ManualSkillStepInput,
+                };
+                use product_agentx::agent_function::AgentFunction;
+
+                let skill_id = skill_id.unwrap_or_else(|| {
+                    format!("manual-{}", chrono::Utc::now().timestamp())
+                });
+
+                // 解析 --function（中英文都支持·未知落 Custom）。
+                let functions: Vec<AgentFunction> = function
+                    .iter()
+                    .map(|s| AgentFunction::from_str_ci(s))
+                    .collect();
+
+                // 解析 --step "description|action|validation|critical(true/false)"。
+                let steps: Vec<ManualSkillStepInput> = step
+                    .iter()
+                    .map(|raw| {
+                        let parts: Vec<&str> = raw.splitn(4, '|').collect();
+                        ManualSkillStepInput {
+                            description: parts.first().unwrap_or(&"").to_string(),
+                            action: parts.get(1).unwrap_or(&"").to_string(),
+                            validation: parts.get(2).unwrap_or(&"done").to_string(),
+                            fallback: None,
+                            critical: parts
+                                .get(3)
+                                .map(|c| {
+                                    let lc = c.trim().to_ascii_lowercase();
+                                    lc == "true" || lc == "1" || lc == "yes"
+                                })
+                                .unwrap_or(true),
+                        }
+                    })
+                    .collect();
+
+                let input = ManualSkillInput {
+                    skill_id: skill_id.clone(),
+                    agent_id: agent_id.clone(),
+                    name: name.clone(),
+                    description: description.clone(),
+                    steps,
+                    functions,
+                    trigger_keywords: keyword,
+                    scenario_patterns: pattern,
+                    preconditions: Vec::new(),
+                    postconditions: Vec::new(),
+                    tags: Vec::new(),
+                    created_by,
+                };
+
+                match create_manual_skill(&input, &home).await {
+                    Ok((skill, dim)) => {
+                        let summary = serde_json::json!({
+                            "status": "created",
+                            "skill_id": skill.skill_id,
+                            "name": skill.name,
+                            "agent_id": skill.agent_id,
+                            "state": format!("{:?}", skill.state),
+                            "extraction_method": format!("{:?}", skill.provenance.extraction_method),
+                            "steps_count": skill.steps.len(),
+                            "embedding_dim": dim,
+                            "functions": input.functions.iter().map(|f| format!("{f:?}")).collect::<Vec<_>>(),
+                            "hint": "skill 已写入 pg skill_embeddings 表·daemon 下次启动 load_skill_store_with_pg 时自动加载",
+                        });
+                        println!("{}", serde_json::to_string_pretty(&summary)?);
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "skill create 失败: {e}\n\
+                             提示：确保 pg 已起（设 DATABASE_URL/AX_DATABASE_URL 或先跑 `agentx` daemon 让 embedded pg 起来）"
+                        ).into());
+                    }
+                }
             }
         },
         Commands::Capability { action } => match action {

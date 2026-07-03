@@ -1,6 +1,18 @@
 pub mod agent_comm;
 // B1 协调底座：职能类型（与权限级 AgentRole / 自由文本 persona.role 正交）
 pub mod agent_function;
+// A-2 Forge V2 API 客户端（缺口 2 闭合·客户端层）
+pub mod forge_v2_client;
+// A-3 Forge 主动调度器（缺口 2 闭合·调度层·inbox → 路由职能 → 派单 → 回写）
+pub mod forge_scheduler;
+// B-1 Fleet Runtime 名册与跨机路由底座（缺口 1 闭合·结构层）
+pub mod fleet_roster;
+// B-2 跨 daemon Unix socket IPC（缺口 1 闭合·同机跨进程通信层）
+pub mod fleet_ipc;
+// B-3 跨机 TCP fleet runtime（缺口 1 闭合·跨机通信层）
+pub mod fleet_tcp;
+// B-5 fleet mTLS + 树根密钥派生对齐（缺口 1 闭合·跨机通信安全层）
+pub mod fleet_tls;
 // B1 协调底座：职能 agent 进程模型 + 名册 + 真 intra-daemon 路由
 pub mod functional_agent;
 // B3/B4 胜任链路：能力注册表 + 富能力描述（替 stub tool.search·职能能力包/检索）
@@ -29,6 +41,7 @@ pub mod delivery;
 pub mod delivery_loop;
 pub mod deploy;
 pub mod embedding;
+pub mod embedding_onnx;
 pub mod evidence;
 pub mod firstboot_apply;
 pub mod identity;
@@ -61,6 +74,7 @@ pub mod runtime;
 pub mod self_drive;
 pub mod self_monitor;
 pub mod setup;
+pub mod skill_manual;
 pub mod software_ecosystem;
 pub mod state_store;
 pub mod state_sync;

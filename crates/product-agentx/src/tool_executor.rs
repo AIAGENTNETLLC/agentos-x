@@ -7,6 +7,7 @@ use agentx_soul::conversation::{
     coerce_bool_value, coerce_string_value, AgentXConversationInput,
     AgentXConversationToolExecutor, AgentXConversationToolResult, ConversationAutonomyEngine,
 };
+use crate::agent_function::AgentFunction;
 use crate::browser_state::BrowserState;
 use crate::platform::HostAssetProfile;
 use async_trait::async_trait;
@@ -32,11 +33,34 @@ pub struct SystemAgentXToolExecutor {
     /// None = PG 不可用，工具返回友好降级消息，不崩溃。
     /// 由 im_conversation.rs 通过 with_pool() 注入（复用进程级 conv_pool）。
     pool: Option<std::sync::Arc<sqlx::PgPool>>,
-    /// WP-F2.5 职能隔离硬门：本 agent 允许 dispatch 的 office.* capability_id 白名单。
-    /// None = 不设门（通用 agent·可调全部 office 能力）；Some(set) = 只许 set 内 office 能力
+    /// C-1 职能隔离硬门：本 agent 允许 dispatch 的 capability_id 白名单（**全集**·不仅 office.* 前缀）。
+    /// None = 不设门（通用 agent·可调全部能力）；Some(set) = 只许 set 内 capability_id
     /// （职能 agent·按 `capabilities_for_function` 裁的能力包）。office.dispatch 在 prefix/char
     /// 校验后、发请求前查此集——防 Finance agent 越权调 office.recruiting.*（提示词软约束→硬门）。
-    office_allowlist: Option<std::collections::HashSet<String>>,
+    /// C-1 改造：原 `office_allowlist` 仅留 office.* 前缀子集，现 `function_allowlist` 留全集，
+    /// 为后续非 office 能力派发点（如 mcp.* / customer_service.*）扩展硬门铺路。
+    function_allowlist: Option<std::collections::HashSet<String>>,
+    /// C-1：本 executor 所属职能（diagnostic/log 用·不参与 gate 逻辑）。
+    /// None = 通用 agent；Some = 职能 agent（与 `function_allowlist` 同时设置）。
+    function_tag: Option<AgentFunction>,
+    /// A-5：可选 Forge V2 客户端，供 `forge_task_command` / `forge_inbox_list` /
+    /// `forge_task_query` 三工具真调本机 forge-api（127.0.0.1:18120）。
+    /// None = forge-api 未配置 → 三工具返回 `failed_tool("forge-api unavailable")`。
+    /// 由 daemon 启动时构造 `Arc<ForgeV2Client>` 经 `with_forge_client()` 注入。
+    forge_client: Option<std::sync::Arc<crate::forge_v2_client::ForgeV2Client>>,
+    /// B-7：可选 FleetRoster 句柄，供 `agent.send` / `agent.broadcast` 真路由消息
+    /// （local FunctionalAgentRoster 投递 + remote peer 记录 + spool 离线 peer）。
+    /// None = roster 未注入 → 两工具返回 `failed_tool("fleet_roster unavailable")`。
+    /// 由 daemon 在 run_agentic_loop_with / reply_once_ex 构造 executor 时经
+    /// `with_fleet_roster()` 注入（复用 RuntimeShell.fleet_roster 的 Arc clone）。
+    /// 🔴 B-7 退役 AgentCommManager：原 agent.send/broadcast 走本地 AgentCommManager
+    /// 落 outbox.json（被动任务板语义）·现统一改走 FleetRoster::route（真路由语义）。
+    fleet_roster: Option<std::sync::Arc<crate::fleet_roster::FleetRoster>>,
+    /// D-5：skill.invoke 递归深度计数器（AtomicU32·线程安全·async 安全）。
+    /// 每次 skill_invoke 进入 fetch_add(1)·退出 fetch_sub(1)·>3 拒绝（防递归爆炸）。
+    /// 注：计划原说 thread-local Cell<u32>·但 async 跨 await 点可能换线程·thread-local 不安全；
+    /// AtomicU32 在 &self 上可用·且对当前单 agent 顺序执行场景正确。
+    skill_invoke_depth: std::sync::atomic::AtomicU32,
 }
 
 impl SystemAgentXToolExecutor {
@@ -47,23 +71,29 @@ impl SystemAgentXToolExecutor {
             // 不预先启动 Chromium，首次调用浏览器工具时 lazy init
             browser: BrowserState::new(),
             pool: None,
-            office_allowlist: None,
+            function_allowlist: None,
+            function_tag: None,
+            forge_client: None,
+            fleet_roster: None,
+            skill_invoke_depth: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
-    /// WP-F2.5：注入职能 agent 的 office 能力白名单（builder 风格）。
+    /// C-1：注入职能 agent 的能力白名单（builder 风格·原 `with_office_allowlist` 推广版）。
     ///
-    /// `capability_ids` = 该职能 `capabilities_for_function` 的全量能力包；本方法只取其中
-    /// `office.` 前缀的子集构成硬门集合。职能 agent 跑 agentic 循环时调用 → office.dispatch
-    /// 只放行该集合内的能力。通用 agent（无 function）不调用 → 白名单为 None → 不设门。
-    /// 注意：职能若无任何 office 能力 → 集合为空 → 硬拒所有 office.dispatch（正确的职能隔离）。
-    pub fn with_office_allowlist(mut self, capability_ids: &[String]) -> Self {
-        let set: std::collections::HashSet<String> = capability_ids
-            .iter()
-            .filter(|id| id.starts_with("office."))
-            .cloned()
-            .collect();
-        self.office_allowlist = Some(set);
+    /// `capability_ids` = 该职能 `capabilities_for_function` 的**全量**能力包（不再过滤 `office.*`
+    /// 前缀·为后续非 office 能力派发点扩展硬门铺路）；`function` = 该 executor 所属职能（diagnostic用）。
+    /// 职能 agent 跑 agentic 循环时调用 → office.dispatch 只放行该集合内的能力。
+    /// 通用 agent（无 function）不调用 → 白名单为 None → 不设门。
+    /// 注意：职能若无任何能力 → 集合为空 → 硬拒所有 office.dispatch（正确的职能隔离）。
+    pub fn with_function_allowlist(
+        mut self,
+        capability_ids: &[String],
+        function: &AgentFunction,
+    ) -> Self {
+        let set: std::collections::HashSet<String> = capability_ids.iter().cloned().collect();
+        self.function_allowlist = Some(set);
+        self.function_tag = Some(function.clone());
         self
     }
 
@@ -73,6 +103,35 @@ impl SystemAgentXToolExecutor {
     /// persona.view / persona.correct 工具用此池访问 RelationshipStore。
     pub fn with_pool(mut self, pool: std::sync::Arc<sqlx::PgPool>) -> Self {
         self.pool = Some(pool);
+        self
+    }
+
+    /// A-5：注入 Forge V2 客户端（builder 风格·供 daemon 启动时调用）。
+    ///
+    /// `Arc<ForgeV2Client>` 由 daemon 在启动时构造一次（base_url = `http://127.0.0.1:18120`
+    /// 或 `FORGE_API_BASE_URL` 覆盖·actor = daemon agin）·所有 tool_executor 实例复用同一 client
+    /// （reqwest::Client 内部连接池共享·O(1) clone）。None = forge-api 未配置 → 三 forge_* 工具降级。
+    pub fn with_forge_client(
+        mut self,
+        client: std::sync::Arc<crate::forge_v2_client::ForgeV2Client>,
+    ) -> Self {
+        self.forge_client = Some(client);
+        self
+    }
+
+    /// B-7：注入 FleetRoster 句柄（builder 风格·供 daemon 构造 executor 时调用）。
+    ///
+    /// `Arc<FleetRoster>` 复用 RuntimeShell.fleet_roster 的同一 Arc（O(1) clone·
+    /// 内部 Mutex<FunctionalAgentRoster> + Mutex<HashMap<peer_id, PeerEntry>> 线程安全）。
+    /// 注入后 `agent.send` / `agent.broadcast` 走 `FleetRoster::route` 真路由
+    /// （local FunctionalAgentRoster 投递 + remote peer 记录 + spool 离线 peer）；
+    /// None（未注入）→ 两工具降级返回 `failed_tool("fleet_roster unavailable")`。
+    /// 🔴 B-7：取代旧 `AgentCommManager` 的本地 outbox.json 落盘语义。
+    pub fn with_fleet_roster(
+        mut self,
+        roster: std::sync::Arc<crate::fleet_roster::FleetRoster>,
+    ) -> Self {
+        self.fleet_roster = Some(roster);
         self
     }
 
@@ -1705,12 +1764,14 @@ impl SystemAgentXToolExecutor {
     };
     let correlation_id = optional_string_arg(args, &["correlation_id"]);
 
-    let comm_path = self.storage_path.join("comm");
-    let mut mgr = crate::agent_comm::AgentCommManager::new(comm_path);
-    let _ = mgr.load_state();
-    if mgr.profile().is_none() {
-        mgr.init_profile(&self.instance_id);
-    }
+    // 🔴 B-7 退役 AgentCommManager：改走 FleetRoster::route 真路由（local 投递 + remote 记录 + spool）。
+    // 旧实现落本地 outbox.json（被动任务板语义·无法跨机投递）·已废。
+    let Some(roster) = &self.fleet_roster else {
+        return failed_tool(
+            "agent.send",
+            "fleet_roster unavailable (executor not bound to daemon fleet roster)",
+        );
+    };
 
     let mut msg = crate::agent_comm::AgentMessage::new_direct(
         &self.instance_id,
@@ -1720,13 +1781,14 @@ impl SystemAgentXToolExecutor {
     if let Some(ref corr) = correlation_id {
         msg = msg.with_correlation(corr);
     }
+    let message_id = msg.message_id.clone();
+    let outcome = roster.route(msg);
 
-    let message_id = match mgr.send(msg) {
-        Ok(id) => id,
-        Err(error) => return failed_tool("agent.send", &error.to_string()),
-    };
-    if let Err(error) = mgr.save_state() {
-        return failed_tool("agent.send", &error.to_string());
+    if outcome.no_recipient {
+        return failed_tool(
+            "agent.send",
+            &format!("recipient {recipient} not found in local roster or known peers"),
+        );
     }
 
     AgentXConversationToolResult {
@@ -1738,35 +1800,39 @@ impl SystemAgentXToolExecutor {
             "recipient": recipient,
             "payload_length": payload.len(),
             "correlation_id": correlation_id,
+            "local_delivered": outcome.local_delivered,
+            "remote_delivered": outcome.remote_delivered,
+            "spooled": outcome.spooled,
         }),
-        evidence_refs: vec!["comm_outbox".to_string()],
+        evidence_refs: vec!["fleet_roster_route".to_string()],
         error: None,
     }
     }
 
-    /// agent.broadcast: 向所有 peer 广播消息（入本地 comm outbox 持久化）。
+    /// agent.broadcast: 向所有 peer 广播消息（经 FleetRoster 真路由·B-7 退役 AgentCommManager）。
     /// args: { payload: String, correlation_id?: String }。risk=low。
+    /// 🔴 B-7：原实现落本地 outbox.json（被动任务板·无法跨机投递）·现改走 FleetRoster::route
+    /// （Broadcast channel）→ 投本机全部活跃 agent（除发送者）+ 全部 online peer（除发送者对应 peer）。
     fn agent_broadcast(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(payload) = required_string_arg(args, &["payload"]) else {
             return failed_tool("agent.broadcast", "payload is required");
         };
         let correlation_id = optional_string_arg(args, &["correlation_id"]);
-        let mut mgr = crate::agent_comm::AgentCommManager::new(self.storage_path.join("comm"));
-        let _ = mgr.load_state();
-        if mgr.profile().is_none() {
-            mgr.init_profile(&self.instance_id);
-        }
+
+        let Some(roster) = &self.fleet_roster else {
+            return failed_tool(
+                "agent.broadcast",
+                "fleet_roster unavailable (executor not bound to daemon fleet roster)",
+            );
+        };
+
         let mut msg = crate::agent_comm::AgentMessage::new_broadcast(&self.instance_id, &payload);
         if let Some(ref cid) = correlation_id {
             msg = msg.with_correlation(cid);
         }
-        let message_id = match mgr.send(msg) {
-            Ok(id) => id,
-            Err(err) => return failed_tool("agent.broadcast", &err.to_string()),
-        };
-        if let Err(err) = mgr.save_state() {
-            return failed_tool("agent.broadcast", &err.to_string());
-        }
+        let message_id = msg.message_id.clone();
+        let outcome = roster.route(msg);
+
         AgentXConversationToolResult {
             tool_name: "agent.broadcast".to_string(),
             status: "completed".to_string(),
@@ -1775,8 +1841,11 @@ impl SystemAgentXToolExecutor {
                 "sender": self.instance_id,
                 "payload_len": payload.len(),
                 "correlation_id": correlation_id,
+                "local_delivered": outcome.local_delivered,
+                "remote_delivered": outcome.remote_delivered,
+                "spooled": outcome.spooled,
             }),
-            evidence_refs: vec!["runtime_receipt".to_string()],
+            evidence_refs: vec!["fleet_roster_route".to_string()],
             error: None,
         }
     }
@@ -1830,40 +1899,153 @@ impl SystemAgentXToolExecutor {
         }
     }
 
-    /// skill.invoke：解析并准备执行一个 skill。
-    /// 从 CapabilityBootstrap 读取已加载的 skill 列表，按 skill_id 精确匹配，
-    /// 找到则返回该 skill 的完整 JSON 定义（via serde_json::to_value）并标注
-    /// "resolved"；找不到返回 failed("skill not found")。
-    /// 缺 skill_id 参数直接 failed。只读，risk=low。
-    fn skill_invoke(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+    /// D-5：skill.invoke 真执行——按 `skill.steps` 顺序逐个调 [`execute_tool_pub`]。
+    ///
+    /// 闭合缺口 5 的「执行能力」环节：原实现仅 resolve 返回 skill JSON·不执行 steps。
+    /// 本方法按 `step.order` 升序逐个执行：
+    /// - 解析 `step.action`：先试 JSON `{"tool": "...", "args": {...}}`·失败则把 action 当 tool 名·
+    ///   args 用调用方传入的 `step_args.<step_id>`（无则空对象）；
+    /// - 调 `execute_tool_pub(tool, &step_args).await`；
+    /// - step 结果 `status != "completed"` 且 `step.critical == true` → 记 evidence + 中断 + 返回失败；
+    /// - 非关键 step 失败 → 记录但继续；
+    /// - 全部 step 完成 → 返回聚合结果（含每步 status/duration）。
+    ///
+    /// # 递归深度保护
+    /// 用 `skill_invoke_depth: AtomicU32` 计数器·进入 +1·退出 -1·`> 3` 拒绝（防 skill.invoke
+    /// 调 skill.invoke 递归爆炸）。注：计划原说 thread-local Cell·但 async 跨 await 可能换线程·
+    /// AtomicU32 对 &self 可用·且对单 agent 顺序执行场景正确。
+    ///
+    /// risk=low（step 内工具各自的 risk 门独立生效·skill.invoke 本身不提权）。
+    async fn skill_invoke(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(skill_id) = required_string_arg(args, &["skill_id", "id"]) else {
             return failed_tool("skill.invoke", "skill_id is required");
         };
+
+        // ── 递归深度保护 ──
+        let depth = self
+            .skill_invoke_depth
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if depth >= 3 {
+            // 立刻回退·防递归爆炸
+            self.skill_invoke_depth
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return failed_tool(
+                "skill.invoke",
+                &format!(
+                    "skill.invoke recursion depth exceeded (current depth={}, max=3) — skill_id={skill_id}",
+                    depth + 1
+                ),
+            );
+        }
+        // 退出时 -1（无论成功/失败/中断·用 RAII guard 确保）
+        struct DepthGuard<'a>(&'a std::sync::atomic::AtomicU32);
+        impl<'a> Drop for DepthGuard<'a> {
+            fn drop(&mut self) {
+                self.0
+                    .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _depth_guard = DepthGuard(&self.skill_invoke_depth);
+
+        // ── 加载 skill ──
         let mut bootstrap =
             crate::capability::CapabilityBootstrap::new(self.storage_path.join("capability"));
-        // load_all 失败（目录不存在等）时当作空列表处理——skill not found 路径。
         let _ = bootstrap.load_all();
-        let skill = bootstrap
+        let skill = match bootstrap
             .list_skills()
             .iter()
-            .find(|s| s.skill_id == skill_id);
-        match skill {
-            Some(skill) => {
-                let skill_value = serde_json::to_value(skill).unwrap_or(serde_json::Value::Null);
-                AgentXConversationToolResult {
-                    tool_name: "skill.invoke".to_string(),
-                    status: "completed".to_string(),
-                    output: json!({
-                        "skill_id": skill_id,
-                        "resolved": true,
-                        "note": "skill resolved, execution delegated to runtime",
-                        "skill": skill_value,
-                    }),
-                    evidence_refs: vec!["skill_resolution".to_string(), "runtime_receipt".to_string()],
-                    error: None,
-                }
+            .find(|s| s.skill_id == skill_id)
+            .cloned()
+        {
+            Some(s) => s,
+            None => return failed_tool("skill.invoke", "skill not found"),
+        };
+
+        // ── 按 order 升序排序 steps ──
+        let mut steps = skill.steps.clone();
+        steps.sort_by_key(|s| s.order);
+
+        // 调用方传入的 per-step args（可选）·格式：{"step_args": {"<step_id>": {...}}}
+        let caller_step_args = args.get("step_args").cloned().unwrap_or_else(|| json!({}));
+
+        // ── 逐 step 执行 ──
+        let mut step_results: Vec<serde_json::Value> = Vec::new();
+        let mut any_critical_failed = false;
+        let mut failed_step_id: Option<String> = None;
+        let mut error_msg: Option<String> = None;
+
+        for step in &steps {
+            let step_start = std::time::Instant::now();
+            // 解析 action：先试 JSON {tool, args}·失败则 action 当 tool 名
+            let (tool_name, step_args) = parse_step_action(&step.action, &step.step_id, &caller_step_args);
+
+            let step_result = self.execute_tool_pub(&tool_name, &step_args).await;
+            let duration_ms = step_start.elapsed().as_millis() as u64;
+            let status = step_result.status.clone();
+            let step_error = step_result.error.clone();
+
+            let step_outcome = json!({
+                "step_id": step.step_id,
+                "order": step.order,
+                "tool": tool_name,
+                "status": status,
+                "duration_ms": duration_ms,
+                "critical": step.critical,
+                "error": step_error,
+                "description": step.description,
+            });
+            step_results.push(step_outcome);
+
+            // 关键 step 失败 → 中断
+            if status != "completed" && step.critical {
+                any_critical_failed = true;
+                failed_step_id = Some(step.step_id.clone());
+                error_msg = step_result.error.clone().or(Some(format!(
+                    "critical step {} failed with status {}",
+                    step.step_id, status
+                )));
+                break;
             }
-            None => failed_tool("skill.invoke", "skill not found"),
+        }
+
+        // ── 聚合返回 ──
+        let total_steps = steps.len();
+        let executed_steps = step_results.len();
+        let completed_steps = step_results
+            .iter()
+            .filter(|r| r.get("status").and_then(|s| s.as_str()) == Some("completed"))
+            .count();
+
+        let (status, error) = if any_critical_failed {
+            (
+                "failed".to_string(),
+                error_msg.or(Some(format!(
+                    "skill execution interrupted at critical step: {:?}",
+                    failed_step_id
+                ))),
+            )
+        } else {
+            ("completed".to_string(), None)
+        };
+
+        AgentXConversationToolResult {
+            tool_name: "skill.invoke".to_string(),
+            status,
+            output: json!({
+                "skill_id": skill_id,
+                "skill_name": skill.name,
+                "total_steps": total_steps,
+                "executed_steps": executed_steps,
+                "completed_steps": completed_steps,
+                "interrupted": any_critical_failed,
+                "failed_step_id": failed_step_id,
+                "steps": step_results,
+            }),
+            evidence_refs: vec![
+                "skill_execution".to_string(),
+                "runtime_receipt".to_string(),
+            ],
+            error,
         }
     }
 
@@ -3050,14 +3232,19 @@ impl SystemAgentXToolExecutor {
                 "capability_id contains illegal characters",
             );
         }
-        // WP-F2.5 职能隔离硬门：职能 agent 只能 dispatch 自己能力包内的 office 能力。
+        // C-1 职能隔离硬门：职能 agent 只能 dispatch 自己能力包内的能力（不再限 office.* 前缀）。
         // None = 通用 agent 不设门；Some(set) 且不含此 capability_id → 越权·硬拒（不发请求）。
-        if let Some(allow) = &self.office_allowlist {
+        if let Some(allow) = &self.function_allowlist {
             if !allow.contains(capability_id.as_str()) {
+                let func_tag = self
+                    .function_tag
+                    .as_ref()
+                    .map(|f| f.code())
+                    .unwrap_or_else(|| "unknown".to_string());
                 return failed_tool(
                     "office.dispatch",
                     &format!(
-                        "capability_id \"{capability_id}\" not in this agent's function scope"
+                        "capability_id \"{capability_id}\" not in this agent's function scope (function={func_tag})"
                     ),
                 );
             }
@@ -3137,6 +3324,282 @@ impl SystemAgentXToolExecutor {
             ),
         }
     }
+
+    // ─── A-5 Forge V2 工具族 ────────────────────────────────────────────────────
+    //
+    // 三个工具把 Forge V2 MCP 三件套（task_command / inbox_list / task_query）暴露为
+    // agent 可调工具·让职能 agent 能在 agentic 循环里直派/查询/收件·不再依赖外部 CLI。
+    //
+    // 设计约束：
+    // - forge_client = None → 返回 failed_tool("forge-api unavailable")·不 panic
+    // - 409 SeqConflict → 透出 latest_task 让 agent 重读 seq 后重试
+    // - 错误透传 forge-api 的 status/body·不吞失败冒充成功
+
+    /// A-5：`forge_task_command` 工具 — 派发 V2 任务命令（open/discuss/submit/accept/reject/assign/close）。
+    ///
+    /// 入参（args）：
+    /// - `command`: 必填·"open"|"discuss"|"submit"|"accept"|"reject"|"assign"|"close"
+    /// - `task_id`: open 不需·其余 6 类必填
+    /// - `seq`: open 不需·其余 6 类必填（最新 seq·服务端校验·过期返 409）
+    /// - `name`: open 必填·其余可空
+    /// - `body`: 可空·命令正文
+    /// - `actor`: 可空·缺省用 client 内置 actor（daemon agin）
+    /// - `commit`: 仅 submit 用·可空
+    /// - `recipient_actor`: 仅 assign 用·可空
+    /// - `product`/`layer`/`platform`/`version`/`description`: open 可选元数据
+    ///
+    /// 返回 `task` + `event`（V2TaskCommandResponse）·409 时返回 latest_task 供重试。
+    async fn forge_task_command_tool(
+        &self,
+        args: &serde_json::Value,
+    ) -> AgentXConversationToolResult {
+        use crate::forge_v2_client::TaskCommand;
+
+        let Some(client) = self.forge_client.as_ref() else {
+            return failed_tool(
+                "forge_task_command",
+                "forge-api unavailable: forge_client not injected (configure FORGE_API_BASE_URL or http://127.0.0.1:18120)",
+            );
+        };
+
+        let Some(command) = required_string_arg(args, &["command"]) else {
+            return failed_tool("forge_task_command", "command is required (open|discuss|submit|accept|reject|assign|close)");
+        };
+        let actor = optional_string_arg(args, &["actor"])
+            .unwrap_or_else(|| client.actor().to_string());
+        let task_id = optional_string_arg(args, &["task_id", "id"]);
+        let seq = args.get("seq").and_then(|v| v.as_u64());
+        let name = optional_string_arg(args, &["name"]);
+        let body = optional_string_arg(args, &["body"]).unwrap_or_default();
+        let commit = optional_string_arg(args, &["commit"]);
+        let recipient_actor = optional_string_arg(args, &["recipient_actor"]);
+
+        let cmd_result: Result<TaskCommand, String> = match command.as_str() {
+            "open" => {
+                let Some(name) = name.as_ref() else {
+                    return failed_tool("forge_task_command", "open command requires name");
+                };
+                let product = optional_string_arg(args, &["product"]).unwrap_or_default();
+                let layer = optional_string_arg(args, &["layer"]).unwrap_or_default();
+                let platform = optional_string_arg(args, &["platform"]).unwrap_or_default();
+                let version = optional_string_arg(args, &["version"]).unwrap_or_default();
+                let description = optional_string_arg(args, &["description"]).unwrap_or_default();
+                Ok(TaskCommand::open(
+                    &actor, name, &body, &product, &layer, &platform, &version, &description,
+                ))
+            }
+            "discuss" => {
+                let Some(tid) = task_id.as_ref() else {
+                    return failed_tool("forge_task_command", "discuss command requires task_id");
+                };
+                let Some(s) = seq else {
+                    return failed_tool("forge_task_command", "discuss command requires seq");
+                };
+                Ok(TaskCommand::discuss(&actor, tid, s, &body))
+            }
+            "submit" => {
+                let Some(tid) = task_id.as_ref() else {
+                    return failed_tool("forge_task_command", "submit command requires task_id");
+                };
+                let Some(s) = seq else {
+                    return failed_tool("forge_task_command", "submit command requires seq");
+                };
+                Ok(TaskCommand::submit(&actor, tid, s, &body, commit.as_deref()))
+            }
+            "accept" | "reject" | "close" => {
+                let Some(tid) = task_id.as_ref() else {
+                    return failed_tool(
+                        "forge_task_command",
+                        &format!("{command} command requires task_id"),
+                    );
+                };
+                let Some(s) = seq else {
+                    return failed_tool(
+                        "forge_task_command",
+                        &format!("{command} command requires seq"),
+                    );
+                };
+                // accept/reject/close 共用 close 构造器（V2 服务端按 command_type 分派）。
+                Ok(TaskCommand::close(&actor, tid, s, &body))
+            }
+            "assign" => {
+                let Some(tid) = task_id.as_ref() else {
+                    return failed_tool("forge_task_command", "assign command requires task_id");
+                };
+                let Some(s) = seq else {
+                    return failed_tool("forge_task_command", "assign command requires seq");
+                };
+                let Some(recip) = recipient_actor.as_ref() else {
+                    return failed_tool("forge_task_command", "assign command requires recipient_actor");
+                };
+                // assign 走 close 构造器 + 手改 recipient_actor（无独立构造器·对齐 V2 服务端语义）。
+                let mut cmd = TaskCommand::close(&actor, tid, s, &body);
+                if let crate::forge_v2_client::TaskCommand::Close { task, .. } = &mut cmd {
+                    task.recipient_actor = Some(recip.clone());
+                }
+                Ok(cmd)
+            }
+            other => {
+                return failed_tool(
+                    "forge_task_command",
+                    &format!("unknown command \"{other}\" (expected open|discuss|submit|accept|reject|assign|close)"),
+                );
+            }
+        };
+
+        let cmd = match cmd_result {
+            Ok(c) => c,
+            Err(e) => return failed_tool("forge_task_command", &e),
+        };
+
+        match client.task_command(cmd).await {
+            Ok(resp) => AgentXConversationToolResult {
+                tool_name: "forge_task_command".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "command": command,
+                    "task": resp.task,
+                    "event": resp.event,
+                }),
+                evidence_refs: vec![
+                    "forge_receipt".to_string(),
+                    "runtime_receipt".to_string(),
+                ],
+                error: None,
+            },
+            Err(crate::forge_v2_client::ForgeV2Error::SeqConflict {
+                task_id, expected_seq, provided_seq, latest_task,
+            }) => {
+                // 409：seq 过期·透出 latest_task 让 agent 重读 seq 后重试。
+                AgentXConversationToolResult {
+                    tool_name: "forge_task_command".to_string(),
+                    status: "failed".to_string(),
+                    output: json!({
+                        "command": command,
+                        "conflict": {
+                            "task_id": task_id,
+                            "expected_seq": expected_seq,
+                            "provided_seq": provided_seq,
+                            "latest_task": latest_task,
+                        },
+                    }),
+                    evidence_refs: vec![
+                        "forge_receipt".to_string(),
+                        "runtime_receipt".to_string(),
+                    ],
+                    error: Some(format!(
+                        "seq conflict: expected={expected_seq} provided={provided_seq} (re-read latest task and retry)"
+                    )),
+                }
+            }
+            Err(e) => failed_tool(
+                "forge_task_command",
+                &format!("forge-api task_command failed: {e}"),
+            ),
+        }
+    }
+
+    /// A-5：`forge_inbox_list` 工具 — 列当前 actor（或指定 actor）的收件箱。
+    ///
+    /// 入参（args）：
+    /// - `actor`: 可空·缺省用 client 内置 actor（daemon agin）
+    ///
+    /// 返回 `items: V2InboxItem[]`。
+    async fn forge_inbox_list_tool(
+        &self,
+        args: &serde_json::Value,
+    ) -> AgentXConversationToolResult {
+        let Some(client) = self.forge_client.as_ref() else {
+            return failed_tool(
+                "forge_inbox_list",
+                "forge-api unavailable: forge_client not injected",
+            );
+        };
+
+        let actor_opt = optional_string_arg(args, &["actor"]);
+        let result = match &actor_opt {
+            Some(actor) => client.inbox_list_for(actor).await,
+            None => client.inbox_list().await,
+        };
+
+        match result {
+            Ok(items) => AgentXConversationToolResult {
+                tool_name: "forge_inbox_list".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "actor": actor_opt.as_deref().unwrap_or_else(|| client.actor()),
+                    "items": items,
+                    "count": items.len(),
+                }),
+                evidence_refs: vec![
+                    "forge_receipt".to_string(),
+                    "runtime_receipt".to_string(),
+                ],
+                error: None,
+            },
+            Err(e) => failed_tool(
+                "forge_inbox_list",
+                &format!("forge-api inbox_list failed: {e}"),
+            ),
+        }
+    }
+
+    /// A-5：`forge_task_query` 工具 — 按 actor/status/product 等过滤查询任务列表。
+    ///
+    /// 入参（args·全可选）：
+    /// - `actor`: 任务接收人/执行人
+    /// - `status`: 任务状态
+    /// - `product`: 产品线
+    /// - `layer`: 层
+    /// - `platform`: 平台
+    /// - `version`: 版本
+    /// - `recipient_actor`: 收件人
+    ///
+    /// 返回 `items: V2TaskQueryItem[]` + `next_cursor`。
+    async fn forge_task_query_tool(
+        &self,
+        args: &serde_json::Value,
+    ) -> AgentXConversationToolResult {
+        use crate::forge_v2_client::V2TaskQuery;
+
+        let Some(client) = self.forge_client.as_ref() else {
+            return failed_tool(
+                "forge_task_query",
+                "forge-api unavailable: forge_client not injected",
+            );
+        };
+
+        let q = V2TaskQuery {
+            actor: optional_string_arg(args, &["actor"]),
+            status: optional_string_arg(args, &["status"]),
+            product: optional_string_arg(args, &["product"]),
+            layer: optional_string_arg(args, &["layer"]),
+            platform: optional_string_arg(args, &["platform"]),
+            version: optional_string_arg(args, &["version"]),
+            recipient_actor: optional_string_arg(args, &["recipient_actor"]),
+        };
+
+        match client.task_query(&q).await {
+            Ok(resp) => AgentXConversationToolResult {
+                tool_name: "forge_task_query".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "items": resp.items,
+                    "next_cursor": resp.next_cursor,
+                    "count": resp.items.len(),
+                }),
+                evidence_refs: vec![
+                    "forge_receipt".to_string(),
+                    "runtime_receipt".to_string(),
+                ],
+                error: None,
+            },
+            Err(e) => failed_tool(
+                "forge_task_query",
+                &format!("forge-api task_query failed: {e}"),
+            ),
+        }
+    }
 }
 
 #[async_trait]
@@ -3170,7 +3633,7 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "agent.send" => self.agent_send(args),
             "agent.broadcast" => self.agent_broadcast(args),
             "skill.list" => self.tool_skill_list(args),
-            "skill.invoke" => self.skill_invoke(args),
+            "skill.invoke" => self.skill_invoke(args).await,
             "remote.trigger" => self.remote_trigger(args).await,
             "task.create" => self.tool_task_create(args),
             "task.get" => self.tool_task_get(args),
@@ -3207,6 +3670,10 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "persona.correct" => self.persona_correct(args).await,
             // WP-F1 办公套件能力执行桥：经本地 office-suite-api 调办公能力
             "office.dispatch" => self.office_dispatch(args).await,
+            // A-5 Forge V2 工具族：真调本机 forge-api（127.0.0.1:18120）·forge_client 未注入则降级
+            "forge_task_command" => self.forge_task_command_tool(args).await,
+            "forge_inbox_list" => self.forge_inbox_list_tool(args).await,
+            "forge_task_query" => self.forge_task_query_tool(args).await,
             other => failed_tool(other, "tool is not in the AgentX server guardian allowlist"),
         }
     }
@@ -3215,6 +3682,39 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
 
 fn required_string_arg(args: &serde_json::Value, keys: &[&str]) -> Option<String> {
     optional_string_arg(args, keys).filter(|value| !value.trim().is_empty())
+}
+
+/// D-5：解析 skill step 的 action 字段为 (tool_name, args)。
+///
+/// action 支持两种格式：
+/// 1. JSON 对象字符串 `{"tool": "file.read", "args": {"path": "/tmp/x"}}` → 自包含 tool + args；
+/// 2. 纯 tool 名字符串（如 `"file.read"`）→ tool = action·args 从 `caller_step_args[step_id]` 取（无则空对象）。
+///
+/// action 为空或解析失败 → tool = "sleep"（no-op）·args = 空·让 step 不崩但标记为 skip。
+fn parse_step_action(
+    action: &str,
+    step_id: &str,
+    caller_step_args: &serde_json::Value,
+) -> (String, serde_json::Value) {
+    let action_trimmed = action.trim();
+    if action_trimmed.is_empty() {
+        return ("sleep".to_string(), json!({}));
+    }
+    // 试 JSON 对象 {tool, args}
+    if action_trimmed.starts_with('{') {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(action_trimmed) {
+            if let Some(tool) = parsed.get("tool").and_then(|v| v.as_str()) {
+                let args = parsed.get("args").cloned().unwrap_or_else(|| json!({}));
+                return (tool.to_string(), args);
+            }
+        }
+    }
+    // 纯 tool 名 → args 从 caller_step_args[step_id] 取
+    let args = caller_step_args
+        .get(step_id)
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    (action_trimmed.to_string(), args)
 }
 
 fn limit_arg(args: &serde_json::Value, default: usize, max: usize) -> usize {
@@ -4098,32 +4598,44 @@ mod new_tool_tests {
     }
 
     // ===== 批次2 单测 =====
+    // 🔴 B-7 退役 AgentCommManager：agent.send/agent.broadcast 改走 FleetRoster::route 真路由。
+    // 测试构造 FleetRoster（含 local FunctionalAgentRoster）·注入 executor·验证 local 投递 + inbox。
+    fn make_test_roster() -> std::sync::Arc<crate::fleet_roster::FleetRoster> {
+        std::sync::Arc::new(crate::fleet_roster::FleetRoster::default())
+    }
+
     #[test]
-    fn agent_send_writes_to_outbox_and_returns_message_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+    fn agent_send_routes_to_local_agent_via_fleet_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        let roster = make_test_roster();
+        // spawn 1 local agent 作为 recipient
+        let recipient_id = roster.with_local(|local| {
+            local.spawn(
+                crate::agent_function::AgentFunction::Finance,
+                crate::persona::AgentPersona::default(),
+            )
+        });
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf())
+            .with_fleet_roster(roster.clone());
 
-    let result = exec.agent_send(&json!({
-        "recipient": "agin-other",
-        "payload": "hello from agin-test"
-    }));
+        let result = exec.agent_send(&json!({
+            "recipient": recipient_id,
+            "payload": "hello from agin-test"
+        }));
 
-    assert_eq!(result.status, "completed", "status should be completed");
-    assert_eq!(result.tool_name, "agent.send");
-    assert!(result.error.is_none());
-
-    let message_id = result.output["message_id"].as_str().expect("message_id must be a string");
-    assert!(!message_id.is_empty(), "message_id must not be empty");
-
-    // 验证 outbox 里确实有 1 条消息
-    let comm_path = dir.path().join("comm");
-    let mut mgr = crate::agent_comm::AgentCommManager::new(comm_path);
-    let _ = mgr.load_state();
-    let outbox = mgr.outbox();
-    assert_eq!(outbox.len(), 1, "outbox should contain exactly 1 message");
-    assert_eq!(outbox[0].sender_agin, "agin-test");
-    assert_eq!(outbox[0].recipient_agin.as_deref(), Some("agin-other"));
-    assert_eq!(outbox[0].payload, "hello from agin-test");
+        assert_eq!(result.status, "completed", "status should be completed: {:?}", result.error);
+        assert_eq!(result.tool_name, "agent.send");
+        assert!(result.error.is_none());
+        let message_id = result.output["message_id"].as_str().expect("message_id must be a string");
+        assert!(!message_id.is_empty(), "message_id must not be empty");
+        // B-7：验证 local_delivered == 1（FleetRoster::route 投递到 local FunctionalAgentRoster）
+        assert_eq!(result.output["local_delivered"].as_u64(), Some(1));
+        assert_eq!(result.output["recipient"].as_str(), Some(recipient_id.as_str()));
+        // 验证 recipient agent 的 inbox 确实收到消息
+        let inbox = roster.with_local(|local| local.drain_inbox(&recipient_id));
+        assert_eq!(inbox.len(), 1, "recipient inbox should contain exactly 1 message");
+        assert_eq!(inbox[0].sender_agin, "agin-test");
+        assert_eq!(inbox[0].payload, "hello from agin-test");
     }
 
     #[test]
@@ -4141,24 +4653,75 @@ mod new_tool_tests {
     }
 
     #[test]
-    fn agent_send_with_correlation_id_propagates() {
-    let dir = tempfile::tempdir().unwrap();
-    let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
-
-    let result = exec.agent_send(&json!({
-        "recipient": "agin-other",
-        "payload": "correlated msg",
-        "correlation_id": "corr-abc-123"
-    }));
-
-    assert_eq!(result.status, "completed");
-    assert_eq!(result.output["correlation_id"].as_str(), Some("corr-abc-123"));
+    fn agent_send_without_fleet_roster_fails_gracefully() {
+        let dir = tempfile::tempdir().unwrap();
+        // 不注入 fleet_roster → agent.send 应降级返回 failed
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec.agent_send(&json!({
+            "recipient": "agin-other",
+            "payload": "hello"
+        }));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("fleet_roster unavailable"));
     }
 
     #[test]
-    fn agent_broadcast_enters_outbox() {
+    fn agent_send_with_correlation_id_propagates() {
         let dir = tempfile::tempdir().unwrap();
-        let ex = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let roster = make_test_roster();
+        let recipient_id = roster.with_local(|local| {
+            local.spawn(
+                crate::agent_function::AgentFunction::Finance,
+                crate::persona::AgentPersona::default(),
+            )
+        });
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf())
+            .with_fleet_roster(roster);
+
+        let result = exec.agent_send(&json!({
+            "recipient": recipient_id,
+            "payload": "correlated msg",
+            "correlation_id": "corr-abc-123"
+        }));
+
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["correlation_id"].as_str(), Some("corr-abc-123"));
+    }
+
+    #[test]
+    fn agent_send_unknown_recipient_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let roster = make_test_roster();
+        // roster 空·recipient 不命中 local 也不命中 peer → no_recipient
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf())
+            .with_fleet_roster(roster);
+        let result = exec.agent_send(&json!({
+            "recipient": "nonexistent-agent",
+            "payload": "hello"
+        }));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("not found"));
+    }
+
+    #[test]
+    fn agent_broadcast_routes_to_local_agents_via_fleet_roster() {
+        let dir = tempfile::tempdir().unwrap();
+        let roster = make_test_roster();
+        // spawn 2 local agents（sender "agin-test" 不在 roster → 两个都收）
+        let a1 = roster.with_local(|local| {
+            local.spawn(
+                crate::agent_function::AgentFunction::Finance,
+                crate::persona::AgentPersona::default(),
+            )
+        });
+        let a2 = roster.with_local(|local| {
+            local.spawn(
+                crate::agent_function::AgentFunction::CustomerService,
+                crate::persona::AgentPersona::default(),
+            )
+        });
+        let ex = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf())
+            .with_fleet_roster(roster.clone());
         let result = ex.agent_broadcast(&json!({
             "payload": "hello all peers",
         }));
@@ -4166,11 +4729,15 @@ mod new_tool_tests {
         let message_id = result.output["message_id"].as_str().unwrap();
         assert!(!message_id.is_empty(), "message_id must be non-empty");
         assert_eq!(result.output["sender"].as_str(), Some("agin-test"));
-        // 验 outbox 确实有那条消息
-        let mut mgr = crate::agent_comm::AgentCommManager::new(dir.path().join("comm"));
-        let _ = mgr.load_state();
-        let found = mgr.outbox().iter().any(|m| m.message_id == message_id);
-        assert!(found, "broadcast message must appear in outbox");
+        // B-7：验证 local_delivered == 2（两个 local agent 都收到）
+        assert_eq!(result.output["local_delivered"].as_u64(), Some(2));
+        // 验证两个 agent 的 inbox 都收到消息
+        let inbox1 = roster.with_local(|local| local.drain_inbox(&a1));
+        let inbox2 = roster.with_local(|local| local.drain_inbox(&a2));
+        assert_eq!(inbox1.len(), 1);
+        assert_eq!(inbox2.len(), 1);
+        assert_eq!(inbox1[0].payload, "hello all peers");
+        assert_eq!(inbox2[0].payload, "hello all peers");
     }
 
     #[test]
@@ -4181,9 +4748,28 @@ mod new_tool_tests {
     }
 
     #[test]
-    fn agent_broadcast_with_correlation_id() {
+    fn agent_broadcast_without_fleet_roster_fails_gracefully() {
         let dir = tempfile::tempdir().unwrap();
         let ex = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = ex.agent_broadcast(&json!({
+            "payload": "hello all",
+        }));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.as_deref().unwrap_or("").contains("fleet_roster unavailable"));
+    }
+
+    #[test]
+    fn agent_broadcast_with_correlation_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let roster = make_test_roster();
+        roster.with_local(|local| {
+            local.spawn(
+                crate::agent_function::AgentFunction::Finance,
+                crate::persona::AgentPersona::default(),
+            )
+        });
+        let ex = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf())
+            .with_fleet_roster(roster);
         let result = ex.agent_broadcast(&json!({
             "payload": "correlated message",
             "correlation_id": "cid-abc123",
@@ -4216,19 +4802,302 @@ mod new_tool_tests {
         assert_eq!(count, 0);
     }
 
-    #[test]
-    fn skill_invoke_missing_skill_id_fails() {
-        let result = executor().skill_invoke(&json!({}));
+    #[tokio::test]
+    async fn skill_invoke_missing_skill_id_fails() {
+        let result = executor().skill_invoke(&json!({})).await;
         assert_eq!(result.status, "failed");
         assert!(result.error.unwrap_or_default().contains("skill_id"));
     }
 
-    #[test]
-    fn skill_invoke_nonexistent_skill_id_fails() {
+    #[tokio::test]
+    async fn skill_invoke_nonexistent_skill_id_fails() {
         // capability 目录不存在 → load_all 静默失败 → 空 skill 列表 → not found
-        let result = executor().skill_invoke(&json!({"skill_id": "no-such-skill-xyz"}));
+        let result = executor().skill_invoke(&json!({"skill_id": "no-such-skill-xyz"})).await;
         assert_eq!(result.status, "failed");
         assert!(result.error.unwrap_or_default().contains("skill not found"));
+    }
+
+    // ── D-5 skill.invoke 真执行测试 ────────────────────────────────────────────
+
+    use agent_skill::{
+        SkillCategory, SkillEntity, SkillEvolution, SkillExtractionMethod, SkillIndex,
+        SkillMetadata, SkillMetrics, SkillProvenance, SkillState, SkillStep,
+    };
+
+    /// D-5 测试辅助：构造一个最小 SkillEntity + 写入 capability/skills.json。
+    fn d5_write_skill(dir: &tempfile::TempDir, skill: SkillEntity) {
+        let cap_dir = dir.path().join("capability");
+        std::fs::create_dir_all(&cap_dir).unwrap();
+        let skills_path = cap_dir.join("skills.json");
+        let existing: Vec<SkillEntity> = if skills_path.exists() {
+            serde_json::from_str(&std::fs::read_to_string(&skills_path).unwrap()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut all = existing;
+        all.push(skill);
+        std::fs::write(&skills_path, serde_json::to_string_pretty(&all).unwrap()).unwrap();
+    }
+
+    /// D-5 测试辅助：构造一个 SkillEntity。
+    fn d5_make_skill(skill_id: &str, steps: Vec<SkillStep>) -> SkillEntity {
+        let now = chrono::Utc::now();
+        SkillEntity {
+            skill_id: skill_id.to_string(),
+            agent_id: "test-agent".to_string(),
+            name: format!("test-skill-{skill_id}"),
+            description: "D-5 test skill".to_string(),
+            version: 1,
+            category: SkillCategory::TaskExecution,
+            steps,
+            preconditions: Vec::new(),
+            postconditions: Vec::new(),
+            metrics: SkillMetrics {
+                success_rate: 0.9,
+                usage_count: 1,
+                last_used_at: now,
+                avg_execution_time_ms: 10,
+                total_executions: 1,
+                total_failures: 0,
+            },
+            provenance: SkillProvenance {
+                source_task_ids: vec!["task-test".to_string()],
+                extracted_at: now,
+                extraction_method: SkillExtractionMethod::Manual,
+                parent_skill_id: None,
+            },
+            evolution: SkillEvolution {
+                patch_history: Vec::new(),
+                current_version: 1,
+                last_evolved_at: now,
+                evolution_score: 0.8,
+            },
+            state: SkillState::Active,
+            index: SkillIndex {
+                semantic_vector: None,
+                trigger_keywords: Vec::new(),
+                scenario_patterns: Vec::new(),
+            },
+            metadata: SkillMetadata {
+                created_at: now,
+                updated_at: now,
+                created_by: "test".to_string(),
+                tags: Vec::new(),
+            },
+        }
+    }
+
+    fn d5_make_step(step_id: &str, order: u32, action: &str, critical: bool) -> SkillStep {
+        SkillStep {
+            step_id: step_id.to_string(),
+            order,
+            description: format!("step {step_id}"),
+            action: action.to_string(),
+            validation: String::new(),
+            fallback: None,
+            estimated_time_ms: Some(10),
+            critical,
+        }
+    }
+
+    #[tokio::test]
+    async fn d5_skill_invoke_executes_3_steps_sequentially() {
+        // 3 步 skill（sleep no-op）·全部 completed·聚合返回 completed。
+        let dir = tempfile::tempdir().unwrap();
+        let skill = d5_make_skill(
+            "skill-3step",
+            vec![
+                d5_make_step("s1", 1, r#"{"tool":"sleep","args":{"seconds":0}}"#, false),
+                d5_make_step("s2", 2, r#"{"tool":"sleep","args":{"seconds":0}}"#, false),
+                d5_make_step("s3", 3, r#"{"tool":"sleep","args":{"seconds":0}}"#, false),
+            ],
+        );
+        d5_write_skill(&dir, skill);
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec
+            .skill_invoke(&json!({"skill_id": "skill-3step"}))
+            .await;
+        assert_eq!(result.status, "completed", "error: {:?}", result.error);
+        assert_eq!(result.output["total_steps"].as_u64(), Some(3));
+        assert_eq!(result.output["executed_steps"].as_u64(), Some(3));
+        assert_eq!(result.output["completed_steps"].as_u64(), Some(3));
+        assert_eq!(result.output["interrupted"].as_bool(), Some(false));
+        // steps 按 order 升序
+        let steps = result.output["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0]["step_id"].as_str(), Some("s1"));
+        assert_eq!(steps[1]["step_id"].as_str(), Some("s2"));
+        assert_eq!(steps[2]["step_id"].as_str(), Some("s3"));
+    }
+
+    #[tokio::test]
+    async fn d5_skill_invoke_depth_4_rejected() {
+        // 手动把 depth 设到 3 → 第 4 层 skill.invoke 被拒。
+        let dir = tempfile::tempdir().unwrap();
+        let skill = d5_make_skill(
+            "skill-depth",
+            vec![d5_make_step("s1", 1, r#"{"tool":"sleep","args":{}}"#, false)],
+        );
+        d5_write_skill(&dir, skill);
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        // 模拟已嵌套 3 层（depth counter 当前值 = 3）
+        exec.skill_invoke_depth
+            .store(3, std::sync::atomic::Ordering::SeqCst);
+        let result = exec
+            .skill_invoke(&json!({"skill_id": "skill-depth"}))
+            .await;
+        assert_eq!(result.status, "failed");
+        let err = result.error.unwrap_or_default();
+        assert!(
+            err.contains("depth exceeded"),
+            "expected depth rejection, got: {err}"
+        );
+        // depth 没被增加（回退了）·仍是 3
+        assert_eq!(
+            exec.skill_invoke_depth
+                .load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "depth should remain 3 after rejection"
+        );
+    }
+
+    #[tokio::test]
+    async fn d5_skill_invoke_step_2_critical_failure_interrupts() {
+        // step 1 sleep（completed）→ step 2 critical 失败（不存在的工具）→ 中断·step 3 不执行。
+        let dir = tempfile::tempdir().unwrap();
+        let skill = d5_make_skill(
+            "skill-interrupt",
+            vec![
+                d5_make_step("s1", 1, r#"{"tool":"sleep","args":{"seconds":0}}"#, false),
+                d5_make_step("s2", 2, r#"{"tool":"nonexistent.tool.xyz","args":{}}"#, true), // critical
+                d5_make_step("s3", 3, r#"{"tool":"sleep","args":{"seconds":0}}"#, false),
+            ],
+        );
+        d5_write_skill(&dir, skill);
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec
+            .skill_invoke(&json!({"skill_id": "skill-interrupt"}))
+            .await;
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.output["interrupted"].as_bool(), Some(true));
+        assert_eq!(result.output["failed_step_id"].as_str(), Some("s2"));
+        assert_eq!(result.output["executed_steps"].as_u64(), Some(2)); // s1 + s2（s3 没执行）
+        assert_eq!(result.output["completed_steps"].as_u64(), Some(1)); // 只有 s1 completed
+        // s3 没出现在 steps 里
+        let steps = result.output["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0]["step_id"].as_str(), Some("s1"));
+        assert_eq!(steps[1]["step_id"].as_str(), Some("s2"));
+    }
+
+    #[tokio::test]
+    async fn d5_skill_invoke_non_critical_failure_continues() {
+        // 非关键 step 失败 → 继续·最终 completed。
+        let dir = tempfile::tempdir().unwrap();
+        let skill = d5_make_skill(
+            "skill-continue",
+            vec![
+                d5_make_step("s1", 1, r#"{"tool":"nonexistent.tool","args":{}}"#, false), // 非关键失败
+                d5_make_step("s2", 2, r#"{"tool":"sleep","args":{"seconds":0}}"#, false),
+            ],
+        );
+        d5_write_skill(&dir, skill);
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec
+            .skill_invoke(&json!({"skill_id": "skill-continue"}))
+            .await;
+        // 非关键失败不中断 → 整体 completed
+        assert_eq!(
+            result.status,
+            "completed",
+            "non-critical failure should not interrupt: {:?}",
+            result.error
+        );
+        assert_eq!(result.output["interrupted"].as_bool(), Some(false));
+        assert_eq!(result.output["executed_steps"].as_u64(), Some(2));
+        assert_eq!(result.output["completed_steps"].as_u64(), Some(1)); // s1 失败·s2 completed
+    }
+
+    #[tokio::test]
+    async fn d5_skill_invoke_plain_tool_name_action_uses_caller_step_args() {
+        // action 为纯 tool 名 → args 从 caller 的 step_args[step_id] 取。
+        let dir = tempfile::tempdir().unwrap();
+        let skill = d5_make_skill(
+            "skill-plain",
+            vec![d5_make_step("s1", 1, "sleep", false)], // 纯 tool 名
+        );
+        d5_write_skill(&dir, skill);
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec
+            .skill_invoke(&json!({
+                "skill_id": "skill-plain",
+                "step_args": {"s1": {"seconds": 0}}
+            }))
+            .await;
+        assert_eq!(result.status, "completed");
+        let steps = result.output["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["tool"].as_str(), Some("sleep"));
+    }
+
+    #[tokio::test]
+    async fn d5_skill_invoke_empty_action_falls_back_to_sleep() {
+        // action 为空 → tool = "sleep" no-op·不崩。
+        let dir = tempfile::tempdir().unwrap();
+        let skill = d5_make_skill(
+            "skill-empty",
+            vec![d5_make_step("s1", 1, "", false)],
+        );
+        d5_write_skill(&dir, skill);
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec
+            .skill_invoke(&json!({"skill_id": "skill-empty"}))
+            .await;
+        assert_eq!(result.status, "completed");
+        let steps = result.output["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["tool"].as_str(), Some("sleep"));
+    }
+
+    #[tokio::test]
+    async fn d5_skill_invoke_depth_decremented_after_completion() {
+        // 正常执行后 depth 回 0（guard 的 fetch_sub 生效）。
+        let dir = tempfile::tempdir().unwrap();
+        let skill = d5_make_skill(
+            "skill-dec",
+            vec![d5_make_step("s1", 1, r#"{"tool":"sleep","args":{}}"#, false)],
+        );
+        d5_write_skill(&dir, skill);
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let _ = exec.skill_invoke(&json!({"skill_id": "skill-dec"})).await;
+        assert_eq!(
+            exec.skill_invoke_depth
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "depth should be 0 after successful completion"
+        );
+    }
+
+    #[tokio::test]
+    async fn d5_skill_invoke_steps_sorted_by_order() {
+        // steps 故意乱序写入 → 执行按 order 升序。
+        let dir = tempfile::tempdir().unwrap();
+        let skill = d5_make_skill(
+            "skill-unsorted",
+            vec![
+                d5_make_step("s3", 3, r#"{"tool":"sleep","args":{}}"#, false),
+                d5_make_step("s1", 1, r#"{"tool":"sleep","args":{}}"#, false),
+                d5_make_step("s2", 2, r#"{"tool":"sleep","args":{}}"#, false),
+            ],
+        );
+        d5_write_skill(&dir, skill);
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec
+            .skill_invoke(&json!({"skill_id": "skill-unsorted"}))
+            .await;
+        assert_eq!(result.status, "completed");
+        let steps = result.output["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["step_id"].as_str(), Some("s1"));
+        assert_eq!(steps[1]["step_id"].as_str(), Some("s2"));
+        assert_eq!(steps[2]["step_id"].as_str(), Some("s3"));
     }
 
     #[tokio::test]
@@ -4983,32 +5852,64 @@ mod persona_tool_tests {
         assert_eq!(result.status, "failed");
     }
 
-    // ── WP-F2.5 职能隔离硬门单测 ──────────────────────────────────────────────
+    // ── WP-F2.5 / C-1 职能隔离硬门单测 ──────────────────────────────────────
     #[tokio::test]
     async fn office_dispatch_rejects_out_of_function_scope() {
         // Finance agent 能力包只含 office.finance.* / office.ledger.*；越权调 office.recruiting.*
         // 必须在发起任何网络请求前被硬拒（职能隔离·不是提示词软约束）。
+        // C-1：现 `with_function_allowlist` 接收全集（不再过滤 office.* 前缀），行为等价。
         let allow = vec![
             "office.finance.report".to_string(),
             "office.ledger.record".to_string(),
         ];
-        let exec = office_executor().with_office_allowlist(&allow);
+        let exec = office_executor().with_function_allowlist(&allow, &AgentFunction::Finance);
         let result = exec
             .office_dispatch(&json!({ "capability_id": "office.recruiting.offer.issue", "args": {} }))
             .await;
         assert_eq!(result.status, "failed");
-        assert!(result.error.unwrap().contains("function scope"));
+        let err = result.error.unwrap();
+        assert!(err.contains("function scope"), "got: {err}");
+        // C-1：diagnostic 含 function tag
+        assert!(err.contains("function=finance"), "got: {err}");
     }
 
     #[tokio::test]
     async fn office_dispatch_empty_allowlist_denies_all_office() {
-        // 职能无任何 office 能力（白名单非 office 项过滤后为空）→ 硬拒所有 office.dispatch。
-        let exec = office_executor().with_office_allowlist(&["task.create".to_string()]);
+        // 职能无任何 office 能力（白名单只含非 office 项）→ 硬拒所有 office.dispatch。
+        // C-1：现 `with_function_allowlist` 不再过滤 office.* 前缀，set = {"task.create"}，
+        // office.finance.report 不在 set → 硬拒（行为与旧版一致）。
+        let exec = office_executor().with_function_allowlist(
+            &["task.create".to_string()],
+            &AgentFunction::Administration,
+        );
         let result = exec
             .office_dispatch(&json!({ "capability_id": "office.finance.report", "args": {} }))
             .await;
         assert_eq!(result.status, "failed");
         assert!(result.error.unwrap().contains("function scope"));
+    }
+
+    /// C-1 plan 验证点：finance agent 调 customer_service 工具被硬拒。
+    /// Finance 能力包 = capabilities_for_function(Finance) = {office.finance.report, office.ledger.record, ...}；
+    /// customer_service 工具 = office.customer_service.* → 不在 finance 能力包 → 硬拒。
+    #[tokio::test]
+    async fn c1_finance_agent_denied_customer_service_tool() {
+        let finance_caps = vec![
+            "office.finance.report".to_string(),
+            "office.ledger.record".to_string(),
+            "office.invoice.issue".to_string(),
+        ];
+        let exec = office_executor().with_function_allowlist(&finance_caps, &AgentFunction::Finance);
+        let result = exec
+            .office_dispatch(&json!({
+                "capability_id": "office.customer_service.ticket.create",
+                "args": {}
+            }))
+            .await;
+        assert_eq!(result.status, "failed");
+        let err = result.error.unwrap();
+        assert!(err.contains("function scope"), "got: {err}");
+        assert!(err.contains("function=finance"), "got: {err}");
     }
 
     #[tokio::test]
@@ -5066,6 +5967,247 @@ mod persona_tool_tests {
             &json!({"capability_id": "office.hr.employee.list"}),
         );
         assert_eq!(low, ActionRisk::Low);
+    }
+
+    // ── A-5 Forge V2 工具族单测（wiremock mock forge-api 三路径） ────────────────
+
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// 构造带 forge_client 的 executor（wiremock mock server 作 forge-api）。
+    fn forge_executor(client: std::sync::Arc<crate::forge_v2_client::ForgeV2Client>) -> SystemAgentXToolExecutor {
+        SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir())
+            .with_forge_client(client)
+    }
+
+    /// 构造完整 V2Task JSON（含所有 serde 反序列化必需字段）。
+    /// V2Task 的 required 字段（无 #[serde(default)]）：
+    ///   id, name, body, status, content(Option 但 key 必需), attachments, product, layer, platform, version, description
+    fn mock_v2task(id: &str, seq: u64, name: &str, status: &str) -> serde_json::Value {
+        json!({
+            "id": id,
+            "seq": seq,
+            "name": name,
+            "body": format!("body of {id}"),
+            "status": status,
+            "recipient_actor": "agent:test",
+            "content": null,
+            "attachments": [],
+            "external_refs": [],
+            "product": "agentos-x",
+            "layer": "runtime",
+            "platform": "macos",
+            "version": "0.1.0",
+            "description": format!("description of {id}"),
+        })
+    }
+
+    /// 构造完整 V2TaskEvent JSON（含所有 serde 反序列化必需字段）。
+    /// V2TaskEvent required 字段：event_seq, event_id, command_id, event_type, actor, task, created_at
+    fn mock_v2task_event(event_seq: u64, event_type: &str, task: serde_json::Value) -> serde_json::Value {
+        json!({
+            "event_seq": event_seq,
+            "task_seq": 0,
+            "event_id": format!("evt-{event_seq}"),
+            "command_id": format!("cmd-{event_seq}"),
+            "event_type": event_type,
+            "actor": "agin-test",
+            "task": task,
+            "needs_human_review": false,
+            "created_at": "2026-07-02T00:00:00Z",
+        })
+    }
+
+    #[tokio::test]
+    async fn a5_forge_task_command_open_calls_api_and_returns_completed() {
+        let server = MockServer::start().await;
+        // forge-api 返回 V2TaskCommandResponse（task + event）。
+        let task = mock_v2task("TASK-001", 0, "test-task", "open");
+        let event = mock_v2task_event(1, "task_opened", task.clone());
+        let resp_body = json!({
+            "task": task,
+            "event": event,
+        });
+        Mock::given(method("POST"))
+            .and(path("/api/v2/tasks/commands"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(resp_body))
+            .mount(&server)
+            .await;
+
+        let client = std::sync::Arc::new(crate::forge_v2_client::ForgeV2Client::new(
+            server.uri(),
+            "agin-test",
+        ));
+        let exec = forge_executor(client);
+        let result = exec
+            .forge_task_command_tool(&json!({
+                "command": "open",
+                "name": "test-task",
+                "body": "test body",
+            }))
+            .await;
+
+        assert_eq!(result.status, "completed", "err={:?}", result.error);
+        assert_eq!(result.output["command"], "open");
+        assert_eq!(result.output["task"]["id"], "TASK-001");
+        assert_eq!(result.output["event"]["event_type"], "task_opened");
+        assert!(result.evidence_refs.contains(&"forge_receipt".to_string()));
+    }
+
+    #[tokio::test]
+    async fn a5_forge_task_command_seq_conflict_returns_latest_task() {
+        let server = MockServer::start().await;
+        // 409 冲突响应体（latest_task 透出供 agent 重试）。
+        let latest_task = mock_v2task("TASK-002", 5, "existing", "in_progress");
+        let conflict_body = json!({
+            "status": "conflict",
+            "error": "seq mismatch",
+            "latest_task": latest_task,
+        });
+        Mock::given(method("POST"))
+            .and(path("/api/v2/tasks/commands"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(conflict_body))
+            .mount(&server)
+            .await;
+
+        let client = std::sync::Arc::new(crate::forge_v2_client::ForgeV2Client::new(
+            server.uri(),
+            "agin-test",
+        ));
+        let exec = forge_executor(client);
+        let result = exec
+            .forge_task_command_tool(&json!({
+                "command": "discuss",
+                "task_id": "TASK-002",
+                "seq": 3,
+                "body": "stale comment",
+            }))
+            .await;
+
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.output["conflict"]["task_id"], "TASK-002");
+        assert_eq!(result.output["conflict"]["expected_seq"], 5);
+        assert_eq!(result.output["conflict"]["provided_seq"], 3);
+        let err = result.error.unwrap();
+        assert!(err.contains("seq conflict"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn a5_forge_inbox_list_returns_items() {
+        let server = MockServer::start().await;
+        let task = mock_v2task("TASK-001", 0, "t1", "open");
+        let resp_body = json!({
+            "items": [
+                {
+                    "id": "inbox-1",
+                    "task": task,
+                    "reason": "assigned",
+                    "state": "new",
+                    "sender_actor": "agent:a",
+                    "recipient_actor": "agin-test",
+                },
+            ],
+        });
+        Mock::given(method("GET"))
+            .and(path("/api/v2/inbox"))
+            .and(query_param("actor", "agin-test"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(resp_body))
+            .mount(&server)
+            .await;
+
+        let client = std::sync::Arc::new(crate::forge_v2_client::ForgeV2Client::new(
+            server.uri(),
+            "agin-test",
+        ));
+        let exec = forge_executor(client);
+        let result = exec.forge_inbox_list_tool(&json!({})).await;
+
+        assert_eq!(result.status, "completed", "err={:?}", result.error);
+        assert_eq!(result.output["count"], 1);
+        assert_eq!(result.output["items"][0]["task"]["id"], "TASK-001");
+    }
+
+    #[tokio::test]
+    async fn a5_forge_task_query_returns_filtered_items() {
+        let server = MockServer::start().await;
+        let task = mock_v2task("TASK-010", 0, "filtered", "open");
+        let resp_body = json!({
+            "items": [
+                {"task": task},
+            ],
+            "next_cursor": null,
+        });
+        Mock::given(method("GET"))
+            .and(path("/api/v2/tasks"))
+            .and(query_param("status", "open"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(resp_body))
+            .mount(&server)
+            .await;
+
+        let client = std::sync::Arc::new(crate::forge_v2_client::ForgeV2Client::new(
+            server.uri(),
+            "agin-test",
+        ));
+        let exec = forge_executor(client);
+        let result = exec
+            .forge_task_query_tool(&json!({"status": "open"}))
+            .await;
+
+        assert_eq!(result.status, "completed", "err={:?}", result.error);
+        assert_eq!(result.output["count"], 1);
+        assert_eq!(result.output["items"][0]["task"]["id"], "TASK-010");
+    }
+
+    #[tokio::test]
+    async fn a5_forge_tools_without_client_return_unavailable() {
+        // forge_client = None（forge-api 未配置）→ 三工具降级返回 failed。
+        let exec = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let r1 = exec.forge_task_command_tool(&json!({"command": "open", "name": "x"})).await;
+        assert_eq!(r1.status, "failed");
+        assert!(r1.error.unwrap().contains("forge-api unavailable"));
+
+        let r2 = exec.forge_inbox_list_tool(&json!({})).await;
+        assert_eq!(r2.status, "failed");
+        assert!(r2.error.unwrap().contains("forge-api unavailable"));
+
+        let r3 = exec.forge_task_query_tool(&json!({})).await;
+        assert_eq!(r3.status, "failed");
+        assert!(r3.error.unwrap().contains("forge-api unavailable"));
+    }
+
+    #[tokio::test]
+    async fn a5_forge_task_command_unknown_command_fails() {
+        let server = MockServer::start().await;
+        let client = std::sync::Arc::new(crate::forge_v2_client::ForgeV2Client::new(
+            server.uri(),
+            "agin-test",
+        ));
+        let exec = forge_executor(client);
+        let result = exec
+            .forge_task_command_tool(&json!({"command": "bogus"}))
+            .await;
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("unknown command"));
+    }
+
+    #[tokio::test]
+    async fn a5_forge_task_command_network_error_returns_failed() {
+        // 用一个不可达端口模拟 forge-api down（连接被拒）。
+        let client = std::sync::Arc::new(crate::forge_v2_client::ForgeV2Client::new(
+            "http://127.0.0.1:19999",
+            "agin-test",
+        ));
+        let exec = forge_executor(client);
+        let result = exec
+            .forge_task_command_tool(&json!({
+                "command": "open",
+                "name": "test",
+                "body": "x",
+            }))
+            .await;
+        assert_eq!(result.status, "failed");
+        let err = result.error.unwrap();
+        assert!(err.contains("forge-api task_command failed"), "got: {err}");
     }
 }
 

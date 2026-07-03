@@ -629,7 +629,7 @@ mod tests {
             subject: EntitlementSubject {
                 organization_id: "org-1".to_string(),
                 environment: "production".to_string(),
-                product_line: "ENTERPRISE_OS".to_string(),
+                product_line: "AGENT_X".to_string(),
                 fleet_id: Some("fleet-1".to_string()),
             },
             issued_at: Utc::now(),
@@ -651,7 +651,7 @@ mod tests {
             subject: EntitlementSubject {
                 organization_id: "org-1".to_string(),
                 environment: "production".to_string(),
-                product_line: "ENTERPRISE_OS".to_string(),
+                product_line: "AGENT_X".to_string(),
                 fleet_id: None,
             },
             issued_at: Utc::now(),

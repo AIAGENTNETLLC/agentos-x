@@ -528,6 +528,48 @@ impl PgMemoryBackend {
                 ))
             })?;
 
+        // 5. skill_embeddings 表（D-1：SkillEntity 向量检索·缺口 5 闭合·D-6 两 store 合一）
+        //    skill_id 与 skills/extracted_skills.json 的 SkillEntity.skill_id 对齐；
+        //    embedding vector(dim) 与 memory_entries 同维（默认 384）；
+        //    function 记录提取该 skill 的职能（自学习技能职能隔离用）；
+        //    entity_json 存完整 SkillEntity（D-6：pg 作主 store·json 文件降级为 fallback）。
+        let skill_embeddings_sql = format!(
+            r#"
+            CREATE TABLE IF NOT EXISTS skill_embeddings (
+                skill_id    TEXT        PRIMARY KEY,
+                embedding   vector({dim}) NOT NULL,
+                function    TEXT,
+                entity_json TEXT        NOT NULL,
+                updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            "#
+        );
+        sqlx::query(&skill_embeddings_sql)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| PgBackendError::Schema(format!("CREATE TABLE skill_embeddings: {e}")))?;
+
+        // D-6：旧表可能缺 entity_json 列·幂等补列（IF NOT EXISTS·PG 9.6+）。
+        let add_entity_json = "ALTER TABLE skill_embeddings ADD COLUMN IF NOT EXISTS entity_json TEXT";
+        sqlx::query(add_entity_json)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| PgBackendError::Schema(format!("ALTER TABLE skill_embeddings ADD entity_json: {e}")))?;
+
+        // 6. skill_embeddings HNSW 向量索引（cosine 距离·与 memory_entries 同策略）
+        sqlx::query(
+            "CREATE INDEX IF NOT EXISTS idx_skill_embeddings_embedding_hnsw \
+             ON skill_embeddings \
+             USING hnsw (embedding vector_cosine_ops)",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(|e| {
+            PgBackendError::Schema(format!(
+                "CREATE INDEX idx_skill_embeddings_embedding_hnsw: {e}"
+            ))
+        })?;
+
         Ok(())
     }
 
@@ -702,6 +744,96 @@ impl PgMemoryBackend {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    // ─── Skill CRUD（D-6 两 store 合一·pg 作主 store） ────────────────────────
+
+    /// D-6：upsert 一条 SkillEntity + 其 embedding 到 pg（entity_json 存完整序列化）。
+    ///
+    /// 幂等：ON CONFLICT (skill_id) DO UPDATE 更新 embedding/function/entity_json/updated_at。
+    /// `embedding` 维度必须与建表 dim 一致（默认 384）·空 vec 拒（NOT NULL 约束）。
+    pub async fn upsert_skill(
+        &self,
+        skill_id: &str,
+        embedding: &[f32],
+        function: Option<&str>,
+        entity_json: &str,
+    ) -> Result<(), PgBackendError> {
+        if embedding.is_empty() {
+            return Err(PgBackendError::Schema(
+                "upsert_skill: embedding must be non-empty (NOT NULL constraint)".to_string(),
+            ));
+        }
+        let vec_text = vec_to_pgvector_text(embedding);
+        sqlx::query(
+            r#"
+            INSERT INTO skill_embeddings (skill_id, embedding, function, entity_json, updated_at)
+            VALUES ($1, $2::vector, $3, $4, NOW())
+            ON CONFLICT (skill_id) DO UPDATE
+            SET embedding = EXCLUDED.embedding,
+                function = EXCLUDED.function,
+                entity_json = EXCLUDED.entity_json,
+                updated_at = NOW()
+            "#,
+        )
+        .bind(skill_id)
+        .bind(&vec_text)
+        .bind(function)
+        .bind(entity_json)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// D-6：从 pg 加载全部 SkillEntity（entity_json 反序列化）。
+    /// 返回 (skill_id, entity_json, function) 三元组·调用方反序列化 entity_json。
+    pub async fn load_all_skills_raw(
+        &self,
+    ) -> Result<Vec<(String, String, Option<String>)>, PgBackendError> {
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT skill_id, entity_json, function FROM skill_embeddings",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// D-6：pg 中 skill_embeddings 表的行数（用于判断是否需要从 json 回填）。
+    pub async fn count_skills(&self) -> Result<i64, PgBackendError> {
+        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM skill_embeddings")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(count.0)
+    }
+
+    /// D-3/D-4：按 embedding 向量检索 top-k 最相似 skill（cosine 距离）。
+    /// 返回 (skill_id, score, entity_json) 三元组·score = 1 - cosine_distance（::float8 强转避免 BigDecimal）。
+    pub async fn search_skills_by_vector(
+        &self,
+        query_embedding: &[f32],
+        k: i64,
+    ) -> Result<Vec<(String, f64, String)>, PgBackendError> {
+        if query_embedding.is_empty() {
+            return Ok(Vec::new());
+        }
+        let vec_text = vec_to_pgvector_text(query_embedding);
+        // score 用 ::float8 强转·pgvector `<=>` 返回 numeric·sqlx 0.8 无 bigdecimal feature
+        // → 直接在 SQL 内转 double precision 避免类型映射问题。
+        let rows: Vec<(String, f64, String)> = sqlx::query_as(
+            r#"
+            SELECT skill_id,
+                   (1 - (embedding <=> $1::vector))::float8 AS score,
+                   entity_json
+            FROM skill_embeddings
+            ORDER BY embedding <=> $1::vector
+            LIMIT $2
+            "#,
+        )
+        .bind(&vec_text)
+        .bind(k)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
     }
 }
 
@@ -985,5 +1117,172 @@ mod tests {
             .execute(&backend.pool)
             .await
             .unwrap();
+    }
+
+    /// D-6：upsert_skill + count_skills + load_all_skills_raw round-trip。
+    /// DATABASE_URL 未设时 graceful skip。
+    #[tokio::test]
+    async fn d6_upsert_count_load_skills_round_trip() {
+        let url = match std::env::var("DATABASE_URL") {
+            Ok(u) => u,
+            Err(_) => {
+                eprintln!("[d6_upsert_count_load_skills_round_trip] DATABASE_URL not set — skipping");
+                return;
+            }
+        };
+        let backend = PgMemoryBackend::connect_external(&url).await.unwrap();
+        backend.ensure_schema(crate::embedding::DEFAULT_EMBEDDING_DIM).await.unwrap();
+
+        let skill_id = format!("d6-skill-{}", uuid::Uuid::new_v4());
+        // 清理可能的残留
+        sqlx::query("DELETE FROM skill_embeddings WHERE skill_id = $1")
+            .bind(&skill_id)
+            .execute(&backend.pool)
+            .await
+            .unwrap();
+
+        let provider = crate::embedding::LocalDeterministicEmbedding::default();
+        use crate::embedding::EmbeddingProvider;
+        let emb = provider.embed("deploy nginx server").unwrap();
+        let entity_json = serde_json::json!({
+            "skill_id": skill_id,
+            "name": "deploy_nginx",
+            "description": "deploy nginx server",
+        })
+        .to_string();
+
+        // count before
+        let before = backend.count_skills().await.unwrap();
+
+        // upsert
+        backend
+            .upsert_skill(&skill_id, &emb, Some("Operations"), &entity_json)
+            .await
+            .expect("upsert_skill must succeed");
+
+        // count after should increment by 1
+        let after = backend.count_skills().await.unwrap();
+        assert_eq!(after, before + 1, "count_skills should reflect upsert");
+
+        // load_all_skills_raw should contain our skill
+        let rows = backend.load_all_skills_raw().await.unwrap();
+        let found = rows.iter().find(|(id, _, _)| id == &skill_id);
+        assert!(found.is_some(), "load_all_skills_raw should include upserted skill");
+        let (_, loaded_json, loaded_func) = found.unwrap();
+        assert_eq!(loaded_func.as_deref(), Some("Operations"));
+        let loaded: serde_json::Value = serde_json::from_str(loaded_json).unwrap();
+        assert_eq!(loaded["name"], "deploy_nginx");
+
+        // 清理
+        sqlx::query("DELETE FROM skill_embeddings WHERE skill_id = $1")
+            .bind(&skill_id)
+            .execute(&backend.pool)
+            .await
+            .unwrap();
+    }
+
+    /// D-6：upsert_skill 拒绝空 embedding（NOT NULL 约束）。
+    /// 不需要 DB 连接（验证在 SQL 之前的参数检查）。
+    #[tokio::test]
+    async fn d6_upsert_skill_rejects_empty_embedding() {
+        let url = match std::env::var("DATABASE_URL") {
+            Ok(u) => u,
+            Err(_) => {
+                eprintln!("[d6_upsert_skill_rejects_empty_embedding] DATABASE_URL not set — skipping");
+                return;
+            }
+        };
+        let backend = PgMemoryBackend::connect_external(&url).await.unwrap();
+        let result = backend
+            .upsert_skill("should-not-exist", &[], None, "{}")
+            .await;
+        assert!(
+            result.is_err(),
+            "upsert_skill with empty embedding must fail, got: {:?}",
+            result
+        );
+    }
+
+    /// D-6：search_skills_by_vector 按相似度排序返回 top-k。
+    /// DATABASE_URL 未设时 graceful skip。
+    #[tokio::test]
+    async fn d6_search_skills_by_vector_returns_top_k() {
+        let url = match std::env::var("DATABASE_URL") {
+            Ok(u) => u,
+            Err(_) => {
+                eprintln!("[d6_search_skills_by_vector_returns_top_k] DATABASE_URL not set — skipping");
+                return;
+            }
+        };
+        let backend = PgMemoryBackend::connect_external(&url).await.unwrap();
+        backend.ensure_schema(crate::embedding::DEFAULT_EMBEDDING_DIM).await.unwrap();
+
+        let provider = crate::embedding::LocalDeterministicEmbedding::default();
+        use crate::embedding::EmbeddingProvider;
+
+        // 写两条不同主题的 skill
+        let id_a = format!("d6-search-a-{}", uuid::Uuid::new_v4());
+        let id_b = format!("d6-search-b-{}", uuid::Uuid::new_v4());
+        for id in [&id_a, &id_b] {
+            sqlx::query("DELETE FROM skill_embeddings WHERE skill_id = $1")
+                .bind(id)
+                .execute(&backend.pool)
+                .await
+                .unwrap();
+        }
+
+        let emb_a = provider.embed("deploy nginx server").unwrap();
+        let emb_b = provider.embed("buy groceries milk bread").unwrap();
+        let json_a = serde_json::json!({"skill_id": id_a, "name": "deploy_nginx"}).to_string();
+        let json_b = serde_json::json!({"skill_id": id_b, "name": "buy_groceries"}).to_string();
+        backend.upsert_skill(&id_a, &emb_a, Some("Operations"), &json_a).await.unwrap();
+        backend.upsert_skill(&id_b, &emb_b, None, &json_b).await.unwrap();
+
+        // query 与 emb_a 同主题 → 应排第一
+        let query = provider.embed("deploy apache server").unwrap();
+        let hits = backend.search_skills_by_vector(&query, 2).await.unwrap();
+        assert!(!hits.is_empty(), "search should return results");
+        let top = &hits[0];
+        assert_eq!(top.0, id_a, "top-1 should be deploy_nginx skill");
+        assert!(top.1 > 0.0, "score should be positive, got {}", top.1);
+
+        // 清理
+        for id in [&id_a, &id_b] {
+            sqlx::query("DELETE FROM skill_embeddings WHERE skill_id = $1")
+                .bind(id)
+                .execute(&backend.pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// D-6：load_skill_store_with_pg 在 pg 未配置时回退到 json-only（返回值 ≥ 0）。
+    /// 不需要 DB（保证没有 DATABASE_URL 时走 json-only 路径）。
+    #[tokio::test]
+    async fn d6_load_skill_store_with_pg_falls_back_to_json_without_db() {
+        // 临时移除 DATABASE_URL / AX_DATABASE_URL（仅本测试范围内）
+        let saved_db = std::env::var("DATABASE_URL").ok();
+        let saved_ax = std::env::var("AX_DATABASE_URL").ok();
+        std::env::remove_var("DATABASE_URL");
+        std::env::remove_var("AX_DATABASE_URL");
+
+        // 构造一个空的 RuntimeShell（不依赖 pg）·用临时 storage_path 避免污染真实 home。
+        let tmp_storage = std::env::temp_dir().join(format!("agentx-d6-fallback-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp_storage).unwrap();
+        let agent = crate::runtime::RuntimeShell::new(tmp_storage.clone());
+
+        // 不应 panic·返回 usize（空 home → 0 条技能也合法）
+        let n = agent.load_skill_store_with_pg().await;
+        assert!(n < usize::MAX, "fallback should return finite count, got {n}");
+
+        // 清理
+        let _ = std::fs::remove_dir_all(&tmp_storage);
+        // 恢复环境变量
+        if let Some(v) = saved_db {
+            std::env::set_var("DATABASE_URL", v);
+        }
+        if let Some(v) = saved_ax {
+            std::env::set_var("AX_DATABASE_URL", v);
+        }
     }
 }

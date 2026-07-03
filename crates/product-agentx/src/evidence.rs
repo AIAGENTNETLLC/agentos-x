@@ -528,537 +528,6 @@ impl AcceptanceReport {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryProduct {
-    EnterpriseOs,
-    Im,
-    AgentX,
-    Website,
-}
-
-impl DeliveryProduct {
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            Self::EnterpriseOs => "Enterprise OS",
-            Self::Im => "IM",
-            Self::AgentX => "AGENT X",
-            Self::Website => "WEBSITE",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ProductDeliveryStage {
-    DeployInitializeSelfCheck,
-    DeployInitializeHealthCheck,
-    InstallSelfCheckUpgradeRollback,
-    PublicSalesPortalCustomerDeliveryStatus,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ProductDeliveryStatus {
-    Accepted,
-    Blocked,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryProfileScope {
-    ProfileNeutral,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
-pub struct ProductDeliveryRequirement {
-    pub blocker: String,
-    pub satisfied: bool,
-}
-
-impl ProductDeliveryRequirement {
-    pub fn new(blocker: &str, satisfied: bool) -> Self {
-        Self {
-            blocker: blocker.to_string(),
-            satisfied,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
-pub struct ProductDeliveryEntry {
-    pub product: DeliveryProduct,
-    pub product_name: String,
-    pub stage: ProductDeliveryStage,
-    pub profile_scope: DeliveryProfileScope,
-    pub status: ProductDeliveryStatus,
-    pub accepted: bool,
-    pub requirements: Vec<ProductDeliveryRequirement>,
-    pub blockers: Vec<String>,
-}
-
-impl ProductDeliveryEntry {
-    pub fn new(
-        product: DeliveryProduct,
-        stage: ProductDeliveryStage,
-        requirements: Vec<ProductDeliveryRequirement>,
-    ) -> Self {
-        let blockers = requirements
-            .iter()
-            .filter(|requirement| !requirement.satisfied)
-            .map(|requirement| requirement.blocker.clone())
-            .collect::<Vec<_>>();
-        let accepted = blockers.is_empty();
-        Self {
-            product,
-            product_name: product.display_name().to_string(),
-            stage,
-            profile_scope: DeliveryProfileScope::ProfileNeutral,
-            status: if accepted {
-                ProductDeliveryStatus::Accepted
-            } else {
-                ProductDeliveryStatus::Blocked
-            },
-            accepted,
-            requirements,
-            blockers,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, ToSchema)]
-pub struct FourProductDeliveryEvidenceStatus {
-    #[serde(default)]
-    pub enterprise_os_release_artifact_ok: bool,
-    #[serde(default)]
-    pub enterprise_os_delivery_handshake_ok: bool,
-    #[serde(default)]
-    pub enterprise_os_runtime_self_check_ok: bool,
-    #[serde(default)]
-    pub im_release_artifacts_ok: bool,
-    #[serde(default)]
-    pub im_delivery_handshake_ok: bool,
-    #[serde(default)]
-    pub im_runtime_health_check_ok: bool,
-    #[serde(default)]
-    pub agentx_signed_package_ok: bool,
-    #[serde(default)]
-    pub agentx_install_self_check_ok: bool,
-    #[serde(default)]
-    pub agentx_upgrade_rollback_ok: bool,
-    #[serde(default)]
-    pub website_public_sales_entry_ok: bool,
-    #[serde(default)]
-    pub website_public_domain_release_ok: bool,
-    #[serde(default)]
-    pub website_customer_portal_delivery_status_ok: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
-pub struct FourProductDeliveryReport {
-    pub report_id: String,
-    #[serde(default)]
-    pub order_id: Option<String>,
-    pub status: ProductDeliveryStatus,
-    pub accepted: bool,
-    pub delivery_entries: Vec<ProductDeliveryEntry>,
-    pub blockers: Vec<String>,
-    pub evidence_refs: Vec<String>,
-    pub generated_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CommercialDeliveryTier {
-    Free,
-    Paid,
-    Enterprise,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, ToSchema)]
-pub struct CommercialDeliveryEvidenceStatus {
-    #[serde(default)]
-    pub hosted_im_service_ok: bool,
-    #[serde(default)]
-    pub im_agentx_notification_ok: bool,
-    #[serde(default)]
-    pub agentx_basic_package_ok: bool,
-    #[serde(default)]
-    pub agentx_basic_heartbeat_ok: bool,
-    #[serde(default)]
-    pub enterprise_os_self_deploy_package_ok: bool,
-    #[serde(default)]
-    pub enterprise_os_license_handoff_ok: bool,
-    #[serde(default)]
-    pub enterprise_os_backup_restore_ok: bool,
-    #[serde(default)]
-    pub agentx_standard_package_ok: bool,
-    #[serde(default)]
-    pub agentx_enterprise_os_registration_ok: bool,
-    #[serde(default)]
-    pub agentx_task_execution_receipt_ok: bool,
-    #[serde(default)]
-    pub im_enterprise_delivery_decision_ok: bool,
-    #[serde(default)]
-    pub enterprise_contract_entitlement_ok: bool,
-    #[serde(default)]
-    pub customer_environment_deploy_ok: bool,
-    #[serde(default)]
-    pub agentx_batch_package_ok: bool,
-    #[serde(default)]
-    pub fleet_bootstrap_handoff_ok: bool,
-    #[serde(default)]
-    pub backup_restore_rollback_drill_ok: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
-pub struct CommercialDeliveryEntry {
-    pub product: String,
-    pub product_name: String,
-    pub artifact: String,
-    pub stage: String,
-    pub tier: CommercialDeliveryTier,
-    pub status: ProductDeliveryStatus,
-    pub accepted: bool,
-    pub requirements: Vec<ProductDeliveryRequirement>,
-    pub blockers: Vec<String>,
-}
-
-impl CommercialDeliveryEntry {
-    pub fn new(
-        tier: CommercialDeliveryTier,
-        product: &str,
-        product_name: &str,
-        artifact: &str,
-        stage: &str,
-        requirements: Vec<ProductDeliveryRequirement>,
-    ) -> Self {
-        let blockers = requirements
-            .iter()
-            .filter(|requirement| !requirement.satisfied)
-            .map(|requirement| requirement.blocker.clone())
-            .collect::<Vec<_>>();
-        let accepted = blockers.is_empty();
-        Self {
-            product: product.to_string(),
-            product_name: product_name.to_string(),
-            artifact: artifact.to_string(),
-            stage: stage.to_string(),
-            tier,
-            status: if accepted {
-                ProductDeliveryStatus::Accepted
-            } else {
-                ProductDeliveryStatus::Blocked
-            },
-            accepted,
-            requirements,
-            blockers,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
-pub struct CommercialDeliveryReport {
-    pub report_id: String,
-    #[serde(default)]
-    pub order_id: Option<String>,
-    pub tier: CommercialDeliveryTier,
-    pub status: ProductDeliveryStatus,
-    pub accepted: bool,
-    pub delivery_entries: Vec<CommercialDeliveryEntry>,
-    pub blockers: Vec<String>,
-    pub evidence_refs: Vec<String>,
-    pub generated_at: DateTime<Utc>,
-}
-
-impl CommercialDeliveryReport {
-    pub fn generate(
-        tier: CommercialDeliveryTier,
-        order_id: Option<String>,
-        status: CommercialDeliveryEvidenceStatus,
-        evidence_refs: Vec<String>,
-    ) -> Self {
-        let delivery_entries = match tier {
-            CommercialDeliveryTier::Free => vec![
-                CommercialDeliveryEntry::new(
-                    tier,
-                    "im_free",
-                    "IM",
-                    "agentnet-im-service-entry",
-                    "agentnet_hosted_im_available",
-                    vec![ProductDeliveryRequirement::new(
-                        "im_hosted_service_entry_required",
-                        status.hosted_im_service_ok,
-                    )],
-                ),
-                CommercialDeliveryEntry::new(
-                    tier,
-                    "agent_x_basic",
-                    "AGENT X",
-                    "agentx-basic-package",
-                    "download_install_heartbeat_basic",
-                    vec![
-                        ProductDeliveryRequirement::new(
-                            "agentx_basic_package_required",
-                            status.agentx_basic_package_ok,
-                        ),
-                        ProductDeliveryRequirement::new(
-                            "agentx_basic_heartbeat_evidence_required",
-                            status.agentx_basic_heartbeat_ok,
-                        ),
-                    ],
-                ),
-            ],
-            CommercialDeliveryTier::Paid => vec![
-                CommercialDeliveryEntry::new(
-                    tier,
-                    "enterprise_os",
-                    "Enterprise OS",
-                    "enterprise-os-self-deploy-package",
-                    "download_self_deploy_initialize_license_healthcheck",
-                    vec![
-                        ProductDeliveryRequirement::new(
-                            "enterprise_os_self_deploy_package_required",
-                            status.enterprise_os_self_deploy_package_ok,
-                        ),
-                        ProductDeliveryRequirement::new(
-                            "enterprise_os_license_handoff_required",
-                            status.enterprise_os_license_handoff_ok,
-                        ),
-                        ProductDeliveryRequirement::new(
-                            "enterprise_os_backup_restore_evidence_required",
-                            status.enterprise_os_backup_restore_ok,
-                        ),
-                    ],
-                ),
-                CommercialDeliveryEntry::new(
-                    tier,
-                    "agent_x",
-                    "AGENT X",
-                    "agentx-standard-package",
-                    "download_install_register_to_customer_enterprise_os",
-                    vec![
-                        ProductDeliveryRequirement::new(
-                            "agentx_standard_package_required",
-                            status.agentx_standard_package_ok,
-                        ),
-                        ProductDeliveryRequirement::new(
-                            "agentx_enterprise_os_registration_evidence_required",
-                            status.agentx_enterprise_os_registration_ok,
-                        ),
-                        ProductDeliveryRequirement::new(
-                            "agentx_task_execution_receipt_required",
-                            status.agentx_task_execution_receipt_ok,
-                        ),
-                    ],
-                ),
-                CommercialDeliveryEntry::new(
-                    tier,
-                    "im",
-                    "IM",
-                    "agentnet-im-service-and-client-entry",
-                    "hosted_im_client_notification_approval_entry",
-                    vec![
-                        ProductDeliveryRequirement::new(
-                            "im_hosted_service_entry_required",
-                            status.hosted_im_service_ok,
-                        ),
-                        ProductDeliveryRequirement::new(
-                            "im_agentx_notification_evidence_required",
-                            status.im_agentx_notification_ok,
-                        ),
-                    ],
-                ),
-            ],
-            CommercialDeliveryTier::Enterprise => vec![
-                CommercialDeliveryEntry::new(
-                    tier,
-                    "enterprise_os_private",
-                    "Enterprise OS",
-                    "enterprise-os-private-delivery-package",
-                    "customer_environment_private_or_dedicated_deploy",
-                    vec![
-                        ProductDeliveryRequirement::new(
-                            "enterprise_contract_entitlement_required",
-                            status.enterprise_contract_entitlement_ok,
-                        ),
-                        ProductDeliveryRequirement::new(
-                            "customer_environment_deploy_evidence_required",
-                            status.customer_environment_deploy_ok,
-                        ),
-                        ProductDeliveryRequirement::new(
-                            "backup_restore_rollback_drill_required",
-                            status.backup_restore_rollback_drill_ok,
-                        ),
-                    ],
-                ),
-                CommercialDeliveryEntry::new(
-                    tier,
-                    "im_private",
-                    "IM",
-                    "im-private-or-hosted-enterprise-entry",
-                    "private_or_hosted_enterprise_im_delivery",
-                    vec![ProductDeliveryRequirement::new(
-                        "im_enterprise_delivery_decision_required",
-                        status.im_enterprise_delivery_decision_ok,
-                    )],
-                ),
-                CommercialDeliveryEntry::new(
-                    tier,
-                    "agent_x_enterprise",
-                    "AGENT X",
-                    "agentx-enterprise-batch-package",
-                    "fleet_bootstrap_batch_install_audit_handoff",
-                    vec![
-                        ProductDeliveryRequirement::new(
-                            "agentx_batch_package_required",
-                            status.agentx_batch_package_ok,
-                        ),
-                        ProductDeliveryRequirement::new(
-                            "fleet_bootstrap_handoff_required",
-                            status.fleet_bootstrap_handoff_ok,
-                        ),
-                    ],
-                ),
-            ],
-        };
-        let blockers = delivery_entries
-            .iter()
-            .flat_map(|entry| entry.blockers.iter().cloned())
-            .collect::<Vec<_>>();
-        let accepted = blockers.is_empty();
-        Self {
-            report_id: format!("cdr-{}", uuid::Uuid::new_v4()),
-            order_id,
-            tier,
-            status: if accepted {
-                ProductDeliveryStatus::Accepted
-            } else {
-                ProductDeliveryStatus::Blocked
-            },
-            accepted,
-            delivery_entries,
-            blockers,
-            evidence_refs,
-            generated_at: Utc::now(),
-        }
-    }
-
-    pub fn product_entry(&self, product: &str) -> Option<&CommercialDeliveryEntry> {
-        self.delivery_entries
-            .iter()
-            .find(|entry| entry.product == product)
-    }
-}
-
-impl FourProductDeliveryReport {
-    pub fn generate(
-        order_id: Option<String>,
-        status: FourProductDeliveryEvidenceStatus,
-        evidence_refs: Vec<String>,
-    ) -> Self {
-        let delivery_entries = vec![
-            ProductDeliveryEntry::new(
-                DeliveryProduct::EnterpriseOs,
-                ProductDeliveryStage::DeployInitializeSelfCheck,
-                vec![
-                    ProductDeliveryRequirement::new(
-                        "enterprise_os_release_artifact_required",
-                        status.enterprise_os_release_artifact_ok,
-                    ),
-                    ProductDeliveryRequirement::new(
-                        "enterprise_os_delivery_handshake_required",
-                        status.enterprise_os_delivery_handshake_ok,
-                    ),
-                    ProductDeliveryRequirement::new(
-                        "enterprise_os_runtime_self_check_required",
-                        status.enterprise_os_runtime_self_check_ok,
-                    ),
-                ],
-            ),
-            ProductDeliveryEntry::new(
-                DeliveryProduct::Im,
-                ProductDeliveryStage::DeployInitializeHealthCheck,
-                vec![
-                    ProductDeliveryRequirement::new(
-                        "im_release_artifacts_required",
-                        status.im_release_artifacts_ok,
-                    ),
-                    ProductDeliveryRequirement::new(
-                        "im_delivery_handshake_required",
-                        status.im_delivery_handshake_ok,
-                    ),
-                    ProductDeliveryRequirement::new(
-                        "im_runtime_health_check_required",
-                        status.im_runtime_health_check_ok,
-                    ),
-                ],
-            ),
-            ProductDeliveryEntry::new(
-                DeliveryProduct::AgentX,
-                ProductDeliveryStage::InstallSelfCheckUpgradeRollback,
-                vec![
-                    ProductDeliveryRequirement::new(
-                        "agentx_signed_package_required",
-                        status.agentx_signed_package_ok,
-                    ),
-                    ProductDeliveryRequirement::new(
-                        "agentx_install_self_check_required",
-                        status.agentx_install_self_check_ok,
-                    ),
-                    ProductDeliveryRequirement::new(
-                        "agentx_install_upgrade_rollback_evidence_required",
-                        status.agentx_upgrade_rollback_ok,
-                    ),
-                ],
-            ),
-            ProductDeliveryEntry::new(
-                DeliveryProduct::Website,
-                ProductDeliveryStage::PublicSalesPortalCustomerDeliveryStatus,
-                vec![
-                    ProductDeliveryRequirement::new(
-                        "website_public_sales_entry_required",
-                        status.website_public_sales_entry_ok,
-                    ),
-                    ProductDeliveryRequirement::new(
-                        "website_public_domain_release_required",
-                        status.website_public_domain_release_ok,
-                    ),
-                    ProductDeliveryRequirement::new(
-                        "website_customer_portal_delivery_status_required",
-                        status.website_customer_portal_delivery_status_ok,
-                    ),
-                ],
-            ),
-        ];
-        let blockers = delivery_entries
-            .iter()
-            .flat_map(|entry| entry.blockers.iter().cloned())
-            .collect::<Vec<_>>();
-        let accepted = blockers.is_empty();
-        Self {
-            report_id: format!("fpdr-{}", uuid::Uuid::new_v4()),
-            order_id,
-            status: if accepted {
-                ProductDeliveryStatus::Accepted
-            } else {
-                ProductDeliveryStatus::Blocked
-            },
-            accepted,
-            delivery_entries,
-            blockers,
-            evidence_refs,
-            generated_at: Utc::now(),
-        }
-    }
-
-    pub fn product_entry(&self, product: DeliveryProduct) -> Option<&ProductDeliveryEntry> {
-        self.delivery_entries
-            .iter()
-            .find(|entry| entry.product == product)
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct FaultSummary {
     pub fault_id: String,
@@ -1335,6 +804,108 @@ impl EvidenceStore {
     }
 }
 
+// ─── 商业交付证据类型（CLI 兼容 stub · 旧 EOS 胖层瘦身后保留 CLI 接口） ──────────
+// 这些类型在 EOS 收缩为 gating 薄层后从核心移除·但 agentx-cli 的 delivery/package
+// 子命令仍引用·此处保留最小 stub 让 CLI 编译通过·不恢复已删除的业务逻辑。
+
+/// 商业交付档位（Free / Paid / Enterprise）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CommercialDeliveryTier {
+    Free,
+    Paid,
+    Enterprise,
+}
+
+/// 商业交付证据状态（各档位证据项 OK 标志·全 false 默认）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct CommercialDeliveryEvidenceStatus {
+    pub hosted_im_service_ok: bool,
+    pub agentx_basic_package_ok: bool,
+    pub agentx_basic_heartbeat_ok: bool,
+    pub enterprise_os_self_deploy_package_ok: bool,
+    pub enterprise_os_license_handoff_ok: bool,
+    pub enterprise_os_backup_restore_ok: bool,
+    pub agentx_standard_package_ok: bool,
+    pub agentx_enterprise_os_registration_ok: bool,
+    pub agentx_task_execution_receipt_ok: bool,
+    pub im_agentx_notification_ok: bool,
+    pub enterprise_contract_entitlement_ok: bool,
+    pub customer_environment_deploy_ok: bool,
+    pub im_enterprise_delivery_decision_ok: bool,
+    pub agentx_batch_package_ok: bool,
+    pub fleet_bootstrap_handoff_ok: bool,
+    pub backup_restore_rollback_drill_ok: bool,
+}
+
+/// 商业交付报告（CLI 兼容 stub·只保留 tier 字段供 CLI 判断）。
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct CommercialDeliveryReport {
+    pub tier: CommercialDeliveryTier,
+    pub order_id: Option<String>,
+    pub status: CommercialDeliveryEvidenceStatus,
+    pub evidence_refs: Vec<String>,
+    pub generated_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl CommercialDeliveryReport {
+    pub fn generate(
+        tier: CommercialDeliveryTier,
+        order_id: Option<String>,
+        status: CommercialDeliveryEvidenceStatus,
+        evidence_refs: Vec<String>,
+    ) -> Self {
+        Self {
+            tier,
+            order_id,
+            status,
+            evidence_refs,
+            generated_at: chrono::Utc::now(),
+        }
+    }
+}
+
+/// 四产品交付证据状态（EOS/IM/AgentX/Website 各证据项 OK 标志）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct FourProductDeliveryEvidenceStatus {
+    pub enterprise_os_release_artifact_ok: bool,
+    pub enterprise_os_delivery_handshake_ok: bool,
+    pub enterprise_os_runtime_self_check_ok: bool,
+    pub im_release_artifacts_ok: bool,
+    pub im_delivery_handshake_ok: bool,
+    pub im_runtime_health_check_ok: bool,
+    pub agentx_signed_package_ok: bool,
+    pub agentx_install_self_check_ok: bool,
+    pub agentx_upgrade_rollback_ok: bool,
+    pub website_public_sales_entry_ok: bool,
+    pub website_public_domain_release_ok: bool,
+    pub website_customer_portal_delivery_status_ok: bool,
+}
+
+/// 四产品交付报告（CLI 兼容 stub）。
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct FourProductDeliveryReport {
+    pub order_id: Option<String>,
+    pub status: FourProductDeliveryEvidenceStatus,
+    pub evidence_refs: Vec<String>,
+    pub generated_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl FourProductDeliveryReport {
+    pub fn generate(
+        order_id: Option<String>,
+        status: FourProductDeliveryEvidenceStatus,
+        evidence_refs: Vec<String>,
+    ) -> Self {
+        Self {
+            order_id,
+            status,
+            evidence_refs,
+            generated_at: chrono::Utc::now(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1548,256 +1119,6 @@ mod tests {
         let mut tampered = evidence.clone();
         tampered.platform_receipt = Some("receipt-other".to_string());
         assert!(!tampered.checksum_valid());
-    }
-
-    #[test]
-    fn test_four_product_delivery_report_blocks_by_default() {
-        let report = FourProductDeliveryReport::generate(None, Default::default(), Vec::new());
-        assert!(!report.accepted);
-        assert_eq!(report.status, ProductDeliveryStatus::Blocked);
-        assert_eq!(report.delivery_entries.len(), 4);
-        assert!(report
-            .product_entry(DeliveryProduct::EnterpriseOs)
-            .unwrap()
-            .blockers
-            .contains(&"enterprise_os_release_artifact_required".to_string()));
-        assert!(report
-            .product_entry(DeliveryProduct::Im)
-            .unwrap()
-            .blockers
-            .contains(&"im_release_artifacts_required".to_string()));
-        assert!(report
-            .product_entry(DeliveryProduct::AgentX)
-            .unwrap()
-            .blockers
-            .contains(&"agentx_install_upgrade_rollback_evidence_required".to_string()));
-        assert!(report
-            .product_entry(DeliveryProduct::Website)
-            .unwrap()
-            .blockers
-            .contains(&"website_public_domain_release_required".to_string()));
-    }
-
-    #[test]
-    fn test_four_product_delivery_report_rejects_website_only_readiness() {
-        let report = FourProductDeliveryReport::generate(
-            Some("order-1".to_string()),
-            FourProductDeliveryEvidenceStatus {
-                website_public_sales_entry_ok: true,
-                website_public_domain_release_ok: true,
-                website_customer_portal_delivery_status_ok: true,
-                ..Default::default()
-            },
-            vec!["ev-website".to_string()],
-        );
-        assert!(!report.accepted);
-        assert!(
-            report
-                .product_entry(DeliveryProduct::Website)
-                .unwrap()
-                .accepted
-        );
-        assert!(
-            !report
-                .product_entry(DeliveryProduct::EnterpriseOs)
-                .unwrap()
-                .accepted
-        );
-        assert!(!report.product_entry(DeliveryProduct::Im).unwrap().accepted);
-        assert!(
-            !report
-                .product_entry(DeliveryProduct::AgentX)
-                .unwrap()
-                .accepted
-        );
-        assert!(report
-            .blockers
-            .contains(&"agentx_install_upgrade_rollback_evidence_required".to_string()));
-    }
-
-    #[test]
-    fn test_four_product_delivery_report_requires_agentx_upgrade_rollback() {
-        let report = FourProductDeliveryReport::generate(
-            None,
-            FourProductDeliveryEvidenceStatus {
-                enterprise_os_release_artifact_ok: true,
-                enterprise_os_delivery_handshake_ok: true,
-                enterprise_os_runtime_self_check_ok: true,
-                im_release_artifacts_ok: true,
-                im_delivery_handshake_ok: true,
-                im_runtime_health_check_ok: true,
-                agentx_signed_package_ok: true,
-                agentx_install_self_check_ok: true,
-                agentx_upgrade_rollback_ok: false,
-                website_public_sales_entry_ok: true,
-                website_public_domain_release_ok: true,
-                website_customer_portal_delivery_status_ok: true,
-            },
-            vec!["ev-without-rollback".to_string()],
-        );
-        let agentx = report.product_entry(DeliveryProduct::AgentX).unwrap();
-        assert!(!report.accepted);
-        assert!(!agentx.accepted);
-        assert_eq!(
-            agentx.stage,
-            ProductDeliveryStage::InstallSelfCheckUpgradeRollback
-        );
-        assert_eq!(
-            agentx.blockers,
-            vec!["agentx_install_upgrade_rollback_evidence_required"]
-        );
-    }
-
-    #[test]
-    fn test_four_product_delivery_report_accepts_only_full_path() {
-        let report = FourProductDeliveryReport::generate(
-            Some("order-1".to_string()),
-            FourProductDeliveryEvidenceStatus {
-                enterprise_os_release_artifact_ok: true,
-                enterprise_os_delivery_handshake_ok: true,
-                enterprise_os_runtime_self_check_ok: true,
-                im_release_artifacts_ok: true,
-                im_delivery_handshake_ok: true,
-                im_runtime_health_check_ok: true,
-                agentx_signed_package_ok: true,
-                agentx_install_self_check_ok: true,
-                agentx_upgrade_rollback_ok: true,
-                website_public_sales_entry_ok: true,
-                website_public_domain_release_ok: true,
-                website_customer_portal_delivery_status_ok: true,
-            },
-            vec![
-                "ev-enterprise-os".to_string(),
-                "ev-im".to_string(),
-                "ev-agentx".to_string(),
-                "ev-website".to_string(),
-            ],
-        );
-        assert!(report.accepted);
-        assert_eq!(report.status, ProductDeliveryStatus::Accepted);
-        assert!(report.blockers.is_empty());
-        assert!(report.delivery_entries.iter().all(|entry| entry.accepted));
-    }
-
-    #[test]
-    fn test_commercial_delivery_report_free_tier_blocks_by_default() {
-        let report = CommercialDeliveryReport::generate(
-            CommercialDeliveryTier::Free,
-            None,
-            Default::default(),
-            Vec::new(),
-        );
-        assert!(!report.accepted);
-        assert_eq!(report.status, ProductDeliveryStatus::Blocked);
-        assert_eq!(report.delivery_entries.len(), 2);
-        assert!(report.product_entry("enterprise_os").is_none());
-        assert!(report.product_entry("im_free").is_some());
-        assert!(report.product_entry("agent_x_basic").is_some());
-        assert!(report
-            .blockers
-            .contains(&"im_hosted_service_entry_required".to_string()));
-        assert!(report
-            .blockers
-            .contains(&"agentx_basic_package_required".to_string()));
-        assert!(report
-            .blockers
-            .contains(&"agentx_basic_heartbeat_evidence_required".to_string()));
-    }
-
-    #[test]
-    fn test_commercial_delivery_report_paid_tier_accepts_self_deploy_chain() {
-        let report = CommercialDeliveryReport::generate(
-            CommercialDeliveryTier::Paid,
-            Some("order-paid".to_string()),
-            CommercialDeliveryEvidenceStatus {
-                hosted_im_service_ok: true,
-                im_agentx_notification_ok: true,
-                enterprise_os_self_deploy_package_ok: true,
-                enterprise_os_license_handoff_ok: true,
-                enterprise_os_backup_restore_ok: true,
-                agentx_standard_package_ok: true,
-                agentx_enterprise_os_registration_ok: true,
-                agentx_task_execution_receipt_ok: true,
-                ..Default::default()
-            },
-            vec!["delivery/enterprise_os_self_deploy_package.json".to_string()],
-        );
-        assert!(report.accepted);
-        assert_eq!(report.status, ProductDeliveryStatus::Accepted);
-        assert_eq!(report.tier, CommercialDeliveryTier::Paid);
-        assert_eq!(report.order_id.as_deref(), Some("order-paid"));
-        assert!(report.blockers.is_empty());
-        assert!(report.product_entry("enterprise_os").unwrap().accepted);
-        assert!(report.product_entry("agent_x").unwrap().accepted);
-        assert!(report.product_entry("im").unwrap().accepted);
-        assert!(report.product_entry("agent_x_basic").is_none());
-    }
-
-    #[test]
-    fn test_commercial_delivery_report_paid_tier_requires_agentx_task_receipt() {
-        let report = CommercialDeliveryReport::generate(
-            CommercialDeliveryTier::Paid,
-            Some("order-paid".to_string()),
-            CommercialDeliveryEvidenceStatus {
-                hosted_im_service_ok: true,
-                im_agentx_notification_ok: true,
-                enterprise_os_self_deploy_package_ok: true,
-                enterprise_os_license_handoff_ok: true,
-                enterprise_os_backup_restore_ok: true,
-                agentx_standard_package_ok: true,
-                agentx_enterprise_os_registration_ok: true,
-                agentx_task_execution_receipt_ok: false,
-                ..Default::default()
-            },
-            vec![],
-        );
-        assert!(!report.accepted);
-        let agentx = report.product_entry("agent_x").unwrap();
-        assert!(!agentx.accepted);
-        assert_eq!(
-            agentx.blockers,
-            vec!["agentx_task_execution_receipt_required"]
-        );
-        assert!(report
-            .blockers
-            .contains(&"agentx_task_execution_receipt_required".to_string()));
-    }
-
-    #[test]
-    fn test_commercial_delivery_report_enterprise_tier_requires_custom_handoff() {
-        let report = CommercialDeliveryReport::generate(
-            CommercialDeliveryTier::Enterprise,
-            Some("contract-1".to_string()),
-            CommercialDeliveryEvidenceStatus {
-                enterprise_contract_entitlement_ok: true,
-                customer_environment_deploy_ok: true,
-                backup_restore_rollback_drill_ok: true,
-                im_enterprise_delivery_decision_ok: true,
-                agentx_batch_package_ok: true,
-                fleet_bootstrap_handoff_ok: false,
-                hosted_im_service_ok: true,
-                ..Default::default()
-            },
-            vec![],
-        );
-        assert!(!report.accepted);
-        assert_eq!(report.delivery_entries.len(), 3);
-        assert!(
-            report
-                .product_entry("enterprise_os_private")
-                .unwrap()
-                .accepted
-        );
-        assert!(report.product_entry("im_private").unwrap().accepted);
-        let agentx = report.product_entry("agent_x_enterprise").unwrap();
-        assert!(!agentx.accepted);
-        assert_eq!(agentx.blockers, vec!["fleet_bootstrap_handoff_required"]);
-        assert!(report
-            .blockers
-            .contains(&"fleet_bootstrap_handoff_required".to_string()));
-        assert!(!report
-            .blockers
-            .contains(&"im_enterprise_delivery_decision_required".to_string()));
     }
 
     #[test]

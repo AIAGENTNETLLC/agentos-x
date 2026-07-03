@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
+// C-2：引入 AgentFunction 用于 OrgBinding.function 字段 + AgentRoleBinding 复合结构。
+// AgentFunction 与 AgentRole 正交（见 agent_function.rs 模块文档）。
+use crate::agent_function::AgentFunction;
+
 type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ToSchema)]
@@ -149,6 +153,10 @@ pub struct OrgBinding {
     pub organization_name: String,
     pub bound_at: DateTime<Utc>,
     pub role: AgentRole,
+    /// C-2：职能类型（与权限级 `role` 正交）。旧 identity.json 不含此字段时反序列化为
+    /// `None`（`#[serde(default)]` 保向下兼容·缺省 = 通用助理 = 无职能硬门）。
+    #[serde(default)]
+    pub function: Option<AgentFunction>,
     pub environment: String,
 }
 
@@ -192,6 +200,34 @@ impl AgentRole {
             .as_deref()
             .and_then(Self::from_str_ci)
             .unwrap_or(Self::Worker)
+    }
+}
+
+/// C-2：权限角色 + 职能类型复合绑定（用于 roster/identity 携带双轴信息）。
+///
+/// - `role` = 权限级别（Worker/Observer/Admin/Delegate·向下兼容旧字段）；
+/// - `function` = 职能类型（财务/客服/...·与权限正交）。
+///
+/// 与 `OrgBinding` 区别：`OrgBinding` 携带 organization_id/environment 等组织维度信息，
+/// `AgentRoleBinding` 只管 role × function 双轴，用于不依赖组织上下文的轻量绑定场景
+/// （如注册时声明、roster 配置、FleetRoster peer 元数据）。
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct AgentRoleBinding {
+    pub role: AgentRole,
+    /// 职能类型；缺省 = None = 通用助理（无职能硬门·legacy 兼容）。
+    #[serde(default)]
+    pub function: Option<AgentFunction>,
+}
+
+impl AgentRoleBinding {
+    /// 构造只含权限角色、无职能的 binding（等价旧行为）。
+    pub fn from_role(role: AgentRole) -> Self {
+        Self { role, function: None }
+    }
+
+    /// 构造权限 + 职能双轴 binding。
+    pub fn new(role: AgentRole, function: AgentFunction) -> Self {
+        Self { role, function: Some(function) }
     }
 }
 
@@ -1370,11 +1406,51 @@ impl RegistrationFlow {
         role: AgentRole,
         environment: &str,
     ) -> Result<OrgBinding, RegistrationError> {
+        // C-2：legacy 4 参签名 → function 字段缺省 None（向下兼容·旧调用点不变）。
+        self.bind_organization_impl(
+            organization_id,
+            organization_name,
+            role,
+            None,
+            environment,
+        )
+    }
+
+    /// C-2：携带职能类型的组织绑定（新调用点用）。
+    ///
+    /// `function` = 该 daemon/agent 在组织内的职能（财务/客服/...）；`None` = 通用助理。
+    /// 写入 `OrgBinding.function` 字段，供后续职能硬门/调度路由读取。
+    pub fn bind_organization_with_function(
+        &self,
+        organization_id: &str,
+        organization_name: &str,
+        role: AgentRole,
+        function: Option<AgentFunction>,
+        environment: &str,
+    ) -> Result<OrgBinding, RegistrationError> {
+        self.bind_organization_impl(
+            organization_id,
+            organization_name,
+            role,
+            function,
+            environment,
+        )
+    }
+
+    fn bind_organization_impl(
+        &self,
+        organization_id: &str,
+        organization_name: &str,
+        role: AgentRole,
+        function: Option<AgentFunction>,
+        environment: &str,
+    ) -> Result<OrgBinding, RegistrationError> {
         let binding = OrgBinding {
             organization_id: organization_id.to_string(),
             organization_name: organization_name.to_string(),
             bound_at: Utc::now(),
             role,
+            function,
             environment: environment.to_string(),
         };
 
@@ -2266,6 +2342,66 @@ mod tests {
         let flow = RegistrationFlow::new(dir.path().to_path_buf());
         let result = flow.bind_organization("org-1", "Test Org", AgentRole::Worker, "production");
         assert!(result.is_err());
+    }
+
+    /// C-2：旧 identity.json/binding.json 不含 `function` 字段时反序列化为 `None`
+    /// （向下兼容·确保升级路径不破坏既有部署）。
+    #[test]
+    fn c2_org_binding_legacy_json_without_function_field_roundtrips_to_none() {
+        let legacy_json = r#"{
+            "organization_id": "org-1",
+            "organization_name": "Test Org",
+            "bound_at": "2026-07-02T00:00:00Z",
+            "role": "worker",
+            "environment": "production"
+        }"#;
+        let binding: OrgBinding = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(binding.organization_id, "org-1");
+        assert_eq!(binding.role, AgentRole::Worker);
+        assert_eq!(binding.function, None, "legacy JSON without function field must deserialize to None");
+
+        // 再 round-trip 序列化 → 反序列化（function 应保持 None）
+        let re = serde_json::to_string(&binding).unwrap();
+        let back: OrgBinding = serde_json::from_str(&re).unwrap();
+        assert_eq!(back.function, None);
+    }
+
+    /// C-2：携带 function 字段的新格式 binding round-trip 保持 function 信息。
+    #[test]
+    fn c2_org_binding_with_function_field_roundtrips() {
+        let json = r#"{
+            "organization_id": "org-2",
+            "organization_name": "Finance Org",
+            "bound_at": "2026-07-02T00:00:00Z",
+            "role": "admin",
+            "function": "finance",
+            "environment": "production"
+        }"#;
+        let binding: OrgBinding = serde_json::from_str(json).unwrap();
+        assert_eq!(binding.role, AgentRole::Admin);
+        assert_eq!(binding.function, Some(AgentFunction::Finance));
+
+        let re = serde_json::to_string(&binding).unwrap();
+        let back: OrgBinding = serde_json::from_str(&re).unwrap();
+        assert_eq!(back.function, Some(AgentFunction::Finance));
+    }
+
+    /// C-2：AgentRoleBinding 双轴构造与 round-trip。
+    #[test]
+    fn c2_agent_role_binding_dual_axis_roundtrip() {
+        let b = AgentRoleBinding::new(AgentRole::Worker, AgentFunction::CustomerService);
+        assert_eq!(b.role, AgentRole::Worker);
+        assert_eq!(b.function, Some(AgentFunction::CustomerService));
+
+        // from_role = legacy 单轴（function = None）
+        let legacy = AgentRoleBinding::from_role(AgentRole::Observer);
+        assert_eq!(legacy.function, None);
+
+        // round-trip
+        let j = serde_json::to_string(&b).unwrap();
+        let back: AgentRoleBinding = serde_json::from_str(&j).unwrap();
+        assert_eq!(back.role, AgentRole::Worker);
+        assert_eq!(back.function, Some(AgentFunction::CustomerService));
     }
 
     #[test]

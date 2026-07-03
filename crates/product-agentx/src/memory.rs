@@ -499,6 +499,20 @@ impl MemoryManager {
         self.pg_backend.is_some()
     }
 
+    /// D-4：取 pgvector 后端 Arc（供 capability_registry 向量检索复用）。
+    /// None = 未接 PG（调用方降级子串检索）。
+    pub fn pg_backend(&self) -> Option<&std::sync::Arc<crate::pg_embedded::PgMemoryBackend>> {
+        self.pg_backend.as_ref()
+    }
+
+    /// D-4：取 embedding provider Arc（供 capability_registry 生成 query 向量）。
+    /// None = 未配 embedding（调用方降级子串检索）。
+    pub fn embedding_provider(
+        &self,
+    ) -> Option<&std::sync::Arc<dyn crate::embedding::EmbeddingProvider>> {
+        self.embedding_provider.as_ref()
+    }
+
     pub fn load_state(&mut self) -> Result<(), MemoryError> {
         let entries_file = self.storage_path.join("memory_entries.json");
         if entries_file.exists() {

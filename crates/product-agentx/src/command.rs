@@ -1479,7 +1479,7 @@ mod tests {
             "deployment_plan_id": "plan-1",
             "artifact_ref": format!("file://{}", artifact.display()),
             "artifact_sha256": sha,
-            "install_profile": "enterprise-os-single-node",
+            "install_profile": "agentos-single-node",
             "policy": {"decision": "allow"},
             "host_fingerprint_hash": "sha256:host"
         });
@@ -1546,7 +1546,7 @@ mod tests {
             "deployment_plan_id": "plan-checksum",
             "artifact_ref": format!("file://{}", artifact.display()),
             "artifact_sha256": "sha256:wrong",
-            "install_profile": "enterprise-os-single-node",
+            "install_profile": "agentos-single-node",
             "policy": {"decision": "allow"}
         });
         let checksum_cmd = Command::new(
@@ -1566,7 +1566,7 @@ mod tests {
             "deployment_plan_id": "plan-policy-denied",
             "artifact_ref": "artifact://agentnet/install",
             "artifact_sha256": "sha256:test",
-            "install_profile": "enterprise-os-single-node",
+            "install_profile": "agentos-single-node",
             "policy": {"decision": "denied"}
         });
         let policy_cmd = Command::new(

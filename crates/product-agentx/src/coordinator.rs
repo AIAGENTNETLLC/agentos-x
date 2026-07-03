@@ -1,4 +1,3 @@
-use crate::agent_comm::{AgentCommManager, CommReport};
 use crate::capability::CapabilityBootstrap;
 use crate::command::{Command, CommandManager, CommandReport};
 use crate::config::{AgentXConfig, ConfigStore, RuntimeMode};
@@ -153,7 +152,7 @@ pub struct ProductCoordinator {
 
     cached_conflict_detector: Option<InstanceConflictDetector>,
     cached_state_sync: Option<StateSyncManager>,
-    cached_agent_comm: Option<AgentCommManager>,
+    // 🔴 B-7 退役 AgentCommManager：通信改走 RuntimeShell.fleet_roster（FleetRoster::route 真路由）。
     cached_memory: Option<MemoryManager>,
     cached_command_mgr: Option<CommandManager>,
     cached_rollout_mgr: Option<RolloutManager>,
@@ -192,7 +191,6 @@ impl ProductCoordinator {
 
             cached_conflict_detector: None,
             cached_state_sync: None,
-            cached_agent_comm: None,
             cached_memory: None,
             cached_command_mgr: None,
             cached_rollout_mgr: None,
@@ -341,13 +339,6 @@ impl ProductCoordinator {
             self.cached_state_sync = Some(StateSyncManager::new(self.home.join("state_sync")));
         }
         self.cached_state_sync.as_mut().unwrap()
-    }
-
-    fn agent_comm(&mut self) -> &mut AgentCommManager {
-        if self.cached_agent_comm.is_none() {
-            self.cached_agent_comm = Some(AgentCommManager::new(self.home.join("agent_comm")));
-        }
-        self.cached_agent_comm.as_mut().unwrap()
     }
 
     fn memory(&mut self) -> &mut MemoryManager {
@@ -882,19 +873,6 @@ impl ProductCoordinator {
         Ok(record)
     }
 
-    pub fn init_comm(&mut self, agent_agin: &str) -> Result<(), CoordinatorError> {
-        let mgr = self.agent_comm();
-        mgr.init_profile(agent_agin);
-        mgr.save_state()?;
-        Ok(())
-    }
-
-    pub fn comm_report(&mut self) -> CommReport {
-        let mgr = self.agent_comm();
-        let _ = mgr.load_state();
-        mgr.generate_report()
-    }
-
     pub fn init_memory(&mut self, agent_agin: &str) -> Result<(), CoordinatorError> {
         let mgr = self.memory();
         mgr.init_profile(agent_agin);
@@ -1193,7 +1171,6 @@ impl ProductCoordinator {
 
         self.cached_conflict_detector = None;
         self.cached_state_sync = None;
-        self.cached_agent_comm = None;
         self.cached_memory = None;
         self.cached_command_mgr = None;
         self.cached_rollout_mgr = None;

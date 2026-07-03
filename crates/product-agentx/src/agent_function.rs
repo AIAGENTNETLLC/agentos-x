@@ -9,10 +9,16 @@
 //!
 //! 一个财务 agent 可以是 Worker 也可以是 Admin 权限——职能与权限是两件事，故分两个轴。
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// Agent 职能类型（一人公司操作系统的「职能 AI 员工」工种）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// C-2：派生 `JsonSchema` + `ToSchema` 以便作为 `OrgBinding.function` 字段类型
+/// （OrgBinding 自身派生这两者，字段类型必须 also-derive）。
+/// B-1：派生 `Hash` 以便作为 `HashSet<AgentFunction>` 元素（FleetRoster.functions_offered）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentFunction {
     /// 运营 — 项目/任务自驱推进、团队总调度。

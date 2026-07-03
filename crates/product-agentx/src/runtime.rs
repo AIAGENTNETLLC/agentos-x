@@ -820,9 +820,11 @@ pub struct RuntimeShell {
     state_store: std::sync::Arc<dyn agentx_mechanism::state_store::RuntimeStateStore>,
     /// 机制层进程控制窄口（WP-7 Slice 2）：进程存活检测/信号/spawn 经此，不直接 `libc`/`Command`。
     process_control: std::sync::Arc<dyn agentx_mechanism::process::ProcessControl>,
-    /// B1 协调底座：daemon 内职能 agent 名册（运营/财务/客服…多实例·真 intra-daemon 路由）。
-    /// 空名册=单 agent 旧行为完全不变；由 `roster/functional_agents.json` 配置驱动建团队。
-    functional_roster: std::sync::Mutex<crate::functional_agent::FunctionalAgentRoster>,
+    /// B1/A-4 协调底座：FleetRoster = 本机职能 agent 名册（FunctionalAgentRoster）+ 跨机 peer 路由。
+    /// daemon 持有 `Arc<FleetRoster>`：本机 intra-daemon 路由经 `with_local(|r| …)`·
+    /// ForgeScheduler 复用同一 Arc 做跨机派单。空名册=单 agent 旧行为不变·由
+    /// `roster/functional_agents.json` 配置驱动建团队。
+    fleet_roster: std::sync::Arc<crate::fleet_roster::FleetRoster>,
     /// B3/B4 胜任链路：能力注册表（builtin + MCP + 产品能力统一登记·职能 agent 检索消费）。
     capability_registry: std::sync::Mutex<crate::capability_registry::CapabilityRegistry>,
     /// B5/L3 状态监控：近窗执行轨迹环形 buffer（自驱每轮 cycle 推入·detect_anomalies 检测行为异常）。
@@ -831,6 +833,22 @@ pub struct RuntimeShell {
     /// B5 复合 Skill 引擎：从成功执行自动提取的可复用技能库（draft·skill_id=动作序列哈希 dedup）。
     /// 启动从 `skills/extracted_skills.json` 加载·每次成功提取后 persist·跨周期/重启累积。
     skill_store: std::sync::Mutex<agent_skill::SkillStore>,
+    /// A-5：Forge V2 客户端（forge_task_command/inbox_list/task_query 三工具的真调底座）。
+    /// daemon 启动时构造（base_url = `FORGE_API_BASE_URL` 或默认 `http://127.0.0.1:18120`·
+    /// actor = daemon agin）·所有 tool_executor 实例复用同一 Arc。None = forge-api 未配置·
+    /// 三 forge_* 工具降级返回 "forge-api unavailable"。
+    forge_client: Option<std::sync::Arc<crate::forge_v2_client::ForgeV2Client>>,
+    /// A-4：Forge 主动调度器（缺口 2 闭合）。daemon 主循环每拍调 `scheduler.tick().await`·
+    /// 拉本机 inbox → 按职能路由 → 派给本机/跨机职能 agent → 回写 Discuss 评论留 evidence。
+    /// 复用 `forge_client` 的 Arc + `fleet_roster` 的 Arc 构造。None = forge-api 未配置·
+    /// 主循环跳过调度 tick（不阻塞·不 panic）。
+    forge_scheduler: Option<std::sync::Arc<crate::forge_scheduler::ForgeScheduler>>,
+    /// D-12：自驱风险预算/审查门槛的**跨周期**状态。每轮 self_monitor 检出的异常经
+    /// `SuggestedAction` 映射回此 constraints（降预算/升 L5/封 step），下一轮 `run_self_drive_reasoning`
+    /// 读此值与基线（max_ops + forbidden_fields）合并成 effective constraints·闭环风险预防。
+    /// 基线字段（max_ops/forbidden_fields）每轮由代码重设·不被异常放松；异常只收紧 risk_budget/
+    /// require_l5_review/blocked_steps（单调收紧·不自动放松·重启回默认）。
+    active_constraints: std::sync::Mutex<PlanConstraints>,
 }
 
 /// 自我监控近窗 buffer 容量（保留最近 N 条自驱执行轨迹做异常检测）。
@@ -850,14 +868,19 @@ impl RuntimeShell {
             llm_clients: std::sync::Mutex::new(std::collections::HashMap::new()),
             state_store,
             process_control,
-            functional_roster: std::sync::Mutex::new(
+            fleet_roster: std::sync::Arc::new(crate::fleet_roster::FleetRoster::new(
                 crate::functional_agent::FunctionalAgentRoster::new(),
-            ),
+            )),
             capability_registry: std::sync::Mutex::new(
                 crate::capability_registry::CapabilityRegistry::new(),
             ),
             recent_traces: std::sync::Mutex::new(std::collections::VecDeque::new()),
             skill_store: std::sync::Mutex::new(agent_skill::SkillStore::new()),
+            forge_client: None,
+            forge_scheduler: None,
+            // D-12：跨周期风险约束状态·启动从默认（risk_budget=High·不强制 L5·无封锁 step）开始；
+            // self_monitor 异常每轮单调收紧·重启回默认（不持久化·避免陈旧封锁永久卡死）。
+            active_constraints: std::sync::Mutex::new(PlanConstraints::default()),
         }
     }
 
@@ -887,13 +910,125 @@ impl RuntimeShell {
         n
     }
 
+    /// D-6 两 store 合一：pg 优先 read-through 加载技能·pg 空/不可用回退 json。
+    ///
+    /// 流程：
+    /// 1. 试连 pg（DATABASE_URL/AX_DATABASE_URL）·不可用→回退 [`load_skill_store`](json-only)
+    /// 2. pg 有数据 → 从 pg 加载全部 SkillEntity（entity_json 反序列化）·populate store + registry
+    /// 3. pg 空 → 从 json 加载 + 回填 pg（用 LocalDeterministicEmbedding 生成占位 embedding·
+    ///    D-2 OnnxEmbeddingProvider 就绪后由 upsert 路径替换为真语义向量）
+    ///
+    /// 返回加载数。pg 不可用/空/json 损坏均不崩 daemon·降级为 json-only 或空库。
+    pub async fn load_skill_store_with_pg(&self) -> usize {
+        let db_url = std::env::var("DATABASE_URL")
+            .ok()
+            .or_else(|| std::env::var("AX_DATABASE_URL").ok());
+        let Some(url) = db_url else {
+            // pg 未配置 → json-only fallback（旧行为）。
+            return self.load_skill_store();
+        };
+        let backend = match crate::pg_embedded::PgMemoryBackend::connect_external(&url).await {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::debug!("[skill] pg 不可用·回退 json: {e}");
+                return self.load_skill_store();
+            }
+        };
+        // 确保 schema 就绪（含 skill_embeddings 表·D-1/D-6）。
+        if let Err(e) = backend
+            .ensure_schema(crate::embedding::DEFAULT_EMBEDDING_DIM)
+            .await
+        {
+            tracing::warn!("[skill] pg schema init 失败·回退 json: {e}");
+            return self.load_skill_store();
+        }
+        // pg 有数据？
+        let pg_count = match backend.count_skills().await {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!("[skill] pg count_skills 失败·回退 json: {e}");
+                return self.load_skill_store();
+            }
+        };
+        if pg_count > 0 {
+            // pg 有数据 → 从 pg 加载。
+            let rows = match backend.load_all_skills_raw().await {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!("[skill] pg load_all_skills 失败·回退 json: {e}");
+                    return self.load_skill_store();
+                }
+            };
+            let mut n = 0usize;
+            for (_skill_id, entity_json, _function) in &rows {
+                if let Ok(skill) = serde_json::from_str::<agent_skill::SkillEntity>(entity_json) {
+                    let mut store = self.skill_store.lock().unwrap();
+                    store.create_skill(skill.clone());
+                    drop(store);
+                    self.register_skill_as_capability(&skill);
+                    n += 1;
+                }
+            }
+            tracing::info!("[skill] D-6 pg read-through 加载 {n} 条技能（pg_count={pg_count}）");
+            return n;
+        }
+        // pg 空 → 从 json 加载 + 回填 pg。
+        let json_loaded = self.load_skill_store();
+        if json_loaded == 0 {
+            return 0; // json 也空 → 空库
+        }
+        // 回填 pg：用 LocalDeterministicEmbedding 生成占位 embedding。
+        let embedder = crate::embedding::LocalDeterministicEmbedding::default();
+        let skills_snapshot = {
+            let store = self.skill_store.lock().unwrap();
+            store.search_skills("", None, None)
+        };
+        let mut backfilled = 0usize;
+        for skill in &skills_snapshot {
+            // embedding 输入 = name + description（让相似技能有相近向量）。
+            let embed_input = format!("{} {}", skill.name, skill.description);
+            let embedding = match crate::embedding::EmbeddingProvider::embed(&embedder, &embed_input) {
+                Ok(v) => v,
+                Err(_) => continue, // 单条失败不阻塞
+            };
+            let entity_json = match serde_json::to_string(skill) {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let function = crate::capability_registry::infer_functions_from_name(&skill.name)
+                .into_iter()
+                .next()
+                .map(|f| format!("{f:?}"));
+            if let Err(e) = backend
+                .upsert_skill(
+                    &skill.skill_id,
+                    &embedding,
+                    function.as_deref(),
+                    &entity_json,
+                )
+                .await
+            {
+                tracing::warn!("[skill] D-6 回填 pg 失败 skill_id={}: {e}", skill.skill_id);
+            } else {
+                backfilled += 1;
+            }
+        }
+        tracing::info!(
+            "[skill] D-6 pg 空·从 json 加载 {json_loaded} 条 + 回填 pg {backfilled} 条"
+        );
+        json_loaded
+    }
+
     /// B5：把一条复合技能登记进可检索能力注册表（source=Skill·闭合「学习→技能→可发现」）。
+    /// C-3：按技能名推断适用职能（无匹配→通用·所有职能可见）。
     fn register_skill_as_capability(&self, skill: &agent_skill::SkillEntity) {
+        let functions = crate::capability_registry::infer_functions_from_name(&skill.name);
         let desc = crate::capability_registry::skill_to_capability(
             &skill.skill_id,
             &skill.name,
             &skill.description,
             &skill.index.trigger_keywords,
+            &functions,
         );
         self.capability_registry.lock().unwrap().register(desc);
     }
@@ -939,8 +1074,11 @@ impl RuntimeShell {
 
     /// 召回上限：注入自驱规划 prompt 的「学过的技能」最多几条（防 prompt 爆长）。
     const SKILL_RECALL_TOP_N: usize = 3;
-    /// 晋级阈值：一条 Draft 技能被真复用且成功累计达到此次数 → 晋级 Active。
-    const SKILL_PROMOTE_SUCCESS_THRESHOLD: u64 = 1;
+    /// D-10：晋级阈值已下放至 `SkillStore::promote_if_qualified`（usage_count>=3 且
+    /// success_rate>0.7）。本常量保留为文档锚点·不再作判定真相源。
+    /// 旧阈值 1（一次复用即转正）已废·改为 3 防过早晋级伪技能。
+    const SKILL_PROMOTE_SUCCESS_THRESHOLD: u64 =
+        agent_skill::SKILL_PROMOTE_USAGE_THRESHOLD;
 
     /// 🔴 越用越强接通点 ①：按当前 goal 文本从已抽技能库召回 top-N 相关技能。
     ///
@@ -998,30 +1136,17 @@ impl RuntimeShell {
 
     /// 🔴 越用越强接通点 ②：本轮被真复用的技能记一次复用结果（成功/失败）。
     ///
-    /// `update_metrics`（usage+1·成功累计）→ 达 `SKILL_PROMOTE_SUCCESS_THRESHOLD` 次成功复用且仍
-    /// 为 `Draft` → 晋级 `Active`（经复用验证的技能转正）→ persist 回 `skills/extracted_skills.json`。
-    /// 找不到技能 / persist 失败都不崩（如实告警）。
+    /// `update_metrics`（usage+1·成功累计）→ 调 `SkillStore::promote_if_qualified`（D-10：
+    /// `usage_count>=3 && success_rate>0.7` 且仍 `Draft` → 晋级 `Active`·经复用验证转正）
+    /// → persist 回 `skills/extracted_skills.json`。找不到技能 / persist 失败都不崩（如实告警）。
     fn record_skill_reuse(&self, skill_id: &str, success: bool, execution_time_ms: u64) {
         let snapshot = {
             let mut store = self.skill_store.lock().unwrap();
             if store.update_metrics(skill_id, success, execution_time_ms).is_none() {
                 return; // 库里没这条·静默
             }
-            // 达成功复用阈值且仍 Draft → 晋级 Active。
-            if let Some(skill) = store.get_skill(skill_id) {
-                let successes = skill
-                    .metrics
-                    .total_executions
-                    .saturating_sub(skill.metrics.total_failures);
-                if skill.state == agent_skill::SkillState::Draft
-                    && successes >= Self::SKILL_PROMOTE_SUCCESS_THRESHOLD
-                {
-                    let mut promoted = skill.clone();
-                    promoted.state = agent_skill::SkillState::Active;
-                    promoted.metadata.updated_at = chrono::Utc::now();
-                    store.update_skill(skill_id, promoted);
-                }
-            }
+            // D-10：晋级判定下放 SkillStore（单一真相源·usage>=3 && success_rate>0.7）。
+            store.promote_if_qualified(skill_id);
             store.search_skills("", None, None) // 全量快照（持久化用）
         };
         if let Ok(json) = serde_json::to_vec(&snapshot) {
@@ -1030,6 +1155,195 @@ impl RuntimeShell {
                 .write(std::path::Path::new("skills/extracted_skills.json"), &json)
             {
                 tracing::warn!("[skill] 复用计数 persist 失败: {e}");
+            }
+        }
+    }
+
+    /// D-10：复用判定 —— 召回技能是否在本轮被「真复用」。
+    ///
+    /// 三道闸门（全过才算真复用·防伪复用污染晋级）：
+    /// 1. **preconditions ⊆ goal**：技能每个 precondition 字符串须作为子串出现在 `goal`（场景
+    ///    上下文）中（空 = 恒满足）。语义：前置条件描述适用场景，须与当前目标契合。
+    /// 2. **step.order 严格递增**：技能步骤按 `step.order` 升序后，每个 `step.action` 须出现在
+    ///    `succeeded_in_order`（本轮成功执行的工具名·按执行序）中，且其执行序号严格大于前一步
+    ///    的执行序号。语义：动作序列不仅都跑了，而且按技能定义的顺序跑通（防乱序伪复用）。
+    /// 3. **postconditions ⊆ succeeded_tools**：技能每个 postcondition 字符串须作为成功执行的
+    ///    工具名出现（空 = 恒满足）。语义：后置条件描述期望达成的工具/状态，以工具名为锚。
+    ///
+    /// 旧判定（仅 `all steps in succeeded_tools`·无序·无 pre/post 校验）已废。
+    fn skill_reuse_matches(
+        skill: &agent_skill::SkillEntity,
+        succeeded_in_order: &[String],
+        goal: &str,
+    ) -> bool {
+        use std::collections::HashSet;
+
+        if skill.steps.is_empty() {
+            return false;
+        }
+
+        // 1. preconditions ⊆ goal（子串·大小写不敏感·空跳过）
+        let goal_lower = goal.to_lowercase();
+        for pre in &skill.preconditions {
+            if !pre.is_empty() && !goal_lower.contains(&pre.to_lowercase()) {
+                return false;
+            }
+        }
+
+        // 2. step.order 严格递增：按 order 升序，每个 action 须在 succeeded_in_order 中出现·
+        //    且其出现位置严格大于上一步（从上次命中点之后查找·正确处理同 action 多步）。
+        let mut sorted_steps: Vec<&agent_skill::SkillStep> = skill.steps.iter().collect();
+        sorted_steps.sort_by_key(|s| s.order);
+        let mut search_from: usize = 0;
+        for step in &sorted_steps {
+            match succeeded_in_order[search_from..]
+                .iter()
+                .position(|a| a == &step.action)
+            {
+                Some(rel) => {
+                    // 命中位置 = search_from + rel；下次从其后查找（严格递增·允许同 action 下一条）。
+                    search_from = search_from + rel + 1;
+                }
+                None => return false, // 该 action 未出现（或之后无更多出现）→ 非真复用
+            }
+        }
+
+        // 3. postconditions ⊆ succeeded_tools 集合（精确工具名·空跳过）
+        let succeeded_set: HashSet<&str> =
+            succeeded_in_order.iter().map(|s| s.as_str()).collect();
+        for post in &skill.postconditions {
+            if !post.is_empty() && !succeeded_set.contains(post.as_str()) {
+                return false;
+            }
+        }
+
+        true
+    }
+
+    /// D-11：从 tool 结果列表（`{tool_name, status}` JSON 数组·按执行序）构建 [`ExecutionTrace`]。
+    ///
+    /// 供 `run_agentic_loop_with` / `reply_once_ex` 等路径把本轮工具执行记成学习闭环的输入。
+    /// 空 tool 结果 → Success（无操作视为干净·与 `from_reasoning_outcome` 一致）。
+    fn build_trace_from_tool_results(
+        tool_results: &[serde_json::Value],
+        task_id: &str,
+        agent_id: &str,
+        timestamp_ms: u64,
+    ) -> crate::learning_loop::ExecutionTrace {
+        use crate::learning_loop::{ExecutionResult, ExecutionStep, ExecutionTrace};
+
+        let mut steps = Vec::new();
+        let mut tools_used: Vec<String> = Vec::new();
+        let mut all_success = true;
+        let mut any_success = false;
+        for (i, r) in tool_results.iter().enumerate() {
+            let action = r
+                .get("tool_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            let success = r.get("status").and_then(|v| v.as_str()) == Some("completed");
+            steps.push(ExecutionStep {
+                step_id: format!("tool-{i}"),
+                order: (i + 1) as u32,
+                action: action.clone(),
+                duration_ms: 0,
+                success,
+                skill_id: None,
+            });
+            if !tools_used.contains(&action) {
+                tools_used.push(action);
+            }
+            if success {
+                any_success = true;
+            } else {
+                all_success = false;
+            }
+        }
+        let result = if steps.is_empty() || all_success {
+            ExecutionResult::Success
+        } else if any_success {
+            ExecutionResult::Partial
+        } else {
+            ExecutionResult::Failure
+        };
+        ExecutionTrace {
+            trace_id: format!("trace-{task_id}-{timestamp_ms}"),
+            task_id: task_id.to_string(),
+            agent_id: agent_id.to_string(),
+            steps,
+            result,
+            total_time_ms: 0,
+            tools_used,
+            skills_used: Vec::new(),
+            timestamp_ms,
+        }
+    }
+
+    /// D-11：学习闭环接通 helper —— 从一条执行轨迹记录学习结果（evaluate → evidence +
+    /// extract_skill → upsert_with_embedding）。
+    ///
+    /// **路径接通**（V5.0 学习闭环 Step 2 评估 + Step 3 抽象·原仅 self_drive 路径调）：
+    /// - `learning_loop::evaluate(trace)` → 若有 memorable 信号 → 落 evidence
+    ///   `evidence/learning/{source}_{trace_id}.json`（`source` 区分 4 路径·防文件名冲突）。
+    /// - `learning_loop::extract_skill_from_trace(trace, now)` → 若抽到技能（干净成功 + ≥2 步）
+    ///   → `LocalDeterministicEmbedding` 生成 embedding（D-2 Onnx 不可用时确定性降级·与 D-6
+    ///   回填 pg 同策略）→ `SkillStore::upsert_with_embedding`（D-3 向量索引）+
+    ///   `register_skill_as_capability` + persist。
+    ///
+    /// 4 调用路径：`process_task`（末尾）/ `tick_functional_roster_reasoning`（每 agent tick 后）/
+    /// `run_agentic_loop_with`（本轮末尾）/ `reply_once_ex`（末尾）。全 best-effort·失败不崩。
+    fn record_learning_outcome(
+        &self,
+        trace: &crate::learning_loop::ExecutionTrace,
+        source: &str,
+    ) {
+        let now = chrono::Utc::now();
+
+        // 1. evaluate → evidence（有 memorable 信号才落盘·V5.0 :1164 避免记忆冗余膨胀）
+        let eval = crate::learning_loop::evaluate(trace);
+        if !eval.memorable.is_empty() {
+            let ev_dir = self.storage_path.join("evidence").join("learning");
+            let _ = std::fs::create_dir_all(&ev_dir);
+            let ev_path = ev_dir.join(format!(
+                "{source}_{}.json",
+                trace.trace_id.replace(':', "_")
+            ));
+            let ev = serde_json::json!({
+                "source": source,
+                "trace_id": trace.trace_id,
+                "task_id": trace.task_id,
+                "agent_id": trace.agent_id,
+                "result": format!("{:?}", trace.result),
+                "steps_count": trace.steps.len(),
+                "memorable": eval.memorable,
+                "summary": eval.summary,
+                "recorded_at": now.to_rfc3339(),
+            });
+            let _ =
+                std::fs::write(&ev_path, serde_json::to_string_pretty(&ev).unwrap_or_default());
+        }
+
+        // 2. extract_skill_from_trace → upsert_with_embedding + register + persist
+        if let Some(skill) = crate::learning_loop::extract_skill_from_trace(trace, now) {
+            self.register_skill_as_capability(&skill);
+            let embedder = crate::embedding::LocalDeterministicEmbedding::default();
+            let embed_input = format!("{} {}", skill.name, skill.description);
+            let embedding =
+                crate::embedding::EmbeddingProvider::embed(&embedder, &embed_input)
+                    .unwrap_or_default();
+            let snapshot = {
+                let mut store = self.skill_store.lock().unwrap();
+                store.upsert_with_embedding(skill, embedding);
+                store.search_skills("", None, None)
+            };
+            if let Ok(json) = serde_json::to_vec(&snapshot) {
+                if let Err(e) = self.state_store.write(
+                    std::path::Path::new("skills/extracted_skills.json"),
+                    &json,
+                ) {
+                    tracing::warn!("[d11] skill persist 失败 ({source}): {e}");
+                }
             }
         }
     }
@@ -1052,6 +1366,39 @@ impl RuntimeShell {
             &window,
             &crate::self_monitor::SelfMonitorConfig::default(),
         )
+    }
+
+    /// D-12：将 self_monitor 检出的结构化建议映射到 `active_constraints`，单调收紧风险预算/
+    /// L5 审查/封锁 step。返回实际应用的反馈条数。
+    pub fn apply_anomaly_feedback(&self, anomalies: &[crate::self_monitor::Anomaly]) -> usize {
+        use crate::self_monitor::SuggestedAction;
+        use agentx_soul::drive::RiskLevel;
+        let mut applied = 0usize;
+        let mut constraints = self.active_constraints.lock().unwrap();
+        for a in anomalies {
+            match &a.suggested_action_structured {
+                SuggestedAction::ReduceRiskBudget => {
+                    // 高风险预算（High）降到 Medium；已 Medium/Low 不放宽。
+                    if constraints.risk_budget == RiskLevel::High {
+                        constraints.risk_budget = RiskLevel::Medium;
+                        applied += 1;
+                    }
+                }
+                SuggestedAction::RequireL5Review => {
+                    if !constraints.require_l5_review {
+                        constraints.require_l5_review = true;
+                        applied += 1;
+                    }
+                }
+                SuggestedAction::BlockStep { step_id } => {
+                    if !constraints.blocked_steps.contains(step_id) {
+                        constraints.blocked_steps.push(step_id.clone());
+                        applied += 1;
+                    }
+                }
+            }
+        }
+        applied
     }
 
     /// B3/B4：daemon 启动登记 builtin 工具能力进注册表（单一源=allowed_tool_names·防漂移）。
@@ -1096,6 +1443,56 @@ impl RuntimeShell {
             .collect()
     }
 
+    /// D-4：向量化能力检索——优先用 embedding 向量检索 pg `skill_embeddings` 表·
+    /// 合并子串检索结果·按职能过滤·去重返回。
+    ///
+    /// 比 [`capability_search`](Self::capability_search) 多走 pgvector ANN 语义检索·
+    /// 能命中子串匹配不到的近义表述（如「记账」命中「ledger 凭证录入」）。
+    ///
+    /// # 降级
+    /// - PG 未接 / embedding provider 未配 → 返回 None（调用方走 [`capability_search`]）；
+    /// - query embed 失败 → 返回 None；
+    /// - pg 向量检索失败 → `search_with_embedding` 内部降级纯子串（仍返回 Some）。
+    ///
+    /// # 参数
+    /// - `query`：原始查询文本；
+    /// - `function`：当前 agent 职能（按 visible_to 过滤）。
+    ///
+    /// # 返回
+    /// `Some(Vec<(id, name, summary, score)>)`：向量命中 + 子串命中合并·向量在前。
+    /// score = 0.0 表示子串命中（无向量分数）·向量命中的 score = 1 - cosine_distance。
+    pub async fn capability_search_with_embedding(
+        &self,
+        query: &str,
+        function: &crate::agent_function::AgentFunction,
+    ) -> Option<Vec<(String, String, String, f64)>> {
+        // 创建 MemoryManager 取 pg_backend + embedding_provider（复用现有 init 路径）。
+        // 注：每次创建新的 MemoryManager 会重连 PG·有性能开销·但遵循现有 daemon 模式
+        // （init_memory_manager_with_pg 在多处调用点都创建新实例）。后续优化可把 pg_backend
+        // 缓存为 RuntimeShell 字段。
+        let principal_id = Self::resolve_principal_id(&self.storage_path, "daemon");
+        let memory = Self::init_memory_manager_with_pg(
+            &self.storage_path,
+            &principal_id,
+            &self.storage_path,
+        )
+        .await;
+        let backend = memory.pg_backend()?.clone();
+        let provider = memory.embedding_provider()?.clone();
+        let embedding = provider.embed(query).ok()?;
+        let reg = self.capability_registry.lock().unwrap();
+        let hits = reg
+            .search_with_embedding(query, &embedding, backend.as_ref(), function)
+            .await;
+        // score 暂记 0.0（向量分数在 search_with_embedding 内部已用于排序·
+        // 此处只返回 id/name/summary·不回传 score·避免接口耦合 pgvector 内部计算）。
+        Some(
+            hits.into_iter()
+                .map(|c| (c.id, c.name, c.summary, 0.0))
+                .collect(),
+        )
+    }
+
     /// B4：某职能的能力包（id 列表）·设计文档 §4.3。
     pub fn capabilities_for_function(
         &self,
@@ -1135,14 +1532,14 @@ impl RuntimeShell {
         if specs.is_empty() {
             return 0;
         }
-        let mut roster = self.functional_roster.lock().unwrap();
-        roster.spawn_from_specs(&specs)
+        self.fleet_roster
+            .with_local(|roster| roster.spawn_from_specs(&specs))
     }
 
     /// B1：daemon 主循环每拍推进职能 agent 名册一步（消费各 agent 待收消息）。
     /// 返回本拍处理的消息数；空名册=0=no-op。
     pub fn tick_functional_roster(&self) -> usize {
-        self.functional_roster.lock().unwrap().tick()
+        self.fleet_roster.with_local(|roster| roster.tick())
     }
 
     /// WP-F2：daemon 主循环每拍真驱动职能 agent 跑 LLM reasoning（取代占位 `tick_functional_roster`）。
@@ -1163,26 +1560,27 @@ impl RuntimeShell {
             crate::persona::AgentPersona,
             Vec<crate::agent_comm::AgentMessage>,
         )> = {
-            let mut roster = self.functional_roster.lock().unwrap();
-            let active_ids: Vec<String> = roster
-                .list()
-                .iter()
-                .filter(|a| a.is_active())
-                .map(|a| a.id.clone())
-                .collect();
-            let mut out = Vec::new();
-            for id in active_ids {
-                // function/persona 必须在锁内 clone 出来（drain_inbox 后 get 借用冲突，先取元信息）。
-                let meta = roster
-                    .get(&id)
-                    .map(|a| (a.function.clone(), a.persona.clone()));
-                let Some((function, persona)) = meta else {
-                    continue;
-                };
-                let msgs = roster.drain_inbox(&id);
-                out.push((id, function, persona, msgs));
-            }
-            out
+            self.fleet_roster.with_local(|roster| {
+                let active_ids: Vec<String> = roster
+                    .list()
+                    .iter()
+                    .filter(|a| a.is_active())
+                    .map(|a| a.id.clone())
+                    .collect();
+                let mut out = Vec::new();
+                for id in active_ids {
+                    // function/persona 必须在锁内 clone 出来（drain_inbox 后 get 借用冲突，先取元信息）。
+                    let meta = roster
+                        .get(&id)
+                        .map(|a| (a.function.clone(), a.persona.clone()));
+                    let Some((function, persona)) = meta else {
+                        continue;
+                    };
+                    let msgs = roster.drain_inbox(&id);
+                    out.push((id, function, persona, msgs));
+                }
+                out
+            })
         }; // ← 锁在此释放，下面全程无锁 await
 
         let mut ran = 0usize;
@@ -1196,8 +1594,9 @@ impl RuntimeShell {
 
             // 进入 reasoning 相位（短临界区重拿锁）。
             {
-                let mut roster = self.functional_roster.lock().unwrap();
-                roster.set_phase(&id, crate::functional_agent::FunctionalAgentPhase::Reasoning);
+                self.fleet_roster.with_local(|roster| {
+                    roster.set_phase(&id, crate::functional_agent::FunctionalAgentPhase::Reasoning);
+                });
             }
 
             // goal = 本拍 drain 的消息 payload 拼接（发件人 → 内容）。
@@ -1218,6 +1617,13 @@ impl RuntimeShell {
                 )
                 .await;
 
+            // 🔴 D-11 学习闭环接通（functional_tick 路径）：从 receipt 提取 `_learning_trace`
+            // 后记一次学习结果（source=functional_tick·与 agentic_loop 路径区分·便于审计归因）。
+            // best-effort·失败不崩·不影响 tick 主链。
+            if let Some(trace) = Self::extract_learning_trace(&receipt) {
+                self.record_learning_outcome(&trace, "functional_tick");
+            }
+
             // 写 evidence（按 agent id 一份·便于巡检）。
             let ev = serde_json::json!({
                 "agent_id": &id,
@@ -1235,8 +1641,9 @@ impl RuntimeShell {
 
             // 回到 Idle（短临界区重拿锁）。
             {
-                let mut roster = self.functional_roster.lock().unwrap();
-                roster.set_phase(&id, crate::functional_agent::FunctionalAgentPhase::Idle);
+                self.fleet_roster.with_local(|roster| {
+                    roster.set_phase(&id, crate::functional_agent::FunctionalAgentPhase::Idle);
+                });
             }
 
             ran += 1;
@@ -1252,32 +1659,30 @@ impl RuntimeShell {
         sender: &str,
         payload: &str,
     ) -> Option<String> {
-        self.functional_roster
-            .lock()
-            .unwrap()
-            .dispatch_to_function(function, sender, payload)
+        self.fleet_roster
+            .with_local(|roster| roster.dispatch_to_function(function, sender, payload))
     }
 
     /// B1：当前职能 agent 名册快照（id, 职能码, 相位）·供状态/evidence。
     pub fn functional_roster_snapshot(&self) -> Vec<(String, String, &'static str)> {
         use crate::functional_agent::FunctionalAgentPhase as P;
-        self.functional_roster
-            .lock()
-            .unwrap()
-            .list()
-            .iter()
-            .map(|a| {
-                let phase = match a.phase {
-                    P::Spawned => "spawned",
-                    P::Idle => "idle",
-                    P::Reasoning => "reasoning",
-                    P::Running => "running",
-                    P::Waiting => "waiting",
-                    P::Stopped => "stopped",
-                };
-                (a.id.clone(), a.function.code(), phase)
-            })
-            .collect()
+        self.fleet_roster.with_local(|roster| {
+            roster
+                .list()
+                .iter()
+                .map(|a| {
+                    let phase = match a.phase {
+                        P::Spawned => "spawned",
+                        P::Idle => "idle",
+                        P::Reasoning => "reasoning",
+                        P::Running => "running",
+                        P::Waiting => "waiting",
+                        P::Stopped => "stopped",
+                    };
+                    (a.id.clone(), a.function.code(), phase)
+                })
+                .collect()
+        })
     }
 
     /// 清空 per-scenario LLM 客户端缓存。写入新 llm.json / llm_routing.json 后调用，
@@ -1599,8 +2004,110 @@ impl RuntimeShell {
         });
         self.started_at = Some(Utc::now());
         self.save_state()?;
+        // A-5：daemon 启动时构造 Forge V2 客户端（base_url = FORGE_API_BASE_URL 或默认
+        // http://127.0.0.1:18120·actor = daemon agin）。infallible——forge-api 实际不可达
+        // 在工具调用时检测（client.task_command 失败 → failed_tool("forge-api ... failed")）。
+        self.init_forge_client();
+        // A-4：紧跟 forge_client 构造·复用其 Arc + fleet_roster Arc 建 ForgeScheduler。
+        // forge-api 未配置时 scheduler=None·主循环跳过调度 tick（不阻塞）。
+        self.init_forge_scheduler();
         self.run_daemon_loop().await;
         Ok(())
+    }
+
+    /// A-5：构造 Forge V2 客户端存入 `self.forge_client`（若已构造则覆盖·幂等）。
+    ///
+    /// - base_url：`FORGE_API_BASE_URL` 环境变量优先·缺省 `http://127.0.0.1:18120`
+    ///   （forge-api 默认监听端口·见 forge_v2_client.rs 模块头注释）
+    /// - actor：从 identity.json 读 daemon agin（principal_id·空串则用 "daemon"）
+    ///
+    /// 不做连通性检查——forge-api 在 daemon 启动后由 systemd/firstboot 异步拉起，
+    /// 连通性在工具调用时按需检测。设 AX_FORGE_API_DISABLED=1 可强制关闭（forge_client=None）。
+    pub fn init_forge_client(&mut self) {
+        if std::env::var("AX_FORGE_API_DISABLED").as_deref() == Ok("1") {
+            tracing::info!("[forge-client] AX_FORGE_API_DISABLED=1·三 forge_* 工具降级");
+            self.forge_client = None;
+            return;
+        }
+        let base_url = std::env::var("FORGE_API_BASE_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:18120".to_string());
+        let actor = {
+            let a = self.read_agin_from_identity();
+            if a.is_empty() { "daemon".to_string() } else { a }
+        };
+        let client = std::sync::Arc::new(
+            crate::forge_v2_client::ForgeV2Client::new(&base_url, &actor),
+        );
+        tracing::info!(
+            "[forge-client] 构造 ForgeV2Client base_url={base_url} actor={actor}（forge-api 不可达时工具降级）"
+        );
+        self.forge_client = Some(client);
+    }
+
+    /// A-4：构造 Forge 主动调度器存入 `self.forge_scheduler`（若已构造则覆盖·幂等）。
+    ///
+    /// 复用 `self.forge_client`（A-5 已构造）的 Arc + `self.fleet_roster` 的 Arc 建
+    /// [`ForgeScheduler::with_client`]。forge-api 未配置（`AX_FORGE_API_DISABLED=1` 或
+    /// `forge_client` 为 None）时 `forge_scheduler = None`·主循环跳过调度 tick（不阻塞）。
+    ///
+    /// 必须在 [`init_forge_client`] 之后调（依赖 `forge_client` 已构造）。
+    pub fn init_forge_scheduler(&mut self) {
+        // forge-api 禁用或 forge_client 未构造 → scheduler 不启用。
+        let Some(client) = self.forge_client.clone() else {
+            tracing::info!("[forge-scheduler] forge_client=None·调度器不启用（主循环跳过 tick）");
+            self.forge_scheduler = None;
+            return;
+        };
+        let scheduler = crate::forge_scheduler::ForgeScheduler::with_client(
+            client,
+            self.fleet_roster.clone(),
+        );
+        tracing::info!(
+            "[forge-scheduler] 构造 ForgeScheduler actor={}（每 tick 拉 inbox → 按职能派单 → 回写 Discuss）",
+            scheduler.daemon_actor()
+        );
+        self.forge_scheduler = Some(std::sync::Arc::new(scheduler));
+    }
+
+    /// A-4：当前 forge_scheduler 是否已构造（测试/监控用）。
+    pub fn forge_scheduler_is_ready(&self) -> bool {
+        self.forge_scheduler.is_some()
+    }
+
+    /// A-4：取 forge_scheduler 的 Arc（测试/监控用·None = 未构造）。
+    pub fn forge_scheduler(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::forge_scheduler::ForgeScheduler>> {
+        self.forge_scheduler.as_ref()
+    }
+
+    /// A-4：写 forge_scheduler tick evidence 到 `evidence/forge_scheduler_tick.json`。
+    /// 报告为空时不写（no-op tick 不留证据）。`agin` = 本 daemon 的 principal_id。
+    pub fn write_forge_scheduler_tick_evidence(
+        &self,
+        agin: &str,
+        daemon_actor: &str,
+        report: &crate::forge_scheduler::SchedulerTickReport,
+    ) {
+        if report.is_empty() {
+            return;
+        }
+        let ev = serde_json::json!({
+            "agin": agin,
+            "daemon_actor": daemon_actor,
+            "inbox_pulled": report.inbox_pulled,
+            "dispatched": report.dispatched,
+            "writebacks": report.writebacks,
+            "conflicts": report.conflicts,
+            "no_agent_available": report.no_agent_available,
+            "skipped": report.skipped,
+            "errors": report.errors,
+            "tick_at": Utc::now().to_rfc3339(),
+        });
+        let ev_dir = self.storage_path.join("evidence");
+        let _ = std::fs::create_dir_all(&ev_dir);
+        let ev_path = ev_dir.join("forge_scheduler_tick.json");
+        let _ = std::fs::write(&ev_path, serde_json::to_string_pretty(&ev).unwrap_or_default());
     }
 
     /// 构造 self-drive 触发集：内建周期自检 + schedule store（schedule.cron 写的）里的周期项。
@@ -1794,6 +2301,11 @@ impl RuntimeShell {
         let planner = LlmStatePlanner::new(llm_config);
         let mut store = StateStore::open(self.storage_path.clone());
         let gate = DecisionGate::default(); // 高风险默认需人类决策,不自动执行
+        // D-12：基线策略（max_ops/forbidden_fields/allowed_ops）每轮由代码重设·不被异常放松；
+        // 异常只收紧 risk_budget/require_l5_review/blocked_steps（从 active_constraints 读跨周期状态）。
+        // 语义：risk_budget 值越低 = 风险容忍度越低（Medium 比 High 更严·中高风险都需 L5 审查）；
+        // require_l5_review=true = 全部 op 都需审查；blocked_steps = 命中即拒。
+        let active = self.active_constraints.lock().unwrap().clone();
         let constraints = PlanConstraints {
             max_ops: 8,
             allowed_ops: None,
@@ -1805,6 +2317,10 @@ impl RuntimeShell {
                 "api_key".into(),
                 "token".into(),
             ],
+            // 跨周期收紧项：从 active_constraints 继承（异常单调收紧·重启回默认）。
+            risk_budget: active.risk_budget,
+            require_l5_review: active.require_l5_review,
+            blocked_steps: active.blocked_steps.clone(),
         };
 
         // ── StateOp 规划层（WP7b：agent 自有 StateStore）─────────────────────────
@@ -1846,12 +2362,17 @@ impl RuntimeShell {
                                 .join("；"),
                         );
                     }
+                    // D-12：异常 → active_constraints 闭环（单调收紧·下一轮 planning 立即生效）。
+                    // ReduceRiskBudget → risk_budget 降到 Medium；RequireL5Review → require_l5_review=true；
+                    // BlockStep{step_id} → blocked_steps 追加（dedup）。
+                    let feedback_applied = self.apply_anomaly_feedback(&anomalies);
                     serde_json::json!({
                         "stateop_executed": report.executed.len(),
                         "stateop_pending_decision": report.pending_decisions.len(),
                         "stateop_rejected": report.rejected.len(),
                         "learning_memorable": eval.memorable.len(),
                         "monitor_anomalies": anomalies.len(),
+                        "monitor_feedback_applied": feedback_applied,
                         "skill_extracted": extracted_skill,
                     })
                 }
@@ -1995,8 +2516,29 @@ impl RuntimeShell {
         // 单 agent 自驱 = 薄壳：用 agent 自身人设、无职能、无能力范围限定，
         // 完整复用参数化公共体 `run_agentic_loop_with`。行为与重构前一致（回归保）。
         let persona = crate::persona::load_agent_persona(&self.storage_path);
-        self.run_agentic_loop_with(goal, agin, &persona, None, &[], now_ms)
-            .await
+        let receipt = self
+            .run_agentic_loop_with(goal, agin, &persona, None, &[], now_ms)
+            .await;
+        // 🔴 D-11 学习闭环接通（agentic_loop 路径）：从 receipt 提取 `_learning_trace`
+        // 后记一次学习结果。best-effort·失败不崩·不影响 receipt 返回。
+        if let Some(trace) = Self::extract_learning_trace(&receipt) {
+            self.record_learning_outcome(&trace, "agentic_loop");
+        }
+        receipt
+    }
+
+    /// D-11：从 receipt JSON 提取 `_learning_trace` 字段并反序列化为 [`ExecutionTrace`]。
+    ///
+    /// 供 `run_self_drive_agentic_loop` / `tick_functional_roster_reasoning` 等入口从
+    /// `run_agentic_loop_with` 的 receipt 里取出嵌入的轨迹·按各自路径 source 调 helper。
+    /// 字段缺失/反序列化失败 → None（调用方 skip·不崩）。
+    fn extract_learning_trace(
+        receipt: &serde_json::Value,
+    ) -> Option<crate::learning_loop::ExecutionTrace> {
+        serde_json::from_value::<crate::learning_loop::ExecutionTrace>(
+            receipt.get("_learning_trace")?.clone(),
+        )
+        .ok()
     }
 
     /// WP-F2 参数化 reasoning 公共体：单 agent 自驱与职能 agent 自驱共用同一循环。
@@ -2044,11 +2586,23 @@ impl RuntimeShell {
         let tool_catalog = ConversationAutonomyEngine::tool_catalog(&dummy_input);
 
         let mut executor = SystemAgentXToolExecutor::new(agin, self.storage_path.clone());
-        // WP-F2.5 职能隔离硬门：职能 agent（function Some）只许 dispatch 自己能力包内的 office 能力；
+        // C-1 职能隔离硬门：职能 agent（function Some）只许 dispatch 自己能力包内的能力；
         // 通用 agent（function None）不设门。capability_ids 为该职能 capabilities_for_function 全量包。
-        if function.is_some() {
-            executor = executor.with_office_allowlist(capability_ids);
+        // C-1 改造：原 `with_office_allowlist` 仅留 office.* 前缀子集，现 `with_function_allowlist`
+        // 留全集（为后续非 office 能力派发点扩展硬门铺路）。
+        if let Some(func) = function {
+            executor = executor.with_function_allowlist(capability_ids, func);
         }
+        // A-5：注入 Forge V2 客户端（若 daemon 已构造）·让职能 agent 在自驱循环里可调
+        // forge_task_command / forge_inbox_list / forge_task_query 三工具真派/查询/收件。
+        // forge_client = None（forge-api 未配置）→ 三工具降级返回 "forge-api unavailable"。
+        if let Some(client) = &self.forge_client {
+            executor = executor.with_forge_client(client.clone());
+        }
+        // B-7：注入 FleetRoster（复用 RuntimeShell.fleet_roster 的 Arc clone）·让 agent.send
+        // / agent.broadcast 走 FleetRoster::route 真路由（local 投递 + remote 记录 + spool）。
+        // 未注入 → 两工具降级返回 "fleet_roster unavailable"。
+        executor = executor.with_fleet_roster(self.fleet_roster.clone());
 
         // ── WP-3 / WP-F2：自驱路径人设注入 ──────────────────────────────────────────────
         // 用传入 persona 拼 agent_block（替代固定 load_agent_persona·让职能 agent 注入自己人设）。
@@ -2070,8 +2624,8 @@ impl RuntimeShell {
         let mut pending_decisions: Vec<serde_json::Value> = Vec::new();
         let mut final_text = String::new();
         let mut prev_call_sig: Option<String> = None;
-        // 🔴 越用越强接通点 ②：本轮真正成功执行过的工具名集合（用于判定召回技能是否被复用）。
-        let mut succeeded_tools: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // 🔴 越用越强接通点 ②：本轮成功工具名按执行序由 `all_tool_results` 派生（D-10 改造）·
+        // 旧的 `succeeded_tools` HashSet 已废（无序·不足以做 step.order 严格递增校验）。
 
         for _turn in 0..MAX_AGENTIC_TURNS {
             let comp = match client.complete_chat(&messages, &tool_catalog).await {
@@ -2144,9 +2698,7 @@ impl RuntimeShell {
                         let result = executor.execute_tool_pub(&call_name, &call_args).await;
                         let result_json = serde_json::to_string(&result.output)
                             .unwrap_or_else(|_| "{}".to_string());
-                        if result.status == "completed" {
-                            succeeded_tools.insert(result.tool_name.clone());
-                        }
+                        // D-10：成功工具名按执行序记入 all_tool_results（复用判定从中派生）。
                         all_tool_results.push(serde_json::json!({
                             "tool_name": result.tool_name,
                             "status": result.status,
@@ -2158,18 +2710,24 @@ impl RuntimeShell {
         }
 
         // 🔴 越用越强接通点 ②：判定召回技能是否被真复用并记一次复用结果。
-        // 复用判定：技能所有步骤动作都出现在本轮成功执行的工具集合里（动作序列被真跑通）。
-        // 命中 → update_metrics(success) + 达阈值 Draft→Active 晋级 + persist。
+        // D-10：复用判定 = step.order 严格递增 + preconditions/postconditions 校验
+        // （旧 all-steps-in-set 无序判定已废·防乱序/伪复用污染晋级）。
+        // 从 all_tool_results 构建按执行序的成功工具名列表（保留顺序·用于 order 校验）。
+        let succeeded_in_order: Vec<String> = all_tool_results
+            .iter()
+            .filter_map(|r| {
+                let status = r.get("status").and_then(|s| s.as_str());
+                let name = r.get("tool_name").and_then(|s| s.as_str());
+                if status == Some("completed") {
+                    name.map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
         let mut reused_skill_ids: Vec<String> = Vec::new();
         for skill in &recalled_skills {
-            if skill.steps.is_empty() {
-                continue;
-            }
-            let all_steps_ran = skill
-                .steps
-                .iter()
-                .all(|step| succeeded_tools.contains(&step.action));
-            if all_steps_ran {
+            if Self::skill_reuse_matches(skill, &succeeded_in_order, goal) {
                 self.record_skill_reuse(
                     &skill.skill_id,
                     true,
@@ -2178,6 +2736,17 @@ impl RuntimeShell {
                 reused_skill_ids.push(skill.skill_id.clone());
             }
         }
+
+        // 🔴 D-11 学习闭环接通点：从本轮工具执行构建 ExecutionTrace 并嵌入 receipt。
+        // 本 fn 是纯原语（被 run_self_drive_agentic_loop / tick_functional_roster_reasoning
+        // 复用）——不在此调 record_learning_outcome（防双计）；由两个入口各自提取
+        // `_learning_trace` 后按其路径 source 调 helper。trace_id 用 goal 哈希 + now_ms 保稳定唯一。
+        let learning_trace = Self::build_trace_from_tool_results(
+            &all_tool_results,
+            &format!("agentic_{now_ms}"),
+            agin,
+            now_ms,
+        );
 
         serde_json::json!({
             "status": if pending_decisions.is_empty() { "completed" } else { "partial_pending_l5" },
@@ -2188,6 +2757,7 @@ impl RuntimeShell {
             "skills_recalled": recalled_skills.len(),
             "skills_reused": reused_skill_ids,
             "final_text": final_text,
+            "_learning_trace": serde_json::to_value(&learning_trace).unwrap_or(serde_json::Value::Null),
         })
     }
 
@@ -2270,7 +2840,9 @@ impl RuntimeShell {
             text: user_text.to_string(),
         };
         let tool_catalog = ConversationAutonomyEngine::tool_catalog(&conv_input);
-        let executor = SystemAgentXToolExecutor::new(&agin, self.storage_path.clone());
+        // B-7：注入 FleetRoster·让 reply_once 路径的 agent.send/agent.broadcast 走真路由。
+        let executor = SystemAgentXToolExecutor::new(&agin, self.storage_path.clone())
+            .with_fleet_roster(self.fleet_roster.clone());
 
         let mut messages: Vec<LlmChatMessage> = vec![
             LlmChatMessage::system(
@@ -2299,6 +2871,9 @@ impl RuntimeShell {
 
         let mut prev_call_sig: Option<String> = None;
         let mut final_text = String::new();
+        // 🔴 D-11 学习闭环接通（conversation 路径）：收集本轮工具执行结果（tool_name + status），
+        // 末尾构建 ExecutionTrace 调 record_learning_outcome。与 agentic_loop 路径独立·不双计。
+        let mut reply_tool_results: Vec<serde_json::Value> = Vec::new();
 
         for _turn in 0..MAX_AGENTIC_TURNS {
             let comp = match client.complete_chat(&messages, &tool_catalog).await {
@@ -2363,6 +2938,11 @@ impl RuntimeShell {
                                     .await;
                                 let result_json = serde_json::to_string(&result.output)
                                     .unwrap_or_else(|_| "{}".to_string());
+                                // D-11：高风险工具批准直执也算一次工具执行·记入学习轨迹。
+                                reply_tool_results.push(serde_json::json!({
+                                    "tool_name": result.tool_name,
+                                    "status": result.status,
+                                }));
                                 messages
                                     .push(LlmChatMessage::tool_result(call.id.clone(), result_json));
                             }
@@ -2418,6 +2998,11 @@ impl RuntimeShell {
                             "[reply] tool={} status={} err={:?} out_len={}",
                             call.name, result.status, result.error, result_json.len()
                         );
+                        // D-11：低风险工具执行记入学习轨迹。
+                        reply_tool_results.push(serde_json::json!({
+                            "tool_name": result.tool_name,
+                            "status": result.status,
+                        }));
                         messages.push(LlmChatMessage::tool_result(call.id.clone(), result_json));
                     }
                 }
@@ -2428,6 +3013,18 @@ impl RuntimeShell {
             final_text.trim().len(),
             MAX_AGENTIC_TURNS
         );
+
+        // 🔴 D-11 学习闭环接通（conversation 路径末尾）：从本轮工具执行构建 ExecutionTrace
+        // 并记一次学习结果。best-effort·失败不崩·不影响对话回复。
+        {
+            let trace = Self::build_trace_from_tool_results(
+                &reply_tool_results,
+                &format!("conversation_{now_ms}"),
+                &agin,
+                now_ms,
+            );
+            self.record_learning_outcome(&trace, "conversation");
+        }
 
         let text = if final_text.trim().is_empty() {
             "（已处理，但模型未给出文本回复，请重试或换一种方式描述需求）".to_string()
@@ -2753,7 +3350,8 @@ impl RuntimeShell {
         }
 
         // B5 复合 Skill 引擎：daemon 启动从盘加载已提取技能（跨重启累积·缺省=空库=无行为变化）。
-        let skill_loaded = self.load_skill_store();
+        // D-6：pg 优先 read-through 加载技能·pg 不可用回退 json（旧行为）。
+        let skill_loaded = self.load_skill_store_with_pg().await;
         if skill_loaded > 0 {
             let ev = serde_json::json!({
                 "agin": &agin,
@@ -2793,6 +3391,14 @@ impl RuntimeShell {
             // 名册空 / 全空 inbox = no-op（不空转烧配额）。
             let roster_now_ms = Utc::now().timestamp_millis().max(0) as u64;
             let _ = self.tick_functional_roster_reasoning(roster_now_ms).await;
+
+            // A-4：Forge 主动调度器每拍 tick——拉本机 inbox → 按职能路由 → 派给本机/跨机
+            // 职能 agent → 回写 Discuss 评论。forge-api 不可达时返回空报告·不阻塞主循环。
+            // scheduler=None（forge-api 未配置）时整段跳过。
+            if let Some(sched) = &self.forge_scheduler {
+                let report = sched.tick().await;
+                self.write_forge_scheduler_tick_evidence(&agin, sched.daemon_actor(), &report);
+            }
 
             if shutdown_path.exists() {
                 let _ = std::fs::remove_file(&shutdown_path);
@@ -3954,6 +4560,38 @@ impl RuntimeShell {
             serde_json::to_string_pretty(&result_data).unwrap_or_default(),
         );
         let _ = std::fs::remove_file(task_path);
+
+        // 🔴 D-11 学习闭环接通（process_task 路径末尾）：从任务执行结果构建合成 1 步
+        // ExecutionTrace（action=task_type·success=result.is_ok()）并记一次学习结果。
+        // 任务级轨迹通常单步·extract_skill 需 ≥2 步才抽技能·故主要产 evidence（失败/部分）。
+        // best-effort·失败不崩·不影响任务归档返回。
+        {
+            let success = result.is_ok();
+            let now_ts = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let trace = crate::learning_loop::ExecutionTrace {
+                trace_id: format!("process_task_{task_id}_{now_ts}"),
+                task_id: task_id.to_string(),
+                agent_id: agin.clone(),
+                steps: vec![crate::learning_loop::ExecutionStep {
+                    step_id: format!("{task_id}-0"),
+                    order: 1,
+                    action: task_type.to_string(),
+                    duration_ms: 0,
+                    success,
+                    skill_id: None,
+                }],
+                result: if success {
+                    crate::learning_loop::ExecutionResult::Success
+                } else {
+                    crate::learning_loop::ExecutionResult::Failure
+                },
+                total_time_ms: 0,
+                tools_used: vec![task_type.to_string()],
+                skills_used: Vec::new(),
+                timestamp_ms: now_ts,
+            };
+            self.record_learning_outcome(&trace, "process_task");
+        }
 
         result.map(|_| ())
     }

@@ -349,7 +349,7 @@ mod tests {
             subject: EntitlementSubject {
                 organization_id: "org-local".to_string(),
                 environment: "test".to_string(),
-                product_line: "ENTERPRISE_OS".to_string(),
+                product_line: "AGENT_X".to_string(),
                 fleet_id: Some("fleet-local".to_string()),
             },
             issued_at: Utc::now(),

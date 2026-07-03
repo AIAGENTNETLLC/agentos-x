@@ -50,6 +50,9 @@ pub fn build_planner_messages(
             "max_ops": constraints.max_ops,
             "allowed_ops": constraints.allowed_ops,
             "forbidden_fields": constraints.forbidden_fields,
+            "risk_budget": format!("{:?}", constraints.risk_budget).to_lowercase(),
+            "require_l5_review": constraints.require_l5_review,
+            "blocked_steps": constraints.blocked_steps,
         },
     });
     vec![
@@ -609,6 +612,7 @@ mod tests {
             max_ops: 3,
             allowed_ops: Some(vec![StateOpType::Read, StateOpType::Update]),
             forbidden_fields: vec!["balance".to_string()],
+            ..Default::default()
         };
         let msgs = build_planner_messages("advance order", &ctx, &c);
         assert_eq!(msgs.len(), 2);

@@ -308,7 +308,7 @@ impl InstallationGuide {
 
         let post_install_notes = vec![
             "Run 'agentx doctor' to verify installation health".to_string(),
-            "Run 'agentx register' to connect to ENTERPRISE_OS".to_string(),
+            "Run 'agentx register' to connect to AgentNet".to_string(),
             "Run 'agentx status' to check runtime state".to_string(),
         ];
 

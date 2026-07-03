@@ -456,7 +456,8 @@ pub enum StateOpType {
 }
 
 /// 风险等级（供 WP5 L5 DecisionRequest 高风险门判定）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// D-12：derive `PartialOrd`/`Ord` 让 `risk_budget` 可比较（Low < Medium < High）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RiskLevel {
     Low,
@@ -554,6 +555,21 @@ pub struct PlanConstraints {
     /// 禁止触及的字段（任一 patch 触及即拒该 op）。
     #[serde(default)]
     pub forbidden_fields: Vec<String>,
+    /// D-12：风险预算——`op.risk_level() >= risk_budget` 的 op 需 L5 审查（不自动执行）。
+    /// 默认 `High`（仅高风险需审查·与旧行为一致）；`HighFailureRate` 异常时降到 `Medium`
+    /// （中高风险都需审查·收紧自主权）。语义：值越低 = 风险容忍度越低 = 更多 op 需审查。
+    #[serde(default = "default_risk_budget")]
+    pub risk_budget: RiskLevel,
+    /// D-12：若 true·所有 op 都需 L5 审查（不自动执行）。`HighFailureRate` 严重时注入。
+    #[serde(default)]
+    pub require_l5_review: bool,
+    /// D-12：被封锁的 step/op id（`RecurringFailure` 注入）·`decide_adoption` 匹配 `op_id` 即拒。
+    #[serde(default)]
+    pub blocked_steps: Vec<String>,
+}
+
+fn default_risk_budget() -> RiskLevel {
+    RiskLevel::High
 }
 
 impl Default for PlanConstraints {
@@ -562,6 +578,9 @@ impl Default for PlanConstraints {
             max_ops: 16,
             allowed_ops: None,
             forbidden_fields: Vec::new(),
+            risk_budget: RiskLevel::High,
+            require_l5_review: false,
+            blocked_steps: Vec::new(),
         }
     }
 }
@@ -642,7 +661,23 @@ pub fn decide_adoption(plan: &LlmPlan, constraints: &PlanConstraints) -> Reasoni
             });
             continue;
         }
-        if op.risk_level() == RiskLevel::High {
+        // D-12：blocked_steps 硬门——RecurringFailure 注入的 step/op id 直接拒。
+        if constraints.blocked_steps.iter().any(|s| s == &op.op_id) {
+            rejected.push(RejectedOp {
+                op: op.clone(),
+                reason: format!("op_id '{}' is in blocked_steps (recurring failure)", op.op_id),
+            });
+            continue;
+        }
+        // D-12：require_l5_review 硬门——HighFailureRate 严重时所有 op 都需 L5 审查。
+        if constraints.require_l5_review {
+            needs_decision.push(op.op_id.clone());
+            adopted.push(op.clone());
+            continue;
+        }
+        // D-12：risk_budget 门——risk_level >= risk_budget 的 op 需 L5 审查（默认 High·仅高风险需审查）。
+        // 取代旧 `== High` 硬编码·让风险预算可调（HighFailureRate 时降到 Medium 收紧自主权）。
+        if op.risk_level() >= constraints.risk_budget {
             needs_decision.push(op.op_id.clone());
         }
         adopted.push(op.clone());

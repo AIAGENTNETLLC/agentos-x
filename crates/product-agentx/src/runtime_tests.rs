@@ -2921,7 +2921,8 @@ fn self_drive_recall_empty_store_does_not_inject_or_panic() {
 
 #[test]
 fn skill_reuse_updates_metrics_and_promotes_draft_to_active() {
-    // 接通点 ②：技能被真复用 → update_metrics(成功) + 达阈值 Draft→Active 晋级 + persist。
+    // 接通点 ② + D-10：技能被真复用 → update_metrics(成功) + 达阈值（usage>=3 && success_rate>0.7）
+    // → Draft→Active 晋级 + persist。旧阈值 1 已废·改 3 防过早晋级伪技能。
     let dir = tempfile::tempdir().unwrap();
     let shell = RuntimeShell::new(dir.path().to_path_buf());
     let now = Utc::now();
@@ -2940,19 +2941,33 @@ fn skill_reuse_updates_metrics_and_promotes_draft_to_active() {
         assert_eq!(s.metrics.usage_count, 0);
     }
 
-    // 记一次成功复用 → usage+1·达阈值（1）→ 晋级 Active。
+    // D-10：第 1、2 次成功复用 → usage=1/2·未达阈值 3·仍 Draft（不晋级）。
     shell.record_skill_reuse(&skill_id, true, 5);
+    shell.record_skill_reuse(&skill_id, true, 6);
     {
         let store = shell.skill_store.lock().unwrap();
         let s = store.get_skill(&skill_id).unwrap();
-        assert_eq!(s.metrics.usage_count, 1, "复用应 usage+1");
-        assert_eq!(s.metrics.total_executions, 1);
+        assert_eq!(s.metrics.usage_count, 2, "两次复用应 usage=2");
+        assert_eq!(s.metrics.total_executions, 2);
         assert_eq!(s.metrics.total_failures, 0);
         assert!((s.metrics.success_rate - 1.0).abs() < f64::EPSILON, "全成功 success_rate=1");
         assert_eq!(
             s.state,
+            agent_skill::SkillState::Draft,
+            "D-10：未达阈值 3·不得晋级 Active"
+        );
+    }
+
+    // D-10：第 3 次成功复用 → usage=3·达阈值 + success_rate=1.0>0.7 → 晋级 Active。
+    shell.record_skill_reuse(&skill_id, true, 7);
+    {
+        let store = shell.skill_store.lock().unwrap();
+        let s = store.get_skill(&skill_id).unwrap();
+        assert_eq!(s.metrics.usage_count, 3, "三次复用应 usage=3");
+        assert_eq!(
+            s.state,
             agent_skill::SkillState::Active,
-            "成功复用达阈值应晋级 Active"
+            "D-10：达阈值 3 + success_rate>0.7 应晋级 Active"
         );
     }
 
@@ -2966,6 +2981,423 @@ fn skill_reuse_updates_metrics_and_promotes_draft_to_active() {
     }
 }
 
+// ── D-10：复用判定 step.order 严格递增 + preconditions/postconditions 校验 ────────────────
+
+/// D-10 测试用 SkillEntity 构造器（可定制 steps(order,action) / preconditions / postconditions）。
+fn d10_make_skill(
+    id: &str,
+    steps: Vec<(u32, &str)>,
+    preconditions: Vec<&str>,
+    postconditions: Vec<&str>,
+) -> agent_skill::SkillEntity {
+    use agent_skill::*;
+    let now = Utc::now();
+    let steps: Vec<SkillStep> = steps
+        .into_iter()
+        .map(|(order, action)| SkillStep {
+            step_id: format!("step-{order}"),
+            order,
+            description: action.to_string(),
+            action: action.to_string(),
+            validation: String::new(),
+            fallback: None,
+            estimated_time_ms: None,
+            critical: false,
+        })
+        .collect();
+    SkillEntity {
+        skill_id: id.to_string(),
+        agent_id: "agent-1".to_string(),
+        name: format!("d10-skill-{id}"),
+        description: "d10 test skill".to_string(),
+        version: 1,
+        category: SkillCategory::TaskExecution,
+        steps,
+        preconditions: preconditions.into_iter().map(String::from).collect(),
+        postconditions: postconditions.into_iter().map(String::from).collect(),
+        metrics: SkillMetrics {
+            success_rate: 1.0,
+            usage_count: 0,
+            last_used_at: now,
+            avg_execution_time_ms: 0,
+            total_executions: 0,
+            total_failures: 0,
+        },
+        provenance: SkillProvenance {
+            source_task_ids: vec![],
+            extracted_at: now,
+            extraction_method: SkillExtractionMethod::Auto,
+            parent_skill_id: None,
+        },
+        evolution: SkillEvolution {
+            patch_history: vec![],
+            current_version: 1,
+            last_evolved_at: now,
+            evolution_score: 0.0,
+        },
+        state: SkillState::Draft,
+        index: SkillIndex {
+            semantic_vector: None,
+            trigger_keywords: vec![],
+            scenario_patterns: vec![],
+        },
+        metadata: SkillMetadata {
+            created_at: now,
+            updated_at: now,
+            created_by: "agent-1".to_string(),
+            tags: vec![],
+        },
+    }
+}
+
+#[test]
+fn d10_reuse_accepts_in_order_with_matching_conditions() {
+    // 正例：steps [A(order=1), B(order=2)]，执行序 [A, B]，pre 在 goal，post 在 succeeded → 真复用。
+    let skill = d10_make_skill(
+        "s1",
+        vec![(1, "set:foo"), (2, "set:bar")],
+        vec!["对账"],
+        vec!["set:bar"],
+    );
+    let succeeded = vec!["set:foo".to_string(), "set:bar".to_string()];
+    let goal = "推进任务：需要 set:foo 然后 set:bar 完成对账";
+    assert!(
+        RuntimeShell::skill_reuse_matches(&skill, &succeeded, goal),
+        "顺序正确 + pre/post 匹配应判为真复用"
+    );
+}
+
+#[test]
+fn d10_reuse_rejects_out_of_order_steps() {
+    // 反例：steps 定义 [A(order=1), B(order=2)]，但执行序 [B, A]（乱序）→ 拒。
+    let skill = d10_make_skill("s2", vec![(1, "set:foo"), (2, "set:bar")], vec![], vec![]);
+    let succeeded = vec!["set:bar".to_string(), "set:foo".to_string()]; // 乱序
+    assert!(
+        !RuntimeShell::skill_reuse_matches(&skill, &succeeded, "任意 goal"),
+        "step.order 非严格递增（乱序）应拒·防伪复用"
+    );
+}
+
+#[test]
+fn d10_reuse_rejects_missing_step_action() {
+    // 反例：某 step.action 未出现在 succeeded → 拒。
+    let skill = d10_make_skill("s3", vec![(1, "set:foo"), (2, "set:baz")], vec![], vec![]);
+    let succeeded = vec!["set:foo".to_string()]; // set:baz 未跑
+    assert!(
+        !RuntimeShell::skill_reuse_matches(&skill, &succeeded, "goal"),
+        "step.action 未出现应拒"
+    );
+}
+
+#[test]
+fn d10_reuse_rejects_precondition_mismatch() {
+    // 反例：precondition "对账" 不在 goal → 拒（场景不契合）。
+    let skill = d10_make_skill(
+        "s4",
+        vec![(1, "set:foo"), (2, "set:bar")],
+        vec!["对账"],
+        vec![],
+    );
+    let succeeded = vec!["set:foo".to_string(), "set:bar".to_string()];
+    let goal = "推进任务：完全无关的内容";
+    assert!(
+        !RuntimeShell::skill_reuse_matches(&skill, &succeeded, goal),
+        "precondition 不匹配 goal 应拒"
+    );
+}
+
+#[test]
+fn d10_reuse_rejects_postcondition_mismatch() {
+    // 反例：postcondition "set:baz" 不在 succeeded → 拒（期望达成的工具未跑）。
+    let skill = d10_make_skill(
+        "s5",
+        vec![(1, "set:foo"), (2, "set:bar")],
+        vec![],
+        vec!["set:baz"],
+    );
+    let succeeded = vec!["set:foo".to_string(), "set:bar".to_string()];
+    assert!(
+        !RuntimeShell::skill_reuse_matches(&skill, &succeeded, "goal"),
+        "postcondition 不在 succeeded 应拒"
+    );
+}
+
+#[test]
+fn d10_reuse_rejects_empty_steps() {
+    // 边界：steps 空 → false（无序列可复用）。
+    let skill = d10_make_skill("s6", vec![], vec![], vec![]);
+    let succeeded = vec!["set:foo".to_string()];
+    assert!(
+        !RuntimeShell::skill_reuse_matches(&skill, &succeeded, "goal"),
+        "空 steps 应拒"
+    );
+}
+
+#[test]
+fn d10_reuse_sorts_steps_by_order_field_not_definition_order() {
+    // steps 定义乱序 [(2,B),(1,A)] 但 order 字段标明 1<2 → 按 order 排序后校验·执行序 [A,B] → 通过。
+    // 语义：skill 定义里 step 顺序无所谓·以 order 字段为准。
+    let skill = d10_make_skill("s7", vec![(2, "set:bar"), (1, "set:foo")], vec![], vec![]);
+    let succeeded = vec!["set:foo".to_string(), "set:bar".to_string()];
+    assert!(
+        RuntimeShell::skill_reuse_matches(&skill, &succeeded, "goal"),
+        "step 按 order 排序后顺序匹配应通过"
+    );
+}
+
+#[test]
+fn d10_reuse_allows_duplicate_actions_with_increasing_order() {
+    // 边界：两步同 action 但 order 递增·执行序含两次该 action 且递增 → 通过。
+    // 防御：position() 取首次出现；第二次须取其后出现·严格递增校验。
+    let skill = d10_make_skill(
+        "s8",
+        vec![(1, "set:foo"), (2, "set:foo")],
+        vec![],
+        vec![],
+    );
+    let succeeded = vec!["set:foo".to_string(), "set:foo".to_string()];
+    assert!(
+        RuntimeShell::skill_reuse_matches(&skill, &succeeded, "goal"),
+        "同 action 双步 + 执行序含两次且递增应通过"
+    );
+}
+
+// ── 🔴 D-11：学习闭环接通 4 路径（record_learning_outcome helper + 原语 + process_task 路径） ──
+
+/// D-11：Failure 轨迹 → record_learning_outcome 落 evidence/learning/{source}_*.json
+/// 含 FailureLesson memorable 信号。证明学习闭环 Step 2（评估）真接通。
+#[test]
+fn d11_record_learning_outcome_failure_produces_evidence() {
+    use crate::learning_loop::{ExecutionResult, ExecutionStep, ExecutionTrace};
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let trace = ExecutionTrace {
+        trace_id: "trace-d11-fail".to_string(),
+        task_id: "task-d11-fail".to_string(),
+        agent_id: "agent-d11".to_string(),
+        steps: vec![ExecutionStep {
+            step_id: "s1".to_string(),
+            order: 1,
+            action: "set:foo".to_string(),
+            duration_ms: 0,
+            success: false,
+            skill_id: None,
+        }],
+        result: ExecutionResult::Failure,
+        total_time_ms: 0,
+        tools_used: vec!["set:foo".to_string()],
+        skills_used: Vec::new(),
+        timestamp_ms: 1,
+    };
+    shell.record_learning_outcome(&trace, "test_fail");
+    // Failure → memorable FailureLesson → 1 个 evidence 文件·文件名以 source 开头。
+    let ev_dir = dir.path().join("evidence").join("learning");
+    let entries: Vec<_> = std::fs::read_dir(&ev_dir).unwrap().flatten().collect();
+    assert_eq!(entries.len(), 1, "Failure 轨迹应产 1 条 learning evidence");
+    let ev_path = entries[0].path();
+    let fname = ev_path.file_name().unwrap().to_str().unwrap();
+    assert!(
+        fname.starts_with("test_fail_"),
+        "evidence 文件名应以 source 开头: {fname}"
+    );
+    let body = std::fs::read_to_string(entries[0].path()).unwrap();
+    assert!(body.contains("test_fail"), "evidence 应记 source 字段");
+    // MemorableKind 序列化为 snake_case（failure_lesson）。
+    assert!(
+        body.contains("failure_lesson"),
+        "evidence 应含 failure_lesson memorable 信号: {body}"
+    );
+    // 失败轨迹不抽技能（extract_skill 需干净成功）。
+    assert!(
+        !dir.path().join("skills/extracted_skills.json").exists(),
+        "失败轨迹不应抽技能"
+    );
+}
+
+/// D-11：Partial 轨迹 → evidence 含 PartialFailure；不抽技能。
+#[test]
+fn d11_record_learning_outcome_partial_produces_evidence() {
+    use crate::learning_loop::{ExecutionResult, ExecutionStep, ExecutionTrace};
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let trace = ExecutionTrace {
+        trace_id: "trace-d11-partial".to_string(),
+        task_id: "task-d11-partial".to_string(),
+        agent_id: "agent-d11".to_string(),
+        steps: vec![
+            ExecutionStep {
+                step_id: "s1".into(),
+                order: 1,
+                action: "set:foo".into(),
+                duration_ms: 0,
+                success: true,
+                skill_id: None,
+            },
+            ExecutionStep {
+                step_id: "s2".into(),
+                order: 2,
+                action: "set:bar".into(),
+                duration_ms: 0,
+                success: false,
+                skill_id: None,
+            },
+        ],
+        result: ExecutionResult::Partial,
+        total_time_ms: 0,
+        tools_used: vec!["set:foo".to_string(), "set:bar".to_string()],
+        skills_used: Vec::new(),
+        timestamp_ms: 2,
+    };
+    shell.record_learning_outcome(&trace, "test_partial");
+    let ev_dir = dir.path().join("evidence").join("learning");
+    let entries: Vec<_> = std::fs::read_dir(&ev_dir).unwrap().flatten().collect();
+    assert_eq!(entries.len(), 1, "Partial 轨迹应产 1 条 evidence");
+    let body = std::fs::read_to_string(entries[0].path()).unwrap();
+    assert!(
+        body.contains("partial_failure"),
+        "evidence 应含 partial_failure 信号: {body}"
+    );
+    assert!(
+        !dir.path().join("skills/extracted_skills.json").exists(),
+        "Partial 不抽技能"
+    );
+}
+
+/// D-11：干净成功 ≥2 步 → 抽技能入库 + 持久化；无 memorable → 不写 evidence。
+/// 证明学习闭环 Step 3（抽象）真接通 + SkillStore 向量索引 + persist。
+#[test]
+fn d11_record_learning_outcome_clean_success_extracts_skill() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let trace = clean_success_trace("task-d11-skill", &["set:foo", "set:bar"]);
+    shell.record_learning_outcome(&trace, "test_success");
+    // 技能入库（SkillStore upsert_with_embedding）。
+    assert_eq!(
+        shell.skill_count(),
+        1,
+        "干净成功≥2步应抽 1 条技能入库"
+    );
+    // 持久化到 skills/extracted_skills.json。
+    let skills_path = dir.path().join("skills/extracted_skills.json");
+    assert!(
+        skills_path.exists(),
+        "技能应持久化到 extracted_skills.json"
+    );
+    // 干净成功无 memorable → 不写 learning evidence（V5.0 :1164 避免记忆冗余膨胀）。
+    let ev_dir = dir.path().join("evidence").join("learning");
+    assert!(
+        !ev_dir.exists() || std::fs::read_dir(&ev_dir).unwrap().count() == 0,
+        "干净成功不应写 learning evidence"
+    );
+}
+
+/// D-11：build_trace_from_tool_results 分类正确（empty→Success / 全 completed→Success /
+/// 混合→Partial / 全失败→Failure）+ tools_used 去重。
+#[test]
+fn d11_build_trace_from_tool_results_classifies_correctly() {
+    use crate::learning_loop::ExecutionResult;
+
+    // 空 → Success（无操作视为干净·与 from_reasoning_outcome 一致）。
+    let empty = RuntimeShell::build_trace_from_tool_results(&[], "t1", "a1", 1);
+    assert_eq!(empty.result, ExecutionResult::Success);
+    assert!(empty.steps.is_empty());
+
+    // 全 completed → Success。
+    let all_ok = vec![
+        serde_json::json!({"tool_name": "set:foo", "status": "completed"}),
+        serde_json::json!({"tool_name": "set:bar", "status": "completed"}),
+    ];
+    let t = RuntimeShell::build_trace_from_tool_results(&all_ok, "t2", "a1", 2);
+    assert_eq!(t.result, ExecutionResult::Success);
+    assert_eq!(t.steps.len(), 2);
+    assert_eq!(
+        t.tools_used,
+        vec!["set:foo".to_string(), "set:bar".to_string()]
+    );
+
+    // 混合 → Partial。
+    let mixed = vec![
+        serde_json::json!({"tool_name": "set:foo", "status": "completed"}),
+        serde_json::json!({"tool_name": "set:bar", "status": "error"}),
+    ];
+    let t = RuntimeShell::build_trace_from_tool_results(&mixed, "t3", "a1", 3);
+    assert_eq!(t.result, ExecutionResult::Partial);
+    assert!(t.steps[0].success);
+    assert!(!t.steps[1].success);
+
+    // 全失败 → Failure。
+    let all_fail = vec![
+        serde_json::json!({"tool_name": "set:foo", "status": "error"}),
+        serde_json::json!({"tool_name": "set:bar", "status": "timeout"}),
+    ];
+    let t = RuntimeShell::build_trace_from_tool_results(&all_fail, "t4", "a1", 4);
+    assert_eq!(t.result, ExecutionResult::Failure);
+
+    // tools_used 去重（同 tool 多次出现只记一次）。
+    let dup = vec![
+        serde_json::json!({"tool_name": "set:foo", "status": "completed"}),
+        serde_json::json!({"tool_name": "set:foo", "status": "completed"}),
+    ];
+    let t = RuntimeShell::build_trace_from_tool_results(&dup, "t5", "a1", 5);
+    assert_eq!(t.tools_used, vec!["set:foo".to_string()], "tools_used 应去重");
+    assert_eq!(t.steps.len(), 2, "steps 保留每次执行");
+}
+
+/// D-11：extract_learning_trace 从 receipt 提取 _learning_trace 字段·round-trip 一致；
+/// 字段缺失 → None。
+#[test]
+fn d11_extract_learning_trace_round_trips() {
+    let trace = clean_success_trace("task-rt", &["set:foo", "set:bar"]);
+    let receipt = serde_json::json!({
+        "status": "completed",
+        "_learning_trace": serde_json::to_value(&trace).unwrap(),
+    });
+    let extracted = RuntimeShell::extract_learning_trace(&receipt).unwrap();
+    assert_eq!(extracted, trace, "round-trip 应还原原 trace");
+
+    // 缺 _learning_trace 字段 → None。
+    let no_trace = serde_json::json!({"status": "completed"});
+    assert!(RuntimeShell::extract_learning_trace(&no_trace).is_none());
+
+    // 字段为 null → None。
+    let null_trace = serde_json::json!({"_learning_trace": serde_json::Value::Null});
+    assert!(RuntimeShell::extract_learning_trace(&null_trace).is_none());
+}
+
+/// D-11：process_task 路径接通验证 —— diagnostic 任务成功 → 合成 1 步 Success 轨迹 →
+/// 无 memorable（干净成功）→ 不写 learning evidence；任务归档到 completed。
+/// 证明 process_task 末尾的 record_learning_outcome 调用不崩·不污染。
+#[tokio::test(flavor = "multi_thread")]
+async fn d11_process_task_runs_learning_path_without_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let pending_dir = dir.path().join("tasks").join("pending");
+    std::fs::create_dir_all(&pending_dir).unwrap();
+    let task_path = pending_dir.join("diag.json");
+    std::fs::write(
+        &task_path,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "task_id": "task-d11-diag",
+            "task_type": "diagnostic",
+            "payload": {},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    shell.process_task(&task_path).await.unwrap();
+    // diagnostic 成功 → 1 步 Success → 无 memorable → 无 learning evidence。
+    let ev_dir = dir.path().join("evidence").join("learning");
+    assert!(
+        !ev_dir.exists() || std::fs::read_dir(&ev_dir).unwrap().count() == 0,
+        "干净成功任务不应写 learning evidence"
+    );
+    // 任务归档到 completed。
+    assert!(
+        dir.path().join("tasks/completed/diag.json").exists(),
+        "任务应归档到 completed"
+    );
+}
+
 #[test]
 fn runtime_profile_is_derived_from_assess_not_hardcoded() {
     // 接通点 ③：声明等级 = current_runtime().assess() 真派生（非硬编码字面量）。
@@ -2976,4 +3408,220 @@ fn runtime_profile_is_derived_from_assess_not_hardcoded() {
     let manifest = crate::manifest::RuntimeActionManifest::l3_local_default();
     assert_eq!(manifest.profile, derived, "manifest profile 应来自 assess() 派生");
     assert_eq!(derived, "L3", "当前装配能力（学习+监控+召回）诚实自评 L3");
+}
+
+// ── A-4：调度器接主循环（ForgeScheduler 集成 RuntimeShell） ───────────────────
+
+/// A-4 测试：`init_forge_scheduler` 在 forge_client 已构造时建 scheduler；
+/// `AX_FORGE_API_DISABLED=1` 时 forge_client=None → scheduler=None。
+///
+/// 合并为单测避免并行 env var 竞争（std::env 是 process-global）。
+#[test]
+fn a4_init_forge_scheduler_respects_disabled_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut shell = RuntimeShell::new(dir.path().to_path_buf());
+
+    // ── 路径 1：未禁用 → forge_client 构造 → scheduler 构造 ──
+    std::env::remove_var("AX_FORGE_API_DISABLED");
+    shell.init_forge_client();
+    shell.init_forge_scheduler();
+    assert!(
+        shell.forge_scheduler_is_ready(),
+        "forge_client 已构造 → scheduler 应就绪"
+    );
+
+    // ── 路径 2：AX_FORGE_API_DISABLED=1 → forge_client=None → scheduler=None ──
+    std::env::set_var("AX_FORGE_API_DISABLED", "1");
+    shell.init_forge_client(); // forge_client = None
+    shell.init_forge_scheduler(); // 依赖 forge_client → None
+    assert!(
+        !shell.forge_scheduler_is_ready(),
+        "AX_FORGE_API_DISABLED=1 → scheduler 应为 None"
+    );
+
+    // 清理 env var（避免污染后续测试）
+    std::env::remove_var("AX_FORGE_API_DISABLED");
+}
+
+/// A-4 测试：空报告不写 evidence（no-op tick 不留证据）。
+#[test]
+fn a4_write_evidence_skips_empty_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let report = crate::forge_scheduler::SchedulerTickReport::default(); // 全零 = empty
+    shell.write_forge_scheduler_tick_evidence("agin-test", "daemon", &report);
+
+    let ev_path = dir.path().join("evidence/forge_scheduler_tick.json");
+    assert!(!ev_path.exists(), "空报告不应写 evidence 文件");
+}
+
+/// A-4 测试：非空报告写 evidence·含全部字段。
+#[test]
+fn a4_write_evidence_writes_non_empty_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    let report = crate::forge_scheduler::SchedulerTickReport {
+        inbox_pulled: 3,
+        dispatched: 2,
+        writebacks: 2,
+        conflicts: 0,
+        no_agent_available: 1,
+        skipped: 0,
+        errors: 0,
+    };
+    shell.write_forge_scheduler_tick_evidence("agin-test", "daemon", &report);
+
+    let ev_path = dir.path().join("evidence/forge_scheduler_tick.json");
+    assert!(ev_path.exists(), "非空报告应写 evidence 文件");
+    let body = std::fs::read_to_string(&ev_path).unwrap();
+    assert!(body.contains("\"inbox_pulled\": 3"), "应含 inbox_pulled");
+    assert!(body.contains("\"dispatched\": 2"), "应含 dispatched");
+    assert!(body.contains("\"daemon_actor\": \"daemon\""), "应含 daemon_actor");
+    assert!(body.contains("\"agin\": \"agin-test\""), "应含 agin");
+}
+
+/// A-4 测试辅助：构造最小 V2Task JSON（含所有 required serde 字段）。
+fn a4_mock_v2task_json(id: &str, seq: u64, name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": id,
+        "seq": seq,
+        "name": name,
+        "body": "",
+        "status": "open",
+        "content": null,
+        "attachments": [],
+        "product": "agentx",
+        "layer": "product",
+        "platform": "desktop",
+        "version": "1.0.0",
+        "description": ""
+    })
+}
+
+/// A-4 测试辅助：构造最小 V2TaskEvent JSON（含所有 required serde 字段）。
+fn a4_mock_v2task_event_json(task: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "event_seq": 1,
+        "event_id": "evt-1",
+        "command_id": "cmd-1",
+        "event_type": "task_discussed",
+        "actor": "daemon",
+        "task": task,
+        "created_at": "2026-07-02T00:00:00Z"
+    })
+}
+
+/// A-4 集成测试：wiremock mock forge-api → scheduler tick → 派给本机 finance agent → 写 evidence。
+///
+/// 验证完整链路：
+/// 1. RuntimeShell 的 fleet_roster 与 ForgeScheduler 共享同一 Arc（agents 可见）
+/// 2. scheduler.tick() 拉 inbox → 解析 Finance 职能 → 派给 finance-1 → 回写 Discuss
+/// 3. write_forge_scheduler_tick_evidence 落盘正确
+#[tokio::test]
+async fn a4_scheduler_tick_dispatches_to_local_agent() {
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let dir = tempfile::tempdir().unwrap();
+    let roster_dir = dir.path().join("roster");
+    std::fs::create_dir_all(&roster_dir).unwrap();
+    std::fs::write(
+        roster_dir.join("functional_agents.json"),
+        "\"builtin-workforce\"",
+    )
+    .unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    assert_eq!(shell.load_functional_roster(), 6, "起六职能团队");
+
+    // wiremock 作 forge-api
+    let server = MockServer::start().await;
+
+    // mock inbox：1 条 unread finance 任务
+    let task = a4_mock_v2task_json("TASK-FIN-001", 0, "finance monthly close");
+    let inbox_item = serde_json::json!({
+        "id": "inbox-1",
+        "task": task,
+        "reason": "task_command",
+        "state": "unread",
+        "sender_actor": "user:alice",
+        "recipient_actor": "daemon"
+    });
+    Mock::given(method("GET"))
+        .and(path("/api/v2/inbox"))
+        .and(query_param("actor", "daemon"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "items": [inbox_item] })),
+        )
+        .mount(&server)
+        .await;
+
+    // mock writeback（task_command discuss 回写）
+    let event = a4_mock_v2task_event_json(&task);
+    Mock::given(method("POST"))
+        .and(path("/api/v2/tasks/commands"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({ "task": task, "event": event })),
+        )
+        .mount(&server)
+        .await;
+
+    // 手动构造 client + scheduler（复用 shell.fleet_roster 的 Arc·证明共享同一 roster）
+    let client = std::sync::Arc::new(crate::forge_v2_client::ForgeV2Client::new(
+        server.uri(),
+        "daemon",
+    ));
+    let scheduler = crate::forge_scheduler::ForgeScheduler::with_client(
+        client,
+        shell.fleet_roster.clone(),
+    );
+
+    // tick → 拉 inbox → 解析 Finance → 派给 finance-1 → 回写 Discuss
+    let report = scheduler.tick().await;
+
+    assert_eq!(report.inbox_pulled, 1, "应拉到 1 条 inbox");
+    assert_eq!(report.dispatched, 1, "应成功派单给 finance-1");
+    assert_eq!(report.writebacks, 1, "回写 Discuss 应成功");
+    assert_eq!(report.errors, 0, "不应有错误");
+    assert_eq!(report.no_agent_available, 0, "finance-1 应可用");
+
+    // 写 evidence
+    shell.write_forge_scheduler_tick_evidence("daemon", scheduler.daemon_actor(), &report);
+    let ev_path = dir.path().join("evidence/forge_scheduler_tick.json");
+    assert!(ev_path.exists(), "应写 evidence 文件");
+    let body = std::fs::read_to_string(&ev_path).unwrap();
+    assert!(body.contains("\"dispatched\": 1"), "evidence 应含 dispatched=1");
+    assert!(body.contains("\"inbox_pulled\": 1"), "evidence 应含 inbox_pulled=1");
+
+    // 验证消息已投递到 finance-1 的 inbox（drain 后应空·因 tick 已消费）
+    let inbox_msgs = shell.fleet_roster.with_local(|r| r.drain_inbox("finance-1"));
+    assert!(
+        !inbox_msgs.is_empty(),
+        "finance-1 的 inbox 应有调度器派来的消息"
+    );
+    assert!(
+        inbox_msgs[0].payload.contains("TASK-FIN-001")
+            || inbox_msgs[0].payload.contains("finance"),
+        "消息 payload 应含任务信息"
+    );
+}
+
+/// A-4 测试：scheduler=None 时 write_forge_scheduler_tick_evidence 仍可独立调用（不依赖 scheduler）。
+#[test]
+fn a4_evidence_writable_without_scheduler() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = RuntimeShell::new(dir.path().to_path_buf());
+    // 不调 init_forge_scheduler → forge_scheduler=None
+    assert!(!shell.forge_scheduler_is_ready());
+
+    // 但 evidence 写入方法仍可用（独立于 scheduler 字段）
+    let report = crate::forge_scheduler::SchedulerTickReport {
+        inbox_pulled: 1,
+        dispatched: 1,
+        ..Default::default()
+    };
+    shell.write_forge_scheduler_tick_evidence("agin", "daemon", &report);
+    let ev_path = dir.path().join("evidence/forge_scheduler_tick.json");
+    assert!(ev_path.exists(), "无 scheduler 时 evidence 方法仍应可用");
 }

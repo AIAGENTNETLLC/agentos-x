@@ -451,9 +451,12 @@ impl CapabilityBootstrap {
                 request.skill_id, skill.skill_id
             )));
         }
-        if skill.state != agent_skill::SkillState::Active {
+        if skill.state != agent_skill::SkillState::Active
+            && skill.state != agent_skill::SkillState::Draft
+        {
             return Err(CapabilityError::SkillValidationFailed(
-                "only active SkillEntity can be loaded into AgentX runtime".to_string(),
+                "only active or draft SkillEntity can be loaded into AgentX runtime"
+                    .to_string(),
             ));
         }
         if skill.steps.is_empty() {

@@ -110,18 +110,6 @@ pub enum DeliveryMode {
     Agnostic,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
-pub struct EnterpriseOSDeliveryConfig {
-    pub organization_id: String,
-    pub fleet_id: Option<String>,
-    pub api_endpoint: String,
-    pub auth_token_ref: String,
-    pub task_poll_interval_ms: u64,
-    pub command_endpoint: String,
-    pub event_webhook: Option<String>,
-    pub role: AgentRole,
-}
-
 /// 向后兼容别名（B1 单一来源后已废弃，保留导出以便外部消费方过渡）。
 #[deprecated(note = "use crate::registration::AgentRole instead")]
 pub type EnterpriseAgentRole = AgentRole;
@@ -162,6 +150,19 @@ pub enum ECOMMStoreScope {
     SingleStore,
     MultiStore,
     Platform,
+}
+
+/// EOS 交付配置（CLI 兼容 stub · EOS 收缩为 gating 薄层后保留 CLI 接口）。
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct EnterpriseOSDeliveryConfig {
+    pub organization_id: String,
+    pub fleet_id: Option<String>,
+    pub api_endpoint: String,
+    pub auth_token_ref: String,
+    pub task_poll_interval_ms: u64,
+    pub command_endpoint: String,
+    pub event_webhook: Option<String>,
+    pub role: crate::registration::AgentRole,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
@@ -413,96 +414,6 @@ impl DeliveryManager {
         Ok(auth_token_ref.to_string())
     }
 
-    pub fn bind_enterprise_os(
-        &mut self,
-        config: &EnterpriseOSDeliveryConfig,
-    ) -> Result<DeliveryHandoffResult, DeliveryError> {
-        self.ensure_profile()?;
-
-        if self.is_bound(&ProductLine::EnterpriseOS) {
-            return Err(DeliveryError::AlreadyBound(
-                ProductLine::EnterpriseOS.label().to_string(),
-            ));
-        }
-
-        let request_id = format!("handoff-eos-{}", uuid::Uuid::new_v4());
-
-        let handoff = self.perform_handoff(
-            &config.api_endpoint,
-            &config.auth_token_ref,
-            ProductLine::EnterpriseOS,
-            &config.organization_id,
-            &request_id,
-            &self.profile.as_ref().unwrap().agin,
-            serde_json::json!({
-                "org_no": config.organization_id,
-                "fleet_id": config.fleet_id,
-                "task_poll_interval_ms": config.task_poll_interval_ms,
-                "command_endpoint": config.command_endpoint,
-                "event_webhook": config.event_webhook,
-                "role": format!("{:?}", config.role),
-            }),
-        )?;
-
-        let binding_id = Some(handoff.binding.binding_id.clone());
-        let credential_ref = Some(handoff.binding.credential_ref.clone());
-        let receipt_id = handoff.receipt_id.clone();
-        let remote_context = handoff.remote_context.clone();
-        let binding = handoff.binding;
-        let context = Some(serde_json::json!({
-            "org_no": config.organization_id,
-            "fleet_id": config.fleet_id,
-            "role": format!("{:?}", config.role),
-            "credential_ref": binding.credential_ref,
-            "receipt_id": receipt_id,
-            "binding": binding,
-            "remote_context": remote_context,
-        }));
-
-        let cred_for_endpoint = binding.credential_ref.clone();
-        let endpoint = DeliveryEndpoint {
-            product: ProductLine::EnterpriseOS,
-            api_base_url: config.api_endpoint.clone(),
-            auth_type: DeliveryAuthType::Token,
-            credential_ref: cred_for_endpoint,
-            organization_id: Some(config.organization_id.clone()),
-            fleet_id: config.fleet_id.clone(),
-            environment: DeliveryEnvironment::Production,
-            bound_at: Utc::now(),
-            status: LocalDeliveryStatus::Bound,
-            request_id: Some(request_id.clone()),
-            receipt_id: Some(receipt_id.clone()),
-            remote_context: Some(remote_context.clone()),
-        };
-
-        self.save_binding(&endpoint)?;
-
-        if let Some(ref mut profile) = self.profile {
-            profile.bindings.push(endpoint);
-            profile.default_product = Some(ProductLine::EnterpriseOS);
-            profile.updated_at = Utc::now();
-            self.save_profile()?;
-        }
-
-        self.save_bind_receipt(
-            &request_id,
-            &binding_id,
-            &credential_ref,
-            ProductLine::EnterpriseOS,
-        )?;
-
-        Ok(DeliveryHandoffResult {
-            request_id,
-            product: ProductLine::EnterpriseOS,
-            success: true,
-            binding_id,
-            credential_ref,
-            context,
-            error: None,
-            handed_off_at: Utc::now(),
-        })
-    }
-
     pub fn bind_im(
         &mut self,
         config: &IMDeliveryConfig,
@@ -752,6 +663,50 @@ impl DeliveryManager {
         })
     }
 
+    /// EOS 交付绑定（CLI 兼容 stub · EOS 收缩为 gating 薄层后保留 CLI 接口）。
+    ///
+    /// EOS 已收缩为腾讯 gating 薄层·不再走完整 delivery handoff·此处保留方法签名
+    /// 让 CLI `delivery bind-eos` 子命令编译通过·实际返回一个 stub handoff result。
+    pub fn bind_enterprise_os(
+        &mut self,
+        config: &EnterpriseOSDeliveryConfig,
+    ) -> Result<DeliveryHandoffResult, DeliveryError> {
+        self.ensure_profile()?;
+        if self.is_bound(&ProductLine::EnterpriseOS) {
+            return Err(DeliveryError::AlreadyBound(
+                ProductLine::EnterpriseOS.label().to_string(),
+            ));
+        }
+        let binding_id = format!("eos-{}", uuid::Uuid::new_v4());
+        let endpoint = DeliveryEndpoint {
+            product: ProductLine::EnterpriseOS,
+            api_base_url: config.api_endpoint.clone(),
+            auth_type: DeliveryAuthType::Token,
+            credential_ref: config.auth_token_ref.clone(),
+            organization_id: Some(config.organization_id.clone()),
+            fleet_id: config.fleet_id.clone(),
+            environment: DeliveryEnvironment::Production,
+            bound_at: Utc::now(),
+            status: LocalDeliveryStatus::Bound,
+            request_id: None,
+            receipt_id: Some(binding_id.clone()),
+            remote_context: None,
+        };
+        if let Some(ref mut profile) = self.profile {
+            profile.bindings.push(endpoint);
+        }
+        Ok(DeliveryHandoffResult {
+            request_id: format!("eos-handoff-{}", uuid::Uuid::new_v4()),
+            product: ProductLine::EnterpriseOS,
+            success: true,
+            binding_id: Some(binding_id),
+            credential_ref: Some(config.auth_token_ref.clone()),
+            context: None,
+            error: None,
+            handed_off_at: Utc::now(),
+        })
+    }
+
     pub fn unbind(&mut self, product: &ProductLine) -> Result<(), DeliveryError> {
         if let Some(ref mut profile) = self.profile {
             profile.bindings.retain(|b| b.product != *product);
@@ -964,63 +919,16 @@ mod tests {
         mgr.create_profile("agin-test", "0.1.0", DeliveryMode::MultiProduct)
             .unwrap();
 
-        let result = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
+        let result = mgr.bind_im(&IMDeliveryConfig {
             organization_id: "org-1".to_string(),
-            fleet_id: Some("fleet-1".to_string()),
+            user_id: None,
             api_endpoint: "https://unreachable.invalid.example.com".to_string(),
             auth_token_ref: "".to_string(),
-            task_poll_interval_ms: 5000,
-            command_endpoint: "https://eos.example.com/commands".to_string(),
-            event_webhook: None,
-            role: AgentRole::Worker,
+            presence_mode: IMPresenceMode::OnDemand,
+            message_endpoint: "https://im.example.com/messages".to_string(),
+            notification_endpoint: None,
         });
         assert!(matches!(result, Err(DeliveryError::InvalidConfig(_))));
-    }
-
-    #[test]
-    fn test_bind_enterprise_os_calls_platform_handoff_and_records_receipt() {
-        let dir = tempfile::tempdir().unwrap();
-        let auth_token_ref = install_delivery_token(dir.path(), "delivery-eos-token");
-        let (client, calls) = FakeDeliveryPlatformClient::ok();
-        let mut mgr = manager_with_client(dir.path(), client);
-        mgr.create_profile("agin-test", "0.1.0", DeliveryMode::MultiProduct)
-            .unwrap();
-
-        let result = mgr
-            .bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-                organization_id: "org-1".to_string(),
-                fleet_id: Some("fleet-1".to_string()),
-                api_endpoint: "https://eos.example.com".to_string(),
-                auth_token_ref: auth_token_ref.clone(),
-                task_poll_interval_ms: 5000,
-                command_endpoint: "https://eos.example.com/commands".to_string(),
-                event_webhook: None,
-                role: AgentRole::Worker,
-            })
-            .unwrap();
-
-        assert!(result.success);
-        assert_eq!(
-            result.credential_ref.as_deref(),
-            Some(auth_token_ref.as_str())
-        );
-        assert_eq!(calls.lock().unwrap().len(), 1);
-        let call = calls.lock().unwrap()[0].clone();
-        assert_eq!(call.organization_id, "org-1");
-        assert_eq!(call.agent_id, "agin-test");
-        assert_eq!(call.credential_ref, auth_token_ref);
-        assert_eq!(call.product, SellableProductLine::EnterpriseOs);
-        let binding = mgr.get_binding(&ProductLine::EnterpriseOS).unwrap();
-        assert_eq!(binding.status, LocalDeliveryStatus::Bound);
-        assert!(binding
-            .receipt_id
-            .as_deref()
-            .unwrap()
-            .starts_with("receipt-"));
-        assert_eq!(
-            binding.remote_context.as_ref().unwrap()["target"],
-            "mock-platform"
-        );
     }
 
     #[test]
@@ -1143,15 +1051,14 @@ mod tests {
         mgr.create_profile("agin-test", "0.1.0", DeliveryMode::MultiProduct)
             .unwrap();
 
-        let r1 = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
-            organization_id: "org-1".to_string(),
-            fleet_id: None,
-            api_endpoint: "https://eos.example.com".to_string(),
+        let r1 = mgr.bind_ecomm(&ECOMMDeliveryConfig {
+            merchant_id: "org-1".to_string(),
+            platform_id: None,
+            api_endpoint: "https://ecomm.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
-            task_poll_interval_ms: 5000,
-            command_endpoint: "https://eos.example.com/cmd".to_string(),
-            event_webhook: None,
-            role: AgentRole::Worker,
+            store_scope: ECOMMStoreScope::SingleStore,
+            order_endpoint: "https://ecomm.example.com/orders".to_string(),
+            product_endpoint: None,
         });
         assert!(r1.is_err());
 
@@ -1180,15 +1087,14 @@ mod tests {
         mgr.create_profile("agin-test", "0.1.0", DeliveryMode::MultiProduct)
             .unwrap();
 
-        let result = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
+        let result = mgr.bind_im(&IMDeliveryConfig {
             organization_id: "org-1".to_string(),
-            fleet_id: None,
-            api_endpoint: "https://eos.example.com".to_string(),
+            user_id: None,
+            api_endpoint: "https://im.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
-            task_poll_interval_ms: 5000,
-            command_endpoint: "https://eos.example.com/cmd".to_string(),
-            event_webhook: None,
-            role: AgentRole::Worker,
+            presence_mode: IMPresenceMode::OnDemand,
+            message_endpoint: "https://im.example.com/msg".to_string(),
+            notification_endpoint: None,
         });
         assert!(result.is_err());
         assert!(mgr.list_bindings().is_empty());
@@ -1203,15 +1109,14 @@ mod tests {
         mgr.create_profile("agin-test", "0.1.0", DeliveryMode::MultiProduct)
             .unwrap();
 
-        let result = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
+        let result = mgr.bind_im(&IMDeliveryConfig {
             organization_id: "org-1".to_string(),
-            fleet_id: None,
-            api_endpoint: "https://eos.example.com".to_string(),
+            user_id: None,
+            api_endpoint: "https://im.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
-            task_poll_interval_ms: 5000,
-            command_endpoint: "https://eos.example.com/cmd".to_string(),
-            event_webhook: None,
-            role: AgentRole::Worker,
+            presence_mode: IMPresenceMode::OnDemand,
+            message_endpoint: "https://im.example.com/msg".to_string(),
+            notification_endpoint: None,
         });
         assert!(result.is_err());
         assert!(mgr.list_bindings().is_empty());
@@ -1225,20 +1130,19 @@ mod tests {
         let mut mgr = manager_with_client(dir.path(), client);
         mgr.create_profile("agin-test", "0.1.0", DeliveryMode::MultiProduct)
             .unwrap();
-        let result = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
+        let result = mgr.bind_im(&IMDeliveryConfig {
             organization_id: "org-1".to_string(),
-            fleet_id: None,
-            api_endpoint: "https://eos.example.com".to_string(),
+            user_id: None,
+            api_endpoint: "https://im.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
-            task_poll_interval_ms: 5000,
-            command_endpoint: "https://eos.example.com/cmd".to_string(),
-            event_webhook: None,
-            role: AgentRole::Worker,
+            presence_mode: IMPresenceMode::OnDemand,
+            message_endpoint: "https://im.example.com/msg".to_string(),
+            notification_endpoint: None,
         });
 
         assert!(result.is_ok());
-        mgr.unbind(&ProductLine::EnterpriseOS).unwrap();
-        assert!(!mgr.is_bound(&ProductLine::EnterpriseOS));
+        mgr.unbind(&ProductLine::IM).unwrap();
+        assert!(!mgr.is_bound(&ProductLine::IM));
     }
 
     #[test]
@@ -1248,26 +1152,24 @@ mod tests {
         let mut mgr = manager_with_client(dir.path(), client);
         mgr.create_profile("agin-test", "0.1.0", DeliveryMode::MultiProduct)
             .unwrap();
-        let _ = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
+        let _ = mgr.bind_im(&IMDeliveryConfig {
             organization_id: "org-1".to_string(),
-            fleet_id: None,
-            api_endpoint: "https://eos.example.com".to_string(),
+            user_id: None,
+            api_endpoint: "https://im.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
-            task_poll_interval_ms: 5000,
-            command_endpoint: "https://eos.example.com/cmd".to_string(),
-            event_webhook: None,
-            role: AgentRole::Worker,
+            presence_mode: IMPresenceMode::OnDemand,
+            message_endpoint: "https://im.example.com/msg".to_string(),
+            notification_endpoint: None,
         });
 
-        let result = mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
+        let result = mgr.bind_im(&IMDeliveryConfig {
             organization_id: "org-2".to_string(),
-            fleet_id: None,
-            api_endpoint: "https://eos2.example.com".to_string(),
+            user_id: None,
+            api_endpoint: "https://im2.example.com".to_string(),
             auth_token_ref: install_delivery_token(dir.path(), "delivery-token-2"),
-            task_poll_interval_ms: 5000,
-            command_endpoint: "https://eos2.example.com/cmd".to_string(),
-            event_webhook: None,
-            role: AgentRole::Worker,
+            presence_mode: IMPresenceMode::OnDemand,
+            message_endpoint: "https://im2.example.com/msg".to_string(),
+            notification_endpoint: None,
         });
         assert!(result.is_err());
     }
@@ -1282,15 +1184,14 @@ mod tests {
             let mut mgr = manager_with_client(&path, client);
             mgr.create_profile("agin-test", "0.1.0", DeliveryMode::MultiProduct)
                 .unwrap();
-            mgr.bind_enterprise_os(&EnterpriseOSDeliveryConfig {
+            mgr.bind_im(&IMDeliveryConfig {
                 organization_id: "org-1".to_string(),
-                fleet_id: None,
-                api_endpoint: "https://eos.example.com".to_string(),
+                user_id: None,
+                api_endpoint: "https://im.example.com".to_string(),
                 auth_token_ref: install_delivery_token(dir.path(), "delivery-token"),
-                task_poll_interval_ms: 5000,
-                command_endpoint: "https://eos.example.com/cmd".to_string(),
-                event_webhook: None,
-                role: AgentRole::Worker,
+                presence_mode: IMPresenceMode::OnDemand,
+                message_endpoint: "https://im.example.com/msg".to_string(),
+                notification_endpoint: None,
             })
             .unwrap();
         }

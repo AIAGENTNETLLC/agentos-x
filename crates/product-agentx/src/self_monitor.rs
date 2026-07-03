@@ -34,13 +34,30 @@ pub enum AnomalyKind {
     RecurringFailure,
 }
 
+/// D-12：结构化建议动作（让 self_monitor 异常真闭环到 PlanConstraints）。
+/// 旧 `Anomaly.suggested_action: String` 保留兼容（人类可读描述）；
+/// `suggested_action_structured` 供 runtime 确定性映射到 PlanConstraints 字段。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestedAction {
+    /// 降低风险预算（`risk_budget` 降到 Medium·中高都需 L5 审查）。
+    ReduceRiskBudget,
+    /// 所有 op 都需 L5 审查（`require_l5_review = true`）。
+    RequireL5Review,
+    /// 封锁某 step/op id（`blocked_steps` 追加 step_id）。
+    BlockStep { step_id: String },
+}
+
 /// 检测到的异常 + 建议动作（供自主循环做风险预防/主动修复）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Anomaly {
     pub kind: AnomalyKind,
     pub severity: AnomalySeverity,
     pub detail: String,
+    /// 旧字段：人类可读建议（兼容·保留）。
     pub suggested_action: String,
+    /// D-12：结构化建议（供 runtime 确定性映射到 PlanConstraints）。
+    pub suggested_action_structured: SuggestedAction,
 }
 
 /// 自我监控阈值配置。
@@ -87,6 +104,12 @@ pub fn detect_anomalies(traces: &[ExecutionTrace], config: &SelfMonitorConfig) -
         } else {
             AnomalySeverity::Medium
         };
+        // D-12：结构化建议按严重度分诊——High 升级 L5 全审查；Medium 降风险预算（中高都进 needs_decision）。
+        let suggested_action_structured = match severity {
+            AnomalySeverity::High => SuggestedAction::RequireL5Review,
+            AnomalySeverity::Medium => SuggestedAction::ReduceRiskBudget,
+            AnomalySeverity::Low => SuggestedAction::ReduceRiskBudget,
+        };
         anomalies.push(Anomaly {
             kind: AnomalyKind::HighFailureRate,
             severity,
@@ -99,6 +122,7 @@ pub fn detect_anomalies(traces: &[ExecutionTrace], config: &SelfMonitorConfig) -
                 config.failure_rate_threshold * 100.0
             ),
             suggested_action: "暂停高风险自主操作并升级 L5 决策审查".to_string(),
+            suggested_action_structured,
         });
     }
 
@@ -122,6 +146,10 @@ pub fn detect_anomalies(traces: &[ExecutionTrace], config: &SelfMonitorConfig) -
             severity: AnomalySeverity::Medium,
             detail: format!("步骤 {step_id} 在近窗反复失败 {count} 次"),
             suggested_action: format!("针对 {step_id} 提取修复 Skill 或调整计划，预防复发"),
+            // D-12：结构化建议 = 封锁反复失败的 step，下一轮 planning 会被 PlanConstraints.blocked_steps 拒绝。
+            suggested_action_structured: SuggestedAction::BlockStep {
+                step_id: step_id.clone(),
+            },
         });
     }
 
@@ -206,5 +234,55 @@ mod tests {
         let back: Vec<Anomaly> = serde_json::from_str(&json).unwrap();
         assert_eq!(anomalies, back);
         assert!(json.contains("high_failure_rate"));
+    }
+
+    // ===== D-12：结构化 suggested_action 闭环测试 =====
+
+    #[test]
+    fn d12_high_failure_rate_high_severity_yields_require_l5_review() {
+        // 8/10 失败 → failure_rate=0.8 ≥ 0.75 → High → RequireL5Review
+        let mut traces: Vec<_> = (0..8).map(|_| trace_with(ExecutionResult::Failure, Some("s1"))).collect();
+        traces.extend((0..2).map(|_| trace_with(ExecutionResult::Success, None)));
+        let anomalies = detect_anomalies(&traces, &SelfMonitorConfig::default());
+        let hfr = anomalies
+            .iter()
+            .find(|a| a.kind == AnomalyKind::HighFailureRate && a.severity == AnomalySeverity::High)
+            .expect("expected High severity HighFailureRate anomaly");
+        assert_eq!(
+            hfr.suggested_action_structured,
+            SuggestedAction::RequireL5Review
+        );
+    }
+
+    #[test]
+    fn d12_high_failure_rate_medium_severity_yields_reduce_risk_budget() {
+        // 6/10 失败 → failure_rate=0.6 > 0.5 但 < 0.75 → Medium → ReduceRiskBudget
+        let mut traces: Vec<_> = (0..6).map(|_| trace_with(ExecutionResult::Failure, Some("s1"))).collect();
+        traces.extend((0..4).map(|_| trace_with(ExecutionResult::Success, None)));
+        let anomalies = detect_anomalies(&traces, &SelfMonitorConfig::default());
+        let hfr = anomalies
+            .iter()
+            .find(|a| a.kind == AnomalyKind::HighFailureRate && a.severity == AnomalySeverity::Medium)
+            .expect("expected Medium severity HighFailureRate anomaly");
+        assert_eq!(
+            hfr.suggested_action_structured,
+            SuggestedAction::ReduceRiskBudget
+        );
+    }
+
+    #[test]
+    fn d12_recurring_failure_yields_block_step() {
+        // 同一步 s9 反复失败 3 次 → BlockStep { step_id: "s9" }
+        let mut traces: Vec<_> = (0..3).map(|_| trace_with(ExecutionResult::Partial, Some("s9"))).collect();
+        traces.extend((0..7).map(|_| trace_with(ExecutionResult::Success, None)));
+        let anomalies = detect_anomalies(&traces, &SelfMonitorConfig::default());
+        let rf = anomalies
+            .iter()
+            .find(|a| a.kind == AnomalyKind::RecurringFailure)
+            .expect("expected RecurringFailure anomaly");
+        assert_eq!(
+            rf.suggested_action_structured,
+            SuggestedAction::BlockStep { step_id: "s9".to_string() }
+        );
     }
 }
