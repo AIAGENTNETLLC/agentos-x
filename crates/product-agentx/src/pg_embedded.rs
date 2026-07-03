@@ -1265,6 +1265,8 @@ mod tests {
     /// 不需要 DB（保证没有 DATABASE_URL 时走 json-only 路径）。
     #[tokio::test]
     async fn d6_load_skill_store_with_pg_falls_back_to_json_without_db() {
+        // 串行化：本测试修改进程级 AX_DATABASE_URL，与 connect_embedded_* 测试共享锁。
+        let _guard = AX_DATABASE_URL_LOCK.lock().unwrap();
         // 临时移除 DATABASE_URL / AX_DATABASE_URL（仅本测试范围内）
         let saved_db = std::env::var("DATABASE_URL").ok();
         let saved_ax = std::env::var("AX_DATABASE_URL").ok();
