@@ -113,7 +113,9 @@ echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs /
 # fonts-noto-cjk（中文 UI）+ libpipewire(COSMIC screencopy) + mesa-va + nodejs/npm
 # + 顶栏右翼托盘后端：network-manager(网络托盘+WiFi) / pipewire+pipewire-pulse+wireplumber(音量托盘)
 #   / bluez(蓝牙托盘)。缺则对应 applet 出图标却无数据/不可控。
-DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager pipewire pipewire-pulse wireplumber bluez"
+# + wpasupplicant / wireless-tools / iw：C-2 Wi-Fi 配网后端（NetworkManager keyfile + wpa_supplicant
+#   认证）及首配扫描周边 SSID 所需。
+DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw pipewire pipewire-pulse wireplumber bluez"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -504,6 +506,7 @@ Type=simple
 User=agentx
 Group=agentx
 Environment=AGENTX_HOME=/opt/agentx
+Environment=AGENTX_NETWORK_BACKEND=network_manager
 Environment=ROOT_IDENTITY_URL=https://www.aiagentnet.cloud
 Environment=AGENTX_PERMISSION_PROFILE=operator_full
 Environment=AGENTX_OPERATOR_ALLOWED_TOOLS=*
@@ -837,6 +840,11 @@ echo "-- 桌面用户 + GUI 系统库 --"
 if sudo chroot "$ROOTFS" getent passwd agentx >/dev/null 2>&1; then printf '  [OK]   %-40s\n' "用户 agentx"; else printf '  [MISS] %-40s\n' "用户 agentx"; CHECK_OK=0; fi
 check "seatd binary"   "$ROOTFS/usr/sbin/seatd"
 check_soft "Xwayland"  "$ROOTFS/usr/bin/Xwayland"
+echo "-- 网络后端（C-2 Wi-Fi / 有线）--"
+check "NetworkManager"  "$ROOTFS/usr/sbin/NetworkManager"
+check "wpa_supplicant"  "$ROOTFS/sbin/wpa_supplicant"
+check_soft "iw"         "$ROOTFS/usr/bin/iw"
+check_soft "wireless-tools" "$ROOTFS/sbin/iwconfig"
 # headless Chromium（browser.*/web.search 硬依赖·路径含版本 rev 故用 glob·防再被丢=搜索不可用）
 if sudo sh -c "ls $ROOTFS/opt/agentx/browsers/*/chrome*/headless_shell $ROOTFS/opt/agentx/browsers/*/*/chrome-headless-shell" >/dev/null 2>&1; then printf '  [OK]   %-40s\n' "headless Chromium (browser/web.search)"; else printf '  [MISS] %-40s\n' "headless Chromium (browser/web.search)"; CHECK_OK=0; fi
 echo "-- kernel + ISO --"

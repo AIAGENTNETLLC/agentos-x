@@ -1,8 +1,12 @@
 //! P0-3 firstboot 配置真落系统
 //!
 //! 把首配 GUI 收集到的网络 / LLM / 身份配置真正写进运行中的系统并重启生效：
-//!   1. 网络：DHCP / 静态 IP / Wi-Fi → `/etc/systemd/network/*.network`（Path B = systemd-networkd）；
-//!      Wi-Fi 额外写 `/etc/wpa_supplicant/wpa_supplicant-<iface>.conf` + enable wpa_supplicant@<iface>。
+//!   1. 网络：DHCP / 静态 IP / Wi-Fi → 二选一后端：
+//!      - NetworkManager keyfile `/etc/NetworkManager/system-connections/agentx-firstboot.nmconnection`
+//!       （桌面版 ISO 默认，与 COSMIC 网络托盘一致）；
+//!      - systemd-networkd `.network` `/etc/systemd/network/10-agentx.network`
+//!        + Wi-Fi 额外写 `/etc/wpa_supplicant/wpa_supplicant-<iface>.conf`（headless/server）。
+//!      后端由 `AGENTX_NETWORK_BACKEND` 环境变量或构造参数选择。
 //!   1b. 时区：`/etc/localtime` 软链 + `/etc/timezone` + timedatectl（best-effort）。
 //!   0. 区域格式 + 键盘布局（I-1/I-2）：/etc/locale.conf + /etc/vconsole.conf + X11 keymap +
 //!      localectl set-locale/set-keymap/set-x11-keymap + locale-gen。
@@ -36,7 +40,8 @@
 //! - `NetworkConfig::Dhcp`                     → `NetworkInput::Dhcp`
 //! - `NetworkConfig::Static{ip,prefix_len,gateway,dns}` → `NetworkInput::Static{..}`（同名字段）
 //! - `NetworkConfig::Wifi{ssid,password}`      → `NetworkInput::Wifi{ssid,password}`（C-2 已支持：
-//!                                               wpa_supplicant@<iface> 认证 + systemd-networkd DHCP 取址）
+//!                                               NetworkManager keyfile / systemd-networkd + wpa_supplicant
+//!                                               双后端，由 backend 选择）
 //! - `LlmConfig::RemoteApi{base_url,api_key,model_id}` → `LlmInput::Remote{..}`（model_id→model）
 //! - `LlmConfig::LocalModel{model_path}`       → `LlmInput::Local{model_path}`（base_url=本地占位）
 //! - `LlmConfig::SkipForNow`                   → `LlmInput::Skip`
@@ -100,6 +105,12 @@ pub const X11_KEYBOARD_CONF_FILE: &str = "00-keyboard.conf";
 
 /// firstboot 配置快照文件名（落 AGENTX_HOME 下供 daemon 读）。
 pub const FIRSTBOOT_SNAPSHOT_FILE: &str = "firstboot.json";
+
+/// NetworkManager 系统连接配置目录（真实系统路径·桌面版默认后端）。
+pub const NM_SYSTEM_CONNECTIONS_DIR: &str = "/etc/NetworkManager/system-connections";
+
+/// NetworkManager 连接文件名（固定 id + uuid，firstboot / daemon 只维护这一条）。
+pub const NM_CONNECTION_FILE: &str = "agentx-firstboot.nmconnection";
 
 // ─── 输入契约（product-agentx 侧 plain struct，不依赖 GUI 类型）──────────────
 
@@ -455,6 +466,35 @@ impl ApplyReport {
     }
 }
 
+// ─── 网络后端选择 ────────────────────────────────────────────────────────────
+
+/// firstboot 网络落系统使用的后端。
+///
+/// 桌面版 ISO 默认用 NetworkManager（COSMIC 顶栏网络 applet 后端·Wi-Fi/有线托盘一致）。
+/// headless / server 路径可显式选 [`NetworkBackend::SystemdNetworkd`]（systemd-networkd + wpa_supplicant）。
+/// 两者二选一，同时启用会抢网卡，禁止混跑。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkBackend {
+    /// NetworkManager keyfile 路径（桌面版默认）。
+    #[default]
+    NetworkManager,
+    /// systemd-networkd .network 路径（headless/server 默认）。
+    SystemdNetworkd,
+}
+
+impl NetworkBackend {
+    /// 从环境变量 `AGENTX_NETWORK_BACKEND` 解析；缺省/未知值 = `SystemdNetworkd`
+    ///（保持历史行为向后兼容）。桌面版 ISO 应显式设置 `AGENTX_NETWORK_BACKEND=network_manager`
+    /// 或调用 `new_with_backend(..., NetworkBackend::NetworkManager)`。
+    pub fn from_env() -> Self {
+        match std::env::var("AGENTX_NETWORK_BACKEND").unwrap_or_default().as_str() {
+            "network_manager" | "network-manager" | "nm" => NetworkBackend::NetworkManager,
+            _ => NetworkBackend::SystemdNetworkd,
+        }
+    }
+}
+
 // ─── 错误类型 ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, thiserror::Error)]
@@ -477,11 +517,15 @@ pub enum FirstbootApplyError {
 pub struct FirstbootApplier {
     /// AGENTX_HOME（llm.json / firstboot.json 落点）。真实模式 = /opt/agentx；dry-run = 临时根/home。
     home: PathBuf,
+    /// 网络后端（NetworkManager / systemd-networkd）。
+    network_backend: NetworkBackend,
     /// systemd-networkd 配置目录。真实模式 = /etc/systemd/network；dry-run = 临时根下镜像。
     network_dir: PathBuf,
+    /// NetworkManager 系统连接配置目录。真实模式 = /etc/NetworkManager/system-connections；dry-run = 临时根下镜像。
+    nm_connections_dir: PathBuf,
     /// wpa_supplicant 配置目录。真实模式 = /etc/wpa_supplicant；dry-run = 临时根下镜像。
     wpa_dir: PathBuf,
-    /// 无线网卡接口名（绑定 wpa_supplicant@<iface> + networkd [Match]）。
+    /// 无线网卡接口名（绑定 wpa_supplicant@<iface> / NetworkManager [wifi] interface）。
     wifi_interface: String,
     /// 系统根（时区 zoneinfo / localtime / etc/timezone 锚点）。真实模式 = "/"；dry-run = 临时根。
     sys_root: PathBuf,
@@ -505,7 +549,9 @@ impl FirstbootApplier {
         });
         Self {
             home,
+            network_backend: NetworkBackend::from_env(),
             network_dir: PathBuf::from(SYSTEMD_NETWORK_DIR),
+            nm_connections_dir: PathBuf::from(NM_SYSTEM_CONNECTIONS_DIR),
             wpa_dir: PathBuf::from(WPA_SUPPLICANT_DIR),
             wifi_interface: DEFAULT_WIFI_INTERFACE.to_string(),
             sys_root: PathBuf::from("/"),
@@ -515,13 +561,23 @@ impl FirstbootApplier {
         }
     }
 
+    /// 显式指定网络后端构造（供桌面/headless 调用方或测试选择 backend）。
+    pub fn new_with_backend(home: Option<PathBuf>, backend: NetworkBackend) -> Self {
+        let mut s = Self::new(home);
+        s.network_backend = backend;
+        s
+    }
+
     /// dry-run 执行器：所有写入落到 `root` 下镜像路径（root/agentx-home、root/etc/systemd/network、
-    /// root/etc/locale.conf 等），systemctl/localectl 命令只记录不执行。供测试 / CI
+    /// root/etc/NetworkManager/system-connections、root/etc/locale.conf 等），
+    /// systemctl/localectl/nmcli 命令只记录不执行。供测试 / CI
     /// （AGENTX_INSTALL_DRY_RUN 语义）。
     pub fn new_dry_run(root: &Path) -> Self {
         Self {
             home: root.join("agentx-home"),
+            network_backend: NetworkBackend::from_env(),
             network_dir: root.join("etc/systemd/network"),
+            nm_connections_dir: root.join("etc/NetworkManager/system-connections"),
             wpa_dir: root.join("etc/wpa_supplicant"),
             wifi_interface: DEFAULT_WIFI_INTERFACE.to_string(),
             sys_root: root.to_path_buf(),
@@ -529,6 +585,13 @@ impl FirstbootApplier {
             dry_run: true,
             recorded_commands: Vec::new(),
         }
+    }
+
+    /// dry-run + 显式指定网络后端。
+    pub fn new_dry_run_with_backend(root: &Path, backend: NetworkBackend) -> Self {
+        let mut s = Self::new_dry_run(root);
+        s.network_backend = backend;
+        s
     }
 
     pub fn is_dry_run(&self) -> bool {
@@ -543,12 +606,20 @@ impl FirstbootApplier {
         &self.network_dir
     }
 
+    pub fn nm_connections_dir(&self) -> &Path {
+        &self.nm_connections_dir
+    }
+
     pub fn wpa_dir(&self) -> &Path {
         &self.wpa_dir
     }
 
     pub fn wifi_interface(&self) -> &str {
         &self.wifi_interface
+    }
+
+    pub fn network_backend(&self) -> NetworkBackend {
+        self.network_backend
     }
 
     pub fn sys_root(&self) -> &Path {
@@ -688,12 +759,26 @@ impl FirstbootApplier {
 
     // ── 1) 网络 ──────────────────────────────────────────────────────────────
 
-    /// 写 `<network_dir>/10-agentx.network`（systemd-networkd 单文件配置）。
-    /// Wi-Fi 模式额外写 `<wpa_dir>/wpa_supplicant-<iface>.conf` 并 enable
-    /// `wpa_supplicant@<iface>` 模板单元（认证后 networkd 取址）。
-    /// 真实模式写完 `systemctl restart systemd-networkd` 立即生效；dry-run 记录命令不执行。
-    /// 返回写入的 networkd 文件路径（Wi-Fi 也返回 networkd 文件·wpa conf 为旁路产物）。
+    /// 写网络配置到底层后端：
+    /// - [`NetworkBackend::SystemdNetworkd`]：`<network_dir>/10-agentx.network` + Wi-Fi 额外写
+    ///   `<wpa_dir>/wpa_supplicant-<iface>.conf` 并启用 `wpa_supplicant@<iface>`。
+    /// - [`NetworkBackend::NetworkManager`]：写 `/etc/NetworkManager/system-connections/agentx-firstboot.nmconnection`
+    ///   keyfile（覆盖式·固定 uuid），然后 `nmcli con reload` + `nmcli con up` 立即生效。
+    ///
+    /// 桌面版 ISO 默认 NetworkManager（与 COSMIC 网络托盘一致）；headless/server 可调环境变量
+    /// `AGENTX_NETWORK_BACKEND=systemd_networkd` 或构造 `new_with_backend`。
     pub fn write_network_config(
+        &mut self,
+        net: &NetworkInput,
+    ) -> Result<PathBuf, FirstbootApplyError> {
+        match self.network_backend {
+            NetworkBackend::SystemdNetworkd => self.write_networkd_config(net),
+            NetworkBackend::NetworkManager => self.write_nm_config(net),
+        }
+    }
+
+    /// systemd-networkd 路径实现。
+    fn write_networkd_config(
         &mut self,
         net: &NetworkInput,
     ) -> Result<PathBuf, FirstbootApplyError> {
@@ -715,6 +800,29 @@ impl FirstbootApplier {
         self.run_systemctl(&["restart", "systemd-networkd"]);
         // 确保 networkd enable（首启可能未 enable）。
         self.run_systemctl(&["enable", "systemd-networkd"]);
+        Ok(path)
+    }
+
+    /// NetworkManager 路径实现：写单一 keyfile 连接，然后 reload + up。
+    fn write_nm_config(
+        &mut self,
+        net: &NetworkInput,
+    ) -> Result<PathBuf, FirstbootApplyError> {
+        let content = render_nm_keyfile(net, &self.wifi_interface)?;
+        std::fs::create_dir_all(&self.nm_connections_dir).map_err(|e| FirstbootApplyError::Io {
+            path: self.nm_connections_dir.display().to_string(),
+            source: e,
+        })?;
+        let path = self.nm_connections_dir.join(NM_CONNECTION_FILE);
+        // keyfile 含 Wi-Fi 密码时也是 0600（NM 本身会拒绝过宽权限，这里主动遵守）。
+        write_0600(&self.nm_connections_dir, &path, content.as_bytes()).map_err(|e| {
+            FirstbootApplyError::Io {
+                path: path.display().to_string(),
+                source: e,
+            }
+        })?;
+        self.run_command("nmcli", &["con", "reload"]);
+        self.run_command("nmcli", &["con", "up", "id", "agentx-firstboot"]);
         Ok(path)
     }
 
@@ -1428,6 +1536,129 @@ pub fn render_network_unit(
     Ok(out)
 }
 
+/// 固定 NM connection uuid（v4），保证多次 firstboot 写同一条连接（覆盖而非新增乱序）。
+/// keyfile 用 `id=agentx-firstboot` + 此 uuid，reload 后 `nmcli con up id agentx-firstboot` 稳定命中。
+fn nm_connection_uuid() -> uuid::Uuid {
+    // 硬编码 v4 uuid：keyfile 身份标识，非安全随机源。用 crate 已有 uuid 解析常量。
+    uuid::Uuid::parse_str("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d").expect("valid constant uuid")
+}
+
+/// 把 [`NetworkInput`] 渲染成 NetworkManager keyfile（`.nmconnection`）内容。
+///
+/// 桌面版 ISO 用 NetworkManager 接管网络（与 COSMIC 网络托盘一致）。keyfile 格式遵循
+/// NetworkManager `ifcfg-rh` 之外的 `keyfile` plugin 标准：
+///   - `[connection]`：id / uuid / type / autoconnect / timestamp
+///   - `[ipv4]`：method=auto|manual + address/dns（静态）
+///   - `[ipv6]`：method=ignore（首版只支持 IPv4，IPv6 后续扩展）
+///   - `[wifi]`（Wi-Fi）：ssid / mode=infrastructure
+///   - `[wifi-security]`（Wi-Fi 加密）：key-mgmt=wpa-psk / psk=...
+///
+/// SSID 在 keyfile 中以字节数组形式写入（`ssid=...;` 十六进制分号格式）避免编码歧义。
+pub fn render_nm_keyfile(
+    net: &NetworkInput,
+    wifi_iface: &str,
+) -> Result<String, FirstbootApplyError> {
+    let mut out = String::new();
+    out.push_str("# AgentOS X firstboot 网络配置（NetworkManager keyfile, C-2）\n");
+    out.push_str("[connection]\n");
+    out.push_str("id=agentx-firstboot\n");
+    out.push_str(&format!("uuid={}\n", nm_connection_uuid()));
+    out.push_str("autoconnect=true\n");
+    out.push_str("autoconnect-priority=100\n");
+
+    match net {
+        NetworkInput::Dhcp | NetworkInput::Static { .. } => {
+            out.push_str("type=ethernet\n");
+            out.push_str("\n[ethernet]\n");
+            // 有线：不绑具体接口，让 NM 自动选可用有线网卡。
+            out.push_str("\n[ipv4]\n");
+            match net {
+                NetworkInput::Dhcp => {
+                    out.push_str("method=auto\n");
+                }
+                NetworkInput::Static {
+                    ip,
+                    prefix_len,
+                    gateway,
+                    dns,
+                } => {
+                    let ip = ip.trim();
+                    let gateway = gateway.trim();
+                    if ip.is_empty() {
+                        return Err(FirstbootApplyError::InvalidNetwork(
+                            "static ip is empty".to_string(),
+                        ));
+                    }
+                    if *prefix_len > 32 {
+                        return Err(FirstbootApplyError::InvalidNetwork(format!(
+                            "prefix_len {prefix_len} out of range (0-32) for ipv4"
+                        )));
+                    }
+                    out.push_str("method=manual\n");
+                    out.push_str(&format!("address1={ip}/{prefix_len}"));
+                    if !gateway.is_empty() {
+                        out.push_str(&format!(",{gateway}"));
+                    }
+                    out.push('\n');
+                    for d in dns.iter().map(|d| d.trim()).filter(|d| !d.is_empty()) {
+                        out.push_str(&format!("dns={d};\n"));
+                    }
+                }
+                NetworkInput::Wifi { .. } => unreachable!("handled below"),
+            }
+        }
+        NetworkInput::Wifi { ssid, password } => {
+            let ssid = ssid.trim();
+            if ssid.is_empty() {
+                return Err(FirstbootApplyError::InvalidNetwork(
+                    "wifi ssid is empty".to_string(),
+                ));
+            }
+            if ssid.chars().any(|c| c.is_control()) || password.chars().any(|c| c.is_control()) {
+                return Err(FirstbootApplyError::InvalidNetwork(
+                    "wifi ssid/password contains control characters".to_string(),
+                ));
+            }
+            out.push_str("type=wifi\n");
+            out.push_str("\n[wifi]\n");
+            out.push_str("mode=infrastructure\n");
+            // ssid 以分号分隔的十六进制字节数组写入（NetworkManager keyfile 标准）。
+            let ssid_hex: String = ssid
+                .as_bytes()
+                .iter()
+                .map(|b| format!("{:02x}", b))
+                .collect::<Vec<_>>()
+                .join(";");
+            out.push_str(&format!("ssid={ssid_hex};\n"));
+            // 绑定无线接口（避免多无线网卡时 NM 挑错）。
+            out.push_str(&format!("interface-name={wifi_iface}\n"));
+
+            if !password.is_empty() {
+                out.push_str("\n[wifi-security]\n");
+                out.push_str("key-mgmt=wpa-psk\n");
+                // psk 明文（keyfile 0600 保护）；NM 也可接受，首次连接后可能重写。
+                out.push_str(&format!("psk={}\n", escape_nm_value(password)));
+            } else {
+                // 开放网络。
+                out.push_str("\n[wifi-security]\n");
+                out.push_str("key-mgmt=none\n");
+            }
+            out.push_str("\n[ipv4]\n");
+            out.push_str("method=auto\n");
+        }
+    }
+
+    // IPv6 首版忽略（避免链路本地/隐私地址干扰桌面体验）。
+    out.push_str("\n[ipv6]\n");
+    out.push_str("method=ignore\n");
+    Ok(out)
+}
+
+/// 转义 NetworkManager keyfile 字符串值里的特殊字符（目前只处理换行/回车，NM 值里不应出现）。
+fn escape_nm_value(s: &str) -> String {
+    s.replace('\n', "\\n").replace('\r', "\\r")
+}
+
 /// 把 Wi-Fi [`NetworkInput::Wifi`] 渲染成 wpa_supplicant 配置内容。
 ///
 /// 加密网络（密码非空）用 `psk="..."`（明文 PSK·文件 0600 保护）；
@@ -1731,7 +1962,10 @@ mod tests {
     #[test]
     fn dry_run_write_wifi_writes_supplicant_and_records_units() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut applier = FirstbootApplier::new_dry_run(tmp.path());
+        let mut applier = FirstbootApplier::new_dry_run_with_backend(
+            tmp.path(),
+            NetworkBackend::SystemdNetworkd,
+        );
         let net = NetworkInput::Wifi {
             ssid: "OfficeNet".into(),
             password: "officepass".into(),
@@ -1752,6 +1986,110 @@ mod tests {
             use std::os::unix::fs::PermissionsExt as _;
             let mode = std::fs::metadata(&wpa_path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "wpa_supplicant.conf 含明文 PSK 必须 0600");
+        }
+    }
+
+    // ── NetworkManager keyfile 渲染 ───────────────────────────────────────────────
+
+    #[test]
+    fn render_nm_keyfile_dhcp_ethernet() {
+        let net = NetworkInput::Dhcp;
+        let conf = render_nm_keyfile(&net, "wlan0").unwrap();
+        assert!(conf.contains("id=agentx-firstboot"));
+        assert!(conf.contains("type=ethernet"));
+        assert!(conf.contains("method=auto"));
+        assert!(conf.contains("[ipv6]\nmethod=ignore"));
+    }
+
+    #[test]
+    fn render_nm_keyfile_static_ipv4() {
+        let net = NetworkInput::Static {
+            ip: "10.0.0.5".into(),
+            prefix_len: 24,
+            gateway: "10.0.0.1".into(),
+            dns: vec!["8.8.8.8".into(), "8.8.4.4".into()],
+        };
+        let conf = render_nm_keyfile(&net, "wlan0").unwrap();
+        assert!(conf.contains("method=manual"));
+        assert!(conf.contains("address1=10.0.0.5/24,10.0.0.1"));
+        assert!(conf.contains("dns=8.8.8.8;"));
+        assert!(conf.contains("dns=8.8.4.4;"));
+    }
+
+    #[test]
+    fn render_nm_keyfile_wifi_secured() {
+        let net = NetworkInput::Wifi {
+            ssid: "Home".into(),
+            password: "s3cretpass".into(),
+        };
+        let conf = render_nm_keyfile(&net, "wlan0").unwrap();
+        assert!(conf.contains("type=wifi"));
+        assert!(conf.contains("mode=infrastructure"));
+        // "Home" 十六进制：48 6f 6d 65
+        assert!(conf.contains("ssid=48;6f;6d;65;"));
+        assert!(conf.contains("interface-name=wlan0"));
+        assert!(conf.contains("key-mgmt=wpa-psk"));
+        assert!(conf.contains("psk=s3cretpass"));
+        assert!(!conf.contains("key-mgmt=none"));
+    }
+
+    #[test]
+    fn render_nm_keyfile_wifi_open_network() {
+        let net = NetworkInput::Wifi {
+            ssid: "FreeWifi".into(),
+            password: "".into(),
+        };
+        let conf = render_nm_keyfile(&net, "wlan0").unwrap();
+        assert!(conf.contains("type=wifi"));
+        assert!(conf.contains("key-mgmt=none"));
+        assert!(!conf.contains("psk="));
+    }
+
+    #[test]
+    fn render_nm_keyfile_rejects_empty_ssid_and_control_chars() {
+        let empty = NetworkInput::Wifi {
+            ssid: "   ".into(),
+            password: "x".into(),
+        };
+        assert!(matches!(
+            render_nm_keyfile(&empty, "wlan0"),
+            Err(FirstbootApplyError::InvalidNetwork(_))
+        ));
+        let evil = NetworkInput::Wifi {
+            ssid: "evil\nnetwork".into(),
+            password: "x".into(),
+        };
+        assert!(matches!(
+            render_nm_keyfile(&evil, "wlan0"),
+            Err(FirstbootApplyError::InvalidNetwork(_))
+        ));
+    }
+
+    #[test]
+    fn dry_run_write_wifi_nm_writes_keyfile_and_records_nmcli() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut applier = FirstbootApplier::new_dry_run_with_backend(
+            tmp.path(),
+            NetworkBackend::NetworkManager,
+        );
+        let net = NetworkInput::Wifi {
+            ssid: "OfficeNet".into(),
+            password: "officepass".into(),
+        };
+        let path = applier.write_network_config(&net).unwrap();
+        assert!(path.ends_with("agentx-firstboot.nmconnection"));
+        let conf = std::fs::read_to_string(&path).unwrap();
+        assert!(conf.contains("id=agentx-firstboot"));
+        assert!(conf.contains("type=wifi"));
+        assert!(conf.contains("psk=officepass"));
+        let cmds = applier.recorded_commands();
+        assert!(cmds.iter().any(|c| c.contains("nmcli con reload")));
+        assert!(cmds.iter().any(|c| c.contains("nmcli con up id agentx-firstboot")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "NM keyfile 含明文 PSK 必须 0600");
         }
     }
 
