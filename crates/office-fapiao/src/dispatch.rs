@@ -264,6 +264,9 @@ mod tests {
         OfficePgBackend::from_pool(pool)
     }
 
+    // 串行化所有修改 AX_BILLING_* 环境变量的测试，避免并发覆盖。
+    static BILLING_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[tokio::test]
     async fn unknown_capability_returns_error() {
         let ctx = make_ctx();
@@ -276,6 +279,7 @@ mod tests {
 
     #[tokio::test]
     async fn issue_without_configured_credentials_returns_validation() {
+        let _guard = BILLING_ENV_LOCK.lock().unwrap();
         // env 未设 FAPIAO_SELLER_TAX_NO 等 → Validation 提示首配。
         std::env::remove_var("AX_BILLING_ID");
         std::env::remove_var("AX_BILLING_KEY");
@@ -299,6 +303,7 @@ mod tests {
 
     #[tokio::test]
     async fn credit_note_without_approval_and_no_creds_returns_requires_human() {
+        let _guard = BILLING_ENV_LOCK.lock().unwrap();
         std::env::remove_var("AX_BILLING_ID");
         std::env::remove_var("AX_BILLING_KEY");
         std::env::remove_var("AX_BILLING_TOKEN");
@@ -318,6 +323,7 @@ mod tests {
 
     #[tokio::test]
     async fn issue_bad_total_amount_returns_validation() {
+        let _guard = BILLING_ENV_LOCK.lock().unwrap();
         // 设置假凭据让配置通过，但 total_amount 不是数字。
         std::env::set_var("AX_BILLING_ID", "91110000XX");
         std::env::set_var("AX_BILLING_KEY", "vault:key");

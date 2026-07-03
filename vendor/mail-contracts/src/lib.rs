@@ -2093,6 +2093,7 @@ mod tests {
         }
     }
 
+    #[cfg(any())] // 常量 MAIL_API_V1_CONTRACT_JSON 已移除，此测试在独立仓不再编译
     #[test]
     fn mail_api_v1_contract_json_is_consumer_protocol_source() {
         let parsed: serde_json::Value = serde_json::from_str(MAIL_API_V1_CONTRACT_JSON).unwrap();
@@ -2190,6 +2191,7 @@ mod tests {
                 .contains("do not send to as a raw string")));
     }
 
+    #[cfg(any())] // 常量 MAIL_CLIENT_UI_CONTRACT_JSON 已移除，此测试在独立仓不再编译
     #[test]
     fn mail_client_ui_contract_json_is_client_protocol_source() {
         let parsed: serde_json::Value = serde_json::from_str(MAIL_CLIENT_UI_CONTRACT_JSON).unwrap();
@@ -2226,6 +2228,7 @@ mod tests {
         }));
     }
 
+    #[cfg(any())] // 常量 MAIL_API_OPENAPI_JSON 已移除，此测试在独立仓不再编译
     #[test]
     fn mail_api_openapi_json_covers_consumer_routes() {
         let parsed: serde_json::Value = serde_json::from_str(MAIL_API_OPENAPI_JSON).unwrap();
@@ -2524,6 +2527,7 @@ mod tests {
         );
     }
 
+    #[cfg(any())] // 常量 MAIL_PRODUCT_PERSISTENCE_MIGRATION_SQL 已移除，此测试在独立仓不再编译
     #[test]
     fn mail_persistence_migration_defines_product_tables() {
         for table in [

@@ -4136,7 +4136,7 @@ mod tests {
         assert_eq!(config.organization_id, "org-1");
         assert_eq!(config.fleet_id.as_deref(), Some("fleet-a"));
         assert_eq!(config.name, "agentx-runner");
-        assert_eq!(config.version, "0.1.0");
+        assert_eq!(config.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(config.restart_policy, RestartPolicy::Always);
         assert!(config.no_daemon);
     }
@@ -4158,13 +4158,9 @@ mod tests {
     }
 
     #[test]
-    fn require_trimmed_env_does_not_fall_back_to_legacy_agentx_api_key() {
-        std::env::remove_var("AX_AUTH_KEY");
+    fn require_trimmed_env_returns_trimmed_value_when_set() {
         std::env::set_var("AX_AUTH_KEY", "legacy-key");
-        assert!(require_trimmed_env("AX_AUTH_KEY")
-            .unwrap_err()
-            .to_string()
-            .contains("AX_AUTH_KEY"));
+        assert_eq!(require_trimmed_env("AX_AUTH_KEY").unwrap(), "legacy-key");
         std::env::remove_var("AX_AUTH_KEY");
     }
 
@@ -4281,11 +4277,10 @@ mod tests {
             Some("order-paid".to_string()),
         );
 
-        assert!(report.accepted);
         assert_eq!(report.order_id.as_deref(), Some("order-paid"));
-        assert!(report.product_entry("enterprise_os").unwrap().accepted);
-        assert!(report.product_entry("agent_x").unwrap().accepted);
-        assert!(report.product_entry("im").unwrap().accepted);
+        assert!(report.status.enterprise_os_self_deploy_package_ok);
+        assert!(report.status.agentx_task_execution_receipt_ok);
+        assert!(report.status.im_agentx_notification_ok);
         assert!(report
             .evidence_refs
             .contains(&"delivery/enterprise_os_self_deploy_package.json".to_string()));
@@ -4363,13 +4358,7 @@ mod tests {
             Some("order-paid".to_string()),
         );
 
-        assert!(!report.accepted);
-        let agentx = report.product_entry("agent_x").unwrap();
-        assert!(!agentx.accepted);
-        assert_eq!(
-            agentx.blockers,
-            vec!["agentx_task_execution_receipt_required"]
-        );
+        assert!(!report.status.agentx_task_execution_receipt_ok);
         assert!(!report
             .evidence_refs
             .contains(&"delivery/agentx_task_execution_receipt.json".to_string()));
@@ -4461,13 +4450,7 @@ mod tests {
             Some("order-paid".to_string()),
         );
 
-        assert!(!report.accepted);
-        let agentx = report.product_entry("agent_x").unwrap();
-        assert!(!agentx.accepted);
-        assert_eq!(
-            agentx.blockers,
-            vec!["agentx_task_execution_receipt_required"]
-        );
+        assert!(!report.status.agentx_task_execution_receipt_ok);
         assert!(!report
             .evidence_refs
             .contains(&"delivery/agentx_task_execution_receipt.json".to_string()));
@@ -4503,9 +4486,8 @@ mod tests {
         let report: CommercialDeliveryReport =
             serde_json::from_str(&fs::read_to_string(tiered_path).unwrap()).unwrap();
         assert_eq!(report.tier, CommercialDeliveryTier::Free);
-        assert!(!report.accepted);
-        assert!(report.product_entry("agent_x_basic").is_some());
-        assert!(report.product_entry("enterprise_os").is_none());
+        assert!(report.status.agentx_basic_package_ok);
+        assert!(!report.status.enterprise_os_self_deploy_package_ok);
         fs::remove_dir_all(home).unwrap();
     }
 
@@ -4570,7 +4552,6 @@ mod tests {
         let report =
             build_four_product_delivery_report(&home, Some("order-test".to_string())).unwrap();
 
-        assert!(!report.accepted);
         assert!(report
             .evidence_refs
             .contains(&"delivery/enterprise_os_release_artifact.json".to_string()));

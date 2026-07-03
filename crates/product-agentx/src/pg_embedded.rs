@@ -903,12 +903,16 @@ mod tests {
     //
     // 单元测试部分（不需要 DB）放在下面。
 
+    // 串行化所有修改 AX_DATABASE_URL 的测试，避免并发覆盖进程环境变量。
+    static AX_DATABASE_URL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// WP-F.2：无二进制时应返回清晰的 EmbeddedBinaryMissing 错误。
     ///
     /// 使用 /tmp/agentx-test-wpf2-missing 作为 home（不含 runtime/pg/bin/），
     /// 断言返回 EmbeddedBinaryMissing 而非旧的 EmbeddedNotImplemented。
     #[test]
     fn connect_embedded_without_binaries_returns_binary_missing() {
+        let _guard = AX_DATABASE_URL_LOCK.lock().unwrap();
         // 确保没有降级路径
         std::env::remove_var("AX_DATABASE_URL");
         // 使用一个肯定没有 runtime/pg/bin/ 的 home 目录
@@ -929,6 +933,7 @@ mod tests {
     /// 而非 EmbeddedBinaryMissing）。
     #[test]
     fn connect_embedded_with_env_url_falls_back_to_external() {
+        let _guard = AX_DATABASE_URL_LOCK.lock().unwrap();
         // 设置一个不可达的外部 PG URL（触发降级路径，连接会失败但错误类型不同）
         std::env::set_var(
             "AX_DATABASE_URL",

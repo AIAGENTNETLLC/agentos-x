@@ -33,6 +33,7 @@
     "host_fingerprint": "vector-fingerprint-0001",
     "metadata": null,
     "organization_id": "org-agin-vector",
+    "org_no": "org-agin-vector",
     "os": "linux",
     "runtime_profile": "L3"
   },
