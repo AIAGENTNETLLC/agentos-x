@@ -54,6 +54,10 @@ AGENTX_BINARY="${AGENTX_BINARY:-$BUILD_DIR/target/release/agentx}"
 AGENTX_API_BINARY="${AGENTX_API_BINARY:-$BUILD_DIR/target/release/agentx-api}"
 OFFICE_SUITE_API_BINARY="${OFFICE_SUITE_API_BINARY:-$BUILD_DIR/target/release/office-suite-api}"
 
+# ── 可选：Forge V2 / Forgejo 二进制（A-1/A-2·未提供则跳过） ────────────────────
+FORGE_API_BINARY="${FORGE_API_BINARY:-}"
+FORGEJO_BINARY="${FORGEJO_BINARY:-}"
+
 # ── COSMIC build 产物 ────────────────────────────────────────────────────────
 COSMIC_BUILD="${COSMIC_BUILD:-/home/agentnet/cosmic-build}"
 COSMIC_COMP="$COSMIC_BUILD/cosmic-comp/target/release/cosmic-comp"
@@ -82,6 +86,8 @@ require_file "$COSMIC_APPLET"    "cosmic-applet-agentx"
 echo "  agentx daemon    : $AGENTX_BINARY"
 echo "  agentx-api       : ${AGENTX_API_BINARY}（缺则 [SKIP]）"
 echo "  office-suite-api : ${OFFICE_SUITE_API_BINARY}（缺则 [SKIP]）"
+if [ -n "$FORGE_API_BINARY" ] && [ -e "$FORGE_API_BINARY" ]; then echo "  forge-api        : $FORGE_API_BINARY"; else echo "  forge-api        : [SKIP]（未配 FORGE_API_BINARY）"; fi
+if [ -n "$FORGEJO_BINARY" ] && [ -e "$FORGEJO_BINARY" ]; then echo "  forgejo          : $FORGEJO_BINARY"; else echo "  forgejo          : [SKIP]（未配 FORGEJO_BINARY）"; fi
 echo "  cosmic-comp      : $COSMIC_COMP"
 echo "  cosmic-applet    : $COSMIC_APPLET"
 echo "  ISO 输出         : $ISO_OUT"
@@ -149,6 +155,16 @@ if [ -e "$OFFICE_SUITE_API_BINARY" ]; then
   sudo install -D -m 755 "$OFFICE_SUITE_API_BINARY" "$WORK_DIR/rootfs/usr/local/bin/office-suite-api"
   echo "  office-suite-api 烤入 /usr/local/bin/office-suite-api"
 else echo "  [SKIP] office-suite-api 缺失" >&2; fi
+
+# A-1/A-2：Forge V2 / Forgejo 可选烤入（未提供二进制则跳过，ISO 仍可出）
+if [ -n "$FORGE_API_BINARY" ] && [ -e "$FORGE_API_BINARY" ]; then
+  sudo install -D -m 755 "$FORGE_API_BINARY" "$WORK_DIR/rootfs/usr/local/bin/forge-api"
+  echo "  forge-api 烤入 /usr/local/bin/forge-api"
+else echo "  [SKIP] forge-api 未配（FORGE_API_BINARY 空或不存在）" >&2; fi
+if [ -n "$FORGEJO_BINARY" ] && [ -e "$FORGEJO_BINARY" ]; then
+  sudo install -D -m 755 "$FORGEJO_BINARY" "$WORK_DIR/rootfs/usr/local/bin/forgejo"
+  echo "  forgejo 烤入 /usr/local/bin/forgejo"
+else echo "  [SKIP] forgejo 未配（FORGEJO_BINARY 空或不存在）" >&2; fi
 
 echo "=== [3b/9] 安装 COSMIC 底座 + applet ==="
 sudo install -D -m 755 "$COSMIC_COMP"  "$WORK_DIR/rootfs/usr/bin/cosmic-comp"
@@ -542,6 +558,46 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
+# A-1 forge-api（本机 127.0.0.1:18120·未烤入二进制时 unit 存在但不启用）
+sudo tee "$UNIT_DST/forge-api.service" >/dev/null <<'EOF'
+[Unit]
+Description=AgentNet Forge V2 API (loopback)
+After=agentx-pg-init.service
+Wants=agentx-pg-init.service
+ConditionPathExists=/usr/local/bin/forge-api
+[Service]
+Type=simple
+User=agentx
+Group=agentx
+Environment=FORGE_API_BIND=127.0.0.1:18120
+Environment=FORGE_API_DATABASE_URL=postgresql://postgres@/agentx_forge?host=/opt/agentx/pg/sock
+EnvironmentFile=-/etc/agentx/forge.env
+ExecStart=/usr/local/bin/forge-api
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+EOF
+# A-2 forgejo（未烤入二进制时 unit 存在但不启用）
+sudo tee "$UNIT_DST/forgejo.service" >/dev/null <<'EOF'
+[Unit]
+Description=AgentNet Forgejo code repository (loopback)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/usr/local/bin/forgejo
+[Service]
+Type=simple
+User=agentx
+Group=agentx
+Environment=FORGEJO_WORK_DIR=/opt/agentx/forgejo
+Environment=FORGEJO_CUSTOM=/opt/agentx/forgejo/custom
+EnvironmentFile=-/etc/agentx/forgejo.env
+ExecStart=/usr/local/bin/forgejo web
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+EOF
 # agentx-cosmic（桌面会话·graphical.target·tty1）
 sudo tee "$UNIT_DST/agentx-cosmic.service" >/dev/null <<'EOF'
 [Unit]
@@ -637,6 +693,9 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   systemctl enable agentx-daemon.service
   systemctl enable agentx-api.service        || true
   systemctl enable office-suite-api.service  || true
+  # A-1/A-2：forge-api / forgejo 若二进制存在则启用（ConditionPathExists 兜底）
+  systemctl enable forge-api.service         || true
+  systemctl enable forgejo.service           || true
   systemctl enable agentx-cosmic.service
 
   # 桌面：default.target = graphical.target
@@ -670,6 +729,13 @@ if [ -f "$OFFICE_LICENSE_PUBKEYS_FILE" ]; then
 else
   echo '{ "keys": [] }' | sudo tee "$WORK_DIR/rootfs/etc/agentx/office/license_pubkeys.json" >/dev/null
 fi
+
+# A-17：share 应用市场配置占位（端点未配时客户端 NotConfigured·不阻塞启动）
+sudo tee "$WORK_DIR/rootfs/etc/agentx/market.env" >/dev/null <<'EOF'
+# AGENTOSX_MARKET_ENDPOINT=https://share-market.example/mcp
+# AGENTOSX_MARKET_AUTH=Bearer <token>
+EOF
+sudo chmod 644 "$WORK_DIR/rootfs/etc/agentx/market.env"
 
 echo "=== [7/9] 打包 squashfs ==="
 sudo mksquashfs "$WORK_DIR/rootfs" "$WORK_DIR/iso/live/filesystem.squashfs" \
@@ -712,6 +778,10 @@ echo "-- agentx / office binary --"
 check "agentx daemon"     "$ROOTFS/usr/local/bin/agentx"
 check_soft "agentx-api"   "$ROOTFS/usr/local/bin/agentx-api"
 check_soft "office-suite-api" "$ROOTFS/usr/local/bin/office-suite-api"
+echo "-- Forge / 市场（可选·二进制提供时启用）--"
+check_soft "forge-api"    "$ROOTFS/usr/local/bin/forge-api"
+check_soft "forgejo"      "$ROOTFS/usr/local/bin/forgejo"
+check_soft "market config" "$ROOTFS/etc/agentx/market.env"
 echo "-- COSMIC 底座 + applet --"
 check "cosmic-comp"       "$ROOTFS/usr/bin/cosmic-comp"
 check "cosmic-panel"      "$ROOTFS/usr/bin/cosmic-panel"
