@@ -855,6 +855,10 @@ check "notify-send"     "$ROOTFS/usr/bin/notify-send"
 echo "-- 显示器感知与控制（E-3/E-4/E-5）--"
 check "wlr-randr"       "$ROOTFS/usr/bin/wlr-randr"
 check "xrandr"          "$ROOTFS/usr/bin/xrandr"
+echo "-- 多窗口/工作区（E-6）--"
+check "cosmic-comp"                "$ROOTFS/usr/bin/cosmic-comp"
+check "cosmic-applet-workspaces"   "$ROOTFS/usr/bin/cosmic-applet-workspaces"
+check_soft "Xwayland"              "$ROOTFS/usr/bin/Xwayland"
 # headless Chromium（browser.*/web.search 硬依赖·路径含版本 rev 故用 glob·防再被丢=搜索不可用）
 if sudo sh -c "ls $ROOTFS/opt/agentx/browsers/*/chrome*/headless_shell $ROOTFS/opt/agentx/browsers/*/*/chrome-headless-shell" >/dev/null 2>&1; then printf '  [OK]   %-40s\n' "headless Chromium (browser/web.search)"; else printf '  [MISS] %-40s\n' "headless Chromium (browser/web.search)"; CHECK_OK=0; fi
 echo "-- kernel + ISO --"

@@ -1,9 +1,10 @@
-//! E-1/E-2/E-3/E-4/E-5：桌面环境 agent 工具底层。
+//! E-1/E-2/E-3/E-4/E-5/E-6：桌面环境 agent 工具底层。
 //!
 //! 包含：
 //! - 剪贴板读写（E-1）
 //! - 桌面通知（E-2）
 //! - 显示器列表与缩放控制（E-3 HiDPI/缩放、E-4 多显示器、E-5 热插拔的 agent 可调用面）
+//! - 桌面会话能力探测（E-6 多窗口/工作区：由 COSMIC 提供，agent 可读可用性报告）
 //!
 //! 桌面会话可能是 Wayland（COSMIC 默认）或 X11（XWayland 回退）。剪贴板优先检测
 //! `WAYLAND_DISPLAY` 用 `wl-copy`/`wl-paste`，否则检测 `DISPLAY` 用 `xclip`；
@@ -269,6 +270,92 @@ pub fn set_display_scale(output: &str, scale: f32) -> Result<(), DisplayError> {
     }
 }
 
+// ─── E-6：多窗口 / 工作区能力探测 ────────────────────────────────────────────
+
+/// 当前桌面会话的能力快照（agent 可读）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DesktopCapabilities {
+    /// 会话类型：wayland / x11 / unknown。
+    pub session: String,
+    /// 检测到的合成器/窗口管理器 binary 名（如 `cosmic-comp`）。
+    pub compositor: Option<String>,
+    /// 是否具备多窗口能力（COSMIC / 任何完整桌面合成器均为 true）。
+    pub supports_multi_window: bool,
+    /// 是否具备工作区能力（检测到工作区 applet 或合成器支持）。
+    pub supports_workspaces: bool,
+    /// 工作区 applet / CLI 名（如 `cosmic-applet-workspaces`）。
+    pub workspace_provider: Option<String>,
+    /// 给 LLM 的说明。
+    pub notes: String,
+}
+
+/// 探测当前桌面会话的多窗口/工作区能力。
+///
+/// 不真调显示命令，只检查 PATH 中是否存在已知合成器/工作区组件。
+/// COSMIC 桌面默认 `compositor=cosmic-comp`、`workspace_provider=cosmic-applet-workspaces`。
+pub fn detect_capabilities() -> DesktopCapabilities {
+    let session = match DesktopSession::detect() {
+        DesktopSession::Wayland => "wayland",
+        DesktopSession::X11 => "x11",
+        DesktopSession::Unknown => "unknown",
+    }
+    .to_string();
+
+    let compositors = [
+        "cosmic-comp",
+        "sway",
+        "river",
+        "hyprland",
+        "niri",
+        "mutter",
+        "kwin_wayland",
+        "xfwm4",
+        "i3",
+        "openbox",
+    ];
+    let compositor = compositors.iter().copied().find(|name| has_command(name));
+
+    let workspace_providers = [
+        "cosmic-applet-workspaces",
+        "swaymsg",
+        "hyprctl",
+        "i3-msg",
+    ];
+    let workspace_provider = workspace_providers.iter().copied().find(|name| has_command(name));
+
+    let supports_multi_window = compositor.is_some() || session != "unknown";
+    let supports_workspaces = workspace_provider.is_some() || compositor == Some("cosmic-comp");
+
+    let notes = if compositor == Some("cosmic-comp") {
+        "COSMIC desktop detected: multi-window and dynamic workspaces are provided by cosmic-comp + cosmic-applet-workspaces.".to_string()
+    } else if supports_workspaces {
+        format!("{compositor:?} detected with workspace provider {workspace_provider:?}.")
+    } else if supports_multi_window {
+        "Desktop session active, but no workspace provider detected.".to_string()
+    } else {
+        "No desktop session or compositor detected.".to_string()
+    };
+
+    DesktopCapabilities {
+        session,
+        compositor: compositor.map(String::from),
+        supports_multi_window,
+        supports_workspaces,
+        workspace_provider: workspace_provider.map(String::from),
+        notes,
+    }
+}
+
+fn has_command(name: &str) -> bool {
+    std::process::Command::new("which")
+        .arg(name)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 /// 解析 `wlr-randr` 输出 → 结构化显示器列表。
 ///
 /// 格式示例：
@@ -526,5 +613,22 @@ DP-1 disconnected (normal left inverted right x axis y axis)
             set_display_scale("HDMI-1", f32::NAN),
             Err(DisplayError::CommandFailed(_))
         ));
+    }
+
+    #[test]
+    fn detects_capabilities_without_panicking() {
+        // 在 macOS/无桌面环境也能跑：只保证返回结构且字段自洽。
+        // 注意：不修改进程级环境变量（其它测试可能并行运行）。
+        let caps = detect_capabilities();
+        match caps.session.as_str() {
+            "unknown" => {
+                assert!(!caps.supports_multi_window);
+                assert!(!caps.supports_workspaces);
+            }
+            "wayland" | "x11" => {
+                assert!(caps.supports_multi_window);
+            }
+            other => panic!("unexpected session {other}"),
+        }
     }
 }

@@ -1525,6 +1525,19 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── E-6：多窗口 / 工作区能力探测 ───────────────────────────────────────────
+
+    fn desktop_session_capabilities(&self) -> AgentXConversationToolResult {
+        let caps = crate::desktop_env::detect_capabilities();
+        AgentXConversationToolResult {
+            tool_name: "desktop.session.capabilities".to_string(),
+            status: "completed".to_string(),
+            output: serde_json::to_value(caps).unwrap_or_else(|_| json!({})),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -1732,6 +1745,13 @@ impl SystemAgentXToolExecutor {
             // WP-4 透明工具：查看/纠正 agent 对自己的理解
             "persona.view",
             "persona.correct",
+            // E-1/E-2/E-3/E-4/E-5/E-6：桌面环境工具
+            "desktop.clipboard.read",
+            "desktop.clipboard.write",
+            "desktop.notification.send",
+            "desktop.display.list",
+            "desktop.display.set_scale",
+            "desktop.session.capabilities",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -3721,6 +3741,8 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             // E-3/E-4/E-5：显示器感知与缩放控制
             "desktop.display.list" => self.desktop_display_list(),
             "desktop.display.set_scale" => self.desktop_display_set_scale(args),
+            // E-6：多窗口 / 工作区能力探测
+            "desktop.session.capabilities" => self.desktop_session_capabilities(),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
