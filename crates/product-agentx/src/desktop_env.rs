@@ -1,14 +1,19 @@
-//! E-1/E-2：桌面环境 agent 工具底层（剪贴板读写 + 桌面通知）。
+//! E-1/E-2/E-3/E-4/E-5：桌面环境 agent 工具底层。
 //!
-//! 桌面会话可能是 Wayland（COSMIC 默认）或 X11（XWayland 回退）。本模块优先检测
-//! `WAYLAND_DISPLAY` 用 `wl-copy`/`wl-paste`，否则检测 `DISPLAY` 用 `xclip`，
-//! 都未设置则返回降级错误。通知统一用 DBus 的 `notify-send`（libnotify），
-//! 在 COSMIC / GNOME / KDE 等 freedesktop 桌面均可用。
+//! 包含：
+//! - 剪贴板读写（E-1）
+//! - 桌面通知（E-2）
+//! - 显示器列表与缩放控制（E-3 HiDPI/缩放、E-4 多显示器、E-5 热插拔的 agent 可调用面）
+//!
+//! 桌面会话可能是 Wayland（COSMIC 默认）或 X11（XWayland 回退）。剪贴板优先检测
+//! `WAYLAND_DISPLAY` 用 `wl-copy`/`wl-paste`，否则检测 `DISPLAY` 用 `xclip`；
+//! 显示器配置优先用 `wlr-randr`（Wayland）或 `xrandr`（X11）。
+//! 通知统一用 DBus 的 `notify-send`（libnotify），在 COSMIC / GNOME / KDE 等桌面均可用。
 //!
 //! 设计原则：
-//! - 只依赖常见发行版已安装CLI（wl-clipboard / xclip / libnotify-bin），不绑 GUI 库。
+//! - 只依赖常见发行版已安装CLI，不绑 GUI 库。
 //! - 失败返回结构化错误字符串，不 panic。
-//! - 单测通过 mock 环境变量 + 替换命令路径实现（不真调剪贴板）。
+//! - 单测通过 mock 环境变量 + 解析样本输出实现（不真调显示命令）。
 
 use std::process::Command;
 
@@ -146,6 +151,295 @@ fn run_status_command(cmd: &mut Command) -> Result<(), String> {
     Ok(())
 }
 
+// ─── E-3/E-4/E-5：显示器感知与缩放控制 ───────────────────────────────────────
+
+/// 单个显示器快照（agent 可读）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DisplayInfo {
+    /// 输出名，如 `HDMI-A-1`、`eDP-1`。
+    pub name: String,
+    /// 是否物理连接并启用。
+    pub connected: bool,
+    /// 是否启用（有模式/分辨率）。
+    pub enabled: bool,
+    /// 当前首选分辨率，如 `2560x1440`。
+    pub resolution: Option<String>,
+    /// 当前刷新率（Hz），如 `60`。
+    pub refresh_hz: Option<u32>,
+    /// 当前缩放因子，如 `1.0` / `1.5` / `2.0`。
+    pub scale: Option<f32>,
+    /// 物理位置（Wayland wlr-randr 给出 `Position: x,y`）。
+    pub position: Option<(i32, i32)>,
+    /// 原始命令输出的一行摘要（供 LLM 直接理解）。
+    pub summary: String,
+}
+
+/// 显示器操作错误。
+#[derive(Debug, thiserror::Error)]
+pub enum DisplayError {
+    #[error("no desktop session detected (need WAYLAND_DISPLAY or DISPLAY)")]
+    NoSession,
+    #[error("display command failed: {0}")]
+    CommandFailed(String),
+    #[error("display command produced invalid utf-8")]
+    InvalidUtf8,
+}
+
+/// 列出当前连接的显示器。
+///
+/// Wayland → `wlr-randr`；X11 → `xrandr --listmonitors` + `xrandr --query`。
+/// 解析失败时仍返回原始文本摘要（降级显示）。
+pub fn list_displays() -> Result<Vec<DisplayInfo>, DisplayError> {
+    match DesktopSession::detect() {
+        DesktopSession::Wayland => list_displays_wlr_randr(),
+        DesktopSession::X11 => list_displays_xrandr(),
+        DesktopSession::Unknown => Err(DisplayError::NoSession),
+    }
+}
+
+fn list_displays_wlr_randr() -> Result<Vec<DisplayInfo>, DisplayError> {
+    let output = Command::new("wlr-randr")
+        .output()
+        .map_err(|e| DisplayError::CommandFailed(format!("wlr-randr: {e}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(DisplayError::CommandFailed(format!(
+            "wlr-randr exited {:?}: {stderr}",
+            output.status
+        )));
+    }
+    let text = String::from_utf8(output.stdout).map_err(|_| DisplayError::InvalidUtf8)?;
+    Ok(parse_wlr_randr(&text))
+}
+
+fn list_displays_xrandr() -> Result<Vec<DisplayInfo>, DisplayError> {
+    let output = Command::new("xrandr")
+        .arg("--query")
+        .output()
+        .map_err(|e| DisplayError::CommandFailed(format!("xrandr: {e}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(DisplayError::CommandFailed(format!(
+            "xrandr exited {:?}: {stderr}",
+            output.status
+        )));
+    }
+    let text = String::from_utf8(output.stdout).map_err(|_| DisplayError::InvalidUtf8)?;
+    Ok(parse_xrandr(&text))
+}
+
+/// 设置指定显示器的缩放因子。
+///
+/// Wayland → `wlr-randr --output <name> --scale <scale>`；
+/// X11 → `xrandr --output <name> --scale <scale>x<scale>`。
+pub fn set_display_scale(output: &str, scale: f32) -> Result<(), DisplayError> {
+    if output.is_empty() || output.chars().any(|c| c.is_control()) {
+        return Err(DisplayError::CommandFailed(
+            "invalid output name".to_string(),
+        ));
+    }
+    if !scale.is_finite() || scale < 0.5 || scale > 4.0 {
+        return Err(DisplayError::CommandFailed(
+            "scale must be between 0.5 and 4.0".to_string(),
+        ));
+    }
+    match DesktopSession::detect() {
+        DesktopSession::Wayland => {
+            run_status_command(
+                Command::new("wlr-randr")
+                    .arg("--output")
+                    .arg(output)
+                    .arg("--scale")
+                    .arg(format!("{scale}")),
+            )
+            .map_err(DisplayError::CommandFailed)
+        }
+        DesktopSession::X11 => {
+            let s = format!("{scale}x{scale}");
+            run_status_command(
+                Command::new("xrandr")
+                    .arg("--output")
+                    .arg(output)
+                    .arg("--scale")
+                    .arg(&s),
+            )
+            .map_err(DisplayError::CommandFailed)
+        }
+        DesktopSession::Unknown => Err(DisplayError::NoSession),
+    }
+}
+
+/// 解析 `wlr-randr` 输出 → 结构化显示器列表。
+///
+/// 格式示例：
+/// ```text
+/// HDMI-A-1 "Unknown" 2560x1440 @ 60Hz (enabled)
+///   Position: 0,0
+///   Scale: 1.500000
+///   ...
+/// DP-1 "Dell Inc. Dell U2720Q" 3840x2160 @ 60Hz (disabled)
+/// ```
+pub fn parse_wlr_randr(text: &str) -> Vec<DisplayInfo> {
+    let mut out = Vec::new();
+    let mut current: Option<DisplayInfo> = None;
+    for line in text.lines() {
+        if line.starts_with(' ') {
+            // 属性行，追加到 current。
+            if let Some(ref mut d) = current {
+                if let Some(scale) = parse_wlr_scale_line(line) {
+                    d.scale = Some(scale);
+                } else if let Some(pos) = parse_wlr_position_line(line) {
+                    d.position = Some(pos);
+                }
+            }
+            continue;
+        }
+        if let Some(d) = current.take() {
+            out.push(d);
+        }
+        if let Some(d) = parse_wlr_output_line(line) {
+            current = Some(d);
+        }
+    }
+    if let Some(d) = current {
+        out.push(d);
+    }
+    out
+}
+
+fn parse_wlr_output_line(line: &str) -> Option<DisplayInfo> {
+    // 取第一个 token 作为 name。
+    let name = line.split_whitespace().next()?;
+    let connected = !line.contains("(disabled)") && !line.contains("(disconnected)");
+    let enabled = !line.contains("(disabled)");
+    let (resolution, refresh_hz) = parse_wlr_resolution_refresh(line);
+    Some(DisplayInfo {
+        name: name.to_string(),
+        connected,
+        enabled,
+        resolution,
+        refresh_hz,
+        scale: None,
+        position: None,
+        summary: line.trim().to_string(),
+    })
+}
+
+fn parse_wlr_resolution_refresh(line: &str) -> (Option<String>, Option<u32>) {
+    // 找形如 "2560x1440 @ 60Hz" 的片段。
+    if let Some((w, h, hz)) = parse_resolution_hz_triplet(line, " @ ", "Hz") {
+        (Some(format!("{w}x{h}")), Some(hz))
+    } else {
+        (None, None)
+    }
+}
+
+/// 通用解析：从 `prefix 2560x1440 sep 60 suffix` 中提取宽高和频率。
+fn parse_resolution_hz_triplet(
+    line: &str,
+    hz_sep: &str,
+    hz_suffix: &str,
+) -> Option<(u32, u32, u32)> {
+    let hz_start = line.find(hz_sep)?;
+    let hz_num_start = hz_start + hz_sep.len();
+    let hz_num_end = line[hz_num_start..].find(hz_suffix)?;
+    let hz: u32 = line[hz_num_start..hz_num_start + hz_num_end].trim().parse().ok()?;
+    // 分辨率在 hz_sep 之前，找最近的 `WxH`。
+    let before = &line[..hz_start];
+    let x_pos = before.rfind('x')?;
+    let w_start = before[..x_pos].rfind(|c: char| !c.is_ascii_digit()).map(|i| i + 1).unwrap_or(0);
+    let w: u32 = before[w_start..x_pos].parse().ok()?;
+    let h_end = before[x_pos + 1..]
+        .find(|c: char| !c.is_ascii_digit())
+        .map(|i| x_pos + 1 + i)
+        .unwrap_or(before.len());
+    let h: u32 = before[x_pos + 1..h_end].parse().ok()?;
+    Some((w, h, hz))
+}
+
+fn parse_wlr_scale_line(line: &str) -> Option<f32> {
+    let line = line.trim();
+    if let Some(v) = line.strip_prefix("Scale: ") {
+        return v.trim().parse().ok();
+    }
+    None
+}
+
+fn parse_wlr_position_line(line: &str) -> Option<(i32, i32)> {
+    let line = line.trim();
+    let v = line.strip_prefix("Position: ")?;
+    let mut parts = v.split(',');
+    let x = parts.next()?.trim().parse().ok()?;
+    let y = parts.next()?.trim().parse().ok()?;
+    Some((x, y))
+}
+
+/// 解析 `xrandr --query` 输出 → 结构化显示器列表。
+///
+/// 格式示例：
+/// ```text
+/// HDMI-1 connected 2560x1440+0+0 (normal left inverted right x axis y axis) 597mm x 336mm
+///    2560x1440     59.95*+
+/// DP-1 disconnected (normal left inverted right x axis y axis)
+/// ```
+pub fn parse_xrandr(text: &str) -> Vec<DisplayInfo> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.starts_with(' ') {
+            continue; // 模式行，跳过。
+        }
+        if let Some(d) = parse_xrandr_output_line(line) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+fn parse_xrandr_output_line(line: &str) -> Option<DisplayInfo> {
+    let mut tokens = line.split_whitespace();
+    let name = tokens.next()?;
+    let status = tokens.next()?;
+    let connected = status == "connected";
+    let enabled = connected && tokens.clone().next().map(|t| !t.starts_with('(')).unwrap_or(false);
+    let (resolution, refresh_hz) = parse_xrandr_resolution_refresh(line);
+    Some(DisplayInfo {
+        name: name.to_string(),
+        connected,
+        enabled,
+        resolution,
+        refresh_hz,
+        scale: None,
+        position: None,
+        summary: line.trim().to_string(),
+    })
+}
+
+fn parse_xrandr_resolution_refresh(line: &str) -> (Option<String>, Option<u32>) {
+    // 找形如 "2560x1440+0+0" 的分辨率。
+    let x_pos = match line.find('x') {
+        Some(p) => p,
+        None => return (None, None),
+    };
+    let w_start = line[..x_pos]
+        .rfind(|c: char| !c.is_ascii_digit())
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let w: u32 = match line[w_start..x_pos].parse().ok() {
+        Some(v) => v,
+        None => return (None, None),
+    };
+    let after = &line[x_pos + 1..];
+    let h_end = after
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(after.len());
+    let h: u32 = match after[..h_end].parse().ok() {
+        Some(v) => v,
+        None => return (None, None),
+    };
+    // xrandr 首行不直接给 Hz，这里不填。
+    (Some(format!("{w}x{h}")), None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +473,58 @@ mod tests {
             },
             "normal"
         );
+    }
+
+    #[test]
+    fn parses_wlr_randr_sample() {
+        let sample = r#"HDMI-A-1 "Unknown" 2560x1440 @ 60Hz (enabled)
+  Position: 0,0
+  Scale: 1.500000
+  Transform: normal
+DP-1 "Dell Inc. Dell U2720Q" 3840x2160 @ 60Hz (disabled)
+"#;
+        let displays = parse_wlr_randr(sample);
+        assert_eq!(displays.len(), 2);
+        assert_eq!(displays[0].name, "HDMI-A-1");
+        assert!(displays[0].connected);
+        assert!(displays[0].enabled);
+        assert_eq!(displays[0].resolution.as_deref(), Some("2560x1440"));
+        assert_eq!(displays[0].refresh_hz, Some(60));
+        assert_eq!(displays[0].scale, Some(1.5));
+        assert_eq!(displays[0].position, Some((0, 0)));
+        assert_eq!(displays[1].name, "DP-1");
+        assert!(!displays[1].enabled);
+    }
+
+    #[test]
+    fn parses_xrandr_sample() {
+        let sample = r#"HDMI-1 connected 2560x1440+0+0 (normal left inverted right x axis y axis) 597mm x 336mm
+   2560x1440     59.95*+
+DP-1 disconnected (normal left inverted right x axis y axis)
+"#;
+        let displays = parse_xrandr(sample);
+        assert_eq!(displays.len(), 2);
+        assert_eq!(displays[0].name, "HDMI-1");
+        assert!(displays[0].connected);
+        assert!(displays[0].enabled);
+        assert_eq!(displays[0].resolution.as_deref(), Some("2560x1440"));
+        assert!(displays[1].name == "DP-1");
+        assert!(!displays[1].connected);
+    }
+
+    #[test]
+    fn set_display_scale_rejects_invalid_values() {
+        assert!(matches!(
+            set_display_scale("", 1.0),
+            Err(DisplayError::CommandFailed(_))
+        ));
+        assert!(matches!(
+            set_display_scale("HDMI-1", 0.1),
+            Err(DisplayError::CommandFailed(_))
+        ));
+        assert!(matches!(
+            set_display_scale("HDMI-1", f32::NAN),
+            Err(DisplayError::CommandFailed(_))
+        ));
     }
 }

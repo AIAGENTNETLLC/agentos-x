@@ -1483,6 +1483,48 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── E-3/E-4/E-5：显示器感知与缩放控制 ───────────────────────────────────────
+
+    fn desktop_display_list(&self) -> AgentXConversationToolResult {
+        match crate::desktop_env::list_displays() {
+            Ok(displays) => AgentXConversationToolResult {
+                tool_name: "desktop.display.list".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "displays": displays }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(error) => failed_tool("desktop.display.list", &error.to_string()),
+        }
+    }
+
+    fn desktop_display_set_scale(
+        &self,
+        args: &serde_json::Value,
+    ) -> AgentXConversationToolResult {
+        let output = required_string_arg(args, &["output", "name", "display"]);
+        let scale = args
+            .get("scale")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32);
+        let (Some(output), Some(scale)) = (output, scale) else {
+            return failed_tool(
+                "desktop.display.set_scale",
+                "output and scale are required",
+            );
+        };
+        match crate::desktop_env::set_display_scale(&output, scale) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "desktop.display.set_scale".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "output": output, "scale": scale }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(error) => failed_tool("desktop.display.set_scale", &error.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -3676,6 +3718,9 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "desktop.clipboard.read" => self.desktop_clipboard_read(),
             "desktop.clipboard.write" => self.desktop_clipboard_write(args),
             "desktop.notification.send" => self.desktop_notification_send(args),
+            // E-3/E-4/E-5：显示器感知与缩放控制
+            "desktop.display.list" => self.desktop_display_list(),
+            "desktop.display.set_scale" => self.desktop_display_set_scale(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
