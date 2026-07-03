@@ -42,23 +42,37 @@ if [[ -n "$LIVE_SRC" && "$LIVE_SRC" == *"$(basename "$DISK")"* ]]; then
 fi
 log "目标磁盘：$DISK（将被清空）"
 
-# 分区命名：nvme/mmc 用 p1/p2，sd/vd 用 1/2
+# 分区命名：nvme/mmc 用 p1/p2/p3，sd/vd 用 1/2/3
+SWAP_SIZE="${AGENTX_SWAP_SIZE:-}"  # e.g. 2G / 4096M；空表示不创建 swap
 case "$DISK" in
-  *nvme*|*mmcblk*) P1="${DISK}p1"; P2="${DISK}p2" ;;
-  *) P1="${DISK}1"; P2="${DISK}2" ;;
+  *nvme*|*mmcblk*) P1="${DISK}p1"; P2="${DISK}p2"; P3="${DISK}p3" ;;
+  *) P1="${DISK}1"; P2="${DISK}2"; P3="${DISK}3" ;;
 esac
 
 # ── 2. 分区 + 格式化 ──────────────────────────────────────────────────────────
-log "GPT 分区（ESP 512M + root 剩余）..."
+if [[ -n "$SWAP_SIZE" ]]; then
+  log "GPT 分区（ESP 512M + root 剩余 - $SWAP_SIZE swap）..."
+else
+  log "GPT 分区（ESP 512M + root 剩余）..."
+fi
 wipefs -a "$DISK" >/dev/null 2>&1 || true
 sgdisk -Z "$DISK" >/dev/null
 sgdisk -n1:0:+512M -t1:ef00 -c1:ESP "$DISK" >/dev/null
-sgdisk -n2:0:0     -t2:8300 -c2:root "$DISK" >/dev/null
+if [[ -n "$SWAP_SIZE" ]]; then
+  sgdisk -n2:0:-"$SWAP_SIZE" -t2:8300 -c2:root "$DISK" >/dev/null
+  sgdisk -n3:0:0            -t3:8200 -c3:swap "$DISK" >/dev/null
+else
+  sgdisk -n2:0:0     -t2:8300 -c2:root "$DISK" >/dev/null
+fi
 partprobe "$DISK" 2>/dev/null || true; udevadm settle 2>/dev/null || true; sleep 1
 
 log "格式化 ESP(vfat) + root(ext4)..."
 mkfs.fat -F32 -n ESP "$P1" >/dev/null
 mkfs.ext4 -F -L agentos-root "$P2" >/dev/null
+if [[ -n "$SWAP_SIZE" ]]; then
+  log "格式化 swap $SWAP_SIZE..."
+  mkswap -L agentos-swap "$P3" >/dev/null
+fi
 
 # ── 3. 挂载 + rsync live rootfs → 磁盘 ────────────────────────────────────────
 TARGET=/mnt/agentos-target
@@ -81,12 +95,23 @@ chmod 1777 "$TARGET/tmp"
 # ── 4. /etc/fstab（按 UUID）──────────────────────────────────────────────────
 ROOT_UUID="$(blkid -s UUID -o value "$P2")"
 ESP_UUID="$(blkid -s UUID -o value "$P1")"
-cat > "$TARGET/etc/fstab" <<FSTAB
+if [[ -n "$SWAP_SIZE" ]]; then
+  SWAP_UUID="$(blkid -s UUID -o value "$P3")"
+  cat > "$TARGET/etc/fstab" <<FSTAB
+# AgentOS X 桌面（install-to-disk 生成）
+UUID=$ROOT_UUID  /          ext4  errors=remount-ro  0 1
+UUID=$ESP_UUID   /boot/efi  vfat  umask=0077         0 2
+UUID=$SWAP_UUID  none       swap  sw                 0 0
+FSTAB
+  log "fstab: root=$ROOT_UUID esp=$ESP_UUID swap=$SWAP_UUID"
+else
+  cat > "$TARGET/etc/fstab" <<FSTAB
 # AgentOS X 桌面（install-to-disk 生成）
 UUID=$ROOT_UUID  /          ext4  errors=remount-ro  0 1
 UUID=$ESP_UUID   /boot/efi  vfat  umask=0077         0 2
 FSTAB
-log "fstab: root=$ROOT_UUID esp=$ESP_UUID"
+  log "fstab: root=$ROOT_UUID esp=$ESP_UUID"
+fi
 
 # ── 5. chroot 装 grub UEFI + 生成 grub.cfg + 重建非 live initramfs ────────────
 for m in proc sys dev dev/pts run; do mount --bind "/$m" "$TARGET/$m"; done
