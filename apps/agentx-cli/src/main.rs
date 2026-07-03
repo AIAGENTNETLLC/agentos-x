@@ -160,6 +160,13 @@ enum Commands {
         #[command(subcommand)]
         action: CapabilityAction,
     },
+    /// A-17：Share 应用市场客户端（只读发现 + 安装到本机能力目录）。
+    ///
+    /// 默认从 `AGENTOSX_MARKET_ENDPOINT` 读取市场源；未配置时可用 `--demo` 走占位示例源。
+    Market {
+        #[command(subcommand)]
+        action: MarketAction,
+    },
     Llm {
         #[command(subcommand)]
         action: LlmAction,
@@ -456,6 +463,44 @@ enum CapabilityAction {
     Doctor {
         #[arg(long, default_value = "agin-local")]
         agin: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum MarketAction {
+    /// 列出市场能力。
+    List {
+        /// 使用占位示例市场源（无需 `AGENTOSX_MARKET_ENDPOINT`）。
+        #[arg(long)]
+        demo: bool,
+    },
+    /// 按 capability_id / 名称 / 描述搜索市场能力。
+    Search {
+        #[arg(long)]
+        query: String,
+        /// 使用占位示例市场源（无需 `AGENTOSX_MARKET_ENDPOINT`）。
+        #[arg(long)]
+        demo: bool,
+    },
+    /// 查看单个能力完整契约。
+    Show {
+        app_id: String,
+        /// 使用占位示例市场源（无需 `AGENTOSX_MARKET_ENDPOINT`）。
+        #[arg(long)]
+        demo: bool,
+    },
+    /// 把市场能力注册到本机能力目录（agent 开机即自知可调）。
+    Install {
+        app_id: String,
+        /// 使用占位示例市场源（无需 `AGENTOSX_MARKET_ENDPOINT`）。
+        #[arg(long)]
+        demo: bool,
+    },
+    /// 发现全部市场能力并同步到本机能力目录。
+    SyncCatalog {
+        /// 使用占位示例市场源（无需 `AGENTOSX_MARKET_ENDPOINT`）。
+        #[arg(long)]
+        demo: bool,
     },
 }
 
@@ -1483,6 +1528,28 @@ fn read_deploy_register_token_env() -> Option<(String, String)> {
 fn read_agin_selfreg_env() -> Option<String> {
     // 规范名 ROOT_IDENTITY_URL（弃用别名 AGENTX_ROOT_AGIN_URL）。
     kernel_config::root_identity_url()
+}
+
+/// A-17：构造 Share 市场客户端。
+///
+/// `--demo` 时使用本机占位示例源；否则从 `AGENTOSX_MARKET_ENDPOINT` 读取真实/测试市场源。
+/// 返回 `Box<dyn MarketTransport>` 以统一 `PlaceholderMarketSource` 与 `HttpMarketTransport` 两种类型。
+fn build_market_client(
+    demo: bool,
+) -> Result<
+    product_agentx::market_client::MarketClient<Box<dyn product_agentx::market_client::MarketTransport>>,
+    Box<dyn std::error::Error>,
+> {
+    use product_agentx::market_client::{HttpMarketTransport, MarketClient, MarketTransport, PlaceholderMarketSource};
+    if demo {
+        Ok(MarketClient::with_transport(
+            Box::new(PlaceholderMarketSource) as Box<dyn MarketTransport>,
+        ))
+    } else {
+        Ok(MarketClient::with_transport(Box::new(
+            HttpMarketTransport::from_env()?,
+        ) as Box<dyn MarketTransport>))
+    }
 }
 
 async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
@@ -3563,6 +3630,49 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 let _ = bootstrap.load_all();
                 let report = bootstrap.doctor(&agin);
                 println!("{}", serde_json::to_string_pretty(&report)?);
+            }
+        },
+        Commands::Market { action } => match action {
+            MarketAction::List { demo } => {
+                let client = build_market_client(demo)?;
+                let caps = client.list_capabilities()?;
+                println!("{}", serde_json::to_string_pretty(&caps)?);
+            }
+            MarketAction::Search { query, demo } => {
+                let client = build_market_client(demo)?;
+                let caps = client.list_capabilities()?;
+                let query = query.to_ascii_lowercase();
+                let filtered: Vec<_> = caps
+                    .into_iter()
+                    .filter(|c| {
+                        c.capability_id.to_ascii_lowercase().contains(&query)
+                            || c.name.to_ascii_lowercase().contains(&query)
+                            || c.description.to_ascii_lowercase().contains(&query)
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&filtered)?);
+            }
+            MarketAction::Show { app_id, demo } => {
+                let client = build_market_client(demo)?;
+                let contract = client.fetch_contract(&app_id)?;
+                println!("{}", serde_json::to_string_pretty(&contract)?);
+            }
+            MarketAction::Install { app_id, demo } => {
+                let client = build_market_client(demo)?;
+                let contract = client.fetch_contract(&app_id)?;
+                let mut bootstrap =
+                    product_agentx::capability::CapabilityBootstrap::new(home.join("capability"));
+                let _ = bootstrap.load_all();
+                let descriptor = client.register_into_catalog(&mut bootstrap, &contract.capability)?;
+                println!("{}", serde_json::to_string_pretty(&descriptor)?);
+            }
+            MarketAction::SyncCatalog { demo } => {
+                let client = build_market_client(demo)?;
+                let mut bootstrap =
+                    product_agentx::capability::CapabilityBootstrap::new(home.join("capability"));
+                let _ = bootstrap.load_all();
+                let registered = client.discover_and_register_all(&mut bootstrap)?;
+                println!("{}", serde_json::to_string_pretty(&registered)?);
             }
         },
         Commands::Llm { action } => match action {

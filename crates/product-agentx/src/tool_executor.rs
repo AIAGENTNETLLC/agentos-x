@@ -3435,6 +3435,145 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ─── A-17 Share 应用市场客户端工具族 ────────────────────────────────────────
+    //
+    // 四个工具把 market_client 暴露给 agent：发现/搜索/查看/安装市场能力。
+    // 默认从 `AGENTOSX_MARKET_ENDPOINT` 构造真实客户端；args.demo=true 时走占位示例源。
+    // 市场源未配置且非 demo → 返回明确 NotConfigured 错误，不静默失败。
+
+    fn market_client_from_args(
+        args: &serde_json::Value,
+    ) -> Result<
+        crate::market_client::MarketClient<Box<dyn crate::market_client::MarketTransport>>,
+        crate::market_client::MarketError,
+    > {
+        use crate::market_client::{
+            HttpMarketTransport, MarketClient, MarketTransport, PlaceholderMarketSource,
+        };
+        let demo = args.get("demo").and_then(|v| v.as_bool()).unwrap_or(false);
+        if demo {
+            Ok(MarketClient::with_transport(
+                Box::new(PlaceholderMarketSource) as Box<dyn MarketTransport>,
+            ))
+        } else {
+            Ok(MarketClient::with_transport(Box::new(
+                HttpMarketTransport::from_env()?,
+            ) as Box<dyn MarketTransport>))
+        }
+    }
+
+    async fn market_list_apps(
+        &self,
+        args: &serde_json::Value,
+    ) -> AgentXConversationToolResult {
+        let client = match Self::market_client_from_args(args) {
+            Ok(c) => c,
+            Err(e) => return failed_tool("market.list_apps", &e.to_string()),
+        };
+        match client.list_capabilities() {
+            Ok(caps) => AgentXConversationToolResult {
+                tool_name: "market.list_apps".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "apps": caps }),
+                evidence_refs: vec!["market_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("market.list_apps", &e.to_string()),
+        }
+    }
+
+    async fn market_search_apps(
+        &self,
+        args: &serde_json::Value,
+    ) -> AgentXConversationToolResult {
+        let client = match Self::market_client_from_args(args) {
+            Ok(c) => c,
+            Err(e) => return failed_tool("market.search_apps", &e.to_string()),
+        };
+        let query = required_string_arg(args, &["query", "q", "keyword"])
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if query.is_empty() {
+            return failed_tool("market.search_apps", "query is required");
+        }
+        match client.list_capabilities() {
+            Ok(caps) => {
+                let filtered: Vec<_> = caps
+                    .into_iter()
+                    .filter(|c| {
+                        c.capability_id.to_ascii_lowercase().contains(&query)
+                            || c.name.to_ascii_lowercase().contains(&query)
+                            || c.description.to_ascii_lowercase().contains(&query)
+                    })
+                    .collect();
+                AgentXConversationToolResult {
+                    tool_name: "market.search_apps".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({ "query": query, "apps": filtered }),
+                    evidence_refs: vec!["market_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("market.search_apps", &e.to_string()),
+        }
+    }
+
+    async fn market_show_app(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let app_id = match required_string_arg(args, &["app_id", "capability_id", "id"]) {
+            Some(id) => id,
+            None => return failed_tool("market.show_app", "app_id is required"),
+        };
+        let client = match Self::market_client_from_args(args) {
+            Ok(c) => c,
+            Err(e) => return failed_tool("market.show_app", &e.to_string()),
+        };
+        match client.fetch_contract(&app_id) {
+            Ok(contract) => AgentXConversationToolResult {
+                tool_name: "market.show_app".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "app_id": app_id, "contract": contract }),
+                evidence_refs: vec!["market_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("market.show_app", &e.to_string()),
+        }
+    }
+
+    async fn market_install_app(
+        &self,
+        args: &serde_json::Value,
+    ) -> AgentXConversationToolResult {
+        let app_id = match required_string_arg(args, &["app_id", "capability_id", "id"]) {
+            Some(id) => id,
+            None => return failed_tool("market.install_app", "app_id is required"),
+        };
+        let client = match Self::market_client_from_args(args) {
+            Ok(c) => c,
+            Err(e) => return failed_tool("market.install_app", &e.to_string()),
+        };
+        let storage = self.storage_path_clone();
+        let contract = match client.fetch_contract(&app_id) {
+            Ok(c) => c,
+            Err(e) => return failed_tool("market.install_app", &e.to_string()),
+        };
+        let mut bootstrap = crate::capability::CapabilityBootstrap::new(storage.join("capability"));
+        let _ = bootstrap.load_all();
+        match client.register_into_catalog(&mut bootstrap, &contract.capability) {
+            Ok(descriptor) => AgentXConversationToolResult {
+                tool_name: "market.install_app".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "app_id": app_id,
+                    "installed": true,
+                    "descriptor": descriptor,
+                }),
+                evidence_refs: vec!["market_receipt".to_string(), "capability_catalog".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("market.install_app", &e.to_string()),
+        }
+    }
+
     // ─── A-5 Forge V2 工具族 ────────────────────────────────────────────────────
     //
     // 三个工具把 Forge V2 MCP 三件套（task_command / inbox_list / task_query）暴露为
@@ -3789,6 +3928,11 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "persona.correct" => self.persona_correct(args).await,
             // WP-F1 办公套件能力执行桥：经本地 office-suite-api 调办公能力
             "office.dispatch" => self.office_dispatch(args).await,
+            // A-17 Share 应用市场客户端工具族：发现/搜索/查看/安装市场能力
+            "market.list_apps" => self.market_list_apps(args).await,
+            "market.search_apps" => self.market_search_apps(args).await,
+            "market.show_app" => self.market_show_app(args).await,
+            "market.install_app" => self.market_install_app(args).await,
             // A-5 Forge V2 工具族：真调本机 forge-api（127.0.0.1:18120）·forge_client 未注入则降级
             "forge_task_command" => self.forge_task_command_tool(args).await,
             "forge_inbox_list" => self.forge_inbox_list_tool(args).await,
@@ -5558,6 +5702,69 @@ mod new_tool_tests {
         let result = executor().mcp_read_resource(&json!({"server": "fs"}));
         assert_eq!(result.status, "failed");
         assert!(result.error.unwrap().contains("uri"));
+    }
+
+    // ── market.* tools (A-17) ─────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn market_list_apps_demo_returns_apps() {
+        let ex = executor();
+        let result = ex.market_list_apps(&json!({"demo": true})).await;
+        assert_eq!(result.status, "completed");
+        let apps = result.output["apps"].as_array().unwrap();
+        assert!(!apps.is_empty());
+        assert!(apps
+            .iter()
+            .any(|a| a["capability_id"] == "agentnet.mail.send"));
+    }
+
+    #[tokio::test]
+    async fn market_search_apps_demo_filters() {
+        let ex = executor();
+        let result = ex
+            .market_search_apps(&json!({"query": "mail", "demo": true}))
+            .await;
+        assert_eq!(result.status, "completed");
+        let apps = result.output["apps"].as_array().unwrap();
+        assert!(apps
+            .iter()
+            .any(|a| a["capability_id"] == "agentnet.mail.send"));
+    }
+
+    #[tokio::test]
+    async fn market_search_apps_missing_query_fails() {
+        let ex = executor();
+        let result = ex.market_search_apps(&json!({"demo": true})).await;
+        assert_eq!(result.status, "failed");
+    }
+
+    #[tokio::test]
+    async fn market_show_app_demo_returns_contract() {
+        let ex = executor();
+        let result = ex
+            .market_show_app(&json!({"app_id": "agentnet.mail.send", "demo": true}))
+            .await;
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["app_id"], "agentnet.mail.send");
+    }
+
+    #[tokio::test]
+    async fn market_show_app_missing_id_fails() {
+        let ex = executor();
+        let result = ex.market_show_app(&json!({"demo": true})).await;
+        assert_eq!(result.status, "failed");
+    }
+
+    #[tokio::test]
+    async fn market_install_app_demo_registers_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = ex
+            .market_install_app(&json!({"app_id": "agentnet.mail.send", "demo": true}))
+            .await;
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["app_id"], "agentnet.mail.send");
+        assert_eq!(result.output["installed"], true);
     }
 
     // ===== 批次5 单测 =====

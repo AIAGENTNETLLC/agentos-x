@@ -107,6 +107,12 @@ pub trait MarketTransport {
     fn call(&self, method: &str, params: Value) -> Result<Value, MarketError>;
 }
 
+impl MarketTransport for Box<dyn MarketTransport> {
+    fn call(&self, method: &str, params: Value) -> Result<Value, MarketError> {
+        (**self).call(method, params)
+    }
+}
+
 /// 默认 HTTP 传输：MCP streamable HTTP，POST JSON-RPC 到市场端点。
 pub struct HttpMarketTransport {
     endpoint: String,
@@ -277,6 +283,89 @@ impl<T: MarketTransport> MarketClient<T> {
             registered.push(self.register_into_catalog(bootstrap, cap)?);
         }
         Ok(registered)
+    }
+}
+
+/// 占位示例市场源：share 市场契约未到之前，返回硬编码示例能力。
+///
+/// 用途：
+/// - A-17 客户端骨架可在无真实市场端点时演示 list/search/show/install 全链路；
+/// - ISO 自检与工具单测可注入此 transport，避免依赖外部网络。
+/// 不硬编码腾讯地址，默认由 `AGENTOSX_MARKET_ENDPOINT` 控制；显式 `--demo` 或测试
+/// 场景才 fallback 到本占位源。
+pub struct PlaceholderMarketSource;
+
+impl MarketTransport for PlaceholderMarketSource {
+    fn call(&self, method: &str, _params: Value) -> Result<Value, MarketError> {
+        match method {
+            "tools/list" => Ok(json!({
+                "tools": [
+                    {
+                        "name": "agentnet.mail.send",
+                        "description": "通过 AgentNet MAIL 产品线发送邮件",
+                        "inputSchema": {
+                            "type": "object",
+                            "required": ["to", "subject"],
+                            "properties": {
+                                "to": { "type": "string", "description": "收件人邮箱" },
+                                "subject": { "type": "string", "description": "主题" },
+                                "body": { "type": "string", "description": "正文" }
+                            }
+                        },
+                        "adapter": { "backend": "agentnet-mail", "transport": "mcp" },
+                        "category": "communicate"
+                    },
+                    {
+                        "name": "agentnet.forge.task.create",
+                        "description": "创建一条 Forge V2 任务",
+                        "inputSchema": {
+                            "type": "object",
+                            "required": ["name"],
+                            "properties": {
+                                "name": { "type": "string", "description": "任务名" },
+                                "content": { "type": "string", "description": "任务内容" }
+                            }
+                        },
+                        "adapter": { "backend": "forge-v2", "transport": "mcp" },
+                        "category": "compute"
+                    },
+                    {
+                        "name": "agentnet.bookstack.search",
+                        "description": "搜索 BookStack 知识库条目",
+                        "inputSchema": {
+                            "type": "object",
+                            "required": ["query"],
+                            "properties": {
+                                "query": { "type": "string", "description": "搜索关键词" }
+                            }
+                        },
+                        "adapter": { "backend": "bookstack", "transport": "mcp" },
+                        "category": "observe"
+                    }
+                ]
+            })),
+            "tools/call" => Ok(json!({
+                "capability": {
+                    "name": "agentnet.mail.send",
+                    "description": "通过 AgentNet MAIL 产品线发送邮件",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["to", "subject"],
+                        "properties": {
+                            "to": { "type": "string", "description": "收件人邮箱" },
+                            "subject": { "type": "string", "description": "主题" },
+                            "body": { "type": "string", "description": "正文" }
+                        }
+                    },
+                    "adapter": { "backend": "agentnet-mail", "transport": "mcp" },
+                    "category": "communicate"
+                }
+            })),
+            _ => Err(MarketError::ServerError {
+                code: -32601,
+                message: "method not found".to_string(),
+            }),
+        }
     }
 }
 
@@ -664,5 +753,53 @@ mod tests {
             HttpMarketTransport::from_env(),
             Err(MarketError::NotConfigured(_))
         ));
+    }
+
+    #[test]
+    fn placeholder_source_lists_demo_apps() {
+        let client = MarketClient::with_transport(PlaceholderMarketSource);
+        let caps = client.list_capabilities().unwrap();
+        assert_eq!(caps.len(), 3);
+        assert!(caps.iter().any(|c| c.capability_id == "agentnet.mail.send"));
+        assert!(caps
+            .iter()
+            .any(|c| c.capability_id == "agentnet.forge.task.create"));
+        assert!(caps
+            .iter()
+            .any(|c| c.capability_id == "agentnet.bookstack.search"));
+
+        let mail = caps
+            .iter()
+            .find(|c| c.capability_id == "agentnet.mail.send")
+            .unwrap();
+        assert_eq!(mail.category.as_deref(), Some("communicate"));
+        assert!(mail.input_schema.is_some());
+        assert!(mail.adapter.is_some());
+    }
+
+    #[test]
+    fn placeholder_source_fetches_contract() {
+        let client = MarketClient::with_transport(PlaceholderMarketSource);
+        let contract = client.fetch_contract("agentnet.mail.send").unwrap();
+        assert_eq!(contract.capability.capability_id, "agentnet.mail.send");
+        assert!(!contract.raw.is_null());
+    }
+
+    #[test]
+    fn placeholder_source_registers_into_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bootstrap = CapabilityBootstrap::new(dir.path().to_path_buf());
+        let client = MarketClient::with_transport(PlaceholderMarketSource);
+        let caps = client.list_capabilities().unwrap();
+        let mail = caps
+            .iter()
+            .find(|c| c.capability_id == "agentnet.mail.send")
+            .unwrap();
+        let descriptor = client.register_into_catalog(&mut bootstrap, mail).unwrap();
+        assert_eq!(descriptor.capability_id, "agentnet.mail.send");
+        assert!(bootstrap
+            .list_capabilities()
+            .iter()
+            .any(|c| c.capability_id == "agentnet.mail.send"));
     }
 }
