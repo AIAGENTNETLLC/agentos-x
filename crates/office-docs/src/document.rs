@@ -431,6 +431,22 @@ impl DocumentStore {
         })
     }
 
+    /// 按名称读空间（组织内·取第一个匹配·用于自动归档等按名找默认空间）。
+    pub async fn get_space_by_name(&self, name: &str) -> Result<Space, DocsError> {
+        let row: Option<SpaceRow> = sqlx::query_as(&format!(
+            "SELECT space_id, organization_id, name, space_type, owner_principal, status, created_at, updated_at
+             FROM {DOCS_SCHEMA}.spaces
+             WHERE organization_id = $1 AND name = $2
+             LIMIT 1"
+        ))
+        .bind(&self.organization_id)
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.ok_or_else(|| DocsError::NotFound(format!("space name={name}")))?
+            .into_domain()
+    }
+
     // — 文档头 —
 
     /// 新建文档（起始 draft·current_version=0·内容由 save_version 写入）。
@@ -739,6 +755,33 @@ impl DocumentStore {
 }
 
 // ── sqlx 行映射 ───────────────────────────────────────────────────────────────
+
+#[derive(sqlx::FromRow)]
+struct SpaceRow {
+    space_id: String,
+    organization_id: String,
+    name: String,
+    space_type: String,
+    owner_principal: String,
+    status: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+impl SpaceRow {
+    fn into_domain(self) -> Result<Space, DocsError> {
+        Ok(Space {
+            space_id: self.space_id,
+            organization_id: self.organization_id,
+            name: self.name,
+            space_type: SpaceType::parse(&self.space_type)?,
+            owner_principal: self.owner_principal,
+            status: SpaceStatus::parse(&self.status)?,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        })
+    }
+}
 
 #[derive(sqlx::FromRow)]
 struct DocumentRow {

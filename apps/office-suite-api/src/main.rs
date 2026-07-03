@@ -53,10 +53,13 @@ use axum::http::StatusCode;
 use axum::{response::IntoResponse, routing::get, routing::post, Json, Router};
 use chrono::Utc;
 use office_suite_core::{
+    content_router::{ContentRouter, capability_ids as content_ids},
     EosThinLayerGatingClient, GatingClient, GatingPgStore, InstanceContext,
-    OfficeCapabilityRegistry, OfficePgBackend, OfficeDispatchError, PlaceholderGatingClient,
+    OfficeCapabilityRegistry, OfficeDispatchError, OfficePgBackend, PlaceholderGatingClient,
     OFFICE_SCHEMA,
 };
+
+mod content_sinks;
 
 /// 各 office crate 的 schema 名（启动 ensure + /health 就绪上报用·与各 crate 常量单一事实源对齐）。
 /// ledger 复用 fapiao schema（票据库）；故去重后的物理 schema 列表见 [`ensured_schema_names`]。
@@ -86,6 +89,8 @@ struct AppState {
     backend: Option<Arc<OfficePgBackend>>,
     /// 实例上下文（单租户·由 AX_ORG_ID + OFFICE_INSTANCE_ID 构造）。
     instance_ctx: Arc<InstanceContext>,
+    /// A-19 内容自动各归各位路由器（含已注册的各去向 sink）。
+    content_router: Arc<ContentRouter>,
 }
 
 #[tokio::main]
@@ -259,7 +264,22 @@ async fn main() {
         }
     };
 
-    let state = AppState { registry, gating, backend: maybe_backend, instance_ctx };
+    // A-19 内容路由器：有 backend 时注册真实 sink；无 backend 时留空（dispatch 会明确返错）。
+    let content_router: Arc<ContentRouter> = match maybe_backend {
+        Some(ref backend) => Arc::new(content_sinks::build_content_router(
+            (**backend).clone(),
+            (*instance_ctx).clone(),
+        )),
+        None => Arc::new(ContentRouter::new()),
+    };
+
+    let state = AppState {
+        registry,
+        gating,
+        backend: maybe_backend,
+        instance_ctx,
+        content_router,
+    };
 
     let bind_addr = bind_addr_from_env();
     let listener = tokio::net::TcpListener::bind(bind_addr)
@@ -401,6 +421,7 @@ fn build_capability_registry(
     office_ledger::register_contract_capabilities(&mut registry)?;
     office_calendar::register_calendar_capabilities(&mut registry)?;
     office_docs::register_docs_capabilities(&mut registry)?;
+    office_suite_core::content_router::register_content_router_capabilities(&mut registry)?;
     Ok(registry)
 }
 
@@ -681,7 +702,7 @@ async fn dispatch(
     let ctx = state.instance_ctx.as_ref();
 
     let cap_id = capability_id.as_str();
-    let result = dispatch_to_crate(cap_id, args, ctx, backend).await;
+    let result = dispatch_to_crate(cap_id, args, ctx, backend, &state.content_router).await;
 
     match result {
         Ok(value) => (
@@ -703,6 +724,7 @@ async fn dispatch_to_crate(
     args: serde_json::Value,
     ctx: &InstanceContext,
     backend: &OfficePgBackend,
+    content_router: &ContentRouter,
 ) -> Result<serde_json::Value, OfficeDispatchError> {
     if cap_id.starts_with("office.approval.") {
         office_approval::dispatch(cap_id, args, ctx, backend).await
@@ -736,6 +758,49 @@ async fn dispatch_to_crate(
         office_calendar::dispatch(cap_id, args, ctx, backend).await
     } else if cap_id.starts_with("office.finance.") {
         office_finance::dispatch(cap_id, args, ctx, backend).await
+    } else if cap_id.starts_with("office.content.") {
+        dispatch_content(cap_id, args, content_router).await
+    } else {
+        Err(OfficeDispatchError::UnknownCapability(cap_id.to_string()))
+    }
+}
+
+/// A-19 内容自动各归各位能力分发。
+async fn dispatch_content(
+    cap_id: &str,
+    args: serde_json::Value,
+    router: &ContentRouter,
+) -> Result<serde_json::Value, OfficeDispatchError> {
+    use office_suite_core::content_router::{ClassifyInput, ContentRouteError};
+
+    if cap_id == content_ids::CLASSIFY {
+        let input: ClassifyInput = serde_json::from_value(args)
+            .map_err(|e| OfficeDispatchError::Validation(format!("classify 入参解析失败: {e}")))?;
+        let classification = router.route(&input);
+        Ok(serde_json::json!({
+            "kind": classification.kind.as_str(),
+            "route": classification.route.as_str(),
+            "basis": classification.basis,
+        }))
+    } else if cap_id == content_ids::AUTO_FILE {
+        let input: ClassifyInput = serde_json::from_value(args)
+            .map_err(|e| OfficeDispatchError::Validation(format!("auto_file 入参解析失败: {e}")))?;
+        match router.dispatch(input).await {
+            Ok(receipt) => Ok(serde_json::json!({
+                "route": receipt.route.as_str(),
+                "stored_id": receipt.stored_id,
+                "note": receipt.note,
+            })),
+            Err(ContentRouteError::NoSinkForRoute(route)) => Err(OfficeDispatchError::Engine(
+                format!("去向 `{route}` 未注册 sink")
+            )),
+            Err(ContentRouteError::DuplicateSink(route)) => Err(OfficeDispatchError::Engine(
+                format!("去向 `{route}` 重复注册 sink")
+            )),
+            Err(ContentRouteError::IngestFailed { route, reason }) => Err(OfficeDispatchError::Engine(
+                format!("`{route}` 落库失败: {reason}")
+            )),
+        }
     } else {
         Err(OfficeDispatchError::UnknownCapability(cap_id.to_string()))
     }
@@ -816,6 +881,7 @@ mod tests {
             gating,
             backend: None, // 单测无 DB
             instance_ctx: Arc::new(ctx),
+            content_router: Arc::new(ContentRouter::new()),
         }
     }
 
@@ -869,6 +935,8 @@ mod tests {
         office_calendar::register_calendar_capabilities(&mut cal).unwrap();
         let mut docs = OfficeCapabilityRegistry::new();
         office_docs::register_docs_capabilities(&mut docs).unwrap();
+        let mut router = OfficeCapabilityRegistry::new();
+        office_suite_core::content_router::register_content_router_capabilities(&mut router).unwrap();
 
         let sum = f.len()
             + fin.len()
@@ -885,7 +953,8 @@ mod tests {
             + m.len()
             + l.len()
             + cal.len()
-            + docs.len();
+            + docs.len()
+            + router.len();
         assert_eq!(total, sum, "能力总目录数应等于各 crate 注册数之和");
         assert!(total > 0, "能力总目录不应为空");
     }

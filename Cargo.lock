@@ -5378,6 +5378,7 @@ dependencies = [
 name = "office-suite-api"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "chrono",
  "kernel-config",
@@ -5398,6 +5399,7 @@ dependencies = [
  "office-project",
  "office-recruiting",
  "office-suite-core",
+ "rust_decimal",
  "serde",
  "serde_json",
  "sqlx",

@@ -29,9 +29,11 @@ office-project = { path = "../../crates/office-project" }
 office-form = { path = "../../crates/office-form" }
 office-bi = { path = "../../crates/office-bi" }
 office-mail = { path = "../../crates/office-mail" }
+async-trait = "0.1"
 axum = "0.7"
 chrono = { version = "0.4", features = ["clock"] }
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres"] }
+rust_decimal = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
