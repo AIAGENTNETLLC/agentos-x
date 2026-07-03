@@ -1,0 +1,11 @@
+[Unit]
+Description=AgentOS X USB automount for /dev/%i
+BindsTo=dev-%i.device
+After=dev-%i.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# 挂载点：优先用文件系统标签，无标签时用设备名
+ExecStart=/bin/sh -c 'LABEL=$(/sbin/blkid -s LABEL -o value /dev/%i || true); TARGET="/media/${LABEL:-%i}"; /bin/mkdir -p "$TARGET" && /usr/bin/systemd-mount --no-block --options=nodev,nosuid --discover /dev/%i "$TARGET"'
+ExecStop=/bin/sh -c 'LABEL=$(/sbin/blkid -s LABEL -o value /dev/%i || true); TARGET="/media/${LABEL:-%i}"; /usr/bin/systemd-umount "$TARGET" || true; /bin/rmdir "$TARGET" 2>/dev/null || true'

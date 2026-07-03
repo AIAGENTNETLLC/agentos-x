@@ -1,0 +1,15 @@
+# C-6：USB 可移动存储自动挂载规则
+# 插入 USB 大容量存储设备时，由 systemd-mount 自动挂到 /media/<label>（无标签时用设备名）。
+# 仅处理实际块设备（ENV{DEVTYPE}=="partition"），跳过 ROM/loop/ram 等非 USB 可移动介质。
+
+# 有文件系统标签的设备
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_LABEL}!="", \
+    TAG+="systemd", ENV{SYSTEMD_WANTS}+="agentx-usb-mount@%k.service"
+
+# 无文件系统标签的设备，用内核设备名（如 sdb1）作为挂载目录
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_LABEL}=="", \
+    TAG+="systemd", ENV{SYSTEMD_WANTS}+="agentx-usb-mount@%k.service"
+
+# 移除设备时自动卸载
+ACTION=="remove", SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", ENV{ID_BUS}=="usb", \
+    RUN+="/usr/bin/systemctl stop --no-block agentx-usb-mount@%k.service"

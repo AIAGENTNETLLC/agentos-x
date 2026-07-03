@@ -598,6 +598,22 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
+# C-6：USB 可移动存储自动挂载单元（udev 触发·systemd-mount 挂到 /media/<label>）
+sudo tee "$UNIT_DST/agentx-usb-mount@.service" >/dev/null <<'EOF'
+[Unit]
+Description=AgentOS X USB automount for /dev/%i
+BindsTo=dev-%i.device
+After=dev-%i.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'LABEL=$(/sbin/blkid -s LABEL -o value /dev/%i || true); TARGET="/media/${LABEL:-%i}"; /bin/mkdir -p "$TARGET" && /usr/bin/systemd-mount --no-block --options=nodev,nosuid --discover /dev/%i "$TARGET"'
+ExecStop=/bin/sh -c 'LABEL=$(/sbin/blkid -s LABEL -o value /dev/%i || true); TARGET="/media/${LABEL:-%i}"; /usr/bin/systemd-umount "$TARGET" || true; /bin/rmdir "$TARGET" 2>/dev/null || true'
+EOF
+sudo install -D -m 644 "$SELF_DIR/udev/99-agentx-usb-automount.rules" \
+  "$WORK_DIR/rootfs/etc/udev/rules.d/99-agentx-usb-automount.rules"
+echo "  USB 自动挂载 udev rule + systemd unit 烤入"
 # agentx-cosmic（桌面会话·graphical.target·tty1）
 sudo tee "$UNIT_DST/agentx-cosmic.service" >/dev/null <<'EOF'
 [Unit]
@@ -809,6 +825,8 @@ check "start-cosmic-session.sh" "$ROOTFS/usr/local/lib/agentx/start-cosmic-sessi
 check "setup-cosmic-panel.sh"   "$ROOTFS/usr/local/lib/agentx/setup-cosmic-panel.sh"
 check "pg-init.sh"              "$ROOTFS/usr/local/lib/agentx/pg-init.sh"
 check "install-to-disk.sh"     "$ROOTFS/usr/local/lib/agentx/install-to-disk.sh"
+check "usb-automount udev rule" "$ROOTFS/etc/udev/rules.d/99-agentx-usb-automount.rules"
+check "usb-automount unit template" "$ROOTFS/etc/systemd/system/agentx-usb-mount@.service"
 for u in agentx-cosmic agentx-daemon agentx-pg-init office-suite-api seatd; do
   if sudo test -e "$ROOTFS/etc/systemd/system/$u.service" || sudo test -e "$ROOTFS/usr/lib/systemd/system/$u.service"; then
     printf '  [OK]   %-40s\n' "unit $u"; else printf '  [MISS] %-40s\n' "unit $u"; CHECK_OK=0; fi
