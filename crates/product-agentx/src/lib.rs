@@ -36,6 +36,7 @@ pub mod context;
 pub mod conversation;
 pub mod dashboard_probe;
 pub mod desktop_env;
+pub mod cluster_network;
 pub mod coordinator;
 pub mod credential;
 pub mod delivery;

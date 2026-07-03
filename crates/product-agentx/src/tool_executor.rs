@@ -1538,6 +1538,180 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── H-5：WireGuard 集群网络骨干 ────────────────────────────────────────────
+
+    fn cluster_wg_genkey(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        match crate::cluster_network::generate_keypair() {
+            Ok((priv_key, pub_key)) => AgentXConversationToolResult {
+                tool_name: "cluster.wireguard.genkey".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "private_key": priv_key,
+                    "public_key": pub_key,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("cluster.wireguard.genkey", &e.to_string()),
+        }
+    }
+
+    fn cluster_wg_render_config(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let iface_str = args.get("interface").cloned().unwrap_or_else(|| json!({}));
+        let iface: crate::cluster_network::WireGuardInterface = match serde_json::from_value(iface_str)
+        {
+            Ok(i) => i,
+            Err(e) => return failed_tool("cluster.wireguard.render_config", &e.to_string()),
+        };
+        let conf = crate::cluster_network::render_config(&iface);
+        AgentXConversationToolResult {
+            tool_name: "cluster.wireguard.render_config".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "interface": iface.name,
+                "config": conf,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    fn cluster_wg_up(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(iface) = required_string_arg(args, &["interface", "iface", "name"]) else {
+            return failed_tool("cluster.wireguard.up", "interface is required");
+        };
+        match crate::cluster_network::bring_up(&iface) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "cluster.wireguard.up".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "interface": iface, "up": true }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("cluster.wireguard.up", &e.to_string()),
+        }
+    }
+
+    fn cluster_wg_down(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(iface) = required_string_arg(args, &["interface", "iface", "name"]) else {
+            return failed_tool("cluster.wireguard.down", "interface is required");
+        };
+        match crate::cluster_network::bring_down(&iface) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "cluster.wireguard.down".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "interface": iface, "up": false }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("cluster.wireguard.down", &e.to_string()),
+        }
+    }
+
+    fn cluster_wg_status(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(iface) = required_string_arg(args, &["interface", "iface", "name"]) else {
+            return failed_tool("cluster.wireguard.status", "interface is required");
+        };
+        match crate::cluster_network::status(&iface) {
+            Ok(status) => AgentXConversationToolResult {
+                tool_name: "cluster.wireguard.status".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(status).unwrap_or_else(|_| json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("cluster.wireguard.status", &e.to_string()),
+        }
+    }
+
+    // ── H-3：网络共享 / 热点 ────────────────────────────────────────────────────
+
+    fn cluster_hotspot_render(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let cfg_str = args.get("config").cloned().unwrap_or_else(|| json!({}));
+        let cfg: crate::cluster_network::HotspotConfig = match serde_json::from_value(cfg_str) {
+            Ok(c) => c,
+            Err(e) => return failed_tool("cluster.hotspot.render", &e.to_string()),
+        };
+        match crate::cluster_network::render_hostapd_conf(&cfg) {
+            Ok(hostapd) => {
+                let dnsmasq = crate::cluster_network::render_dnsmasq_conf(&cfg);
+                AgentXConversationToolResult {
+                    tool_name: "cluster.hotspot.render".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "ssid": cfg.ssid,
+                        "hostapd_conf": hostapd,
+                        "dnsmasq_conf": dnsmasq,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("cluster.hotspot.render", &e.to_string()),
+        }
+    }
+
+    // ── H-4：大文件 / 网盘 ──────────────────────────────────────────────────────
+
+    fn cluster_storage_render(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let mount_str = args.get("mount").cloned().unwrap_or_else(|| json!({}));
+        let mount: crate::cluster_network::StorageMount = match serde_json::from_value(mount_str) {
+            Ok(m) => m,
+            Err(e) => return failed_tool("cluster.storage.render", &e.to_string()),
+        };
+        match crate::cluster_network::render_rclone_conf(&mount) {
+            Ok(conf) => AgentXConversationToolResult {
+                tool_name: "cluster.storage.render".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "name": mount.name,
+                    "rclone_conf": conf,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("cluster.storage.render", &e.to_string()),
+        }
+    }
+
+    fn cluster_storage_mount(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let mount_str = args.get("mount").cloned().unwrap_or_else(|| json!({}));
+        let mount: crate::cluster_network::StorageMount = match serde_json::from_value(mount_str) {
+            Ok(m) => m,
+            Err(e) => return failed_tool("cluster.storage.mount", &e.to_string()),
+        };
+        match crate::cluster_network::mount_storage(&mount) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "cluster.storage.mount".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "name": mount.name,
+                    "mount_point": mount.mount_point,
+                    "mounted": true,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("cluster.storage.mount", &e.to_string()),
+        }
+    }
+
+    fn cluster_storage_umount(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(mp) = required_string_arg(args, &["mount_point", "path"]) else {
+            return failed_tool("cluster.storage.umount", "mount_point is required");
+        };
+        match crate::cluster_network::unmount_storage(&mp) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "cluster.storage.umount".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "mount_point": mp, "mounted": false }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("cluster.storage.umount", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -1752,6 +1926,18 @@ impl SystemAgentXToolExecutor {
             "desktop.display.list",
             "desktop.display.set_scale",
             "desktop.session.capabilities",
+            // H-5 WireGuard 集群网络骨干
+            "cluster.wireguard.genkey",
+            "cluster.wireguard.render_config",
+            "cluster.wireguard.up",
+            "cluster.wireguard.down",
+            "cluster.wireguard.status",
+            // H-3 网络共享/热点
+            "cluster.hotspot.render",
+            // H-4 大文件/网盘
+            "cluster.storage.render",
+            "cluster.storage.mount",
+            "cluster.storage.umount",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -3882,6 +4068,18 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "desktop.display.set_scale" => self.desktop_display_set_scale(args),
             // E-6：多窗口 / 工作区能力探测
             "desktop.session.capabilities" => self.desktop_session_capabilities(),
+            // H-5 WireGuard 集群网络骨干
+            "cluster.wireguard.genkey" => self.cluster_wg_genkey(args),
+            "cluster.wireguard.render_config" => self.cluster_wg_render_config(args),
+            "cluster.wireguard.up" => self.cluster_wg_up(args),
+            "cluster.wireguard.down" => self.cluster_wg_down(args),
+            "cluster.wireguard.status" => self.cluster_wg_status(args),
+            // H-3 网络共享/热点
+            "cluster.hotspot.render" => self.cluster_hotspot_render(args),
+            // H-4 大文件/网盘
+            "cluster.storage.render" => self.cluster_storage_render(args),
+            "cluster.storage.mount" => self.cluster_storage_mount(args),
+            "cluster.storage.umount" => self.cluster_storage_umount(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -5765,6 +5963,141 @@ mod new_tool_tests {
         assert_eq!(result.status, "completed");
         assert_eq!(result.output["app_id"], "agentnet.mail.send");
         assert_eq!(result.output["installed"], true);
+    }
+
+    // ── cluster.* tools (H-5/H-3/H-4) ──────────────────────────────────────
+
+    #[test]
+    fn cluster_wg_render_config_returns_ini() {
+        let ex = executor();
+        let iface = json!({
+            "name": "wg0",
+            "private_key": "privbase64",
+            "listen_port": 51820,
+            "address": "10.10.0.1/24",
+            "mtu": 1420,
+            "peers": [{
+                "public_key": "peerpub",
+                "endpoint": "203.0.113.5:51820",
+                "allowed_ips": ["10.10.0.2/32"],
+                "preshared_key": null,
+                "keepalive": 25
+            }]
+        });
+        let result = ex.cluster_wg_render_config(&json!({"interface": iface}));
+        assert_eq!(result.status, "completed");
+        let conf = result.output["config"].as_str().unwrap();
+        assert!(conf.contains("[Interface]"));
+        assert!(conf.contains("PrivateKey = privbase64"));
+        assert!(conf.contains("ListenPort = 51820"));
+        assert!(conf.contains("[Peer]"));
+        assert!(conf.contains("Endpoint = 203.0.113.5:51820"));
+        assert!(conf.contains("PersistentKeepalive = 25"));
+    }
+
+    #[test]
+    fn cluster_wg_up_missing_interface_fails() {
+        let ex = executor();
+        let result = ex.cluster_wg_up(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "cluster.wireguard.up");
+    }
+
+    #[test]
+    fn cluster_wg_down_missing_interface_fails() {
+        let ex = executor();
+        let result = ex.cluster_wg_down(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "cluster.wireguard.down");
+    }
+
+    #[test]
+    fn cluster_wg_status_missing_interface_fails() {
+        let ex = executor();
+        let result = ex.cluster_wg_status(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "cluster.wireguard.status");
+    }
+
+    #[test]
+    fn cluster_hotspot_render_returns_configs() {
+        let ex = executor();
+        let cfg = json!({
+            "ssid": "AgentNet-Cluster",
+            "passphrase": "password123",
+            "interface": "wlan0",
+            "channel": 6,
+            "gateway": "192.168.42.1",
+            "dhcp_range_start": "192.168.42.10",
+            "dhcp_range_end": "192.168.42.50"
+        });
+        let result = ex.cluster_hotspot_render(&json!({"config": cfg}));
+        assert_eq!(result.status, "completed");
+        assert!(result.output["hostapd_conf"]
+            .as_str()
+            .unwrap()
+            .contains("ssid=AgentNet-Cluster"));
+        assert!(result.output["dnsmasq_conf"]
+            .as_str()
+            .unwrap()
+            .contains("dhcp-range=192.168.42.10,192.168.42.50,12h"));
+    }
+
+    #[test]
+    fn cluster_hotspot_render_rejects_short_passphrase() {
+        let ex = executor();
+        let cfg = json!({
+            "ssid": "x",
+            "passphrase": "short",
+            "interface": "wlan0",
+            "channel": 6,
+            "gateway": "192.168.42.1",
+            "dhcp_range_start": "192.168.42.10",
+            "dhcp_range_end": "192.168.42.50"
+        });
+        let result = ex.cluster_hotspot_render(&json!({"config": cfg}));
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn cluster_storage_render_returns_rclone_conf() {
+        let ex = executor();
+        let mount = json!({
+            "name": "cluster-shared",
+            "remote_type": "webdav",
+            "mount_point": "/mnt/cluster/shared",
+            "endpoint": "https://storage.cluster.local/dav",
+            "user": "admin",
+            "read_only": false
+        });
+        let result = ex.cluster_storage_render(&json!({"mount": mount}));
+        assert_eq!(result.status, "completed");
+        let conf = result.output["rclone_conf"].as_str().unwrap();
+        assert!(conf.contains("[cluster-shared]"));
+        assert!(conf.contains("type = webdav"));
+        assert!(conf.contains("user = admin"));
+    }
+
+    #[test]
+    fn cluster_storage_umount_missing_path_fails() {
+        let ex = executor();
+        let result = ex.cluster_storage_umount(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "cluster.storage.umount");
+    }
+
+    #[test]
+    fn cluster_storage_render_rejects_invalid_mount() {
+        let ex = executor();
+        // 缺 mount_point → InvalidConfig
+        let mount = json!({
+            "name": "x",
+            "remote_type": "webdav",
+            "mount_point": "",
+            "read_only": false
+        });
+        let result = ex.cluster_storage_render(&json!({"mount": mount}));
+        assert_eq!(result.status, "failed");
     }
 
     // ===== 批次5 单测 =====

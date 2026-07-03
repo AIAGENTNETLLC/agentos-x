@@ -117,7 +117,10 @@ echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs /
 #   认证）及首配扫描周边 SSID 所需。
 # + wl-clipboard / xclip / libnotify-bin：E-1 剪贴板、E-2 桌面通知的 agent 工具依赖。
 # + wlr-randr / x11-xserver-utils：E-3 HiDPI/缩放、E-4 多显示器、E-5 热插拔的 agent 可调用面。
-DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez"
+# + wireguard / wireguard-tools：H-5 集群网络骨干（wg / wg-quick CLI）。
+# + hostapd / dnsmasq / iw：H-3 网络共享/热点（agent 可调用 hostapd 配置生成 + up/down）。
+# + rclone / curl：H-4 大文件/网盘（rclone 远端挂载 + curl 直传）。
+DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -758,6 +761,23 @@ sudo tee "$WORK_DIR/rootfs/etc/agentx/market.env" >/dev/null <<'EOF'
 EOF
 sudo chmod 644 "$WORK_DIR/rootfs/etc/agentx/market.env"
 
+# H-5/H-3/H-4：集群网络方案配置占位目录
+# wireguard/<iface>.conf + hotspot/<ssid>.conf + storage/<name>.conf
+# 均按需创建·未配置时 agent 工具返回 NotConfigured·不阻塞启动
+sudo mkdir -p "$WORK_DIR/rootfs/etc/agentx/cluster/wireguard" \
+             "$WORK_DIR/rootfs/etc/agentx/cluster/hotspot" \
+             "$WORK_DIR/rootfs/etc/agentx/cluster/storage"
+sudo tee "$WORK_DIR/rootfs/etc/agentx/cluster/README" >/dev/null <<'EOF'
+# AgentOS X 集群网络方案配置目录
+#
+# wireguard/<iface>.conf  — wg-quick 接口配置（H-5）
+# hotspot/<ssid>.conf     — hostapd + dnsmasq 热点配置（H-3）
+# storage/<name>.conf     — rclone 远端挂载配置（H-4）
+#
+# 未配置时 agent 工具返回 NotConfigured；配置后 agent 可调用对应工具启用。
+EOF
+sudo chmod -R 755 "$WORK_DIR/rootfs/etc/agentx/cluster"
+
 echo "=== [7/9] 打包 squashfs ==="
 sudo mksquashfs "$WORK_DIR/rootfs" "$WORK_DIR/iso/live/filesystem.squashfs" \
   -comp xz -b 1M -no-exports -no-progress -quiet
@@ -865,6 +885,13 @@ check "curl"  "$ROOTFS/usr/bin/curl"
 check "jq"    "$ROOTFS/usr/bin/jq"
 check "ssh"   "$ROOTFS/usr/bin/ssh"
 check "rsync" "$ROOTFS/usr/bin/rsync"
+echo "-- 集群网络方案（H-5 WireGuard / H-3 热点 / H-4 网盘）--"
+check "wg"            "$ROOTFS/usr/bin/wg"
+check "wg-quick"      "$ROOTFS/usr/bin/wg-quick"
+check_soft "hostapd"  "$ROOTFS/usr/sbin/hostapd"
+check_soft "dnsmasq"  "$ROOTFS/usr/sbin/dnsmasq"
+check_soft "rclone"   "$ROOTFS/usr/bin/rclone"
+check_soft "cluster config dir" "$ROOTFS/etc/agentx/cluster"
 # headless Chromium（browser.*/web.search 硬依赖·路径含版本 rev 故用 glob·防再被丢=搜索不可用）
 if sudo sh -c "ls $ROOTFS/opt/agentx/browsers/*/chrome*/headless_shell $ROOTFS/opt/agentx/browsers/*/*/chrome-headless-shell" >/dev/null 2>&1; then printf '  [OK]   %-40s\n' "headless Chromium (browser/web.search)"; else printf '  [MISS] %-40s\n' "headless Chromium (browser/web.search)"; CHECK_OK=0; fi
 echo "-- kernel + ISO --"
