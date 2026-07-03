@@ -1435,6 +1435,54 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── E-1/E-2：剪贴板 + 桌面通知 ───────────────────────────────────────────────
+
+    fn desktop_clipboard_read(&self) -> AgentXConversationToolResult {
+        match crate::desktop_env::read_clipboard() {
+            Ok(text) => AgentXConversationToolResult {
+                tool_name: "desktop.clipboard.read".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "text": text }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(error) => failed_tool("desktop.clipboard.read", &error.to_string()),
+        }
+    }
+
+    fn desktop_clipboard_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
+            return failed_tool("desktop.clipboard.write", "text is required");
+        };
+        match crate::desktop_env::write_clipboard(text) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "desktop.clipboard.write".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "written_bytes": text.len() }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(error) => failed_tool("desktop.clipboard.write", &error.to_string()),
+        }
+    }
+
+    fn desktop_notification_send(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let title = required_string_arg(args, &["title"]).unwrap_or("AgentOS X".to_string());
+        let body = required_string_arg(args, &["body", "message", "text"])
+            .unwrap_or_default();
+        let urgency = optional_string_arg(args, &["urgency", "level"]);
+        match crate::desktop_env::send_notification(&title, &body, urgency.as_deref()) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "desktop.notification.send".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "title": title, "body": body }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(error) => failed_tool("desktop.notification.send", &error.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -3624,6 +3672,10 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "web.search" => self.web_search(args).await,
             "shell.powershell" => self.shell_powershell(args).await,
             "sleep" => self.tool_sleep(args),
+            // E-1/E-2：剪贴板与桌面通知
+            "desktop.clipboard.read" => self.desktop_clipboard_read(),
+            "desktop.clipboard.write" => self.desktop_clipboard_write(args),
+            "desktop.notification.send" => self.desktop_notification_send(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),

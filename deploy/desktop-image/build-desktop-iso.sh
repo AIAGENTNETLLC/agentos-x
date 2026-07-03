@@ -115,7 +115,8 @@ echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs /
 #   / bluez(蓝牙托盘)。缺则对应 applet 出图标却无数据/不可控。
 # + wpasupplicant / wireless-tools / iw：C-2 Wi-Fi 配网后端（NetworkManager keyfile + wpa_supplicant
 #   认证）及首配扫描周边 SSID 所需。
-DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw pipewire pipewire-pulse wireplumber bluez"
+# + wl-clipboard / xclip / libnotify-bin：E-1 剪贴板、E-2 桌面通知的 agent 工具依赖。
+DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin pipewire pipewire-pulse wireplumber bluez"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -845,6 +846,11 @@ check "NetworkManager"  "$ROOTFS/usr/sbin/NetworkManager"
 check "wpa_supplicant"  "$ROOTFS/sbin/wpa_supplicant"
 check_soft "iw"         "$ROOTFS/usr/bin/iw"
 check_soft "wireless-tools" "$ROOTFS/sbin/iwconfig"
+echo "-- 桌面体验（E-1 剪贴板 / E-2 通知）--"
+check "wl-copy"         "$ROOTFS/usr/bin/wl-copy"
+check "wl-paste"        "$ROOTFS/usr/bin/wl-paste"
+check_soft "xclip"      "$ROOTFS/usr/bin/xclip"
+check "notify-send"     "$ROOTFS/usr/bin/notify-send"
 # headless Chromium（browser.*/web.search 硬依赖·路径含版本 rev 故用 glob·防再被丢=搜索不可用）
 if sudo sh -c "ls $ROOTFS/opt/agentx/browsers/*/chrome*/headless_shell $ROOTFS/opt/agentx/browsers/*/*/chrome-headless-shell" >/dev/null 2>&1; then printf '  [OK]   %-40s\n' "headless Chromium (browser/web.search)"; else printf '  [MISS] %-40s\n' "headless Chromium (browser/web.search)"; CHECK_OK=0; fi
 echo "-- kernel + ISO --"
