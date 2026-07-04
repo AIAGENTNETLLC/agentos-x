@@ -39,6 +39,7 @@ pub mod desktop_env;
 pub mod cluster_network;
 pub mod user_management;
 pub mod user_services;
+pub mod auth_login;
 pub mod coordinator;
 pub mod credential;
 pub mod delivery;

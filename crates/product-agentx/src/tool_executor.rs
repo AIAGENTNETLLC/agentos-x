@@ -2041,6 +2041,137 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── F-2：用户登录 / PAM 管理 ─────────────────────────────────────────────
+
+    /// `auth.pam.list_services` — 列出 `/etc/pam.d/` 下所有 PAM 服务。
+    fn auth_pam_list_services(&self) -> AgentXConversationToolResult {
+        match crate::auth_login::list_pam_services() {
+            Ok(services) => AgentXConversationToolResult {
+                tool_name: "auth.pam.list_services".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(services).unwrap_or_else(|_| json!([])),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("auth.pam.list_services", &e.to_string()),
+        }
+    }
+
+    /// `auth.pam.show_service` — 读取某 PAM 服务配置。
+    fn auth_pam_show_service(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["service", "name", "service_name"]) else {
+            return failed_tool("auth.pam.show_service", "service is required");
+        };
+        match crate::auth_login::read_pam_service(&name) {
+            Ok(cfg) => AgentXConversationToolResult {
+                tool_name: "auth.pam.show_service".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(cfg).unwrap_or_else(|_| json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("auth.pam.show_service", &e.to_string()),
+        }
+    }
+
+    /// `auth.pam.render_service` — 渲染 PAM 服务配置为文本（不写盘）。
+    fn auth_pam_render_service(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let cfg_str = args.get("config").or_else(|| args.get("service_config")).cloned();
+        let Some(cfg_str) = cfg_str else {
+            return failed_tool("auth.pam.render_service", "config is required");
+        };
+        let cfg: crate::auth_login::PamServiceConfig = match serde_json::from_value(cfg_str) {
+            Ok(c) => c,
+            Err(e) => return failed_tool("auth.pam.render_service", &e.to_string()),
+        };
+        match crate::auth_login::render_pam_service(&cfg) {
+            Ok(text) => AgentXConversationToolResult {
+                tool_name: "auth.pam.render_service".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "service_name": cfg.service_name,
+                    "config_text": text,
+                    "line_count": cfg.lines.len(),
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("auth.pam.render_service", &e.to_string()),
+        }
+    }
+
+    /// `auth.pam.validate` — 验证用户凭据（用户名+密码，经 pamtester）。
+    ///
+    /// **安全**：密码经 stdin 传给 pamtester，不进命令行参数；
+    /// 返回值不含密码；reason 字段只含 pamtester stderr 摘要。
+    fn auth_pam_validate(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(service) = required_string_arg(args, &["service", "pam_service"]) else {
+            return failed_tool("auth.pam.validate", "service is required");
+        };
+        let Some(username) = required_string_arg(args, &["username", "user"]) else {
+            return failed_tool("auth.pam.validate", "username is required");
+        };
+        let Some(password) = required_string_arg(args, &["password", "passwd", "secret"]) else {
+            return failed_tool("auth.pam.validate", "password is required");
+        };
+        match crate::auth_login::validate_credential(&service, &username, &password) {
+            Ok(result) => AgentXConversationToolResult {
+                tool_name: "auth.pam.validate".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&result).unwrap_or_else(|_| json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("auth.pam.validate", &e.to_string()),
+        }
+    }
+
+    /// `auth.session.list` — 列出当前登录会话（`loginctl list-sessions`）。
+    fn auth_session_list(&self) -> AgentXConversationToolResult {
+        match crate::auth_login::list_sessions() {
+            Ok(sessions) => AgentXConversationToolResult {
+                tool_name: "auth.session.list".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(sessions).unwrap_or_else(|_| json!([])),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("auth.session.list", &e.to_string()),
+        }
+    }
+
+    /// `auth.session.show` — 查询某会话详情（`loginctl show-session`）。
+    fn auth_session_show(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(session_id) = required_string_arg(args, &["session_id", "session", "id"])
+        else {
+            return failed_tool("auth.session.show", "session_id is required");
+        };
+        match crate::auth_login::show_session(&session_id) {
+            Ok(s) => AgentXConversationToolResult {
+                tool_name: "auth.session.show".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(s).unwrap_or_else(|_| json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("auth.session.show", &e.to_string()),
+        }
+    }
+
+    /// `auth.login.defs` — 读取 `/etc/login.defs` 登录策略。
+    fn auth_login_defs(&self) -> AgentXConversationToolResult {
+        match crate::auth_login::parse_login_defs() {
+            Ok(defs) => AgentXConversationToolResult {
+                tool_name: "auth.login.defs".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&defs).unwrap_or_else(|_| json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("auth.login.defs", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -2287,6 +2418,14 @@ impl SystemAgentXToolExecutor {
             "user_service.disable",
             "user_service.install",
             "user_service.uninstall",
+            // F-2 用户登录 / PAM 管理
+            "auth.pam.list_services",
+            "auth.pam.show_service",
+            "auth.pam.render_service",
+            "auth.pam.validate",
+            "auth.session.list",
+            "auth.session.show",
+            "auth.login.defs",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -4449,6 +4588,14 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "user_service.disable" => self.user_service_disable(args),
             "user_service.install" => self.user_service_install(args),
             "user_service.uninstall" => self.user_service_uninstall(args),
+            // F-2 用户登录 / PAM 管理
+            "auth.pam.list_services" => self.auth_pam_list_services(),
+            "auth.pam.show_service" => self.auth_pam_show_service(args),
+            "auth.pam.render_service" => self.auth_pam_render_service(args),
+            "auth.pam.validate" => self.auth_pam_validate(args),
+            "auth.session.list" => self.auth_session_list(),
+            "auth.session.show" => self.auth_session_show(args),
+            "auth.login.defs" => self.auth_login_defs(),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -6734,6 +6881,158 @@ mod new_tool_tests {
                 "missing {} in matches: {:?}",
                 expected,
                 user_service_matches
+            );
+        }
+    }
+
+    // ── auth.* tools (F-2) ────────────────────────────────────────────────
+
+    #[test]
+    fn auth_pam_show_service_missing_service_fails() {
+        let ex = executor();
+        let result = ex.auth_pam_show_service(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "auth.pam.show_service");
+    }
+
+    #[test]
+    fn auth_pam_show_service_rejects_invalid_name() {
+        // 服务名含 `/` → 路径穿越拒绝
+        let ex = executor();
+        let result = ex.auth_pam_show_service(&json!({"service": "../etc/passwd"}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "auth.pam.show_service");
+    }
+
+    #[test]
+    fn auth_pam_render_service_missing_config_fails() {
+        let ex = executor();
+        let result = ex.auth_pam_render_service(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "auth.pam.render_service");
+    }
+
+    #[test]
+    fn auth_pam_render_service_rejects_invalid_name() {
+        let ex = executor();
+        let cfg = json!({
+            "service_name": "bad/name",  // 路径穿越
+            "lines": []
+        });
+        let result = ex.auth_pam_render_service(&json!({"config": cfg}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "auth.pam.render_service");
+    }
+
+    #[test]
+    fn auth_pam_render_service_renders_config() {
+        let ex = executor();
+        let cfg = json!({
+            "service_name": "test-svc",
+            "lines": [{
+                "line_type": "auth",
+                "control": "required",
+                "module": "pam_unix.so",
+                "args": []
+            }]
+        });
+        let result = ex.auth_pam_render_service(&json!({"config": cfg}));
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.tool_name, "auth.pam.render_service");
+        assert_eq!(result.output["service_name"], "test-svc");
+        assert_eq!(result.output["line_count"], 1);
+        assert!(result.output["config_text"]
+            .as_str()
+            .unwrap()
+            .contains("auth required pam_unix.so"));
+    }
+
+    #[test]
+    fn auth_pam_validate_missing_service_fails() {
+        let ex = executor();
+        let result = ex.auth_pam_validate(&json!({
+            "username": "alice",
+            "password": "pw"
+        }));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "auth.pam.validate");
+    }
+
+    #[test]
+    fn auth_pam_validate_missing_username_fails() {
+        let ex = executor();
+        let result = ex.auth_pam_validate(&json!({
+            "service": "login",
+            "password": "pw"
+        }));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "auth.pam.validate");
+    }
+
+    #[test]
+    fn auth_pam_validate_missing_password_fails() {
+        let ex = executor();
+        let result = ex.auth_pam_validate(&json!({
+            "service": "login",
+            "username": "alice"
+        }));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "auth.pam.validate");
+    }
+
+    #[test]
+    fn auth_pam_validate_rejects_invalid_service_name() {
+        // 服务名含 `/` → validate_credential 拒绝
+        let ex = executor();
+        let result = ex.auth_pam_validate(&json!({
+            "service": "bad/name",
+            "username": "alice",
+            "password": "pw"
+        }));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "auth.pam.validate");
+    }
+
+    #[test]
+    fn auth_session_show_missing_session_id_fails() {
+        let ex = executor();
+        let result = ex.auth_session_show(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "auth.session.show");
+    }
+
+    #[test]
+    fn tool_search_finds_auth_tools() {
+        // 验证 auth.* 工具已注册到 KNOWN_TOOLS（tool.search 可检索到）。
+        let ex = executor();
+        let result = ex.tool_search(&json!({"query": "auth", "limit": 200}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().expect("matches array");
+        let auth_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("auth."))
+            .collect();
+        // 应至少命中 7 个 auth.* 工具
+        assert!(
+            auth_matches.len() >= 7,
+            "expected ≥7 auth.* tools, got {:?}",
+            auth_matches
+        );
+        for expected in [
+            "auth.pam.list_services",
+            "auth.pam.show_service",
+            "auth.pam.render_service",
+            "auth.pam.validate",
+            "auth.session.list",
+            "auth.session.show",
+            "auth.login.defs",
+        ] {
+            assert!(
+                auth_matches.iter().any(|s| *s == expected),
+                "missing {} in matches: {:?}",
+                expected,
+                auth_matches
             );
         }
     }
