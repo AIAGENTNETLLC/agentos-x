@@ -122,7 +122,7 @@ echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs /
 # + rclone / curl：H-4 大文件/网盘（rclone 远端挂载 + curl 直传）。
 # + pamtester：F-2 PAM 凭据验证（agent 调 `pamtester <service> <user> authenticate`
 #   密码经 stdin 传入·loginctl 由 systemd-sysv 已提供·用于 list-sessions/show-session）。
-DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils"
+DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils snapd flatpak"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -780,6 +780,11 @@ sudo tee "$WORK_DIR/rootfs/etc/agentx/cluster/README" >/dev/null <<'EOF'
 EOF
 sudo chmod -R 755 "$WORK_DIR/rootfs/etc/agentx/cluster"
 
+# H-1：AppImage 系统级目录（agent install 默认 dest 之一）
+# 用户级 ~/Applications 在用户首登时由 COSMIC/桌面会话创建。
+sudo mkdir -p "$WORK_DIR/rootfs/opt/appimages"
+sudo chmod 755 "$WORK_DIR/rootfs/opt/appimages"
+
 echo "=== [7/9] 打包 squashfs ==="
 sudo mksquashfs "$WORK_DIR/rootfs" "$WORK_DIR/iso/live/filesystem.squashfs" \
   -comp xz -b 1M -no-exports -no-progress -quiet
@@ -915,6 +920,15 @@ echo "-- 应用启动器（H-2 COSMIC 集成）--"
 check        "XDG applications 目录"  "$ROOTFS/usr/share/applications"
 check        "update-desktop-database" "$ROOTFS/usr/bin/update-desktop-database"
 check_soft   "desktop-file-validate"   "$ROOTFS/usr/bin/desktop-file-validate"
+echo "-- 第三方包管理（H-1 snap/flatpak/AppImage）--"
+# snap：snapd 守护进程 + snap CLI（agent 调 `snap list --json` / `snap install` / `snap remove`）。
+# flatpak：flatpak CLI（agent 调 `flatpak list` / `flatpak install -y flathub <id>` / `flatpak uninstall -y`）。
+# AppImage 无 daemon（agent 直接管理 .AppImage 文件）— 仅需 ~/Applications 目录存在（用户首登时创建）。
+# /opt/appimages：系统级 AppImage 标准目录（agent install 默认 dest 之一）。
+check        "snap CLI"               "$ROOTFS/usr/bin/snap"
+check_soft   "snapd 守护进程"          "$ROOTFS/lib/systemd/system/snapd.service"
+check        "flatpak CLI"            "$ROOTFS/usr/bin/flatpak"
+check_soft   "AppImage 系统目录"      "$ROOTFS/opt/appimages"
 echo "-- 集群网络方案（H-5 WireGuard / H-3 热点 / H-4 网盘）--"
 check "wg"            "$ROOTFS/usr/bin/wg"
 check "wg-quick"      "$ROOTFS/usr/bin/wg-quick"

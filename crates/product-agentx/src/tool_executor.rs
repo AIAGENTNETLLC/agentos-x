@@ -2303,6 +2303,398 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── H-1：第三方包管理 snap/flatpak/AppImage ──────────────────────────────────
+
+    /// `package.snap.list` — 列出已安装 snap 包（`snap list --json=v2`）。
+    fn package_snap_list(&self) -> AgentXConversationToolResult {
+        match crate::package_manager::snap_list() {
+            Ok(pkgs) => {
+                let count = pkgs.len();
+                AgentXConversationToolResult {
+                    tool_name: "package.snap.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "packages": pkgs,
+                        "count": count,
+                        "format": "snap",
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("package.snap.list", &e.to_string()),
+        }
+    }
+
+    /// `package.snap.search` — 搜索 snap store（`snap find <query>`）。
+    fn package_snap_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(query) = required_string_arg(args, &["query", "q", "keyword"]) else {
+            return failed_tool("package.snap.search", "query is required");
+        };
+        match crate::package_manager::snap_search(&query) {
+            Ok(pkgs) => {
+                let count = pkgs.len();
+                AgentXConversationToolResult {
+                    tool_name: "package.snap.search".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "query": query,
+                        "matches": pkgs,
+                        "count": count,
+                        "format": "snap",
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("package.snap.search", &e.to_string()),
+        }
+    }
+
+    /// `package.snap.install` — 安装 snap 包（`snap install <name> [--channel] [--classic]`）。
+    fn package_snap_install(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["name", "package", "snap"]) else {
+            return failed_tool("package.snap.install", "name is required");
+        };
+        let channel = optional_string_arg(args, &["channel"]);
+        let classic = args
+            .get("classic")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        match crate::package_manager::snap_install(&name, channel.as_deref(), classic) {
+            Ok(msg) => AgentXConversationToolResult {
+                tool_name: "package.snap.install".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "name": name,
+                    "channel": channel,
+                    "classic": classic,
+                    "installed": true,
+                    "message": msg,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("package.snap.install", &e.to_string()),
+        }
+    }
+
+    /// `package.snap.remove` — 卸载 snap 包（`snap remove <name>`）。
+    fn package_snap_remove(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["name", "package", "snap"]) else {
+            return failed_tool("package.snap.remove", "name is required");
+        };
+        match crate::package_manager::snap_remove(&name) {
+            Ok(msg) => AgentXConversationToolResult {
+                tool_name: "package.snap.remove".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "name": name,
+                    "removed": true,
+                    "message": msg,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("package.snap.remove", &e.to_string()),
+        }
+    }
+
+    /// `package.snap.info` — 查看 snap 包详情（`snap info <name>`）。
+    fn package_snap_info(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["name", "package", "snap"]) else {
+            return failed_tool("package.snap.info", "name is required");
+        };
+        match crate::package_manager::snap_info(&name) {
+            Ok(text) => AgentXConversationToolResult {
+                tool_name: "package.snap.info".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "name": name,
+                    "info_text": text,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("package.snap.info", &e.to_string()),
+        }
+    }
+
+    /// `package.flatpak.list` — 列出已安装 flatpak 应用。
+    fn package_flatpak_list(&self) -> AgentXConversationToolResult {
+        match crate::package_manager::flatpak_list() {
+            Ok(pkgs) => {
+                let count = pkgs.len();
+                AgentXConversationToolResult {
+                    tool_name: "package.flatpak.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "packages": pkgs,
+                        "count": count,
+                        "format": "flatpak",
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("package.flatpak.list", &e.to_string()),
+        }
+    }
+
+    /// `package.flatpak.search` — 搜索 flatpak remotes。
+    fn package_flatpak_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(query) = required_string_arg(args, &["query", "q", "keyword"]) else {
+            return failed_tool("package.flatpak.search", "query is required");
+        };
+        match crate::package_manager::flatpak_search(&query) {
+            Ok(pkgs) => {
+                let count = pkgs.len();
+                AgentXConversationToolResult {
+                    tool_name: "package.flatpak.search".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "query": query,
+                        "matches": pkgs,
+                        "count": count,
+                        "format": "flatpak",
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("package.flatpak.search", &e.to_string()),
+        }
+    }
+
+    /// `package.flatpak.install` — 安装 flatpak 应用（`flatpak install -y <remote> <app_id>`）。
+    fn package_flatpak_install(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(remote) = required_string_arg(args, &["remote"]) else {
+            return failed_tool("package.flatpak.install", "remote is required");
+        };
+        let Some(app_id) = required_string_arg(args, &["app_id", "id", "name"]) else {
+            return failed_tool("package.flatpak.install", "app_id is required");
+        };
+        match crate::package_manager::flatpak_install(&remote, &app_id) {
+            Ok(msg) => AgentXConversationToolResult {
+                tool_name: "package.flatpak.install".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "remote": remote,
+                    "app_id": app_id,
+                    "installed": true,
+                    "message": msg,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("package.flatpak.install", &e.to_string()),
+        }
+    }
+
+    /// `package.flatpak.uninstall` — 卸载 flatpak 应用。
+    fn package_flatpak_uninstall(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(app_id) = required_string_arg(args, &["app_id", "id", "name"]) else {
+            return failed_tool("package.flatpak.uninstall", "app_id is required");
+        };
+        match crate::package_manager::flatpak_uninstall(&app_id) {
+            Ok(msg) => AgentXConversationToolResult {
+                tool_name: "package.flatpak.uninstall".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "app_id": app_id,
+                    "removed": true,
+                    "message": msg,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("package.flatpak.uninstall", &e.to_string()),
+        }
+    }
+
+    /// `package.flatpak.info` — 查看 flatpak 应用详情。
+    fn package_flatpak_info(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(app_id) = required_string_arg(args, &["app_id", "id", "name"]) else {
+            return failed_tool("package.flatpak.info", "app_id is required");
+        };
+        match crate::package_manager::flatpak_info(&app_id) {
+            Ok(text) => AgentXConversationToolResult {
+                tool_name: "package.flatpak.info".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "app_id": app_id,
+                    "info_text": text,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("package.flatpak.info", &e.to_string()),
+        }
+    }
+
+    /// `package.flatpak.remotes` — 列出已配置 flatpak remotes（如 flathub）。
+    fn package_flatpak_remotes(&self) -> AgentXConversationToolResult {
+        match crate::package_manager::flatpak_remotes() {
+            Ok(remotes) => {
+                let count = remotes.len();
+                AgentXConversationToolResult {
+                    tool_name: "package.flatpak.remotes".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "remotes": remotes,
+                        "count": count,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("package.flatpak.remotes", &e.to_string()),
+        }
+    }
+
+    /// `package.appimage.list` — 列出已安装 AppImage（扫描标准目录）。
+    fn package_appimage_list(&self) -> AgentXConversationToolResult {
+        match crate::package_manager::appimage_list() {
+            Ok(pkgs) => {
+                let count = pkgs.len();
+                AgentXConversationToolResult {
+                    tool_name: "package.appimage.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "packages": pkgs,
+                        "count": count,
+                        "format": "appimage",
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("package.appimage.list", &e.to_string()),
+        }
+    }
+
+    /// `package.appimage.search` — 按名称搜索 AppImage。
+    fn package_appimage_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(query) = required_string_arg(args, &["query", "q", "keyword"]) else {
+            return failed_tool("package.appimage.search", "query is required");
+        };
+        match crate::package_manager::appimage_search(&query) {
+            Ok(pkgs) => {
+                let count = pkgs.len();
+                AgentXConversationToolResult {
+                    tool_name: "package.appimage.search".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "query": query,
+                        "matches": pkgs,
+                        "count": count,
+                        "format": "appimage",
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("package.appimage.search", &e.to_string()),
+        }
+    }
+
+    /// `package.appimage.install` — 安装 AppImage（复制到标准目录 + chmod +x）。
+    fn package_appimage_install(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(src) = required_string_arg(args, &["src", "source", "path"]) else {
+            return failed_tool("package.appimage.install", "src is required");
+        };
+        let dest_dir = optional_string_arg(args, &["dest_dir", "dest"]);
+        match crate::package_manager::appimage_install(&src, dest_dir.as_deref()) {
+            Ok(path) => AgentXConversationToolResult {
+                tool_name: "package.appimage.install".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "src": src,
+                    "dest_dir": dest_dir,
+                    "installed_path": path,
+                    "installed": true,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("package.appimage.install", &e.to_string()),
+        }
+    }
+
+    /// `package.appimage.remove` — 卸载 AppImage（删文件，按名称或路径）。
+    fn package_appimage_remove(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name_or_path) =
+            required_string_arg(args, &["name", "path", "appimage", "id"])
+        else {
+            return failed_tool("package.appimage.remove", "name or path is required");
+        };
+        match crate::package_manager::appimage_remove(&name_or_path) {
+            Ok(removed_path) => AgentXConversationToolResult {
+                tool_name: "package.appimage.remove".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "query": name_or_path,
+                    "removed_path": removed_path,
+                    "removed": true,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("package.appimage.remove", &e.to_string()),
+        }
+    }
+
+    /// `package.list` — 跨格式聚合已安装包列表（snap + flatpak + AppImage）。
+    fn package_list(&self) -> AgentXConversationToolResult {
+        let pkgs = crate::package_manager::list_all();
+        let count = pkgs.len();
+        let snap_count = pkgs
+            .iter()
+            .filter(|p| p.format == crate::package_manager::PackageFormat::Snap)
+            .count();
+        let flatpak_count = pkgs
+            .iter()
+            .filter(|p| p.format == crate::package_manager::PackageFormat::Flatpak)
+            .count();
+        let appimage_count = pkgs
+            .iter()
+            .filter(|p| p.format == crate::package_manager::PackageFormat::AppImage)
+            .count();
+        AgentXConversationToolResult {
+            tool_name: "package.list".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "packages": pkgs,
+                "count": count,
+                "snap_count": snap_count,
+                "flatpak_count": flatpak_count,
+                "appimage_count": appimage_count,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    /// `package.search` — 跨格式搜索已安装包（按名称匹配）。
+    fn package_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(query) = required_string_arg(args, &["query", "q", "keyword"]) else {
+            return failed_tool("package.search", "query is required");
+        };
+        let pkgs = crate::package_manager::search_all(&query);
+        let count = pkgs.len();
+        AgentXConversationToolResult {
+            tool_name: "package.search".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "query": query,
+                "matches": pkgs,
+                "count": count,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -2563,6 +2955,24 @@ impl SystemAgentXToolExecutor {
             "app.show",
             "app.launch",
             "app.desktop_paths",
+            // H-1 第三方包管理 snap/flatpak/AppImage
+            "package.snap.list",
+            "package.snap.search",
+            "package.snap.install",
+            "package.snap.remove",
+            "package.snap.info",
+            "package.flatpak.list",
+            "package.flatpak.search",
+            "package.flatpak.install",
+            "package.flatpak.uninstall",
+            "package.flatpak.info",
+            "package.flatpak.remotes",
+            "package.appimage.list",
+            "package.appimage.search",
+            "package.appimage.install",
+            "package.appimage.remove",
+            "package.list",
+            "package.search",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -4739,6 +5149,24 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "app.show" => self.app_show(args),
             "app.launch" => self.app_launch(args),
             "app.desktop_paths" => self.app_desktop_paths(),
+            // H-1 第三方包管理 snap/flatpak/AppImage
+            "package.snap.list" => self.package_snap_list(),
+            "package.snap.search" => self.package_snap_search(args),
+            "package.snap.install" => self.package_snap_install(args),
+            "package.snap.remove" => self.package_snap_remove(args),
+            "package.snap.info" => self.package_snap_info(args),
+            "package.flatpak.list" => self.package_flatpak_list(),
+            "package.flatpak.search" => self.package_flatpak_search(args),
+            "package.flatpak.install" => self.package_flatpak_install(args),
+            "package.flatpak.uninstall" => self.package_flatpak_uninstall(args),
+            "package.flatpak.info" => self.package_flatpak_info(args),
+            "package.flatpak.remotes" => self.package_flatpak_remotes(),
+            "package.appimage.list" => self.package_appimage_list(),
+            "package.appimage.search" => self.package_appimage_search(args),
+            "package.appimage.install" => self.package_appimage_install(args),
+            "package.appimage.remove" => self.package_appimage_remove(args),
+            "package.list" => self.package_list(),
+            "package.search" => self.package_search(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -8061,6 +8489,227 @@ mod persona_tool_tests {
             "app.desktop_paths",
         ] {
             assert!(app_matches.contains(name), "missing tool: {name}");
+        }
+    }
+
+    // ── H-1 第三方包管理 dispatch 集成测试 ──────────────────────────────────────
+
+    #[test]
+    fn h1_package_snap_list_dispatch_returns_completed() {
+        // macOS CI 无 snap → completed（已安装空列表）或 failed（SnapNotInstalled）
+        // 两种情况都接受 — 关键是不 panic + tool_name 正确
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_snap_list();
+        assert_eq!(result.tool_name, "package.snap.list");
+        // macOS → failed（SnapNotInstalled）；Linux 有 snap → completed
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn h1_package_snap_search_requires_query() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_snap_search(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("query is required"));
+    }
+
+    #[test]
+    fn h1_package_snap_install_requires_name() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_snap_install(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("name is required"));
+    }
+
+    #[test]
+    fn h1_package_snap_remove_requires_name() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_snap_remove(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("name is required"));
+    }
+
+    #[test]
+    fn h1_package_snap_info_requires_name() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_snap_info(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("name is required"));
+    }
+
+    #[test]
+    fn h1_package_flatpak_list_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_flatpak_list();
+        assert_eq!(result.tool_name, "package.flatpak.list");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn h1_package_flatpak_search_requires_query() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_flatpak_search(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("query is required"));
+    }
+
+    #[test]
+    fn h1_package_flatpak_install_requires_remote() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_flatpak_install(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("remote is required"));
+    }
+
+    #[test]
+    fn h1_package_flatpak_install_requires_app_id() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_flatpak_install(&json!({"remote": "flathub"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("app_id is required"));
+    }
+
+    #[test]
+    fn h1_package_flatpak_uninstall_requires_app_id() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_flatpak_uninstall(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("app_id is required"));
+    }
+
+    #[test]
+    fn h1_package_flatpak_info_requires_app_id() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_flatpak_info(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("app_id is required"));
+    }
+
+    #[test]
+    fn h1_package_flatpak_remotes_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_flatpak_remotes();
+        assert_eq!(result.tool_name, "package.flatpak.remotes");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn h1_package_appimage_list_returns_completed() {
+        // macOS CI 无 AppImage → completed + 空列表（不报错）
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_appimage_list();
+        assert_eq!(result.tool_name, "package.appimage.list");
+        assert_eq!(result.status, "completed");
+        assert!(result.output["packages"].is_array());
+        assert!(result.output["count"].is_number());
+    }
+
+    #[test]
+    fn h1_package_appimage_search_requires_query() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_appimage_search(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("query is required"));
+    }
+
+    #[test]
+    fn h1_package_appimage_install_requires_src() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_appimage_install(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("src is required"));
+    }
+
+    #[test]
+    fn h1_package_appimage_install_nonexistent_returns_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result =
+            ex.package_appimage_install(&json!({"src": "/nonexistent/foo.AppImage"}));
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn h1_package_appimage_remove_requires_name_or_path() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_appimage_remove(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("name or path is required"));
+    }
+
+    #[test]
+    fn h1_package_appimage_remove_nonexistent_returns_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result =
+            ex.package_appimage_remove(&json!({"name": "definitely-not-installed-xyz"}));
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn h1_package_list_returns_completed_with_counts() {
+        // 统一 list 跨格式聚合 — macOS CI 通常全空但不报错
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_list();
+        assert_eq!(result.tool_name, "package.list");
+        assert_eq!(result.status, "completed");
+        assert!(result.output["packages"].is_array());
+        assert!(result.output["count"].is_number());
+        assert!(result.output["snap_count"].is_number());
+        assert!(result.output["flatpak_count"].is_number());
+        assert!(result.output["appimage_count"].is_number());
+        // 三者之和 == count
+        let total = result.output["snap_count"].as_u64().unwrap_or(0)
+            + result.output["flatpak_count"].as_u64().unwrap_or(0)
+            + result.output["appimage_count"].as_u64().unwrap_or(0);
+        assert_eq!(total, result.output["count"].as_u64().unwrap_or(0));
+    }
+
+    #[test]
+    fn h1_package_search_requires_query() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_search(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("query is required"));
+    }
+
+    #[test]
+    fn h1_package_search_nonexistent_returns_completed_empty() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.package_search(&json!({"query": "zzznotreal"}));
+        assert_eq!(result.tool_name, "package.search");
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["count"].as_u64().unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn h1_tool_search_finds_package_tools() {
+        // 验证 KNOWN_TOOLS 已注册 package.* —— tool.search "package" + limit 50 应返回 17 个匹配
+        // （默认 limit=10 会截断；这里显式给高 limit 看全部）
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "package", "limit": 50}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let pkg_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("package."))
+            .collect();
+        assert_eq!(
+            pkg_matches.len(),
+            17,
+            "expected 17 package.* tools in KNOWN_TOOLS, got: {pkg_matches:?}"
+        );
+        // 确认关键工具名都注册
+        for name in &[
+            "package.snap.list",
+            "package.snap.install",
+            "package.flatpak.list",
+            "package.flatpak.install",
+            "package.appimage.list",
+            "package.appimage.install",
+            "package.list",
+            "package.search",
+        ] {
+            assert!(pkg_matches.contains(name), "missing tool: {name}");
         }
     }
 }
