@@ -122,7 +122,7 @@ echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs /
 # + rclone / curl：H-4 大文件/网盘（rclone 远端挂载 + curl 直传）。
 # + pamtester：F-2 PAM 凭据验证（agent 调 `pamtester <service> <user> authenticate`
 #   密码经 stdin 传入·loginctl 由 systemd-sysv 已提供·用于 list-sessions/show-session）。
-DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester"
+DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -908,6 +908,13 @@ check        "pamtester"     "$ROOTFS/usr/bin/pamtester"
 check        "loginctl"      "$ROOTFS/usr/bin/loginctl"
 check        "PAM 服务目录"  "$ROOTFS/etc/pam.d"
 check_soft   "login.defs"    "$ROOTFS/etc/login.defs"
+echo "-- 应用启动器（H-2 COSMIC 集成）--"
+# /usr/share/applications：XDG .desktop 文件默认搜索路径（agent 的 app.list/search/launch 走这里）。
+# update-desktop-database：desktop-file-utils 提供，刷新 .desktop 索引缓存 mimeinfo.cache（agent 列应用更高效）。
+# desktop-file-validate：可选，校验 .desktop 文件格式（agent 渲染新 .desktop 时可调）。
+check        "XDG applications 目录"  "$ROOTFS/usr/share/applications"
+check        "update-desktop-database" "$ROOTFS/usr/bin/update-desktop-database"
+check_soft   "desktop-file-validate"   "$ROOTFS/usr/bin/desktop-file-validate"
 echo "-- 集群网络方案（H-5 WireGuard / H-3 热点 / H-4 网盘）--"
 check "wg"            "$ROOTFS/usr/bin/wg"
 check "wg-quick"      "$ROOTFS/usr/bin/wg-quick"

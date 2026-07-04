@@ -40,6 +40,7 @@ pub mod cluster_network;
 pub mod user_management;
 pub mod user_services;
 pub mod auth_login;
+pub mod app_launcher;
 pub mod coordinator;
 pub mod credential;
 pub mod delivery;

@@ -2172,6 +2172,137 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── H-2：应用启动器（COSMIC 集成）─────────────────────────────────────────
+
+    /// `app.list` — 列出已安装应用（XDG `.desktop` 索引）。
+    ///
+    /// 入参：
+    /// - `include_hidden`（可选 bool·默认 false）：是否包含 `NoDisplay=true` 的辅助条目。
+    fn app_list(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let include_hidden = args
+            .get("include_hidden")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        match crate::app_launcher::list_apps(include_hidden) {
+            Ok(apps) => {
+                let count = apps.len();
+                AgentXConversationToolResult {
+                    tool_name: "app.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "apps": apps,
+                        "count": count,
+                        "include_hidden": include_hidden,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("app.list", &e.to_string()),
+        }
+    }
+
+    /// `app.search` — 按关键词搜索应用（匹配 name/generic_name/comment/keywords/categories/app_id）。
+    ///
+    /// 入参：
+    /// - `query`（必填）：搜索关键词。
+    /// - `include_hidden`（可选 bool·默认 false）。
+    /// - `limit`（可选·默认 20·上限 200）。
+    fn app_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(query) = required_string_arg(args, &["query", "q", "keyword"]) else {
+            return failed_tool("app.search", "query is required");
+        };
+        let include_hidden = args
+            .get("include_hidden")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let limit = limit_arg(args, 20, 200);
+        match crate::app_launcher::search_apps(&query, include_hidden) {
+            Ok(mut apps) => {
+                apps.truncate(limit);
+                let returned = apps.len();
+                AgentXConversationToolResult {
+                    tool_name: "app.search".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "query": query,
+                        "matches": apps,
+                        "count": returned,
+                        "include_hidden": include_hidden,
+                        "limit": limit,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("app.search", &e.to_string()),
+        }
+    }
+
+    /// `app.show` — 查看应用详情（按 app_id 查找 `.desktop` 字段）。
+    ///
+    /// 入参：
+    /// - `app_id`（必填）：应用 ID（`.desktop` 文件名去后缀）。
+    fn app_show(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(app_id) = required_string_arg(args, &["app_id", "id", "name"]) else {
+            return failed_tool("app.show", "app_id is required");
+        };
+        match crate::app_launcher::find_app(&app_id) {
+            Ok(entry) => AgentXConversationToolResult {
+                tool_name: "app.show".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&entry).unwrap_or_else(|_| json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("app.show", &e.to_string()),
+        }
+    }
+
+    /// `app.launch` — 启动应用（解析 `Exec` 字段码、spawn、不阻塞）。
+    ///
+    /// 入参：
+    /// - `app_id`（必填）：应用 ID。
+    ///
+    /// 返回 spawn 出来的 child pid（仅作 spawn 成功回执·不追踪退出码）。
+    fn app_launch(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(app_id) = required_string_arg(args, &["app_id", "id", "name"]) else {
+            return failed_tool("app.launch", "app_id is required");
+        };
+        match crate::app_launcher::launch_app(&app_id) {
+            Ok(pid) => AgentXConversationToolResult {
+                tool_name: "app.launch".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "app_id": app_id,
+                    "launched": true,
+                    "pid": pid,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("app.launch", &e.to_string()),
+        }
+    }
+
+    /// `app.desktop_paths` — 列出 `.desktop` 文件搜索路径（XDG_DATA_HOME + XDG_DATA_DIRS + 系统兜底）。
+    fn app_desktop_paths(&self) -> AgentXConversationToolResult {
+        let paths = crate::app_launcher::desktop_search_paths();
+        AgentXConversationToolResult {
+            tool_name: "app.desktop_paths".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "paths": paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect::<Vec<_>>(),
+                "count": paths.len(),
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -2426,6 +2557,12 @@ impl SystemAgentXToolExecutor {
             "auth.session.list",
             "auth.session.show",
             "auth.login.defs",
+            // H-2 应用启动器（COSMIC 集成）
+            "app.list",
+            "app.search",
+            "app.show",
+            "app.launch",
+            "app.desktop_paths",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -4596,6 +4733,12 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "auth.session.list" => self.auth_session_list(),
             "auth.session.show" => self.auth_session_show(args),
             "auth.login.defs" => self.auth_login_defs(),
+            // H-2 应用启动器（COSMIC 集成）
+            "app.list" => self.app_list(args),
+            "app.search" => self.app_search(args),
+            "app.show" => self.app_show(args),
+            "app.launch" => self.app_launch(args),
+            "app.desktop_paths" => self.app_desktop_paths(),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -6422,7 +6565,7 @@ mod new_tool_tests {
 
     #[tokio::test]
     async fn market_list_apps_demo_returns_apps() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.market_list_apps(&json!({"demo": true})).await;
         assert_eq!(result.status, "completed");
         let apps = result.output["apps"].as_array().unwrap();
@@ -6434,7 +6577,7 @@ mod new_tool_tests {
 
     #[tokio::test]
     async fn market_search_apps_demo_filters() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex
             .market_search_apps(&json!({"query": "mail", "demo": true}))
             .await;
@@ -6447,14 +6590,14 @@ mod new_tool_tests {
 
     #[tokio::test]
     async fn market_search_apps_missing_query_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.market_search_apps(&json!({"demo": true})).await;
         assert_eq!(result.status, "failed");
     }
 
     #[tokio::test]
     async fn market_show_app_demo_returns_contract() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex
             .market_show_app(&json!({"app_id": "agentnet.mail.send", "demo": true}))
             .await;
@@ -6464,7 +6607,7 @@ mod new_tool_tests {
 
     #[tokio::test]
     async fn market_show_app_missing_id_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.market_show_app(&json!({"demo": true})).await;
         assert_eq!(result.status, "failed");
     }
@@ -6485,7 +6628,7 @@ mod new_tool_tests {
 
     #[test]
     fn cluster_wg_render_config_returns_ini() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let iface = json!({
             "name": "wg0",
             "private_key": "privbase64",
@@ -6513,7 +6656,7 @@ mod new_tool_tests {
 
     #[test]
     fn cluster_wg_up_missing_interface_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.cluster_wg_up(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "cluster.wireguard.up");
@@ -6521,7 +6664,7 @@ mod new_tool_tests {
 
     #[test]
     fn cluster_wg_down_missing_interface_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.cluster_wg_down(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "cluster.wireguard.down");
@@ -6529,7 +6672,7 @@ mod new_tool_tests {
 
     #[test]
     fn cluster_wg_status_missing_interface_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.cluster_wg_status(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "cluster.wireguard.status");
@@ -6537,7 +6680,7 @@ mod new_tool_tests {
 
     #[test]
     fn cluster_hotspot_render_returns_configs() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let cfg = json!({
             "ssid": "AgentNet-Cluster",
             "passphrase": "password123",
@@ -6561,7 +6704,7 @@ mod new_tool_tests {
 
     #[test]
     fn cluster_hotspot_render_rejects_short_passphrase() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let cfg = json!({
             "ssid": "x",
             "passphrase": "short",
@@ -6577,7 +6720,7 @@ mod new_tool_tests {
 
     #[test]
     fn cluster_storage_render_returns_rclone_conf() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let mount = json!({
             "name": "cluster-shared",
             "remote_type": "webdav",
@@ -6596,7 +6739,7 @@ mod new_tool_tests {
 
     #[test]
     fn cluster_storage_umount_missing_path_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.cluster_storage_umount(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "cluster.storage.umount");
@@ -6604,7 +6747,7 @@ mod new_tool_tests {
 
     #[test]
     fn cluster_storage_render_rejects_invalid_mount() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         // 缺 mount_point → InvalidConfig
         let mount = json!({
             "name": "x",
@@ -6620,7 +6763,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_create_rejects_invalid_name() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let req = json!({
             "username": "Alice",  // 大写非法
             "uid": null,
@@ -6638,7 +6781,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_create_rejects_uid_zero() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let req = json!({
             "username": "alice",
             "uid": 0,
@@ -6655,7 +6798,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_get_missing_username_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.user_get(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "user.get");
@@ -6663,7 +6806,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_delete_missing_username_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.user_delete(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "user.delete");
@@ -6671,7 +6814,7 @@ mod new_tool_tests {
 
     #[test]
     fn group_create_missing_name_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.group_create(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "group.create");
@@ -6679,7 +6822,7 @@ mod new_tool_tests {
 
     #[test]
     fn group_add_member_missing_user_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.group_add_member(&json!({"group": "sudo"}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "group.add_member");
@@ -6687,7 +6830,7 @@ mod new_tool_tests {
 
     #[test]
     fn group_add_member_missing_group_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.group_add_member(&json!({"user": "alice"}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "group.add_member");
@@ -6695,7 +6838,7 @@ mod new_tool_tests {
 
     #[test]
     fn group_remove_member_missing_user_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.group_remove_member(&json!({"group": "sudo"}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "group.remove_member");
@@ -6705,7 +6848,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_service_status_missing_unit_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.user_service_status(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "user_service.status");
@@ -6714,7 +6857,7 @@ mod new_tool_tests {
     #[test]
     fn user_service_status_rejects_invalid_unit_name() {
         // unit_name 缺 .service 后缀 → is_valid_unit_name 拒绝
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.user_service_status(&json!({"unit": "bad-name"}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "user_service.status");
@@ -6722,7 +6865,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_service_start_missing_unit_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.user_service_start(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "user_service.start");
@@ -6730,7 +6873,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_service_stop_missing_unit_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.user_service_stop(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "user_service.stop");
@@ -6738,7 +6881,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_service_restart_missing_unit_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.user_service_restart(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "user_service.restart");
@@ -6746,7 +6889,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_service_enable_missing_unit_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.user_service_enable(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "user_service.enable");
@@ -6754,7 +6897,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_service_disable_missing_unit_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.user_service_disable(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "user_service.disable");
@@ -6762,7 +6905,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_service_uninstall_missing_unit_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.user_service_uninstall(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "user_service.uninstall");
@@ -6770,7 +6913,7 @@ mod new_tool_tests {
 
     #[test]
     fn user_service_install_missing_definition_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.user_service_install(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "user_service.install");
@@ -6780,7 +6923,7 @@ mod new_tool_tests {
     fn user_service_install_rejects_invalid_unit_name() {
         // definition.unit_name 缺 .service 后缀 → render_unit_file 返回 InvalidName
         // 此错误发生在 daemon-reload 之前，故不依赖 systemctl 是否安装。
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let def = json!({
             "unit_name": "bad-name",  // 缺 .service
             "description": "x",
@@ -6849,7 +6992,7 @@ mod new_tool_tests {
     #[test]
     fn tool_search_finds_user_service_tools() {
         // 验证 user_service.* 工具已注册到 KNOWN_TOOLS（tool.search 可检索到）。
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.tool_search(&json!({"query": "user_service", "limit": 200}));
         assert_eq!(result.status, "completed");
         let matches = result.output["matches"].as_array().expect("matches array");
@@ -6889,7 +7032,7 @@ mod new_tool_tests {
 
     #[test]
     fn auth_pam_show_service_missing_service_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.auth_pam_show_service(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "auth.pam.show_service");
@@ -6898,7 +7041,7 @@ mod new_tool_tests {
     #[test]
     fn auth_pam_show_service_rejects_invalid_name() {
         // 服务名含 `/` → 路径穿越拒绝
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.auth_pam_show_service(&json!({"service": "../etc/passwd"}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "auth.pam.show_service");
@@ -6906,7 +7049,7 @@ mod new_tool_tests {
 
     #[test]
     fn auth_pam_render_service_missing_config_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.auth_pam_render_service(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "auth.pam.render_service");
@@ -6914,7 +7057,7 @@ mod new_tool_tests {
 
     #[test]
     fn auth_pam_render_service_rejects_invalid_name() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let cfg = json!({
             "service_name": "bad/name",  // 路径穿越
             "lines": []
@@ -6926,7 +7069,7 @@ mod new_tool_tests {
 
     #[test]
     fn auth_pam_render_service_renders_config() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let cfg = json!({
             "service_name": "test-svc",
             "lines": [{
@@ -6949,7 +7092,7 @@ mod new_tool_tests {
 
     #[test]
     fn auth_pam_validate_missing_service_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.auth_pam_validate(&json!({
             "username": "alice",
             "password": "pw"
@@ -6960,7 +7103,7 @@ mod new_tool_tests {
 
     #[test]
     fn auth_pam_validate_missing_username_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.auth_pam_validate(&json!({
             "service": "login",
             "password": "pw"
@@ -6971,7 +7114,7 @@ mod new_tool_tests {
 
     #[test]
     fn auth_pam_validate_missing_password_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.auth_pam_validate(&json!({
             "service": "login",
             "username": "alice"
@@ -6983,7 +7126,7 @@ mod new_tool_tests {
     #[test]
     fn auth_pam_validate_rejects_invalid_service_name() {
         // 服务名含 `/` → validate_credential 拒绝
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.auth_pam_validate(&json!({
             "service": "bad/name",
             "username": "alice",
@@ -6995,7 +7138,7 @@ mod new_tool_tests {
 
     #[test]
     fn auth_session_show_missing_session_id_fails() {
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.auth_session_show(&json!({}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "auth.session.show");
@@ -7004,7 +7147,7 @@ mod new_tool_tests {
     #[test]
     fn tool_search_finds_auth_tools() {
         // 验证 auth.* 工具已注册到 KNOWN_TOOLS（tool.search 可检索到）。
-        let ex = executor();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.tool_search(&json!({"query": "auth", "limit": 200}));
         assert_eq!(result.status, "completed");
         let matches = result.output["matches"].as_array().expect("matches array");
@@ -7804,6 +7947,121 @@ mod persona_tool_tests {
         assert_eq!(result.status, "failed");
         let err = result.error.unwrap();
         assert!(err.contains("forge-api task_command failed"), "got: {err}");
+    }
+
+    // ── H-2 应用启动器（COSMIC 集成）dispatch 集成测试 ────────────────────────────
+
+    #[test]
+    fn h2_app_list_dispatch_returns_completed() {
+        // 无 .desktop 文件环境（macOS CI）应返回 completed + 空 apps（不报错）。
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.app_list(&json!({}));
+        assert_eq!(result.tool_name, "app.list");
+        assert_eq!(result.status, "completed");
+        assert!(result.output["count"].is_number());
+        assert!(result.output["apps"].is_array());
+    }
+
+    #[test]
+    fn h2_app_search_requires_query() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.app_search(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("query is required"));
+    }
+
+    #[test]
+    fn h2_app_search_returns_matches_field() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        // query 不存在的关键词 → 0 matches 但仍 completed
+        let result = ex.app_search(&json!({"query": "zzznotreal"}));
+        assert_eq!(result.tool_name, "app.search");
+        assert_eq!(result.status, "completed");
+        assert!(result.output["matches"].is_array());
+        assert_eq!(result.output["count"].as_u64().unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn h2_app_search_limit_truncates() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.app_search(&json!({"query": "a", "limit": 5}));
+        assert_eq!(result.status, "completed");
+        // limit 字段回显
+        assert_eq!(result.output["limit"].as_u64().unwrap_or(0), 5);
+    }
+
+    #[test]
+    fn h2_app_show_requires_app_id() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.app_show(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("app_id is required"));
+    }
+
+    #[test]
+    fn h2_app_show_nonexistent_returns_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.app_show(&json!({"app_id": "definitely-not-installed-xyz"}));
+        assert_eq!(result.status, "failed");
+        // 错误信息含 "not found"
+        assert!(result.error.unwrap().to_lowercase().contains("not found"));
+    }
+
+    #[test]
+    fn h2_app_launch_requires_app_id() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.app_launch(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("app_id is required"));
+    }
+
+    #[test]
+    fn h2_app_launch_nonexistent_returns_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.app_launch(&json!({"app_id": "definitely-not-installed-xyz"}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().to_lowercase().contains("not found"));
+    }
+
+    #[test]
+    fn h2_app_desktop_paths_returns_completed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.app_desktop_paths();
+        assert_eq!(result.tool_name, "app.desktop_paths");
+        assert_eq!(result.status, "completed");
+        assert!(result.output["paths"].is_array());
+        // 至少有系统兜底路径
+        assert!(result.output["count"].as_u64().unwrap_or(0) >= 1);
+    }
+
+    #[test]
+    fn h2_tool_search_finds_app_tools() {
+        // 验证 KNOWN_TOOLS 已注册 app.* —— tool.search "app" 应返回 5 个匹配
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "app"}));
+        assert_eq!(result.tool_name, "tool.search");
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let app_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("app."))
+            .collect();
+        assert_eq!(
+            app_matches.len(),
+            5,
+            "expected 5 app.* tools in KNOWN_TOOLS, got: {app_matches:?}"
+        );
+        // 确认所有 5 个工具名都注册
+        for name in &[
+            "app.list",
+            "app.search",
+            "app.show",
+            "app.launch",
+            "app.desktop_paths",
+        ] {
+            assert!(app_matches.contains(name), "missing tool: {name}");
+        }
     }
 }
 
