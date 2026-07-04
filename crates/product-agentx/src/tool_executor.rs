@@ -1864,6 +1864,183 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── F-5：用户级 systemd services ─────────────────────────────────────────
+
+    /// `user_service.list` — 列出当前用户的所有 user services。
+    fn user_service_list(&self) -> AgentXConversationToolResult {
+        match crate::user_services::list_units() {
+            Ok(units) => AgentXConversationToolResult {
+                tool_name: "user_service.list".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(units).unwrap_or_else(|_| json!([])),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user_service.list", &e.to_string()),
+        }
+    }
+
+    /// `user_service.status` — 查询单元状态（`systemctl --user show`）。
+    fn user_service_status(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(unit) = required_string_arg(args, &["unit", "unit_name", "name"]) else {
+            return failed_tool("user_service.status", "unit is required");
+        };
+        match crate::user_services::status_unit(&unit) {
+            Ok(s) => AgentXConversationToolResult {
+                tool_name: "user_service.status".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(s).unwrap_or_else(|_| json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user_service.status", &e.to_string()),
+        }
+    }
+
+    /// `user_service.start` — 启动单元。
+    fn user_service_start(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(unit) = required_string_arg(args, &["unit", "unit_name", "name"]) else {
+            return failed_tool("user_service.start", "unit is required");
+        };
+        match crate::user_services::start_unit(&unit) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "user_service.start".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "unit": unit, "action": "start", "ok": true }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user_service.start", &e.to_string()),
+        }
+    }
+
+    /// `user_service.stop` — 停止单元。
+    fn user_service_stop(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(unit) = required_string_arg(args, &["unit", "unit_name", "name"]) else {
+            return failed_tool("user_service.stop", "unit is required");
+        };
+        match crate::user_services::stop_unit(&unit) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "user_service.stop".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "unit": unit, "action": "stop", "ok": true }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user_service.stop", &e.to_string()),
+        }
+    }
+
+    /// `user_service.restart` — 重启单元。
+    fn user_service_restart(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(unit) = required_string_arg(args, &["unit", "unit_name", "name"]) else {
+            return failed_tool("user_service.restart", "unit is required");
+        };
+        match crate::user_services::restart_unit(&unit) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "user_service.restart".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "unit": unit, "action": "restart", "ok": true }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user_service.restart", &e.to_string()),
+        }
+    }
+
+    /// `user_service.enable` — 设置开机自启。
+    fn user_service_enable(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(unit) = required_string_arg(args, &["unit", "unit_name", "name"]) else {
+            return failed_tool("user_service.enable", "unit is required");
+        };
+        match crate::user_services::enable_unit(&unit) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "user_service.enable".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "unit": unit, "enabled": true, "ok": true }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user_service.enable", &e.to_string()),
+        }
+    }
+
+    /// `user_service.disable` — 取消开机自启。
+    fn user_service_disable(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(unit) = required_string_arg(args, &["unit", "unit_name", "name"]) else {
+            return failed_tool("user_service.disable", "unit is required");
+        };
+        match crate::user_services::disable_unit(&unit) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "user_service.disable".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "unit": unit, "enabled": false, "ok": true }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user_service.disable", &e.to_string()),
+        }
+    }
+
+    /// `user_service.install` — 渲染单元文件并写入 `~/.config/systemd/user/`，
+    /// 随后 daemon-reload；若 `enable_at_boot=true` 则同时 enable。
+    ///
+    /// 参数：
+    /// - `definition`：`UserServiceDefinition`（unit_name/description/exec_start/...）
+    /// - `user_home`（可选）：目标用户家目录；缺省取当前进程的 `HOME` 环境变量。
+    fn user_service_install(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let def_str = args.get("definition").or_else(|| args.get("request")).cloned();
+        let Some(def_str) = def_str else {
+            return failed_tool("user_service.install", "definition is required");
+        };
+        let def: crate::user_services::UserServiceDefinition = match serde_json::from_value(def_str) {
+            Ok(d) => d,
+            Err(e) => return failed_tool("user_service.install", &e.to_string()),
+        };
+        // user_home：优先参数显式传入 → 否则 HOME 环境变量 → 否则失败。
+        let user_home = required_string_arg(args, &["user_home", "home"])
+            .or_else(|| std::env::var("HOME").ok())
+            .or_else(|| std::env::var("HOME_PATH").ok());
+        let Some(home_str) = user_home else {
+            return failed_tool(
+                "user_service.install",
+                "user_home is required (or set HOME env var)",
+            );
+        };
+        match crate::user_services::install_unit(&def, std::path::Path::new(&home_str)) {
+            Ok(path) => AgentXConversationToolResult {
+                tool_name: "user_service.install".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "unit_name": def.unit_name,
+                    "unit_path": path.to_string_lossy(),
+                    "installed": true,
+                    "enable_at_boot": def.enable_at_boot,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user_service.install", &e.to_string()),
+        }
+    }
+
+    /// `user_service.uninstall` — 卸载单元文件（stop + disable + daemon-reload）。
+    fn user_service_uninstall(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(unit) = required_string_arg(args, &["unit", "unit_name", "name"]) else {
+            return failed_tool("user_service.uninstall", "unit is required");
+        };
+        match crate::user_services::uninstall_unit(&unit) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "user_service.uninstall".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "unit": unit, "uninstalled": true, "ok": true }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user_service.uninstall", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -2100,6 +2277,16 @@ impl SystemAgentXToolExecutor {
             "group.create",
             "group.add_member",
             "group.remove_member",
+            // F-5 用户级 systemd services
+            "user_service.list",
+            "user_service.status",
+            "user_service.start",
+            "user_service.stop",
+            "user_service.restart",
+            "user_service.enable",
+            "user_service.disable",
+            "user_service.install",
+            "user_service.uninstall",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -4252,6 +4439,16 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "group.create" => self.group_create(args),
             "group.add_member" => self.group_add_member(args),
             "group.remove_member" => self.group_remove_member(args),
+            // F-5 用户级 systemd services
+            "user_service.list" => self.user_service_list(),
+            "user_service.status" => self.user_service_status(args),
+            "user_service.start" => self.user_service_start(args),
+            "user_service.stop" => self.user_service_stop(args),
+            "user_service.restart" => self.user_service_restart(args),
+            "user_service.enable" => self.user_service_enable(args),
+            "user_service.disable" => self.user_service_disable(args),
+            "user_service.install" => self.user_service_install(args),
+            "user_service.uninstall" => self.user_service_uninstall(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -6355,6 +6552,190 @@ mod new_tool_tests {
         let result = ex.group_remove_member(&json!({"group": "sudo"}));
         assert_eq!(result.status, "failed");
         assert_eq!(result.tool_name, "group.remove_member");
+    }
+
+    // ── user_service.* tools (F-5) ────────────────────────────────────────
+
+    #[test]
+    fn user_service_status_missing_unit_fails() {
+        let ex = executor();
+        let result = ex.user_service_status(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user_service.status");
+    }
+
+    #[test]
+    fn user_service_status_rejects_invalid_unit_name() {
+        // unit_name 缺 .service 后缀 → is_valid_unit_name 拒绝
+        let ex = executor();
+        let result = ex.user_service_status(&json!({"unit": "bad-name"}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user_service.status");
+    }
+
+    #[test]
+    fn user_service_start_missing_unit_fails() {
+        let ex = executor();
+        let result = ex.user_service_start(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user_service.start");
+    }
+
+    #[test]
+    fn user_service_stop_missing_unit_fails() {
+        let ex = executor();
+        let result = ex.user_service_stop(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user_service.stop");
+    }
+
+    #[test]
+    fn user_service_restart_missing_unit_fails() {
+        let ex = executor();
+        let result = ex.user_service_restart(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user_service.restart");
+    }
+
+    #[test]
+    fn user_service_enable_missing_unit_fails() {
+        let ex = executor();
+        let result = ex.user_service_enable(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user_service.enable");
+    }
+
+    #[test]
+    fn user_service_disable_missing_unit_fails() {
+        let ex = executor();
+        let result = ex.user_service_disable(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user_service.disable");
+    }
+
+    #[test]
+    fn user_service_uninstall_missing_unit_fails() {
+        let ex = executor();
+        let result = ex.user_service_uninstall(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user_service.uninstall");
+    }
+
+    #[test]
+    fn user_service_install_missing_definition_fails() {
+        let ex = executor();
+        let result = ex.user_service_install(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user_service.install");
+    }
+
+    #[test]
+    fn user_service_install_rejects_invalid_unit_name() {
+        // definition.unit_name 缺 .service 后缀 → render_unit_file 返回 InvalidName
+        // 此错误发生在 daemon-reload 之前，故不依赖 systemctl 是否安装。
+        let ex = executor();
+        let def = json!({
+            "unit_name": "bad-name",  // 缺 .service
+            "description": "x",
+            "exec_start": "/bin/true",
+            "exec_stop": null,
+            "working_directory": null,
+            "environment": [],
+            "restart": false,
+            "restart_sec": null,
+            "enable_at_boot": false,
+            "after": [],
+            "wants": []
+        });
+        let result = ex.user_service_install(&json!({
+            "definition": def,
+            "user_home": "/tmp/agentx-f5-test-home"
+        }));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user_service.install");
+    }
+
+    #[test]
+    fn user_service_install_writes_unit_file_when_no_systemctl() {
+        // 当无 systemctl（macOS / 容器 dev 环境）时，install_unit 在写入单元文件后
+        // 因 daemon_reload 失败而返回 NotInstalled。我们断言：
+        //   - 调用返回 failed
+        //   - 但单元文件已落到 ~/.config/systemd/user/<unit>
+        // 当真有 systemctl（CI Linux 容器）时，install 整体成功，断言仍成立：
+        //   - 调用返回 completed
+        //   - 单元文件存在
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let def = json!({
+            "unit_name": "agentx-test-f5.service",
+            "description": "F-5 install test",
+            "exec_start": "/bin/true",
+            "exec_stop": null,
+            "working_directory": null,
+            "environment": [],
+            "restart": false,
+            "restart_sec": null,
+            "enable_at_boot": false,
+            "after": [],
+            "wants": []
+        });
+        let result = ex.user_service_install(&json!({
+            "definition": def,
+            "user_home": home.to_string_lossy()
+        }));
+        let unit_path = home.join(".config/systemd/user/agentx-test-f5.service");
+        // 不论 systemctl 是否存在，单元文件必先被 render + 写盘
+        assert!(
+            unit_path.exists(),
+            "unit file should be written before daemon-reload; result={:?}",
+            result
+        );
+        // 状态取决于 systemctl 是否可用：无则 failed（NotInstalled），有则 completed
+        assert!(
+            result.status == "failed" || result.status == "completed",
+            "unexpected status: {}",
+            result.status
+        );
+    }
+
+    #[test]
+    fn tool_search_finds_user_service_tools() {
+        // 验证 user_service.* 工具已注册到 KNOWN_TOOLS（tool.search 可检索到）。
+        let ex = executor();
+        let result = ex.tool_search(&json!({"query": "user_service", "limit": 200}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().expect("matches array");
+        // 应至少命中 9 个 user_service.* 工具
+        let user_service_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("user_service."))
+            .collect();
+        assert!(
+            user_service_matches.len() >= 9,
+            "expected ≥9 user_service.* tools, got {:?}",
+            user_service_matches
+        );
+        // 抽样验证工具名
+        for expected in [
+            "user_service.list",
+            "user_service.status",
+            "user_service.start",
+            "user_service.stop",
+            "user_service.restart",
+            "user_service.enable",
+            "user_service.disable",
+            "user_service.install",
+            "user_service.uninstall",
+        ] {
+            assert!(
+                user_service_matches.iter().any(|s| *s == expected),
+                "missing {} in matches: {:?}",
+                expected,
+                user_service_matches
+            );
+        }
     }
 
     // ===== 批次5 单测 =====

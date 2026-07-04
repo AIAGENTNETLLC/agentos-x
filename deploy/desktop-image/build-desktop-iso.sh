@@ -893,6 +893,10 @@ check "groupadd" "$ROOTFS/usr/sbin/groupadd"
 check "gpasswd" "$ROOTFS/usr/bin/gpasswd"
 check "chpasswd" "$ROOTFS/usr/sbin/chpasswd"
 check "passwd"   "$ROOTFS/usr/bin/passwd"
+echo "-- 用户级 services（F-5）--"
+# systemctl 由 systemd-sysv 提供（已在 debootstrap --include 列表内）。
+# agent 通过 `systemctl --user` 渲染/安装/启停 ~/.config/systemd/user/*.service。
+check "systemctl"   "$ROOTFS/usr/bin/systemctl"
 echo "-- 集群网络方案（H-5 WireGuard / H-3 热点 / H-4 网盘）--"
 check "wg"            "$ROOTFS/usr/bin/wg"
 check "wg-quick"      "$ROOTFS/usr/bin/wg-quick"
