@@ -1712,6 +1712,158 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── F-1：用户/组管理 ──────────────────────────────────────────────────────
+
+    fn user_list(&self) -> AgentXConversationToolResult {
+        match crate::user_management::list_users() {
+            Ok(users) => AgentXConversationToolResult {
+                tool_name: "user.list".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(users).unwrap_or_else(|_| json!([])),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user.list", &e.to_string()),
+        }
+    }
+
+    fn user_get(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["username", "name", "user"]) else {
+            return failed_tool("user.get", "username is required");
+        };
+        match crate::user_management::get_user(&name) {
+            Ok(u) => AgentXConversationToolResult {
+                tool_name: "user.get".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(u).unwrap_or_else(|_| json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user.get", &e.to_string()),
+        }
+    }
+
+    fn user_create(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let req_str = args.get("request").cloned().unwrap_or_else(|| json!({}));
+        let req: crate::user_management::CreateUserRequest = match serde_json::from_value(req_str) {
+            Ok(r) => r,
+            Err(e) => return failed_tool("user.create", &e.to_string()),
+        };
+        match crate::user_management::create_user(&req) {
+            Ok(u) => AgentXConversationToolResult {
+                tool_name: "user.create".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(u).unwrap_or_else(|_| json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user.create", &e.to_string()),
+        }
+    }
+
+    fn user_modify(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let req_str = args.get("request").cloned().unwrap_or_else(|| json!({}));
+        let req: crate::user_management::ModifyUserRequest = match serde_json::from_value(req_str) {
+            Ok(r) => r,
+            Err(e) => return failed_tool("user.modify", &e.to_string()),
+        };
+        match crate::user_management::modify_user(&req) {
+            Ok(u) => AgentXConversationToolResult {
+                tool_name: "user.modify".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(u).unwrap_or_else(|_| json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user.modify", &e.to_string()),
+        }
+    }
+
+    fn user_delete(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["username", "name", "user"]) else {
+            return failed_tool("user.delete", "username is required");
+        };
+        let remove_home = args.get("remove_home").and_then(|v| v.as_bool()).unwrap_or(false);
+        match crate::user_management::delete_user(&name, remove_home) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "user.delete".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "username": name, "deleted": true }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("user.delete", &e.to_string()),
+        }
+    }
+
+    fn group_list(&self) -> AgentXConversationToolResult {
+        match crate::user_management::list_groups() {
+            Ok(groups) => AgentXConversationToolResult {
+                tool_name: "group.list".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(groups).unwrap_or_else(|_| json!([])),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("group.list", &e.to_string()),
+        }
+    }
+
+    fn group_create(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["name", "group"]) else {
+            return failed_tool("group.create", "name is required");
+        };
+        let gid = args.get("gid").and_then(|v| v.as_u64()).map(|g| g as u32);
+        match crate::user_management::create_group(&name, gid) {
+            Ok(g) => AgentXConversationToolResult {
+                tool_name: "group.create".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(g).unwrap_or_else(|_| json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("group.create", &e.to_string()),
+        }
+    }
+
+    fn group_add_member(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(user) = required_string_arg(args, &["user", "username"]) else {
+            return failed_tool("group.add_member", "user is required");
+        };
+        let Some(group) = required_string_arg(args, &["group", "name"]) else {
+            return failed_tool("group.add_member", "group is required");
+        };
+        match crate::user_management::add_user_to_group(&user, &group) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "group.add_member".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "user": user, "group": group, "added": true }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("group.add_member", &e.to_string()),
+        }
+    }
+
+    fn group_remove_member(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(user) = required_string_arg(args, &["user", "username"]) else {
+            return failed_tool("group.remove_member", "user is required");
+        };
+        let Some(group) = required_string_arg(args, &["group", "name"]) else {
+            return failed_tool("group.remove_member", "group is required");
+        };
+        match crate::user_management::remove_user_from_group(&user, &group) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "group.remove_member".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "user": user, "group": group, "added": false }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("group.remove_member", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -1938,6 +2090,16 @@ impl SystemAgentXToolExecutor {
             "cluster.storage.render",
             "cluster.storage.mount",
             "cluster.storage.umount",
+            // F-1 用户/组管理
+            "user.list",
+            "user.get",
+            "user.create",
+            "user.modify",
+            "user.delete",
+            "group.list",
+            "group.create",
+            "group.add_member",
+            "group.remove_member",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -4080,6 +4242,16 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "cluster.storage.render" => self.cluster_storage_render(args),
             "cluster.storage.mount" => self.cluster_storage_mount(args),
             "cluster.storage.umount" => self.cluster_storage_umount(args),
+            // F-1 用户/组管理
+            "user.list" => self.user_list(),
+            "user.get" => self.user_get(args),
+            "user.create" => self.user_create(args),
+            "user.modify" => self.user_modify(args),
+            "user.delete" => self.user_delete(args),
+            "group.list" => self.group_list(),
+            "group.create" => self.group_create(args),
+            "group.add_member" => self.group_add_member(args),
+            "group.remove_member" => self.group_remove_member(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -6098,6 +6270,91 @@ mod new_tool_tests {
         });
         let result = ex.cluster_storage_render(&json!({"mount": mount}));
         assert_eq!(result.status, "failed");
+    }
+
+    // ── user.* / group.* tools (F-1) ────────────────────────────────────────
+
+    #[test]
+    fn user_create_rejects_invalid_name() {
+        let ex = executor();
+        let req = json!({
+            "username": "Alice",  // 大写非法
+            "uid": null,
+            "primary_group": null,
+            "supplementary_groups": [],
+            "shell": null,
+            "home": null,
+            "comment": null,
+            "password": null
+        });
+        let result = ex.user_create(&json!({"request": req}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user.create");
+    }
+
+    #[test]
+    fn user_create_rejects_uid_zero() {
+        let ex = executor();
+        let req = json!({
+            "username": "alice",
+            "uid": 0,
+            "primary_group": null,
+            "supplementary_groups": [],
+            "shell": null,
+            "home": null,
+            "comment": null,
+            "password": null
+        });
+        let result = ex.user_create(&json!({"request": req}));
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn user_get_missing_username_fails() {
+        let ex = executor();
+        let result = ex.user_get(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user.get");
+    }
+
+    #[test]
+    fn user_delete_missing_username_fails() {
+        let ex = executor();
+        let result = ex.user_delete(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "user.delete");
+    }
+
+    #[test]
+    fn group_create_missing_name_fails() {
+        let ex = executor();
+        let result = ex.group_create(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "group.create");
+    }
+
+    #[test]
+    fn group_add_member_missing_user_fails() {
+        let ex = executor();
+        let result = ex.group_add_member(&json!({"group": "sudo"}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "group.add_member");
+    }
+
+    #[test]
+    fn group_add_member_missing_group_fails() {
+        let ex = executor();
+        let result = ex.group_add_member(&json!({"user": "alice"}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "group.add_member");
+    }
+
+    #[test]
+    fn group_remove_member_missing_user_fails() {
+        let ex = executor();
+        let result = ex.group_remove_member(&json!({"group": "sudo"}));
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.tool_name, "group.remove_member");
     }
 
     // ===== 批次5 单测 =====
