@@ -122,7 +122,7 @@ echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs /
 # + rclone / curl：H-4 大文件/网盘（rclone 远端挂载 + curl 直传）。
 # + pamtester：F-2 PAM 凭据验证（agent 调 `pamtester <service> <user> authenticate`
 #   密码经 stdin 传入·loginctl 由 systemd-sysv 已提供·用于 list-sessions/show-session）。
-DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils snapd flatpak pciutils usbutils lshw dmidecode alsa-utils ethtool kmod cups cups-client"
+DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils snapd flatpak pciutils usbutils lshw dmidecode alsa-utils ethtool kmod cups cups-client sane-utils"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -978,6 +978,13 @@ check        "lpstat (cups-client)"   "$ROOTFS/usr/bin/lpstat"
 check        "lpadmin (cups-client)"  "$ROOTFS/usr/sbin/lpadmin"
 check        "lp (cups-client)"       "$ROOTFS/usr/bin/lp"
 check        "cancel (cups-client)"   "$ROOTFS/usr/bin/cancel"
+echo "-- SANE 扫描服务（scanner.* 工具族依赖）--"
+# scanner.*：让 agent 能列出扫描设备、查询参数、扫描文件、批量扫描。
+# sane-utils：scanimage CLI + SANE 后端（epson/hp/canon/...）。
+# libsane-common：SANE 共享库与配置。
+# /etc/sane.d/：SANE 后端配置目录（dll.conf/net.conf/...）。
+check        "scanimage (sane-utils)" "$ROOTFS/usr/bin/scanimage"
+check_soft   "SANE 配置目录"         "$ROOTFS/etc/sane.d"
 echo "-- 集群网络方案（H-5 WireGuard / H-3 热点 / H-4 网盘）--"
 check "wg"            "$ROOTFS/usr/bin/wg"
 check "wg-quick"      "$ROOTFS/usr/bin/wg-quick"

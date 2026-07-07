@@ -3444,6 +3444,114 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ─── scanner.* — G-3 SANE 扫描服务 ────────────────────────────────────────
+    //
+    // - scanner.list    — 列出扫描设备（scanimage -L）
+    // - scanner.params  — 查询设备参数（scanimage -d <device> -A）
+    // - scanner.scan    — 扫描文件（scanimage -d -format -resolution -mode -x -y > file）
+    // - scanner.batch   — 批量扫描（多次 scanimage → 多个文件）
+
+    fn scanner_list(&self) -> AgentXConversationToolResult {
+        match crate::scanner_manager::scanner_list() {
+            Ok(devices) => AgentXConversationToolResult {
+                tool_name: "scanner.list".to_string(),
+                status: "completed".to_string(),
+                output: json!({"devices": devices, "count": devices.len()}),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("scanner.list", &e.to_string()),
+        }
+    }
+
+    fn scanner_params(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(device) = required_string_arg(args, &["device", "name"]) else {
+            return failed_tool("scanner.params", "device (name) is required");
+        };
+        match crate::scanner_manager::scanner_params(&device) {
+            Ok(params) => AgentXConversationToolResult {
+                tool_name: "scanner.params".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&params).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("scanner.params", &e.to_string()),
+        }
+    }
+
+    fn scanner_scan(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(device) = required_string_arg(args, &["device", "name"]) else {
+            return failed_tool("scanner.scan", "device (name) is required");
+        };
+        let Some(output) = required_string_arg(args, &["output", "path", "file_path"]) else {
+            return failed_tool("scanner.scan", "output (path) is required");
+        };
+        let format = required_string_arg(args, &["format"]).unwrap_or_else(|| "pnm".to_string());
+        let resolution = args
+            .get("resolution")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(300) as u32;
+        let mode = required_string_arg(args, &["mode"]).unwrap_or_else(|| "color".to_string());
+        let width_mm = args.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
+        let height_mm = args.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
+        match crate::scanner_manager::scan(
+            &device, &output, &format, resolution, &mode, width_mm, height_mm,
+        ) {
+            Ok(result) => {
+                let status = if result.success { "completed" } else { "failed" };
+                AgentXConversationToolResult {
+                    tool_name: "scanner.scan".to_string(),
+                    status: status.to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: result.error.clone(),
+                }
+            }
+            Err(e) => failed_tool("scanner.scan", &e.to_string()),
+        }
+    }
+
+    fn scanner_batch(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(device) = required_string_arg(args, &["device", "name"]) else {
+            return failed_tool("scanner.batch", "device (name) is required");
+        };
+        let Some(pattern) = required_string_arg(args, &["pattern", "output_pattern"]) else {
+            return failed_tool("scanner.batch", "pattern (output pattern with {n}) is required");
+        };
+        let count = args
+            .get("count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1) as u32;
+        let format = required_string_arg(args, &["format"]).unwrap_or_else(|| "pnm".to_string());
+        let resolution = args
+            .get("resolution")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(300) as u32;
+        let mode = required_string_arg(args, &["mode"]).unwrap_or_else(|| "color".to_string());
+        let width_mm = args.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
+        let height_mm = args.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
+        match crate::scanner_manager::batch_scan(
+            &device, &pattern, count, &format, resolution, &mode, width_mm, height_mm,
+        ) {
+            Ok(result) => {
+                let status = if result.failure_count == 0 { "completed" } else { "failed" };
+                AgentXConversationToolResult {
+                    tool_name: "scanner.batch".to_string(),
+                    status: status.to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: if result.failure_count > 0 {
+                        Some(format!("{} scans failed", result.failure_count))
+                    } else {
+                        None
+                    },
+                }
+            }
+            Err(e) => failed_tool("scanner.batch", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -3761,6 +3869,11 @@ impl SystemAgentXToolExecutor {
             "printer.cancel",
             "printer.queue",
             "printer.status",
+            // scanner.* SANE 扫描服务工具族（scanimage）
+            "scanner.list",
+            "scanner.params",
+            "scanner.scan",
+            "scanner.batch",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -5991,6 +6104,10 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "printer.cancel" => self.printer_cancel(args),
             "printer.queue" => self.printer_queue(),
             "printer.status" => self.printer_status(),
+            "scanner.list" => self.scanner_list(),
+            "scanner.params" => self.scanner_params(args),
+            "scanner.scan" => self.scanner_scan(args),
+            "scanner.batch" => self.scanner_batch(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -10172,6 +10289,88 @@ mod persona_tool_tests {
             "printer.status",
         ] {
             assert!(printer_matches.contains(name), "missing tool: {name}");
+        }
+    }
+
+    // ─── scanner.* dispatch tests ────────────────────────────────────────────
+
+    #[test]
+    fn scanner_list_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.scanner_list();
+        assert_eq!(result.tool_name, "scanner.list");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn scanner_params_dispatch_rejects_missing_device() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.scanner_params(&json!({}));
+        assert_eq!(result.tool_name, "scanner.params");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("device"));
+    }
+
+    #[test]
+    fn scanner_scan_dispatch_rejects_missing_device() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.scanner_scan(&json!({}));
+        assert_eq!(result.tool_name, "scanner.scan");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("device"));
+    }
+
+    #[test]
+    fn scanner_scan_dispatch_rejects_missing_output() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.scanner_scan(&json!({"device": "epson:001"}));
+        assert_eq!(result.tool_name, "scanner.scan");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("output"));
+    }
+
+    #[test]
+    fn scanner_batch_dispatch_rejects_missing_device() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.scanner_batch(&json!({}));
+        assert_eq!(result.tool_name, "scanner.batch");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("device"));
+    }
+
+    #[test]
+    fn scanner_batch_dispatch_rejects_missing_pattern() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.scanner_batch(&json!({"device": "epson:001"}));
+        assert_eq!(result.tool_name, "scanner.batch");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("pattern"));
+    }
+
+    #[test]
+    fn scanner_tool_search_finds_scanner_tools() {
+        // 验证 KNOWN_TOOLS 已注册 scanner.* —— tool.search "scanner" + limit 50 应返回 4 个匹配
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "scanner", "limit": 50}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let scanner_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("scanner."))
+            .collect();
+        assert_eq!(
+            scanner_matches.len(),
+            4,
+            "expected 4 scanner.* tools in KNOWN_TOOLS, got: {scanner_matches:?}"
+        );
+        for name in &[
+            "scanner.list",
+            "scanner.params",
+            "scanner.scan",
+            "scanner.batch",
+        ] {
+            assert!(scanner_matches.contains(name), "missing tool: {name}");
         }
     }
 
