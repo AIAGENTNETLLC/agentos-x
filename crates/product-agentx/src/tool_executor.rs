@@ -3552,6 +3552,133 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ─── camera.* — G-1 摄像头服务 ────────────────────────────────────────────
+    //
+    // - camera.list    — 列出摄像头（v4l2-ctl --list-devices）
+    // - camera.formats — 查询格式/分辨率/帧率（v4l2-ctl --list-formats-ext）
+    // - camera.get     — 查询参数（v4l2-ctl --get-ctrl）
+    // - camera.set     — 设置参数（v4l2-ctl --set-ctrl）
+    // - camera.capture — 抓单帧（ffmpeg -frames:v 1）
+    // - camera.record  — 录制视频（ffmpeg -t <duration>）
+
+    fn camera_list(&self) -> AgentXConversationToolResult {
+        match crate::camera_manager::camera_list() {
+            Ok(devices) => AgentXConversationToolResult {
+                tool_name: "camera.list".to_string(),
+                status: "completed".to_string(),
+                output: json!({"devices": devices, "count": devices.len()}),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("camera.list", &e.to_string()),
+        }
+    }
+
+    fn camera_formats(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(device) = required_string_arg(args, &["device", "name"]) else {
+            return failed_tool("camera.formats", "device (name, e.g. /dev/video0) is required");
+        };
+        match crate::camera_manager::camera_formats(&device) {
+            Ok(caps) => AgentXConversationToolResult {
+                tool_name: "camera.formats".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&caps).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("camera.formats", &e.to_string()),
+        }
+    }
+
+    fn camera_get(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(device) = required_string_arg(args, &["device", "name"]) else {
+            return failed_tool("camera.get", "device (name, e.g. /dev/video0) is required");
+        };
+        let Some(param) = required_string_arg(args, &["param", "name"]) else {
+            return failed_tool("camera.get", "param (control name) is required");
+        };
+        match crate::camera_manager::camera_get_param(&device, &param) {
+            Ok(pv) => AgentXConversationToolResult {
+                tool_name: "camera.get".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&pv).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("camera.get", &e.to_string()),
+        }
+    }
+
+    fn camera_set(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(device) = required_string_arg(args, &["device", "name"]) else {
+            return failed_tool("camera.set", "device (name, e.g. /dev/video0) is required");
+        };
+        let Some(param) = required_string_arg(args, &["param", "name"]) else {
+            return failed_tool("camera.set", "param (control name) is required");
+        };
+        let Some(value) = required_string_arg(args, &["value"]) else {
+            return failed_tool("camera.set", "value is required");
+        };
+        match crate::camera_manager::camera_set_param(&device, &param, &value) {
+            Ok(pv) => AgentXConversationToolResult {
+                tool_name: "camera.set".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&pv).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("camera.set", &e.to_string()),
+        }
+    }
+
+    fn camera_capture(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(device) = required_string_arg(args, &["device", "name"]) else {
+            return failed_tool("camera.capture", "device (name, e.g. /dev/video0) is required");
+        };
+        let Some(output) = required_string_arg(args, &["output", "path", "file_path"]) else {
+            return failed_tool("camera.capture", "output (path) is required");
+        };
+        match crate::camera_manager::camera_capture_frame(&device, &output) {
+            Ok(result) => {
+                let status = if result.success { "completed" } else { "failed" };
+                AgentXConversationToolResult {
+                    tool_name: "camera.capture".to_string(),
+                    status: status.to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: result.error.clone(),
+                }
+            }
+            Err(e) => failed_tool("camera.capture", &e.to_string()),
+        }
+    }
+
+    fn camera_record(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(device) = required_string_arg(args, &["device", "name"]) else {
+            return failed_tool("camera.record", "device (name, e.g. /dev/video0) is required");
+        };
+        let Some(output) = required_string_arg(args, &["output", "path", "file_path"]) else {
+            return failed_tool("camera.record", "output (path) is required");
+        };
+        let duration = args
+            .get("duration")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(10);
+        match crate::camera_manager::camera_record(&device, &output, duration) {
+            Ok(result) => {
+                let status = if result.success { "completed" } else { "failed" };
+                AgentXConversationToolResult {
+                    tool_name: "camera.record".to_string(),
+                    status: status.to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: result.error.clone(),
+                }
+            }
+            Err(e) => failed_tool("camera.record", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -3874,6 +4001,13 @@ impl SystemAgentXToolExecutor {
             "scanner.params",
             "scanner.scan",
             "scanner.batch",
+            // camera.* 摄像头服务工具族（v4l2-ctl + ffmpeg）
+            "camera.list",
+            "camera.formats",
+            "camera.get",
+            "camera.set",
+            "camera.capture",
+            "camera.record",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -6108,6 +6242,12 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "scanner.params" => self.scanner_params(args),
             "scanner.scan" => self.scanner_scan(args),
             "scanner.batch" => self.scanner_batch(args),
+            "camera.list" => self.camera_list(),
+            "camera.formats" => self.camera_formats(args),
+            "camera.get" => self.camera_get(args),
+            "camera.set" => self.camera_set(args),
+            "camera.capture" => self.camera_capture(args),
+            "camera.record" => self.camera_record(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -10371,6 +10511,117 @@ mod persona_tool_tests {
             "scanner.batch",
         ] {
             assert!(scanner_matches.contains(name), "missing tool: {name}");
+        }
+    }
+
+    // ─── camera.* dispatch tests ─────────────────────────────────────────────
+
+    #[test]
+    fn camera_list_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.camera_list();
+        assert_eq!(result.tool_name, "camera.list");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn camera_formats_dispatch_rejects_missing_device() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.camera_formats(&json!({}));
+        assert_eq!(result.tool_name, "camera.formats");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("device"));
+    }
+
+    #[test]
+    fn camera_get_dispatch_rejects_missing_device() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.camera_get(&json!({}));
+        assert_eq!(result.tool_name, "camera.get");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("device"));
+    }
+
+    #[test]
+    fn camera_get_dispatch_rejects_missing_param() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.camera_get(&json!({"device": "/dev/video0"}));
+        assert_eq!(result.tool_name, "camera.get");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("param"));
+    }
+
+    #[test]
+    fn camera_set_dispatch_rejects_missing_value() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.camera_set(&json!({"device": "/dev/video0", "param": "brightness"}));
+        assert_eq!(result.tool_name, "camera.set");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("value"));
+    }
+
+    #[test]
+    fn camera_capture_dispatch_rejects_missing_device() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.camera_capture(&json!({}));
+        assert_eq!(result.tool_name, "camera.capture");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("device"));
+    }
+
+    #[test]
+    fn camera_capture_dispatch_rejects_missing_output() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.camera_capture(&json!({"device": "/dev/video0"}));
+        assert_eq!(result.tool_name, "camera.capture");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("output"));
+    }
+
+    #[test]
+    fn camera_record_dispatch_rejects_missing_device() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.camera_record(&json!({}));
+        assert_eq!(result.tool_name, "camera.record");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("device"));
+    }
+
+    #[test]
+    fn camera_record_dispatch_rejects_missing_output() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.camera_record(&json!({"device": "/dev/video0"}));
+        assert_eq!(result.tool_name, "camera.record");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("output"));
+    }
+
+    #[test]
+    fn camera_tool_search_finds_camera_tools() {
+        // 验证 KNOWN_TOOLS 已注册 camera.* —— tool.search "camera" + limit 50 应返回 6 个匹配
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "camera", "limit": 50}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let camera_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("camera."))
+            .collect();
+        assert_eq!(
+            camera_matches.len(),
+            6,
+            "expected 6 camera.* tools in KNOWN_TOOLS, got: {camera_matches:?}"
+        );
+        for name in &[
+            "camera.list",
+            "camera.formats",
+            "camera.get",
+            "camera.set",
+            "camera.capture",
+            "camera.record",
+        ] {
+            assert!(camera_matches.contains(name), "missing tool: {name}");
         }
     }
 
