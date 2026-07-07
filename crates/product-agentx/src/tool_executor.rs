@@ -2884,6 +2884,206 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ─── driver.* 驱动管理工具族 ───────────────────────────────────────────────
+    //
+    // 让 agent 能：
+    // - driver.list       — 列出已加载内核模块（lsmod）
+    // - driver.available  — 列出可加载模块（/lib/modules/$(uname -r)/kernel/）
+    // - driver.info       — 查询模块详情（modinfo <module>）
+    // - driver.load       — 加载模块（modprobe <module> [args]·需 root）
+    // - driver.unload     — 卸载模块（rmmod <module>·需 root·自动检测 in_use）
+    // - driver.bind       — 绑定设备到驱动（sysfs bind·需 root）
+    // - driver.unbind     — 解绑设备（sysfs unbind·需 root）
+    // - driver.firmware.status — 读取 firmware 加载状态（/sys/class/firmware/）
+    // - driver.dmesg      — 读取并过滤内核日志（dmesg --time-format=iso）
+
+    fn driver_list(&self) -> AgentXConversationToolResult {
+        match crate::driver_manager::lsmod() {
+            Ok(mods) => {
+                let count = mods.len();
+                AgentXConversationToolResult {
+                    tool_name: "driver.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "modules": mods,
+                        "count": count,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("driver.list", &e.to_string()),
+        }
+    }
+
+    fn driver_available(&self) -> AgentXConversationToolResult {
+        match crate::driver_manager::available_modules() {
+            Ok(mods) => {
+                let count = mods.len();
+                AgentXConversationToolResult {
+                    tool_name: "driver.available".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "modules": mods,
+                        "count": count,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("driver.available", &e.to_string()),
+        }
+    }
+
+    fn driver_info(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(module) = required_string_arg(args, &["module", "name", "module_name"]) else {
+            return failed_tool("driver.info", "module is required");
+        };
+        match crate::driver_manager::modinfo(&module) {
+            Ok(info) => AgentXConversationToolResult {
+                tool_name: "driver.info".to_string(),
+                status: "completed".to_string(),
+                output: json!(info),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("driver.info", &e.to_string()),
+        }
+    }
+
+    fn driver_load(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(module) = required_string_arg(args, &["module", "name", "module_name"]) else {
+            return failed_tool("driver.load", "module is required");
+        };
+        // 可选参数：args 数组（如 ["param=value", ...]）
+        let mod_args: Vec<String> = args
+            .get("args")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        match crate::driver_manager::modprobe_load(&module, &mod_args) {
+            Ok(result) => AgentXConversationToolResult {
+                tool_name: "driver.load".to_string(),
+                status: if result.success { "completed" } else { "failed" }.to_string(),
+                output: json!(result),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: result.error.clone(),
+            },
+            Err(e) => failed_tool("driver.load", &e.to_string()),
+        }
+    }
+
+    fn driver_unload(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(module) = required_string_arg(args, &["module", "name", "module_name"]) else {
+            return failed_tool("driver.unload", "module is required");
+        };
+        match crate::driver_manager::rmmod_unload(&module) {
+            Ok(result) => AgentXConversationToolResult {
+                tool_name: "driver.unload".to_string(),
+                status: if result.success { "completed" } else { "failed" }.to_string(),
+                output: json!(result),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: result.error.clone(),
+            },
+            Err(e) => failed_tool("driver.unload", &e.to_string()),
+        }
+    }
+
+    fn driver_bind(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(bus) = required_string_arg(args, &["bus", "bus_type"]) else {
+            return failed_tool("driver.bind", "bus is required (e.g. pci/usb/platform)");
+        };
+        let Some(driver) = required_string_arg(args, &["driver", "driver_name"]) else {
+            return failed_tool("driver.bind", "driver is required");
+        };
+        let Some(device) = required_string_arg(args, &["device", "device_id", "bdf"]) else {
+            return failed_tool("driver.bind", "device is required (e.g. 0000:00:02.0)");
+        };
+        match crate::driver_manager::bind_device(&bus, &driver, &device) {
+            Ok(result) => AgentXConversationToolResult {
+                tool_name: "driver.bind".to_string(),
+                status: if result.success { "completed" } else { "failed" }.to_string(),
+                output: json!(result),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: result.error.clone(),
+            },
+            Err(e) => failed_tool("driver.bind", &e.to_string()),
+        }
+    }
+
+    fn driver_unbind(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(bus) = required_string_arg(args, &["bus", "bus_type"]) else {
+            return failed_tool("driver.unbind", "bus is required (e.g. pci/usb/platform)");
+        };
+        let Some(driver) = required_string_arg(args, &["driver", "driver_name"]) else {
+            return failed_tool("driver.unbind", "driver is required");
+        };
+        let Some(device) = required_string_arg(args, &["device", "device_id", "bdf"]) else {
+            return failed_tool("driver.unbind", "device is required (e.g. 0000:00:02.0)");
+        };
+        match crate::driver_manager::unbind_device(&bus, &driver, &device) {
+            Ok(result) => AgentXConversationToolResult {
+                tool_name: "driver.unbind".to_string(),
+                status: if result.success { "completed" } else { "failed" }.to_string(),
+                output: json!(result),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: result.error.clone(),
+            },
+            Err(e) => failed_tool("driver.unbind", &e.to_string()),
+        }
+    }
+
+    fn driver_firmware_status(&self) -> AgentXConversationToolResult {
+        match crate::driver_manager::firmware_status() {
+            Ok(statuses) => {
+                let count = statuses.len();
+                AgentXConversationToolResult {
+                    tool_name: "driver.firmware.status".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "devices": statuses,
+                        "count": count,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("driver.firmware.status", &e.to_string()),
+        }
+    }
+
+    fn driver_dmesg(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        // filter 可选：空字符串或未传 → 返回全部 dmesg
+        let filter = args
+            .get("filter")
+            .or_else(|| args.get("q"))
+            .or_else(|| args.get("query"))
+            .or_else(|| args.get("keyword"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        match crate::driver_manager::dmesg_filtered(filter) {
+            Ok(entries) => {
+                let count = entries.len();
+                AgentXConversationToolResult {
+                    tool_name: "driver.dmesg".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "filter": filter,
+                        "entries": entries,
+                        "count": count,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("driver.dmesg", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -3174,6 +3374,16 @@ impl SystemAgentXToolExecutor {
             "hw.system.info",
             "hw.topology",
             "hw.search",
+            // driver.* 驱动管理工具族（内核模块 + sysfs bind/unbind + firmware + dmesg）
+            "driver.list",
+            "driver.available",
+            "driver.info",
+            "driver.load",
+            "driver.unload",
+            "driver.bind",
+            "driver.unbind",
+            "driver.firmware.status",
+            "driver.dmesg",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -5380,6 +5590,15 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "hw.system.info" => self.hw_system_info(),
             "hw.topology" => self.hw_topology(),
             "hw.search" => self.hw_search(args),
+            "driver.list" => self.driver_list(),
+            "driver.available" => self.driver_available(),
+            "driver.info" => self.driver_info(args),
+            "driver.load" => self.driver_load(args),
+            "driver.unload" => self.driver_unload(args),
+            "driver.bind" => self.driver_bind(args),
+            "driver.unbind" => self.driver_unbind(args),
+            "driver.firmware.status" => self.driver_firmware_status(),
+            "driver.dmesg" => self.driver_dmesg(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -9063,6 +9282,226 @@ mod persona_tool_tests {
             "hw.search",
         ] {
             assert!(hw_matches.contains(name), "missing tool: {name}");
+        }
+    }
+
+    // ─── driver.* 驱动管理工具族 dispatch 测试 ────────────────────────────────
+
+    #[test]
+    fn driver_list_dispatch_returns_completed_or_failed() {
+        // macOS CI 无 lsmod → failed；Linux 有 lsmod → completed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_list();
+        assert_eq!(result.tool_name, "driver.list");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn driver_available_dispatch_returns_completed_or_failed() {
+        // macOS 无 /lib/modules → failed；Linux → completed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_available();
+        assert_eq!(result.tool_name, "driver.available");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn driver_info_requires_module() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_info(&json!({}));
+        assert_eq!(result.tool_name, "driver.info");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("module is required"));
+    }
+
+    #[test]
+    fn driver_info_dispatch_returns_completed_or_failed() {
+        // macOS CI 无 modinfo → failed；Linux 有 modinfo 但 module 不存在 → ModuleNotFound → failed
+        // Linux 真实存在的 module（如 ext4）→ completed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_info(&json!({"module": "ext4"}));
+        assert_eq!(result.tool_name, "driver.info");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn driver_info_rejects_shell_metachar_module() {
+        // 安全测试：module 名含 shell 元字符 → InvalidModuleName → failed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_info(&json!({"module": "foo;rm -rf /"}));
+        assert_eq!(result.tool_name, "driver.info");
+        assert_eq!(result.status, "failed");
+        // 错误信息应包含 invalid module name
+        assert!(result.error.unwrap().to_lowercase().contains("invalid"));
+    }
+
+    #[test]
+    fn driver_load_requires_module() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_load(&json!({}));
+        assert_eq!(result.tool_name, "driver.load");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("module is required"));
+    }
+
+    #[test]
+    fn driver_load_dispatch_returns_completed_or_failed() {
+        // macOS CI 无 modprobe → failed；Linux 无 root → PermissionDenied → failed
+        // Linux root + 真实 module（如 loop）→ completed 或 already_loaded
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_load(&json!({"module": "loop"}));
+        assert_eq!(result.tool_name, "driver.load");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn driver_load_rejects_invalid_module_name() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_load(&json!({"module": "foo$(rm -rf /)"}));
+        assert_eq!(result.tool_name, "driver.load");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn driver_unload_requires_module() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_unload(&json!({}));
+        assert_eq!(result.tool_name, "driver.unload");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("module is required"));
+    }
+
+    #[test]
+    fn driver_unload_dispatch_returns_completed_or_failed() {
+        // macOS CI 无 rmmod → failed；Linux 无 root → PermissionDenied → failed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_unload(&json!({"module": "loop"}));
+        assert_eq!(result.tool_name, "driver.unload");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn driver_bind_requires_bus() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_bind(&json!({}));
+        assert_eq!(result.tool_name, "driver.bind");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("bus is required"));
+    }
+
+    #[test]
+    fn driver_bind_requires_driver() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_bind(&json!({"bus": "pci"}));
+        assert_eq!(result.tool_name, "driver.bind");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("driver is required"));
+    }
+
+    #[test]
+    fn driver_bind_requires_device() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_bind(&json!({"bus": "pci", "driver": "i915"}));
+        assert_eq!(result.tool_name, "driver.bind");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("device is required"));
+    }
+
+    #[test]
+    fn driver_bind_rejects_path_traversal() {
+        // 安全测试：bus 含 ../ 路径穿越 → InvalidSysfsPath → failed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_bind(&json!({
+            "bus": "../../../etc",
+            "driver": "i915",
+            "device": "0000:00:02.0"
+        }));
+        assert_eq!(result.tool_name, "driver.bind");
+        assert_eq!(result.status, "failed");
+        // 错误信息应包含 invalid sysfs
+        assert!(result.error.unwrap().to_lowercase().contains("invalid"));
+    }
+
+    #[test]
+    fn driver_unbind_requires_bus() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_unbind(&json!({}));
+        assert_eq!(result.tool_name, "driver.unbind");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("bus is required"));
+    }
+
+    #[test]
+    fn driver_unbind_rejects_metachar_driver() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_unbind(&json!({
+            "bus": "pci",
+            "driver": "i915;rm -rf /",
+            "device": "0000:00:02.0"
+        }));
+        assert_eq!(result.tool_name, "driver.unbind");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn driver_firmware_status_dispatch_returns_completed_or_failed() {
+        // macOS 无 /sys/class/firmware → 空数组 → completed
+        // Linux → completed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_firmware_status();
+        assert_eq!(result.tool_name, "driver.firmware.status");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn driver_dmesg_dispatch_returns_completed_or_failed() {
+        // macOS 无 dmesg 命令（macOS 有 dmesg 但需 root）→ failed 或 completed
+        // Linux 有 dmesg → completed（非 root 可能 PermissionDenied → failed）
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_dmesg(&json!({}));
+        assert_eq!(result.tool_name, "driver.dmesg");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn driver_dmesg_accepts_filter() {
+        // 带 filter 参数：CI 环境可能无 dmesg → failed，或 completed（关键是不 panic）
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_dmesg(&json!({"filter": "error"}));
+        assert_eq!(result.tool_name, "driver.dmesg");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn driver_tool_search_finds_driver_tools() {
+        // 验证 KNOWN_TOOLS 已注册 driver.* —— tool.search "driver" + limit 50 应返回 9 个匹配
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "driver", "limit": 50}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let driver_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("driver."))
+            .collect();
+        assert_eq!(
+            driver_matches.len(),
+            9,
+            "expected 9 driver.* tools in KNOWN_TOOLS, got: {driver_matches:?}"
+        );
+        // 确认关键工具名都注册
+        for name in &[
+            "driver.list",
+            "driver.available",
+            "driver.info",
+            "driver.load",
+            "driver.unload",
+            "driver.bind",
+            "driver.unbind",
+            "driver.firmware.status",
+            "driver.dmesg",
+        ] {
+            assert!(driver_matches.contains(name), "missing tool: {name}");
         }
     }
 }

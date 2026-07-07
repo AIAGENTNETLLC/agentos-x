@@ -122,7 +122,7 @@ echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs /
 # + rclone / curl：H-4 大文件/网盘（rclone 远端挂载 + curl 直传）。
 # + pamtester：F-2 PAM 凭据验证（agent 调 `pamtester <service> <user> authenticate`
 #   密码经 stdin 传入·loginctl 由 systemd-sysv 已提供·用于 list-sessions/show-session）。
-DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils snapd flatpak pciutils usbutils lshw dmidecode alsa-utils ethtool"
+DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils snapd flatpak pciutils usbutils lshw dmidecode alsa-utils ethtool kmod"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -943,6 +943,18 @@ check        "lshw"                   "$ROOTFS/usr/bin/lshw"
 check        "dmidecode"              "$ROOTFS/usr/sbin/dmidecode"
 check        "aplay (alsa-utils)"     "$ROOTFS/usr/bin/aplay"
 check_soft   "ethtool"                "$ROOTFS/usr/sbin/ethtool"
+echo "-- 驱动管理（driver.* 工具族依赖）--"
+# driver.*：让 agent 能加载/卸载内核模块、绑定/解绑设备到驱动、查 firmware 状态、读 dmesg。
+# lsmod/modprobe/rmmod/modinfo（kmod 包）：内核模块管理。
+#   kmod 通常由 systemd 依赖拉入，但 ISO 自检必须显式验证（缺则 driver.list/load/unload/info 全部不可用）。
+# dmesg（util-linux·已在 debootstrap --include 中）：内核日志读取（driver.dmesg）。
+# sysfs（/sys/bus/*/drivers/*/bind|unbind）：driver.bind/unbind·运行时由内核自动挂载，无需额外包。
+# firmware 加载（/sys/class/firmware/*）：由 kernel firmware_class 子系统提供，linux-image-generic 已含。
+check        "lsmod (kmod)"           "$ROOTFS/usr/bin/lsmod"
+check        "modprobe (kmod)"        "$ROOTFS/usr/bin/modprobe"
+check        "rmmod (kmod)"           "$ROOTFS/usr/bin/rmmod"
+check        "modinfo (kmod)"         "$ROOTFS/usr/bin/modinfo"
+check        "dmesg (util-linux)"     "$ROOTFS/usr/bin/dmesg"
 echo "-- 集群网络方案（H-5 WireGuard / H-3 热点 / H-4 网盘）--"
 check "wg"            "$ROOTFS/usr/bin/wg"
 check "wg-quick"      "$ROOTFS/usr/bin/wg-quick"
