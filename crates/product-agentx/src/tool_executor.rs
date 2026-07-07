@@ -3679,6 +3679,112 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ─── bio.* — F-4 生物识别（指纹）服务 ─────────────────────────────────────
+    //
+    // - bio.list    — 列出用户已录入指纹（fprintd-list）
+    // - bio.verify  — 验证指纹（fprintd-verify·阻塞等待用户按压）
+    // - bio.enroll  — 录入指纹（fprintd-enroll·多阶段阻塞）
+    // - bio.delete  — 删除用户全部指纹（fprintd-delete）
+    // - bio.status  — 查询 fprintd 服务/设备状态（systemctl + fprintd-list）
+
+    fn bio_list(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(username) = required_string_arg(args, &["user", "username", "name"]) else {
+            return failed_tool("bio.list", "user (username) is required");
+        };
+        match crate::bio_manager::bio_list(&username) {
+            Ok(fingers) => AgentXConversationToolResult {
+                tool_name: "bio.list".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&fingers).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("bio.list", &e.to_string()),
+        }
+    }
+
+    fn bio_verify(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(username) = required_string_arg(args, &["user", "username", "name"]) else {
+            return failed_tool("bio.verify", "user (username) is required");
+        };
+        match crate::bio_manager::bio_verify(&username) {
+            Ok(result) => {
+                // verify 即使 no-match 也算"调用完成"（status 体现 match/no-match/...）
+                let status = if result.status == "match" || result.status == "no-match" {
+                    "completed"
+                } else {
+                    "failed"
+                };
+                AgentXConversationToolResult {
+                    tool_name: "bio.verify".to_string(),
+                    status: status.to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: result.error.clone(),
+                }
+            }
+            Err(e) => failed_tool("bio.verify", &e.to_string()),
+        }
+    }
+
+    fn bio_enroll(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(username) = required_string_arg(args, &["user", "username", "name"]) else {
+            return failed_tool("bio.enroll", "user (username) is required");
+        };
+        let Some(finger) = required_string_arg(args, &["finger", "finger_name"]) else {
+            return failed_tool("bio.enroll", "finger (finger name, e.g. left-index-finger) is required");
+        };
+        match crate::bio_manager::bio_enroll(&username, &finger) {
+            Ok(result) => {
+                let status = if result.success {
+                    "completed"
+                } else {
+                    "failed"
+                };
+                AgentXConversationToolResult {
+                    tool_name: "bio.enroll".to_string(),
+                    status: status.to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: result.error.clone(),
+                }
+            }
+            Err(e) => failed_tool("bio.enroll", &e.to_string()),
+        }
+    }
+
+    fn bio_delete(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(username) = required_string_arg(args, &["user", "username", "name"]) else {
+            return failed_tool("bio.delete", "user (username) is required");
+        };
+        match crate::bio_manager::bio_delete(&username) {
+            Ok(result) => {
+                let status = if result.success { "completed" } else { "failed" };
+                AgentXConversationToolResult {
+                    tool_name: "bio.delete".to_string(),
+                    status: status.to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: result.error.clone(),
+                }
+            }
+            Err(e) => failed_tool("bio.delete", &e.to_string()),
+        }
+    }
+
+    fn bio_status(&self) -> AgentXConversationToolResult {
+        match crate::bio_manager::bio_status() {
+            Ok(status) => AgentXConversationToolResult {
+                tool_name: "bio.status".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&status).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("bio.status", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -4008,6 +4114,11 @@ impl SystemAgentXToolExecutor {
             "camera.set",
             "camera.capture",
             "camera.record",
+            "bio.list",
+            "bio.verify",
+            "bio.enroll",
+            "bio.delete",
+            "bio.status",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -6248,6 +6359,11 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "camera.set" => self.camera_set(args),
             "camera.capture" => self.camera_capture(args),
             "camera.record" => self.camera_record(args),
+            "bio.list" => self.bio_list(args),
+            "bio.verify" => self.bio_verify(args),
+            "bio.enroll" => self.bio_enroll(args),
+            "bio.delete" => self.bio_delete(args),
+            "bio.status" => self.bio_status(),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -10622,6 +10738,109 @@ mod persona_tool_tests {
             "camera.record",
         ] {
             assert!(camera_matches.contains(name), "missing tool: {name}");
+        }
+    }
+
+    // ─── bio.* dispatch tests (F-4 生物识别) ──────────────────────────────────
+
+    #[test]
+    fn bio_list_dispatch_rejects_missing_user() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.bio_list(&json!({}));
+        assert_eq!(result.tool_name, "bio.list");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("user"));
+    }
+
+    #[test]
+    fn bio_verify_dispatch_rejects_missing_user() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.bio_verify(&json!({}));
+        assert_eq!(result.tool_name, "bio.verify");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("user"));
+    }
+
+    #[test]
+    fn bio_enroll_dispatch_rejects_missing_user() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.bio_enroll(&json!({}));
+        assert_eq!(result.tool_name, "bio.enroll");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("user"));
+    }
+
+    #[test]
+    fn bio_enroll_dispatch_rejects_missing_finger() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.bio_enroll(&json!({"user": "user1"}));
+        assert_eq!(result.tool_name, "bio.enroll");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("finger"));
+    }
+
+    #[test]
+    fn bio_delete_dispatch_rejects_missing_user() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.bio_delete(&json!({}));
+        assert_eq!(result.tool_name, "bio.delete");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("user"));
+    }
+
+    #[test]
+    fn bio_status_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.bio_status();
+        assert_eq!(result.tool_name, "bio.status");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn bio_list_dispatch_rejects_invalid_username() {
+        // 含 shell 元字符的用户名应被校验拒绝
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.bio_list(&json!({"user": "foo;rm -rf /"}));
+        assert_eq!(result.tool_name, "bio.list");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("invalid username"));
+    }
+
+    #[test]
+    fn bio_enroll_dispatch_rejects_invalid_finger() {
+        // 含 shell 元字符的指纹名应被校验拒绝
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.bio_enroll(&json!({"user": "user1", "finger": "foo;rm"}));
+        assert_eq!(result.tool_name, "bio.enroll");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("invalid finger name"));
+    }
+
+    #[test]
+    fn bio_tool_search_finds_bio_tools() {
+        // 验证 KNOWN_TOOLS 已注册 bio.* —— tool.search "bio" + limit 50 应返回 5 个匹配
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "bio", "limit": 50}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let bio_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("bio."))
+            .collect();
+        assert_eq!(
+            bio_matches.len(),
+            5,
+            "expected 5 bio.* tools in KNOWN_TOOLS, got: {bio_matches:?}"
+        );
+        for name in &[
+            "bio.list",
+            "bio.verify",
+            "bio.enroll",
+            "bio.delete",
+            "bio.status",
+        ] {
+            assert!(bio_matches.contains(name), "missing tool: {name}");
         }
     }
 
