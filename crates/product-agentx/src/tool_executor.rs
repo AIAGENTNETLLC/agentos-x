@@ -3084,6 +3084,192 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ─── screen.* 锁屏与自动登录工具族 ───────────────────────────────────────
+    //
+    // 让 agent 能：
+    // - screen.lock          — 锁定会话（loginctl lock-session/lock-sessions·可选 session_id）
+    // - screen.unlock        — 解锁会话（loginctl unlock-session/unlock-sessions）
+    // - screen.status        — 查询会话锁屏状态（loginctl show-session → LockedHint）
+    // - screen.idle_timeout  — 设置空闲自动锁屏超时（systemd-logind IdleAction=lock）
+    // - screen.autologin.status  — 查询自动登录配置（检测 greetd/GDM/SDDM/LightDM）
+    // - screen.autologin.enable  — 启用自动登录（写配置文件·需 root）
+    // - screen.autologin.disable — 禁用自动登录（移除配置·需 root）
+
+    fn screen_lock(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        // session 可选：未传 → 锁定所有会话（lock-sessions）
+        let session = args
+            .get("session")
+            .or_else(|| args.get("session_id"))
+            .or_else(|| args.get("id"))
+            .and_then(|v| v.as_str());
+        match crate::screen_lock::lock_session(session) {
+            Ok(result) => AgentXConversationToolResult {
+                tool_name: "screen.lock".to_string(),
+                status: if result.success { "completed" } else { "failed" }.to_string(),
+                output: json!(result),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: result.error.clone(),
+            },
+            Err(e) => failed_tool("screen.lock", &e.to_string()),
+        }
+    }
+
+    fn screen_unlock(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let session = args
+            .get("session")
+            .or_else(|| args.get("session_id"))
+            .or_else(|| args.get("id"))
+            .and_then(|v| v.as_str());
+        match crate::screen_lock::unlock_session(session) {
+            Ok(result) => AgentXConversationToolResult {
+                tool_name: "screen.unlock".to_string(),
+                status: if result.success { "completed" } else { "failed" }.to_string(),
+                output: json!(result),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: result.error.clone(),
+            },
+            Err(e) => failed_tool("screen.unlock", &e.to_string()),
+        }
+    }
+
+    fn screen_status(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        // session 可选：未传时尝试列出所有会话状态
+        let session = args
+            .get("session")
+            .or_else(|| args.get("session_id"))
+            .or_else(|| args.get("id"))
+            .and_then(|v| v.as_str());
+        match session {
+            Some(id) => match crate::screen_lock::session_status(id) {
+                Ok(status) => AgentXConversationToolResult {
+                    tool_name: "screen.status".to_string(),
+                    status: "completed".to_string(),
+                    output: json!(status),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                },
+                Err(e) => failed_tool("screen.status", &e.to_string()),
+            },
+            None => {
+                // 列出所有会话状态（复用 auth_login::list_sessions + 逐个 show-session）
+                match crate::auth_login::list_sessions() {
+                    Ok(sessions) => {
+                        let mut statuses = Vec::new();
+                        for s in &sessions {
+                            if let Ok(st) = crate::screen_lock::session_status(&s.session_id) {
+                                statuses.push(st);
+                            }
+                        }
+                        let count = statuses.len();
+                        AgentXConversationToolResult {
+                            tool_name: "screen.status".to_string(),
+                            status: "completed".to_string(),
+                            output: json!({
+                                "sessions": statuses,
+                                "count": count,
+                            }),
+                            evidence_refs: vec!["runtime_receipt".to_string()],
+                            error: None,
+                        }
+                    }
+                    Err(e) => failed_tool("screen.status", &e.to_string()),
+                }
+            }
+        }
+    }
+
+    fn screen_idle_timeout(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        // 支持：{ "seconds": 300 } 启用 / { "disable": true } 禁用 / { "status": true } 查询
+        if args.get("disable").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return match crate::screen_lock::idle_timeout_disable() {
+                Ok(()) => AgentXConversationToolResult {
+                    tool_name: "screen.idle_timeout".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({"disabled": true}),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                },
+                Err(e) => failed_tool("screen.idle_timeout", &e.to_string()),
+            };
+        }
+        if args.get("status").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return match crate::screen_lock::idle_timeout_status() {
+                Ok(config) => AgentXConversationToolResult {
+                    tool_name: "screen.idle_timeout".to_string(),
+                    status: "completed".to_string(),
+                    output: json!(config),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                },
+                Err(e) => failed_tool("screen.idle_timeout", &e.to_string()),
+            };
+        }
+        // 默认：设置超时秒数
+        let seconds = args
+            .get("seconds")
+            .or_else(|| args.get("timeout"))
+            .or_else(|| args.get("sec"))
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok())));
+        let Some(seconds) = seconds else {
+            return failed_tool(
+                "screen.idle_timeout",
+                "seconds is required (or use {\"disable\": true} / {\"status\": true})",
+            );
+        };
+        match crate::screen_lock::idle_timeout_set(seconds) {
+            Ok(config) => AgentXConversationToolResult {
+                tool_name: "screen.idle_timeout".to_string(),
+                status: "completed".to_string(),
+                output: json!(config),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("screen.idle_timeout", &e.to_string()),
+        }
+    }
+
+    fn screen_autologin_status(&self) -> AgentXConversationToolResult {
+        match crate::screen_lock::autologin_status() {
+            Ok(config) => AgentXConversationToolResult {
+                tool_name: "screen.autologin.status".to_string(),
+                status: "completed".to_string(),
+                output: json!(config),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("screen.autologin.status", &e.to_string()),
+        }
+    }
+
+    fn screen_autologin_enable(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(user) = required_string_arg(args, &["user", "username", "name"]) else {
+            return failed_tool("screen.autologin.enable", "user is required");
+        };
+        match crate::screen_lock::autologin_enable(&user) {
+            Ok(config) => AgentXConversationToolResult {
+                tool_name: "screen.autologin.enable".to_string(),
+                status: "completed".to_string(),
+                output: json!(config),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("screen.autologin.enable", &e.to_string()),
+        }
+    }
+
+    fn screen_autologin_disable(&self) -> AgentXConversationToolResult {
+        match crate::screen_lock::autologin_disable() {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "screen.autologin.disable".to_string(),
+                status: "completed".to_string(),
+                output: json!({"disabled": true}),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("screen.autologin.disable", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -3384,6 +3570,14 @@ impl SystemAgentXToolExecutor {
             "driver.unbind",
             "driver.firmware.status",
             "driver.dmesg",
+            // screen.* 锁屏与自动登录工具族（loginctl lock/unlock + 自动登录 + 空闲超时）
+            "screen.lock",
+            "screen.unlock",
+            "screen.status",
+            "screen.idle_timeout",
+            "screen.autologin.status",
+            "screen.autologin.enable",
+            "screen.autologin.disable",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -5599,6 +5793,13 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "driver.unbind" => self.driver_unbind(args),
             "driver.firmware.status" => self.driver_firmware_status(),
             "driver.dmesg" => self.driver_dmesg(args),
+            "screen.lock" => self.screen_lock(args),
+            "screen.unlock" => self.screen_unlock(args),
+            "screen.status" => self.screen_status(args),
+            "screen.idle_timeout" => self.screen_idle_timeout(args),
+            "screen.autologin.status" => self.screen_autologin_status(),
+            "screen.autologin.enable" => self.screen_autologin_enable(args),
+            "screen.autologin.disable" => self.screen_autologin_disable(),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -9502,6 +9703,178 @@ mod persona_tool_tests {
             "driver.dmesg",
         ] {
             assert!(driver_matches.contains(name), "missing tool: {name}");
+        }
+    }
+
+    // ─── screen.* 锁屏与自动登录工具族 dispatch 测试 ──────────────────────────
+
+    #[test]
+    fn screen_lock_dispatch_returns_completed_or_failed() {
+        // macOS CI 无 loginctl → failed；Linux 有 loginctl 但可能 PermissionDenied → failed 或 completed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_lock(&json!({}));
+        assert_eq!(result.tool_name, "screen.lock");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn screen_lock_rejects_invalid_session_id() {
+        // 安全测试：session_id 含 shell 元字符 → InvalidSessionId → failed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_lock(&json!({"session": "foo;rm -rf /"}));
+        assert_eq!(result.tool_name, "screen.lock");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().to_lowercase().contains("invalid"));
+    }
+
+    #[test]
+    fn screen_lock_with_valid_session_id() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_lock(&json!({"session": "c1"}));
+        assert_eq!(result.tool_name, "screen.lock");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn screen_unlock_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_unlock(&json!({}));
+        assert_eq!(result.tool_name, "screen.unlock");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn screen_unlock_rejects_path_traversal_session() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_unlock(&json!({"session": "../etc/passwd"}));
+        assert_eq!(result.tool_name, "screen.unlock");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn screen_status_dispatch_returns_completed_or_failed() {
+        // 未传 session → 列出所有会话状态（macOS 无 loginctl → failed）
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_status(&json!({}));
+        assert_eq!(result.tool_name, "screen.status");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn screen_status_with_session_id() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_status(&json!({"session": "c1"}));
+        assert_eq!(result.tool_name, "screen.status");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn screen_idle_timeout_requires_seconds() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_idle_timeout(&json!({}));
+        assert_eq!(result.tool_name, "screen.idle_timeout");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("seconds is required"));
+    }
+
+    #[test]
+    fn screen_idle_timeout_set_dispatch_returns_completed_or_failed() {
+        // macOS 无 /etc/systemd/logind.conf.d/ 写权限 → failed；Linux root → completed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_idle_timeout(&json!({"seconds": 300}));
+        assert_eq!(result.tool_name, "screen.idle_timeout");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn screen_idle_timeout_status_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_idle_timeout(&json!({"status": true}));
+        assert_eq!(result.tool_name, "screen.idle_timeout");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn screen_idle_timeout_disable_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_idle_timeout(&json!({"disable": true}));
+        assert_eq!(result.tool_name, "screen.idle_timeout");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn screen_autologin_status_dispatch_returns_completed_or_failed() {
+        // macOS 无 greeter 配置文件 → GreeterNotSupported → failed
+        // Linux 无 greeter → failed；有 greetd 但未配置 → AutoLoginNotConfigured → failed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_autologin_status();
+        assert_eq!(result.tool_name, "screen.autologin.status");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn screen_autologin_enable_requires_user() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_autologin_enable(&json!({}));
+        assert_eq!(result.tool_name, "screen.autologin.enable");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("user is required"));
+    }
+
+    #[test]
+    fn screen_autologin_enable_rejects_metachar_user() {
+        // 安全测试：用户名含 shell 元字符 → InvalidUsername → failed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_autologin_enable(&json!({"user": "foo;rm -rf /"}));
+        assert_eq!(result.tool_name, "screen.autologin.enable");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn screen_autologin_enable_dispatch_returns_completed_or_failed() {
+        // macOS 无 greeter → GreeterNotSupported → failed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_autologin_enable(&json!({"user": "kent"}));
+        assert_eq!(result.tool_name, "screen.autologin.enable");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn screen_autologin_disable_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.screen_autologin_disable();
+        assert_eq!(result.tool_name, "screen.autologin.disable");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn screen_tool_search_finds_screen_tools() {
+        // 验证 KNOWN_TOOLS 已注册 screen.* —— tool.search "screen" + limit 50 应返回 7 个匹配
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "screen", "limit": 50}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let screen_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("screen."))
+            .collect();
+        assert_eq!(
+            screen_matches.len(),
+            7,
+            "expected 7 screen.* tools in KNOWN_TOOLS, got: {screen_matches:?}"
+        );
+        // 确认关键工具名都注册
+        for name in &[
+            "screen.lock",
+            "screen.unlock",
+            "screen.status",
+            "screen.idle_timeout",
+            "screen.autologin.status",
+            "screen.autologin.enable",
+            "screen.autologin.disable",
+        ] {
+            assert!(screen_matches.contains(name), "missing tool: {name}");
         }
     }
 }

@@ -955,6 +955,18 @@ check        "modprobe (kmod)"        "$ROOTFS/usr/bin/modprobe"
 check        "rmmod (kmod)"           "$ROOTFS/usr/bin/rmmod"
 check        "modinfo (kmod)"         "$ROOTFS/usr/bin/modinfo"
 check        "dmesg (util-linux)"     "$ROOTFS/usr/bin/dmesg"
+echo "-- 锁屏与自动登录（screen.* 工具族依赖）--"
+# screen.*：让 agent 能锁屏/解锁会话、配置自动登录、设置空闲超时。
+# loginctl（systemd-sysv·已在 debootstrap --include）：会话锁屏/解锁/激活/终止。
+# greetd（可选·COSMIC 默认 greeter）：screen.autologin 配置目标。
+#   cosmic-greeter 基于 greetd，若 COSMIC_APPS_OPTIONAL 中的 cosmic-greeter 已烤入则 greetd 配置可用。
+# systemd-logind 配置目录（/etc/systemd/logind.conf.d/）：screen.idle_timeout 写入目标·运行时创建。
+check        "loginctl (systemd)"     "$ROOTFS/usr/bin/loginctl"
+check_soft   "greetd 配置目录"        "$ROOTFS/etc/greetd"
+check_soft   "GDM 配置目录"           "$ROOTFS/etc/gdm3"
+check_soft   "SDDM 配置目录"          "$ROOTFS/etc/sddm"
+check_soft   "LightDM 配置目录"       "$ROOTFS/etc/lightdm"
+check_soft   "systemd-logind 配置目录" "$ROOTFS/etc/systemd/logind.conf.d"
 echo "-- 集群网络方案（H-5 WireGuard / H-3 热点 / H-4 网盘）--"
 check "wg"            "$ROOTFS/usr/bin/wg"
 check "wg-quick"      "$ROOTFS/usr/bin/wg-quick"
