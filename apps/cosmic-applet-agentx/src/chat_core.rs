@@ -236,3 +236,137 @@ where
     }
     Ok(())
 }
+
+// ─── T-PROJ-2：投影层（检查点推送 + 人类反馈） ───────────────────────────────
+
+/// 推送事件类型：侧栏从 SSE `/push` 收到的文本可能是 JSON 信封或纯文本。
+/// JSON 信封按 `type` 字段分发；纯文本走原有对话气泡路径。
+#[derive(Debug, Clone)]
+pub enum PushEvent {
+    /// 纯文本消息（原有 /notify 通道）。
+    Text(String),
+    /// 检查点推送（agent 请求人类审阅）。
+    Checkpoint {
+        checkpoint_id: String,
+        task_id: String,
+        summary: String,
+        payload_type: String,
+        requires_review: bool,
+    },
+    /// 反馈回执（已审阅·用于多端同步）。
+    Feedback {
+        checkpoint_id: String,
+        task_id: String,
+        decision: String,
+    },
+}
+
+/// 解析 SSE 推送文本为 PushEvent。
+/// 非合法 JSON 或缺少 type 字段 → 当作纯文本处理（向后兼容）。
+pub fn parse_push_event(text: &str) -> PushEvent {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('{') {
+        return PushEvent::Text(text.to_string());
+    }
+    let v: serde_json::Value = match serde_json::from_str(trimmed) {
+        Ok(v) => v,
+        Err(_) => return PushEvent::Text(text.to_string()),
+    };
+    let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    match kind {
+        "checkpoint" => {
+            let checkpoint_id = v.get("checkpoint_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let task_id = v.get("task_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let summary = v.get("summary").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let payload_type = v.get("payload_type").and_then(|x| x.as_str()).unwrap_or("text").to_string();
+            let requires_review = v.get("requires_review").and_then(|x| x.as_bool()).unwrap_or(true);
+            PushEvent::Checkpoint { checkpoint_id, task_id, summary, payload_type, requires_review }
+        }
+        "projection_feedback" => {
+            let checkpoint_id = v.get("checkpoint_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let task_id = v.get("task_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let decision = v.get("decision").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            PushEvent::Feedback { checkpoint_id, task_id, decision }
+        }
+        _ => PushEvent::Text(text.to_string()),
+    }
+}
+
+/// 拉取待审阅检查点列表 → 简化结构（侧栏渲染卡片用）。失败返空 Vec。
+pub async fn fetch_pending_projections() -> Vec<PendingCheckpoint> {
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let resp = match client
+        .get(format!("{API_BASE}/api/v1/ax/projection/pending"))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+    let json: serde_json::Value = match resp.json().await {
+        Ok(j) => j,
+        Err(_) => return Vec::new(),
+    };
+    let arr = json.get("pending").and_then(|p| p.as_array());
+    match arr {
+        Some(arr) => arr.iter().map(parse_pending_checkpoint).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// 待审阅检查点（侧栏卡片渲染用·字段宽松解析）。
+#[derive(Debug, Clone)]
+pub struct PendingCheckpoint {
+    pub id: String,
+    pub task_id: String,
+    pub summary: String,
+    pub created_at: u64,
+    pub requires_review: bool,
+}
+
+fn parse_pending_checkpoint(v: &serde_json::Value) -> PendingCheckpoint {
+    PendingCheckpoint {
+        id: v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        task_id: v.get("task_id").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        summary: v.get("summary").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        created_at: v.get("created_at").and_then(|x| x.as_u64()).unwrap_or(0),
+        requires_review: v.get("requires_review").and_then(|x| x.as_bool()).unwrap_or(true),
+    }
+}
+
+/// 提交人类反馈 → 成功返回 true。失败返 false（侧栏显示重试提示）。
+pub async fn submit_projection_feedback(
+    checkpoint_id: &str,
+    decision: &str,
+    comment: Option<String>,
+) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let body = serde_json::json!({
+        "decision": decision,
+        "comment": comment,
+    });
+    let resp = client
+        .post(format!(
+            "{API_BASE}/api/v1/ax/projection/{checkpoint_id}/feedback"
+        ))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("agentx-api 未响应（{e}）"))?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        Err(format!("HTTP {status}: {body}"))
+    }
+}

@@ -125,9 +125,9 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/templates", get(list_templates))
         .route("/api/v1/ax/ota/updates", get(agentx_ota_updates))
         .route("/api/v1/ax/agents", post(create_agent))
-        .route("/api/v1/ax/agents/{agent_id}/bind", post(bind_agent))
+        .route("/api/v1/ax/agents/:agent_id/bind", post(bind_agent))
         .route(
-            "/api/v1/ax/agents/{agent_id}/test-run",
+            "/api/v1/ax/agents/:agent_id/test-run",
             post(test_run_agent),
         )
         .route(
@@ -135,15 +135,15 @@ fn agentx_router(state: AppState) -> Router {
             get(list_runtimes).post(register_runtime),
         )
         .route(
-            "/api/v1/ax/runtimes/{runtime_id}/heartbeat",
+            "/api/v1/ax/runtimes/:runtime_id/heartbeat",
             post(record_heartbeat),
         )
         .route(
-            "/api/v1/ax/runtimes/{runtime_id}/evidence",
+            "/api/v1/ax/runtimes/:runtime_id/evidence",
             get(runtime_evidence).post(record_runtime_evidence),
         )
         .route("/api/v1/ax/runs", post(create_run))
-        .route("/api/v1/ax/runs/{run_id}", get(get_run))
+        .route("/api/v1/ax/runs/:run_id", get(get_run))
         // ── 对话端点：applet 通过此端点连 AgentX LLM 对话 ──
         .route("/api/v1/ax/chat", post(chat))
         // ── LLM 配置：applet 设置表单读/写 llm.json（写后即时 reload） ──
@@ -153,8 +153,13 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/push", get(push_stream))
         // ── 产能数据：订阅权益 + 本月用量合并（WP-3a #15 数据层）──
         .route("/api/v1/ax/capacity", get(get_capacity))
+        // ── T-PROJ-2 投影层：检查点推送 + 人类反馈端点 ──
+        .route("/api/v1/ax/projection/pending", get(projection_pending))
+        .route("/api/v1/ax/projection/:id", get(projection_get))
+        .route("/api/v1/ax/projection/:id/feedback", post(projection_feedback))
+        .route("/api/v1/ax/projection/notify", post(projection_notify))
         .with_state(state)
-}
+    }
 
 async fn health() -> impl IntoResponse {
     Json(serde_json::json!({"status":"ok","service":"agentx-api","chat_endpoint":"/api/v1/ax/chat"}))
@@ -622,6 +627,169 @@ fn api_response<T: serde::Serialize>(
     }
 }
 
+// ─── T-PROJ-2 投影层端点 ─────────────────────────────────────────────────────
+
+/// GET /api/v1/ax/projection/pending — 列出待人类审阅的检查点（侧栏拉取展示）。
+async fn projection_pending(State(state): State<AppState>) -> impl IntoResponse {
+    let store = product_agentx::projection_manager::ProjectionStore::open(state.storage_path.clone());
+    match store.list_pending() {
+        Ok(pending) => Json(serde_json::json!({
+            "pending": pending,
+            "count": pending.len(),
+        })),
+        Err(e) => Json(serde_json::json!({
+            "pending": [],
+            "count": 0,
+            "error": e.to_string(),
+        })),
+    }
+    .into_response()
+}
+
+/// GET /api/v1/ax/projection/{id} — 查询单个检查点详情（侧栏点开卡片时拉取）。
+async fn projection_get(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    let store = product_agentx::projection_manager::ProjectionStore::open(state.storage_path.clone());
+    match store.get_checkpoint(&id) {
+        Ok(cp) => Json(cp).into_response(),
+        Err(e) => {
+            let status = match e {
+                product_agentx::projection_manager::ProjectionError::CheckpointNotFound(_) => StatusCode::NOT_FOUND,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
+        }
+    }
+}
+
+/// POST /api/v1/ax/projection/{id}/feedback — 人类提交审阅反馈（Approve/Reject/Modify）。
+///
+/// 请求体：{ "decision": "approve"|"reject"|"modify", "comment": "...", "modifications": [...], "reviewer": "..." }
+/// 写入 checkpoint.human_feedback · 推送反馈回执到 daemon（经 push_tx 广播）。
+async fn projection_feedback(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+    Json(payload): Json<ProjectionFeedbackRequest>,
+) -> impl IntoResponse {
+    let decision = match payload.decision.trim().to_lowercase().as_str() {
+        "approve" | "ok" | "yes" => product_agentx::projection_manager::ReviewDecision::Approve,
+        "reject" | "no" | "deny" => product_agentx::projection_manager::ReviewDecision::Reject,
+        "modify" | "change" => product_agentx::projection_manager::ReviewDecision::Modify,
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "invalid_decision",
+                    "supported": ["approve", "reject", "modify"],
+                    "got": other,
+                })),
+            )
+                .into_response()
+        }
+    };
+
+    let feedback = product_agentx::projection_manager::HumanFeedback {
+        decision,
+        comment: payload.comment,
+        modifications: payload
+            .modifications
+            .unwrap_or_default()
+            .into_iter()
+            .map(product_agentx::projection_manager::Modification::from)
+            .collect(),
+        timestamp: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        reviewer: payload.reviewer.unwrap_or_else(|| "human".to_string()),
+    };
+
+    let store = product_agentx::projection_manager::ProjectionStore::open(state.storage_path.clone());
+    match store.submit_feedback(&id, feedback) {
+        Ok(cp) => {
+            // 广播反馈回执给 daemon / agent 进程（经现有 push_tx 通道）
+            let envelope = serde_json::json!({
+                "type": "projection_feedback",
+                "checkpoint_id": cp.id,
+                "task_id": cp.task_id,
+                "decision": match cp.human_feedback.as_ref().map(|f| f.decision.clone()) {
+                    Some(product_agentx::projection_manager::ReviewDecision::Approve) => "approve",
+                    Some(product_agentx::projection_manager::ReviewDecision::Reject) => "reject",
+                    Some(product_agentx::projection_manager::ReviewDecision::Modify) => "modify",
+                    None => "unknown",
+                },
+            });
+            let _ = state.push_tx.send(envelope.to_string());
+            Json(cp).into_response()
+        }
+        Err(e) => {
+            let status = match e {
+                product_agentx::projection_manager::ProjectionError::CheckpointNotFound(_) => StatusCode::NOT_FOUND,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            (status, Json(serde_json::json!({ "error": e.to_string() }))).into_response()
+        }
+    }
+}
+
+/// POST /api/v1/ax/projection/notify — daemon/agent 推送一个检查点事件到所有已连接侧栏。
+///
+/// 请求体：{ "checkpoint_id": "cp_xxx", "task_id": "...", "summary": "...", "payload_type": "text" }
+/// 广播为 JSON 信封到 push_tx · 侧栏 SSE 订阅 /push 接收并按 type 字段分发。
+async fn projection_notify(
+    State(state): State<AppState>,
+    Json(payload): Json<ProjectionNotifyRequest>,
+) -> impl IntoResponse {
+    let envelope = serde_json::json!({
+        "type": "checkpoint",
+        "checkpoint_id": payload.checkpoint_id,
+        "task_id": payload.task_id,
+        "summary": payload.summary,
+        "payload_type": payload.payload_type,
+        "requires_review": payload.requires_review.unwrap_or(true),
+    });
+    let receivers = state.push_tx.send(envelope.to_string()).unwrap_or(0);
+    Json(serde_json::json!({ "status": "ok", "delivered_to": receivers })).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectionFeedbackRequest {
+    decision: String,
+    comment: Option<String>,
+    modifications: Option<Vec<ProductAgentXModification>>,
+    /// 反馈提供者（人类用户 ID·可选·缺省 "human"）。
+    reviewer: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProductAgentXModification {
+    target: String,
+    instruction: String,
+    #[serde(default)]
+    expected_value: Option<serde_json::Value>,
+}
+
+impl From<ProductAgentXModification> for product_agentx::projection_manager::Modification {
+    fn from(m: ProductAgentXModification) -> Self {
+        Self {
+            target: m.target,
+            instruction: m.instruction,
+            expected_value: m.expected_value,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectionNotifyRequest {
+    checkpoint_id: String,
+    task_id: String,
+    summary: String,
+    payload_type: String,
+    requires_review: Option<bool>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -773,5 +941,212 @@ mod tests {
         assert_eq!(json["reason"], "no_credential");
         // 不含 500 或任何 error body
         assert!(json.get("error").is_none());
+    }
+
+    // ─── T-PROJ-2 投影层端点单测 ───────────────────────────────────────────────
+
+    /// 用临时目录构造独立 test_state（避免测试间共享 /tmp/agentx-api-test）。
+    fn test_state_with_temp_dir() -> (AppState, tempfile::TempDir) {
+        let temp = tempfile::tempdir().expect("create temp dir");
+        let storage_path = temp.path().to_path_buf();
+        let (push_tx, _) = broadcast::channel::<String>(PUSH_CHANNEL_CAPACITY);
+        let state = AppState {
+            api: AgentXApiService::new(),
+            shell: Arc::new(RuntimeShell::new(storage_path.clone())),
+            push_tx,
+            storage_path,
+        };
+        (state, temp)
+    }
+
+    /// 投影端点路由可达：4 个新路由都不返回 404。
+    #[tokio::test]
+    async fn test_projection_routes_not_404() {
+        let (state, _temp) = test_state_with_temp_dir();
+        let app = agentx_router(state);
+        // GET /pending
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ax/projection/pending")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(resp.status(), StatusCode::NOT_FOUND);
+
+        // POST /notify
+        let notify_body = serde_json::json!({
+            "checkpoint_id": "cp_test",
+            "task_id": "task_test",
+            "summary": "test summary",
+            "payload_type": "text",
+        });
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ax/projection/notify")
+                    .header("content-type", "application/json")
+                    .body(Body::from(notify_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_ne!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// 端到端：先在 ProjectionStore 创建 checkpoint → GET /pending 列出 →
+    /// POST /feedback 提交反馈 → 再次 GET /pending 不再列出。
+    #[tokio::test]
+    async fn test_projection_pending_feedback_e2e() {
+        let (state, _temp) = test_state_with_temp_dir();
+
+        // ① 直接通过 ProjectionStore 创建一个待审阅 checkpoint
+        let store = product_agentx::projection_manager::ProjectionStore::open(state.storage_path.clone());
+        let cp = store
+            .checkpoint(
+                "task_e2e",
+                "agent_e2e",
+                product_agentx::projection_manager::RenderPayload::Text {
+                    content: "hello world".to_string(),
+                },
+                Some("E2E 测试摘要".to_string()),
+                Some(300),
+            )
+            .expect("create checkpoint");
+        let cp_id = cp.id.clone();
+
+        // ② GET /pending → 应包含刚创建的 checkpoint
+        let app = agentx_router(state.clone());
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ax/projection/pending")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 65536).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let pending = json["pending"].as_array().expect("pending is array");
+        assert!(pending.iter().any(|p| p["id"] == cp_id), "checkpoint should be pending");
+
+        // ③ GET /{id} → 返回 checkpoint 详情
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/ax/projection/{cp_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 65536).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["id"], cp_id);
+        assert_eq!(json["task_id"], "task_e2e");
+
+        // ④ POST /{id}/feedback → approve
+        let feedback_body = serde_json::json!({
+            "decision": "approve",
+            "comment": "looks good",
+            "reviewer": "tester",
+        });
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/ax/projection/{cp_id}/feedback"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(feedback_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 65536).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["status"], "approved");
+
+        // ⑤ 再次 GET /pending → 不再包含此 checkpoint
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ax/projection/pending")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), 65536).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let pending = json["pending"].as_array().expect("pending is array");
+        assert!(
+            !pending.iter().any(|p| p["id"] == cp_id),
+            "approved checkpoint should not be pending"
+        );
+    }
+
+    /// POST /feedback 对不存在的 checkpoint_id 返回 404。
+    #[tokio::test]
+    async fn test_projection_feedback_not_found_returns_404() {
+        let (state, _temp) = test_state_with_temp_dir();
+        let app = agentx_router(state);
+        let feedback_body = serde_json::json!({ "decision": "approve" });
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ax/projection/cp_nonexistent/feedback")
+                    .header("content-type", "application/json")
+                    .body(Body::from(feedback_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// POST /feedback 对非法 decision 返回 400。
+    #[tokio::test]
+    async fn test_projection_feedback_invalid_decision_returns_400() {
+        let (state, _temp) = test_state_with_temp_dir();
+        // 先创建一个 checkpoint
+        let store = product_agentx::projection_manager::ProjectionStore::open(state.storage_path.clone());
+        let cp = store
+            .checkpoint(
+                "task_invalid",
+                "agent_invalid",
+                product_agentx::projection_manager::RenderPayload::Text {
+                    content: "test".to_string(),
+                },
+                None,
+                None,
+            )
+            .unwrap();
+
+        let app = agentx_router(state);
+        let feedback_body = serde_json::json!({ "decision": "invalid_choice" });
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/ax/projection/{}/feedback", cp.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(feedback_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 }

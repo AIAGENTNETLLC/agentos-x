@@ -51,6 +51,17 @@ pub mod camera_manager;
 pub mod bio_manager;
 pub mod process_manager;
 pub mod projection_manager;
+pub mod state_checkpoint;
+pub mod audit_chain;
+pub mod plan_replan;
+pub mod task_control;
+pub mod preference_store;
+// ─── Wave 7 Batch 2：能力进化 + 多模态输入（P2/P3） ──────────────────────────
+pub mod capability_combination;
+pub mod capability_planner;
+pub mod intent_parser;
+pub mod voice_input;
+pub mod gesture_input;
 pub mod coordinator;
 pub mod credential;
 pub mod delivery;

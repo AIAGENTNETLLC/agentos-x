@@ -15,7 +15,8 @@
 // applet（顶栏 popup 入口）保留不动；侧栏是并行的第二 binary，复用同库。
 
 use cosmic_applet_agentx::chat_core::{
-    ChatMessage, build_history, push_stream, send_chat,
+    ChatMessage, PendingCheckpoint, build_history, fetch_pending_projections, parse_push_event,
+    push_stream, send_chat, submit_projection_feedback,
 };
 use cosmic_applet_agentx::{fl, i18n};
 use cosmic::{
@@ -68,6 +69,10 @@ struct AgentXSidebar {
     input: String,
     /// true = 正在等 agent 回复（禁止重复发送）。
     waiting: bool,
+    /// T-PROJ-2：待审阅检查点列表（侧栏顶部展示卡片 + Approve/Reject/Modify 按钮）。
+    pending_checkpoints: Vec<PendingCheckpoint>,
+    /// 已审阅的 checkpoint id 集合（避免重复显示按钮·UI 立即反馈）。
+    reviewed_checkpoint_ids: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,9 +81,22 @@ enum Message {
     Send,
     /// agentx-api 返回回复文字（Ok）或错误描述（Err）。
     AgentReply(Result<String, String>),
-    /// daemon 经 SSE 主动推来的消息。
+    /// daemon 经 SSE 主动推来的消息（可能是文本或检查点信封）。
     PushReceived(String),
     ToggleLanguage,
+    // ── T-PROJ-2 投影层交互 ──
+    /// 拉取待审阅检查点列表完成。
+    PendingCheckpointsLoaded(Vec<PendingCheckpoint>),
+    /// 用户点击 Approve。
+    ApproveCheckpoint(String),
+    /// 用户点击 Reject。
+    RejectCheckpoint(String),
+    /// 用户点击 Modify（暂同 Approve 的简化路径·后续可弹修改框）。
+    ModifyCheckpoint(String),
+    /// 反馈提交完成（Ok=checkpoint_id·Err=错误描述）。
+    FeedbackSubmitted(Result<String, String>),
+    /// 手动刷新待审阅列表。
+    RefreshPending,
 }
 
 // ─── Application impl ────────────────────────────────────────────────────────
@@ -100,6 +118,8 @@ impl cosmic::Application for AgentXSidebar {
             messages: vec![ChatMessage::greeting()],
             input: String::new(),
             waiting: false,
+            pending_checkpoints: Vec::new(),
+            reviewed_checkpoint_ids: std::collections::HashSet::new(),
         };
 
         // 开机即建右侧常驻 layer surface（照 cosmic-notifications 范式）。
@@ -174,8 +194,35 @@ impl cosmic::Application for AgentXSidebar {
             }
 
             Message::PushReceived(text) => {
-                if !text.trim().is_empty() {
-                    self.messages.push(ChatMessage::agent(text));
+                if text.trim().is_empty() {
+                    return Task::none();
+                }
+                // T-PROJ-2：按 JSON 信封 type 分发·纯文本走对话气泡。
+                match parse_push_event(&text) {
+                    cosmic_applet_agentx::chat_core::PushEvent::Text(s) => {
+                        self.messages.push(ChatMessage::agent(s));
+                    }
+                    cosmic_applet_agentx::chat_core::PushEvent::Checkpoint { checkpoint_id, summary, .. } => {
+                        // 收到检查点推送 → 立即拉取最新 pending 列表刷新 UI。
+                        let load_task = Task::perform(
+                            fetch_pending_projections(),
+                            |list| Action::App(Message::PendingCheckpointsLoaded(list)),
+                        );
+                        // 同时在对话流里提示有新检查点。
+                        if !summary.is_empty() {
+                            self.messages.push(ChatMessage::agent(
+                                format!("📥 新检查点待审阅：{summary}"),
+                            ));
+                        }
+                        return load_task;
+                    }
+                    cosmic_applet_agentx::chat_core::PushEvent::Feedback { checkpoint_id, decision, .. } => {
+                        // 多端同步：其它端已审阅 → 本端标记为已审阅·UI 立即反馈。
+                        self.reviewed_checkpoint_ids.insert(checkpoint_id.clone());
+                        self.messages.push(ChatMessage::agent(
+                            format!("✅ 检查点 {checkpoint_id} 已{decision}（其它端已处理）"),
+                        ));
+                    }
                 }
                 Task::none()
             }
@@ -184,6 +231,58 @@ impl cosmic::Application for AgentXSidebar {
                 let next = if i18n::current_language() == "zh" { "en" } else { "zh-CN" };
                 i18n::set_language(next);
                 Task::none()
+            }
+
+            // ── T-PROJ-2 投影层交互 ──
+            Message::RefreshPending => {
+                Task::perform(fetch_pending_projections(), |list| {
+                    Action::App(Message::PendingCheckpointsLoaded(list))
+                })
+            }
+
+            Message::PendingCheckpointsLoaded(list) => {
+                self.pending_checkpoints = list;
+                Task::none()
+            }
+
+            Message::ApproveCheckpoint(id) => {
+                self.reviewed_checkpoint_ids.insert(id.clone());
+                Task::perform(
+                    submit_projection_feedback(&id, "approve", None),
+                    move |r| Action::App(Message::FeedbackSubmitted(r.map(|_| id.clone()))),
+                )
+            }
+
+            Message::RejectCheckpoint(id) => {
+                self.reviewed_checkpoint_ids.insert(id.clone());
+                Task::perform(
+                    submit_projection_feedback(&id, "reject", None),
+                    move |r| Action::App(Message::FeedbackSubmitted(r.map(|_| id.clone()))),
+                )
+            }
+
+            Message::ModifyCheckpoint(id) => {
+                self.reviewed_checkpoint_ids.insert(id.clone());
+                Task::perform(
+                    submit_projection_feedback(&id, "modify", None),
+                    move |r| Action::App(Message::FeedbackSubmitted(r.map(|_| id.clone()))),
+                )
+            }
+
+            Message::FeedbackSubmitted(result) => {
+                match result {
+                    Ok(id) => {
+                        self.messages.push(ChatMessage::agent(format!("✅ 反馈已提交：{id}")));
+                        // 反馈成功后刷新 pending 列表（已审阅项会从列表移除）。
+                        Task::perform(fetch_pending_projections(), |list| {
+                            Action::App(Message::PendingCheckpointsLoaded(list))
+                        })
+                    }
+                    Err(e) => {
+                        self.messages.push(ChatMessage::agent(format!("⚠️ 反馈提交失败：{e}")));
+                        Task::none()
+                    }
+                }
             }
         }
     }
@@ -211,14 +310,28 @@ impl AgentXSidebar {
     }
 
     fn chat_view(&self) -> Element<'_, Message> {
-        // ── 标题栏：标题 + 语言切换 ──
+        // ── 标题栏：标题 + 刷新待审 + 语言切换 ──
         let header = row![
             text(fl!("popup-title")).size(16).width(Length::Fill),
+            button::text("⟳").on_press(Message::RefreshPending),
             button::text(fl!("lang-switch")).on_press(Message::ToggleLanguage),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
         .padding([10, 12]);
+
+        // ── T-PROJ-2：待审阅检查点卡片列表（在消息区上方）──
+        let mut content_column = column![header, Self::divider()]
+            .spacing(0)
+            .width(Length::Fill);
+
+        // 渲染每张检查点卡片（含 Approve/Reject/Modify 三个按钮）。
+        for cp in &self.pending_checkpoints {
+            if self.reviewed_checkpoint_ids.contains(&cp.id) {
+                continue; // 已审阅·UI 立即反馈·等下次刷新移除。
+            }
+            content_column = content_column.push(Self::checkpoint_card(cp));
+        }
 
         // ── 消息气泡列表（与 applet popup 同款左右对齐气泡）──
         let bubbles: Vec<Element<'_, Message>> = self
@@ -260,6 +373,8 @@ impl AgentXSidebar {
         let msg_list =
             scrollable(column(bubbles).spacing(8).padding([8, 12])).height(Length::Fill);
 
+        content_column = content_column.push(msg_list);
+
         // ── 底部输入区 ──
         let send_btn = if self.waiting {
             button::standard(fl!("sending")).width(Length::Fixed(72.0))
@@ -281,9 +396,11 @@ impl AgentXSidebar {
         .align_y(Alignment::Center)
         .padding([8, 12]);
 
+        content_column = content_column.push(input_row);
+
         // 整条侧栏背景（layer surface 默认透明，给它铺底色才像一块面板）。
         container(
-            column![header, Self::divider(), msg_list, input_row]
+            content_column
                 .width(Length::Fill)
                 .height(Length::Fill),
         )
@@ -297,6 +414,49 @@ impl AgentXSidebar {
             }
         })
         .into()
+    }
+
+    /// T-PROJ-2：单张待审阅检查点卡片（摘要 + Approve/Reject/Modify 三按钮）。
+    fn checkpoint_card(cp: &PendingCheckpoint) -> Element<'_, Message> {
+        let summary_text = if cp.summary.is_empty() {
+            format!("📥 待审阅检查点\n{}", cp.id)
+        } else {
+            format!("📥 待审阅检查点\n{}", cp.summary)
+        };
+
+        let summary = text(summary_text).size(13).width(Length::Fill);
+
+        let btn_row = row![
+            button::standard("✓ Approve")
+                .on_press(Message::ApproveCheckpoint(cp.id.clone()))
+                .width(Length::Fill),
+            button::standard("✗ Reject")
+                .on_press(Message::RejectCheckpoint(cp.id.clone()))
+                .width(Length::Fill),
+            button::standard("✎ Modify")
+                .on_press(Message::ModifyCheckpoint(cp.id.clone()))
+                .width(Length::Fill),
+        ]
+        .spacing(4)
+        .padding([4, 8]);
+
+        container(column![summary, btn_row].spacing(4).padding([6, 8]))
+            .width(Length::Fill)
+            .style(|theme: &cosmic::Theme| {
+                let cosmic = theme.cosmic();
+                cosmic::widget::container::Style {
+                    background: Some(cosmic::iced::Background::Color(
+                        cosmic.bg_component_color().into(),
+                    )),
+                    border: cosmic::iced::Border {
+                        radius: 8.0.into(),
+                        width: 1.0,
+                        color: cosmic.accent_color().into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .into()
     }
 }
 

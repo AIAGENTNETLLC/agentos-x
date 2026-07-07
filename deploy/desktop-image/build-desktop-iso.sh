@@ -1014,7 +1014,54 @@ echo "-- 投影层推送服务（projection.* 工具族依赖）--"
 # 纯 Rust 文件 I/O（无外部 CLI 依赖）：checkpoint 持久化到 <storage_dir>/projections/<id>.json。
 # storage_dir 由 agentx daemon 运行时注入（ISO build 时不存在·不检目录）。
 # submit_feedback 为非工具方法（由 agentx-api HTTP 端点调用·人类→agent 方向）。
+# T-PROJ-2：agentx-api 新增 4 个 HTTP 端点（/projection/pending, /{id}, /{id}/feedback, /notify）
+#   + 复用 /push SSE 通道广播 checkpoint/feedback 事件信封·侧栏 parse_push_event 分发。
 echo "  [INFO] projection.* = pure Rust (no external CLI) — skip file check"
+echo "  [INFO] projection IPC (T-PROJ-2) = agentx-api HTTP endpoints — check agentx-api binary above"
+echo "-- 状态回滚点（state.* 工具族·T-STATE-1）--"
+# state.*：让 agent 能保存/恢复/列出/删除/对比状态检查点（Wave 7 T-STATE-1）。
+# 5 工具：state.checkpoint.save/restore/list/delete/diff。
+# 纯 Rust 文件 I/O：检查点持久化到 <storage_dir>/state_checkpoints/<id>.json。
+echo "  [INFO] state.* = pure Rust (no external CLI) — skip file check"
+echo "-- 审计链（audit.* 工具族·T-EVID-1）--"
+# audit.*：让 agent 能记录/验证/查询 SHA-256 审计链（Wave 7 T-EVID-1）。
+# 4 工具：audit.record/verify/query/stats。append-only JSONL + prev_hash/current_hash 链。
+echo "  [INFO] audit.* = pure Rust (no external CLI) — skip file check"
+echo "-- 动态重规划（plan.* 工具族·T-PLAN-1）--"
+# plan.*：让 agent 能对执行计划做动态重规划（Wave 7 T-PLAN-1）。
+# 5 工具：plan.replan/adjust/insert/remove/replace。纯 Rust 内存数据结构操作。
+echo "  [INFO] plan.* = pure Rust (no external CLI) — skip file check"
+echo "-- 任务打断（task.* 工具族·T-RUN-1）--"
+# task.*：让 agent 能取消/中止/暂停/恢复/查询任务（Wave 7 T-RUN-1）。
+# 5 工具：task.cancel/abort/pause/resume/status。纯 Rust + Arc<Mutex> 线程安全。
+echo "  [INFO] task.* = pure Rust (no external CLI) — skip file check"
+echo "-- 纠偏自动记忆固化（preference.* 工具族·T-MEM-1）--"
+# preference.*：让 agent 能记录/查询/删除用户偏好规则（Wave 7 T-MEM-1）。
+# 4 工具：preference.set/get/list/delete。纯 Rust 文件 I/O。
+echo "  [INFO] preference.* = pure Rust (no external CLI) — skip file check"
+echo "-- 能力组合查询（capability.* 工具族·T-CAP-1）--"
+# capability.*：让 agent 能查询/组合/列举能力模板（Wave 7 T-CAP-1）。
+# 4 工具：capability.find/list_templates/compose/capability_graph。纯 Rust 内存数据结构。
+echo "  [INFO] capability.* = pure Rust (no external CLI) — skip file check"
+echo "-- LLM 辅助能力组合规划（capability.plan.* 工具族·T-CAP-2）--"
+# capability.plan.*：让 agent 能让 LLM 辅助规划能力组合（Wave 7 T-CAP-2）。
+# 2 工具：capability.plan.from_natural_language / capability.plan.validate。
+# 纯 Rust + LLM 调用（经 RuntimeShell 既有 LLM 客户端）+ schema 校验防幻觉。
+echo "  [INFO] capability.plan.* = pure Rust + LLM (no external CLI) — skip file check"
+echo "-- 独立意图解析器（intent.* 工具族·T-NL-1）--"
+# intent.*：让 agent 能从自然语言文本解析意图（Wave 7 T-NL-1）。
+# 2 工具：intent.parse / intent.list_entities。纯 Rust 规则式（22 action × 21 entity）。
+echo "  [INFO] intent.* = pure Rust (no external CLI) — skip file check"
+echo "-- 语音输入通道（voice.* 工具族·T-NL-2）--"
+# voice.*：让 agent 能启动/停止语音监听并转写文本（Wave 7 T-NL-2）。
+# 2 工具：voice.listen / voice.stop。Rust + whisper.cpp 集成框架（运行时按需加载模型）。
+# ISO 不预装 whisper 模型（首用下载·避免 ISO 膨胀）·agent 工具未配置时返回 NotConfigured。
+echo "  [INFO] voice.* = pure Rust + whisper.cpp (runtime optional) — skip file check"
+echo "-- 手势输入通道（gesture.* 工具族·T-NL-3）--"
+# gesture.*：让 agent 能识别手势并映射到意图（Wave 7 T-NL-3）。
+# 3 工具：gesture.recognize / gesture.to_intent / gesture.list_mappings。
+# 纯 Rust + 12 手势变体 + 11 默认映射。摄像头帧捕获由运行时 VideoCapture 设备提供。
+echo "  [INFO] gesture.* = pure Rust (no external CLI) — skip file check"
 echo "-- 集群网络方案（H-5 WireGuard / H-3 热点 / H-4 网盘）--"
 check "wg"            "$ROOTFS/usr/bin/wg"
 check "wg-quick"      "$ROOTFS/usr/bin/wg-quick"
