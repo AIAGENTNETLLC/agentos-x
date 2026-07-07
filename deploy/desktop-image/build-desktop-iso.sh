@@ -1002,6 +1002,12 @@ check        "fprintd-verify"         "$ROOTFS/usr/bin/fprintd-verify"
 check        "fprintd-enroll"         "$ROOTFS/usr/bin/fprintd-enroll"
 check        "fprintd-delete"         "$ROOTFS/usr/bin/fprintd-delete"
 check_soft   "libfprint-2-2"         "$ROOTFS/usr/lib/x86_64-linux-gnu/libfprint-2.so.2"
+echo "-- 裸进程控制（process.* 工具族依赖）--"
+# process.*：让 agent 能列出/查询/查找/杀/树/资源/cgroup/top 裸进程。
+# kill：procps-ng 提供（Ubuntu 默认装·进程信号发送）。
+# /proc：内核自动挂载（runtime 必有·ISO build 时 rootfs 未 boot 故不检 /proc 目录）。
+# 解析 /proc/<pid>/{status,stat,cmdline,io,cgroup} 不依赖外部 CLI·最可靠跨发行版。
+check        "kill (procps-ng)"       "$ROOTFS/bin/kill"
 echo "-- 集群网络方案（H-5 WireGuard / H-3 热点 / H-4 网盘）--"
 check "wg"            "$ROOTFS/usr/bin/wg"
 check "wg-quick"      "$ROOTFS/usr/bin/wg-quick"

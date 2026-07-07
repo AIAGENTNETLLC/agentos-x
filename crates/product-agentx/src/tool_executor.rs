@@ -3785,6 +3785,146 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ─── process.* — 裸进程控制（PID/信号/cgroup/资源） ──────────────────────
+    //
+    // - process.list      — 列出所有进程（读 /proc）
+    // - process.get       — 查询指定 PID 详情（/proc/<pid>/{status,stat,cmdline,io}）
+    // - process.find      — 按名查找进程（pgrep 等价·读 /proc + 按名匹配）
+    // - process.kill      — 发信号给进程（kill -<signal> <pid>·白名单信号名）
+    // - process.tree      — 进程树（读 /proc 构建 PPID 树·pstree 等价）
+    // - process.resources — 资源占用（CPU/内存/IO·读 /proc/<pid>/{stat,status,io}）
+    // - process.cgroup    — cgroup 信息（读 /proc/<pid>/cgroup·v1/v2 兼容）
+    // - process.top       — Top N 进程（按 CPU/内存排序 + limit）
+
+    fn process_list(&self) -> AgentXConversationToolResult {
+        match crate::process_manager::process_list() {
+            Ok(list) => AgentXConversationToolResult {
+                tool_name: "process.list".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&list).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("process.list", &e.to_string()),
+        }
+    }
+
+    fn process_get(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(pid) = required_u32_arg(args, &["pid", "process_id"]) else {
+            return failed_tool("process.get", "pid is required");
+        };
+        match crate::process_manager::process_get(pid) {
+            Ok(detail) => AgentXConversationToolResult {
+                tool_name: "process.get".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&detail).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("process.get", &e.to_string()),
+        }
+    }
+
+    fn process_find(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["name", "process_name", "pattern"]) else {
+            return failed_tool("process.find", "name (process name pattern) is required");
+        };
+        match crate::process_manager::process_find(&name) {
+            Ok(list) => AgentXConversationToolResult {
+                tool_name: "process.find".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&list).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("process.find", &e.to_string()),
+        }
+    }
+
+    fn process_kill(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(pid) = required_u32_arg(args, &["pid", "process_id"]) else {
+            return failed_tool("process.kill", "pid is required");
+        };
+        let Some(signal) = required_string_arg(args, &["signal", "sig"]) else {
+            return failed_tool("process.kill", "signal (e.g. TERM/HUP/INT/KILL) is required");
+        };
+        match crate::process_manager::process_kill(pid, &signal) {
+            Ok(()) => AgentXConversationToolResult {
+                tool_name: "process.kill".to_string(),
+                status: "completed".to_string(),
+                output: json!({"pid": pid, "signal": signal.to_uppercase()}),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("process.kill", &e.to_string()),
+        }
+    }
+
+    fn process_tree(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(pid) = required_u32_arg(args, &["pid", "process_id"]) else {
+            return failed_tool("process.tree", "pid is required");
+        };
+        match crate::process_manager::process_tree(pid) {
+            Ok(tree) => AgentXConversationToolResult {
+                tool_name: "process.tree".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&tree).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("process.tree", &e.to_string()),
+        }
+    }
+
+    fn process_resources(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(pid) = required_u32_arg(args, &["pid", "process_id"]) else {
+            return failed_tool("process.resources", "pid is required");
+        };
+        match crate::process_manager::process_resources(pid) {
+            Ok(detail) => AgentXConversationToolResult {
+                tool_name: "process.resources".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&detail).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("process.resources", &e.to_string()),
+        }
+    }
+
+    fn process_cgroup(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(pid) = required_u32_arg(args, &["pid", "process_id"]) else {
+            return failed_tool("process.cgroup", "pid is required");
+        };
+        match crate::process_manager::process_cgroup(pid) {
+            Ok(cgroup) => AgentXConversationToolResult {
+                tool_name: "process.cgroup".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&cgroup).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("process.cgroup", &e.to_string()),
+        }
+    }
+
+    fn process_top(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let sort_by = required_string_arg(args, &["sort_by", "sort"])
+            .unwrap_or_else(|| "cpu".to_string());
+        let limit = required_u32_arg(args, &["limit", "n"])
+            .unwrap_or(10) as usize;
+        match crate::process_manager::process_top(&sort_by, limit) {
+            Ok(tops) => AgentXConversationToolResult {
+                tool_name: "process.top".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&tops).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("process.top", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -4119,6 +4259,14 @@ impl SystemAgentXToolExecutor {
             "bio.enroll",
             "bio.delete",
             "bio.status",
+            "process.list",
+            "process.get",
+            "process.find",
+            "process.kill",
+            "process.tree",
+            "process.resources",
+            "process.cgroup",
+            "process.top",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -6364,6 +6512,14 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "bio.enroll" => self.bio_enroll(args),
             "bio.delete" => self.bio_delete(args),
             "bio.status" => self.bio_status(),
+            "process.list" => self.process_list(),
+            "process.get" => self.process_get(args),
+            "process.find" => self.process_find(args),
+            "process.kill" => self.process_kill(args),
+            "process.tree" => self.process_tree(args),
+            "process.resources" => self.process_resources(args),
+            "process.cgroup" => self.process_cgroup(args),
+            "process.top" => self.process_top(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -6427,6 +6583,26 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
 
 fn required_string_arg(args: &serde_json::Value, keys: &[&str]) -> Option<String> {
     optional_string_arg(args, keys).filter(|value| !value.trim().is_empty())
+}
+
+/// 从 args 中按多个候选 key 提取 u32（支持 JSON 数字或字符串形式）。
+/// process.* 工具族用：pid/process_id 等。
+fn required_u32_arg(args: &serde_json::Value, keys: &[&str]) -> Option<u32> {
+    for key in keys {
+        if let Some(v) = args.get(*key) {
+            // 优先 JSON u64
+            if let Some(n) = v.as_u64() {
+                return Some(n as u32);
+            }
+            // 退化：字符串数字
+            if let Some(s) = v.as_str() {
+                if let Ok(n) = s.parse::<u32>() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// D-5：解析 skill step 的 action 字段为 (tool_name, args)。
@@ -10841,6 +11017,150 @@ mod persona_tool_tests {
             "bio.status",
         ] {
             assert!(bio_matches.contains(name), "missing tool: {name}");
+        }
+    }
+
+    // ─── process.* dispatch tests (裸进程控制) ────────────────────────────────
+
+    #[test]
+    fn process_get_dispatch_rejects_missing_pid() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_get(&json!({}));
+        assert_eq!(result.tool_name, "process.get");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("pid"));
+    }
+
+    #[test]
+    fn process_find_dispatch_rejects_missing_name() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_find(&json!({}));
+        assert_eq!(result.tool_name, "process.find");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("name"));
+    }
+
+    #[test]
+    fn process_kill_dispatch_rejects_missing_pid() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_kill(&json!({"signal": "TERM"}));
+        assert_eq!(result.tool_name, "process.kill");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("pid"));
+    }
+
+    #[test]
+    fn process_kill_dispatch_rejects_missing_signal() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_kill(&json!({"pid": 1234}));
+        assert_eq!(result.tool_name, "process.kill");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("signal"));
+    }
+
+    #[test]
+    fn process_kill_dispatch_rejects_invalid_signal() {
+        // 非白名单信号名应被校验拒绝
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_kill(&json!({"pid": 1234, "signal": "FOO"}));
+        assert_eq!(result.tool_name, "process.kill");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("invalid signal"));
+    }
+
+    #[test]
+    fn process_kill_dispatch_rejects_numeric_signal() {
+        // 禁裸数字信号（防 -9 注入）
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_kill(&json!({"pid": 1234, "signal": "9"}));
+        assert_eq!(result.tool_name, "process.kill");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("invalid signal"));
+    }
+
+    #[test]
+    fn process_kill_dispatch_rejects_invalid_pid() {
+        // PID=0 和 PID>4194304 应被拒绝
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_kill(&json!({"pid": 0, "signal": "TERM"}));
+        assert_eq!(result.tool_name, "process.kill");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("invalid pid"));
+    }
+
+    #[test]
+    fn process_tree_dispatch_rejects_missing_pid() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_tree(&json!({}));
+        assert_eq!(result.tool_name, "process.tree");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("pid"));
+    }
+
+    #[test]
+    fn process_resources_dispatch_rejects_missing_pid() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_resources(&json!({}));
+        assert_eq!(result.tool_name, "process.resources");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("pid"));
+    }
+
+    #[test]
+    fn process_cgroup_dispatch_rejects_missing_pid() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_cgroup(&json!({}));
+        assert_eq!(result.tool_name, "process.cgroup");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("pid"));
+    }
+
+    #[test]
+    fn process_top_dispatch_returns_completed_or_failed() {
+        // CI 是 macOS·无 /proc·应返回 failed（ProcNotAvailable）
+        // Linux 上应返回 completed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_top(&json!({"sort_by": "memory", "limit": 5}));
+        assert_eq!(result.tool_name, "process.top");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn process_list_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.process_list();
+        assert_eq!(result.tool_name, "process.list");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn process_tool_search_finds_process_tools() {
+        // 验证 KNOWN_TOOLS 已注册 process.* —— tool.search "process" + limit 50 应返回 8 个匹配
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "process", "limit": 50}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let process_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("process."))
+            .collect();
+        assert_eq!(
+            process_matches.len(),
+            8,
+            "expected 8 process.* tools in KNOWN_TOOLS, got: {process_matches:?}"
+        );
+        for name in &[
+            "process.list",
+            "process.get",
+            "process.find",
+            "process.kill",
+            "process.tree",
+            "process.resources",
+            "process.cgroup",
+            "process.top",
+        ] {
+            assert!(process_matches.contains(name), "missing tool: {name}");
         }
     }
 

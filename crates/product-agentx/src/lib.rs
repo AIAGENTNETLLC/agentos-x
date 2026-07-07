@@ -49,6 +49,7 @@ pub mod printer_manager;
 pub mod scanner_manager;
 pub mod camera_manager;
 pub mod bio_manager;
+pub mod process_manager;
 pub mod coordinator;
 pub mod credential;
 pub mod delivery;
