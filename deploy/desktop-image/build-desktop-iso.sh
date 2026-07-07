@@ -1008,6 +1008,13 @@ echo "-- 裸进程控制（process.* 工具族依赖）--"
 # /proc：内核自动挂载（runtime 必有·ISO build 时 rootfs 未 boot 故不检 /proc 目录）。
 # 解析 /proc/<pid>/{status,stat,cmdline,io,cgroup} 不依赖外部 CLI·最可靠跨发行版。
 check        "kill (procps-ng)"       "$ROOTFS/bin/kill"
+echo "-- 投影层推送服务（projection.* 工具族依赖）--"
+# projection.*：让 agent 能向人类投影层推送渲染内容并收集反馈（Wave 7 T-PROJ-1）。
+# 7 工具：projection.push/checkpoint/render/request_review/cancel_review/list_pending/status。
+# 纯 Rust 文件 I/O（无外部 CLI 依赖）：checkpoint 持久化到 <storage_dir>/projections/<id>.json。
+# storage_dir 由 agentx daemon 运行时注入（ISO build 时不存在·不检目录）。
+# submit_feedback 为非工具方法（由 agentx-api HTTP 端点调用·人类→agent 方向）。
+echo "  [INFO] projection.* = pure Rust (no external CLI) — skip file check"
 echo "-- 集群网络方案（H-5 WireGuard / H-3 热点 / H-4 网盘）--"
 check "wg"            "$ROOTFS/usr/bin/wg"
 check "wg-quick"      "$ROOTFS/usr/bin/wg-quick"

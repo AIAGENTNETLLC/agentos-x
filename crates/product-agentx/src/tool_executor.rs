@@ -3925,6 +3925,157 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── projection.* 投影层工具族（7 工具）──────────────────────────────────
+
+    fn projection_push(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(task_id) = required_string_arg(args, &["task_id", "task"]) else {
+            return failed_tool("projection.push", "task_id is required");
+        };
+        let Some(agent_id) = required_string_arg(args, &["agent_id", "agent"]) else {
+            return failed_tool("projection.push", "agent_id is required");
+        };
+        let Some(payload_v) = args.get("payload") else {
+            return failed_tool("projection.push", "payload is required");
+        };
+        let payload = match crate::projection_manager::parse_render_payload(payload_v) {
+            Ok(p) => p,
+            Err(e) => return failed_tool("projection.push", &format!("invalid payload: {e}")),
+        };
+        let summary = optional_string_arg(args, &["summary"]);
+        let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
+        match store.push(&task_id, &agent_id, payload, summary) {
+            Ok(cp) => AgentXConversationToolResult {
+                tool_name: "projection.push".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&cp).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("projection.push", &e.to_string()),
+        }
+    }
+
+    fn projection_checkpoint(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(task_id) = required_string_arg(args, &["task_id", "task"]) else {
+            return failed_tool("projection.checkpoint", "task_id is required");
+        };
+        let Some(agent_id) = required_string_arg(args, &["agent_id", "agent"]) else {
+            return failed_tool("projection.checkpoint", "agent_id is required");
+        };
+        let Some(payload_v) = args.get("payload") else {
+            return failed_tool("projection.checkpoint", "payload is required");
+        };
+        let payload = match crate::projection_manager::parse_render_payload(payload_v) {
+            Ok(p) => p,
+            Err(e) => return failed_tool("projection.checkpoint", &format!("invalid payload: {e}")),
+        };
+        let summary = optional_string_arg(args, &["summary"]);
+        let timeout_secs = args
+            .get("timeout_secs")
+            .and_then(|v| v.as_u64());
+        let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
+        match store.checkpoint(&task_id, &agent_id, payload, summary, timeout_secs) {
+            Ok(cp) => AgentXConversationToolResult {
+                tool_name: "projection.checkpoint".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&cp).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("projection.checkpoint", &e.to_string()),
+        }
+    }
+
+    fn projection_render(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(payload_v) = args.get("payload") else {
+            return failed_tool("projection.render", "payload is required");
+        };
+        let payload = match crate::projection_manager::parse_render_payload(payload_v) {
+            Ok(p) => p,
+            Err(e) => return failed_tool("projection.render", &format!("invalid payload: {e}")),
+        };
+        match crate::projection_manager::ProjectionStore::open(self.storage_path.clone())
+            .render(&payload)
+        {
+            Ok(result) => AgentXConversationToolResult {
+                tool_name: "projection.render".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&result).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("projection.render", &e.to_string()),
+        }
+    }
+
+    fn projection_request_review(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(checkpoint_id) = required_string_arg(args, &["checkpoint_id", "id", "checkpoint"])
+        else {
+            return failed_tool("projection.request_review", "checkpoint_id is required");
+        };
+        let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64());
+        let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
+        match store.request_review(&checkpoint_id, timeout_secs) {
+            Ok(cp) => AgentXConversationToolResult {
+                tool_name: "projection.request_review".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&cp).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("projection.request_review", &e.to_string()),
+        }
+    }
+
+    fn projection_cancel_review(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(checkpoint_id) = required_string_arg(args, &["checkpoint_id", "id", "checkpoint"])
+        else {
+            return failed_tool("projection.cancel_review", "checkpoint_id is required");
+        };
+        let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
+        match store.cancel_review(&checkpoint_id) {
+            Ok(cp) => AgentXConversationToolResult {
+                tool_name: "projection.cancel_review".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&cp).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("projection.cancel_review", &e.to_string()),
+        }
+    }
+
+    fn projection_list_pending(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
+        match store.list_pending() {
+            Ok(pending) => AgentXConversationToolResult {
+                tool_name: "projection.list_pending".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "pending": pending,
+                    "count": pending.len(),
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("projection.list_pending", &e.to_string()),
+        }
+    }
+
+    fn projection_status(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
+        match store.status() {
+            Ok(status) => AgentXConversationToolResult {
+                tool_name: "projection.status".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&status).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("projection.status", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -4267,6 +4418,13 @@ impl SystemAgentXToolExecutor {
             "process.resources",
             "process.cgroup",
             "process.top",
+            "projection.push",
+            "projection.checkpoint",
+            "projection.render",
+            "projection.request_review",
+            "projection.cancel_review",
+            "projection.list_pending",
+            "projection.status",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -6520,6 +6678,13 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "process.resources" => self.process_resources(args),
             "process.cgroup" => self.process_cgroup(args),
             "process.top" => self.process_top(args),
+            "projection.push" => self.projection_push(args),
+            "projection.checkpoint" => self.projection_checkpoint(args),
+            "projection.render" => self.projection_render(args),
+            "projection.request_review" => self.projection_request_review(args),
+            "projection.cancel_review" => self.projection_cancel_review(args),
+            "projection.list_pending" => self.projection_list_pending(args),
+            "projection.status" => self.projection_status(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -11131,6 +11296,225 @@ mod persona_tool_tests {
         let result = ex.process_list();
         assert_eq!(result.tool_name, "process.list");
         assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    // ── projection.* dispatch 测试（10 个）──────────────────────────────────
+
+    #[test]
+    fn projection_push_dispatch_creates_checkpoint() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentx-proj-dispatch-push-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-test", dir.clone());
+        let result = ex.projection_push(&json!({
+            "task_id": "task_1",
+            "agent_id": "agent_a",
+            "payload": {"type": "text", "content": "hello"},
+            "summary": "greeting"
+        }));
+        assert_eq!(result.tool_name, "projection.push");
+        assert_eq!(result.status, "completed");
+        assert!(result.output["id"].as_str().unwrap().starts_with("cp_"));
+        assert_eq!(result.output["task_id"], "task_1");
+        assert_eq!(result.output["requires_review"], false);
+    }
+
+    #[test]
+    fn projection_push_dispatch_rejects_missing_task_id() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.projection_push(&json!({
+            "agent_id": "agent_a",
+            "payload": {"type": "text", "content": "hi"}
+        }));
+        assert_eq!(result.tool_name, "projection.push");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("task_id"));
+    }
+
+    #[test]
+    fn projection_push_dispatch_rejects_missing_payload() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.projection_push(&json!({
+            "task_id": "task_1",
+            "agent_id": "agent_a"
+        }));
+        assert_eq!(result.tool_name, "projection.push");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("payload"));
+    }
+
+    #[test]
+    fn projection_push_dispatch_rejects_invalid_payload() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.projection_push(&json!({
+            "task_id": "task_1",
+            "agent_id": "agent_a",
+            "payload": {"type": "unknown_type"}
+        }));
+        assert_eq!(result.tool_name, "projection.push");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn projection_checkpoint_dispatch_creates_review() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentx-proj-dispatch-cp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-test", dir);
+        let result = ex.projection_checkpoint(&json!({
+            "task_id": "task_1",
+            "agent_id": "agent_a",
+            "payload": {"type": "markdown", "content": "# Review me"},
+            "timeout_secs": 300
+        }));
+        assert_eq!(result.tool_name, "projection.checkpoint");
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["requires_review"], true);
+        assert_eq!(result.output["timeout_secs"], 300);
+    }
+
+    #[test]
+    fn projection_render_dispatch_returns_metadata() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.projection_render(&json!({
+            "payload": {"type": "image", "path": "/tmp/x.png", "alt": "screenshot"}
+        }));
+        assert_eq!(result.tool_name, "projection.render");
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["payload_type"], "image");
+        assert!(!result.output["render_hint"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn projection_list_pending_dispatch_returns_list() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentx-proj-dispatch-list-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-test", dir);
+        // 先 push 一个（不审阅）+ checkpoint 一个（审阅）
+        ex.projection_push(&json!({
+            "task_id": "task_1",
+            "agent_id": "agent_a",
+            "payload": {"type": "text", "content": "no review"}
+        }));
+        ex.projection_checkpoint(&json!({
+            "task_id": "task_2",
+            "agent_id": "agent_a",
+            "payload": {"type": "text", "content": "review me"}
+        }));
+        let result = ex.projection_list_pending(&json!({}));
+        assert_eq!(result.tool_name, "projection.list_pending");
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["count"], 1);
+    }
+
+    #[test]
+    fn projection_status_dispatch_returns_status() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentx-proj-dispatch-status-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-test", dir);
+        let result = ex.projection_status(&json!({}));
+        assert_eq!(result.tool_name, "projection.status");
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["service_active"], true);
+        assert_eq!(result.output["pending_checkpoints"], 0);
+    }
+
+    #[test]
+    fn projection_request_review_dispatch_works() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentx-proj-dispatch-req-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-test", dir);
+        let push_result = ex.projection_push(&json!({
+            "task_id": "task_1",
+            "agent_id": "agent_a",
+            "payload": {"type": "text", "content": "hi"}
+        }));
+        let checkpoint_id = push_result.output["id"].as_str().unwrap();
+        let result = ex.projection_request_review(&json!({
+            "checkpoint_id": checkpoint_id,
+            "timeout_secs": 600
+        }));
+        assert_eq!(result.tool_name, "projection.request_review");
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["requires_review"], true);
+        assert_eq!(result.output["timeout_secs"], 600);
+    }
+
+    #[test]
+    fn projection_cancel_review_dispatch_works() {
+        let dir = std::env::temp_dir().join(format!(
+            "agentx-proj-dispatch-cancel-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-test", dir);
+        let push_result = ex.projection_checkpoint(&json!({
+            "task_id": "task_1",
+            "agent_id": "agent_a",
+            "payload": {"type": "text", "content": "hi"}
+        }));
+        let checkpoint_id = push_result.output["id"].as_str().unwrap();
+        let result = ex.projection_cancel_review(&json!({
+            "checkpoint_id": checkpoint_id
+        }));
+        assert_eq!(result.tool_name, "projection.cancel_review");
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.output["status"], "cancelled");
+    }
+
+    #[test]
+    fn projection_tool_search_finds_projection_tools() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "projection", "limit": 50}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let projection_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("projection."))
+            .collect();
+        assert_eq!(
+            projection_matches.len(),
+            7,
+            "expected 7 projection.* tools in KNOWN_TOOLS, got: {projection_matches:?}"
+        );
     }
 
     #[test]
