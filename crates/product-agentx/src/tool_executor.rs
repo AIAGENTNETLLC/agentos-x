@@ -2695,6 +2695,195 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ─── hw.* 硬件识别工具族 ──────────────────────────────────────────────────
+
+    fn hw_pci_list(&self) -> AgentXConversationToolResult {
+        match crate::hardware_probe::pci_list() {
+            Ok(devs) => {
+                let count = devs.len();
+                AgentXConversationToolResult {
+                    tool_name: "hw.pci.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "devices": devs,
+                        "count": count,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("hw.pci.list", &e.to_string()),
+        }
+    }
+
+    fn hw_usb_list(&self) -> AgentXConversationToolResult {
+        match crate::hardware_probe::usb_list() {
+            Ok(devs) => {
+                let count = devs.len();
+                AgentXConversationToolResult {
+                    tool_name: "hw.usb.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "devices": devs,
+                        "count": count,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("hw.usb.list", &e.to_string()),
+        }
+    }
+
+    fn hw_cpu_info(&self) -> AgentXConversationToolResult {
+        match crate::hardware_probe::cpu_info() {
+            Ok(info) => AgentXConversationToolResult {
+                tool_name: "hw.cpu.info".to_string(),
+                status: "completed".to_string(),
+                output: json!(info),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("hw.cpu.info", &e.to_string()),
+        }
+    }
+
+    fn hw_memory_info(&self) -> AgentXConversationToolResult {
+        match crate::hardware_probe::memory_info() {
+            Ok(info) => AgentXConversationToolResult {
+                tool_name: "hw.memory.info".to_string(),
+                status: "completed".to_string(),
+                output: json!(info),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("hw.memory.info", &e.to_string()),
+        }
+    }
+
+    fn hw_block_list(&self) -> AgentXConversationToolResult {
+        match crate::hardware_probe::block_list() {
+            Ok(devs) => {
+                let count = devs.len();
+                AgentXConversationToolResult {
+                    tool_name: "hw.block.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "devices": devs,
+                        "count": count,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("hw.block.list", &e.to_string()),
+        }
+    }
+
+    fn hw_net_list(&self) -> AgentXConversationToolResult {
+        match crate::hardware_probe::net_list() {
+            Ok(ifaces) => {
+                let count = ifaces.len();
+                AgentXConversationToolResult {
+                    tool_name: "hw.net.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "interfaces": ifaces,
+                        "count": count,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("hw.net.list", &e.to_string()),
+        }
+    }
+
+    fn hw_gpu_info(&self) -> AgentXConversationToolResult {
+        match crate::hardware_probe::gpu_info() {
+            Ok(gpus) => {
+                let count = gpus.len();
+                AgentXConversationToolResult {
+                    tool_name: "hw.gpu.info".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "gpus": gpus,
+                        "count": count,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("hw.gpu.info", &e.to_string()),
+        }
+    }
+
+    fn hw_audio_list(&self) -> AgentXConversationToolResult {
+        match crate::hardware_probe::audio_list() {
+            Ok(devs) => {
+                let count = devs.len();
+                AgentXConversationToolResult {
+                    tool_name: "hw.audio.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "devices": devs,
+                        "count": count,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("hw.audio.list", &e.to_string()),
+        }
+    }
+
+    fn hw_system_info(&self) -> AgentXConversationToolResult {
+        match crate::hardware_probe::system_info() {
+            Ok(info) => AgentXConversationToolResult {
+                tool_name: "hw.system.info".to_string(),
+                status: "completed".to_string(),
+                output: json!(info),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("hw.system.info", &e.to_string()),
+        }
+    }
+
+    fn hw_topology(&self) -> AgentXConversationToolResult {
+        match crate::hardware_probe::topology() {
+            Ok(value) => AgentXConversationToolResult {
+                tool_name: "hw.topology".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "topology": value,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("hw.topology", &e.to_string()),
+        }
+    }
+
+    fn hw_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(query) = required_string_arg(args, &["query", "q", "keyword"]) else {
+            return failed_tool("hw.search", "query is required");
+        };
+        let matches = crate::hardware_probe::search_all(&query);
+        let count = matches.len();
+        AgentXConversationToolResult {
+            tool_name: "hw.search".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "query": query,
+                "matches": matches,
+                "count": count,
+            }),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -2973,6 +3162,18 @@ impl SystemAgentXToolExecutor {
             "package.appimage.remove",
             "package.list",
             "package.search",
+            // hw.* 硬件识别工具族
+            "hw.pci.list",
+            "hw.usb.list",
+            "hw.cpu.info",
+            "hw.memory.info",
+            "hw.block.list",
+            "hw.net.list",
+            "hw.gpu.info",
+            "hw.audio.list",
+            "hw.system.info",
+            "hw.topology",
+            "hw.search",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -5167,6 +5368,18 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "package.appimage.remove" => self.package_appimage_remove(args),
             "package.list" => self.package_list(),
             "package.search" => self.package_search(args),
+            // hw.* 硬件识别工具族
+            "hw.pci.list" => self.hw_pci_list(),
+            "hw.usb.list" => self.hw_usb_list(),
+            "hw.cpu.info" => self.hw_cpu_info(),
+            "hw.memory.info" => self.hw_memory_info(),
+            "hw.block.list" => self.hw_block_list(),
+            "hw.net.list" => self.hw_net_list(),
+            "hw.gpu.info" => self.hw_gpu_info(),
+            "hw.audio.list" => self.hw_audio_list(),
+            "hw.system.info" => self.hw_system_info(),
+            "hw.topology" => self.hw_topology(),
+            "hw.search" => self.hw_search(args),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -8710,6 +8923,146 @@ mod persona_tool_tests {
             "package.search",
         ] {
             assert!(pkg_matches.contains(name), "missing tool: {name}");
+        }
+    }
+
+    // ─── hw.* 硬件识别工具族 dispatch 测试 ────────────────────────────────────
+
+    #[test]
+    fn hw_pci_list_dispatch_returns_completed_or_failed() {
+        // macOS CI 无 lspci → failed；Linux 有 lspci → completed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_pci_list();
+        assert_eq!(result.tool_name, "hw.pci.list");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn hw_usb_list_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_usb_list();
+        assert_eq!(result.tool_name, "hw.usb.list");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn hw_cpu_info_dispatch_returns_completed_or_failed() {
+        // /proc/cpuinfo 在 Linux 可读；macOS 不可读但 lscpu 可能不存在
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_cpu_info();
+        assert_eq!(result.tool_name, "hw.cpu.info");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn hw_memory_info_dispatch_returns_completed_or_failed() {
+        // macOS 无 /proc/meminfo → failed；Linux → completed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_memory_info();
+        assert_eq!(result.tool_name, "hw.memory.info");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn hw_block_list_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_block_list();
+        assert_eq!(result.tool_name, "hw.block.list");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn hw_net_list_dispatch_returns_completed_or_failed() {
+        // macOS 无 /sys/class/net → failed；Linux → completed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_net_list();
+        assert_eq!(result.tool_name, "hw.net.list");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn hw_gpu_info_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_gpu_info();
+        assert_eq!(result.tool_name, "hw.gpu.info");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn hw_audio_list_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_audio_list();
+        assert_eq!(result.tool_name, "hw.audio.list");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn hw_system_info_dispatch_returns_completed_or_failed() {
+        // macOS 无 /sys/class/dmi → vendor 为空但函数不报错 → completed
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_system_info();
+        assert_eq!(result.tool_name, "hw.system.info");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn hw_topology_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_topology();
+        assert_eq!(result.tool_name, "hw.topology");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn hw_search_requires_query() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_search(&json!({}));
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("query is required"));
+    }
+
+    #[test]
+    fn hw_search_returns_completed_with_query() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.hw_search(&json!({"query": "intel"}));
+        assert_eq!(result.tool_name, "hw.search");
+        assert_eq!(result.status, "completed");
+        // matches 字段存在（CI 环境可能为空数组）
+        assert!(result.output.get("matches").is_some());
+    }
+
+    #[test]
+    fn hw_tool_search_finds_hw_tools() {
+        // 验证 KNOWN_TOOLS 已注册 hw.* —— tool.search "hw" + limit 50 应返回 11 个匹配
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "hw", "limit": 50}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let hw_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("hw."))
+            .collect();
+        assert_eq!(
+            hw_matches.len(),
+            11,
+            "expected 11 hw.* tools in KNOWN_TOOLS, got: {hw_matches:?}"
+        );
+        // 确认关键工具名都注册
+        for name in &[
+            "hw.pci.list",
+            "hw.usb.list",
+            "hw.cpu.info",
+            "hw.memory.info",
+            "hw.block.list",
+            "hw.net.list",
+            "hw.gpu.info",
+            "hw.audio.list",
+            "hw.system.info",
+            "hw.topology",
+            "hw.search",
+        ] {
+            assert!(hw_matches.contains(name), "missing tool: {name}");
         }
     }
 }

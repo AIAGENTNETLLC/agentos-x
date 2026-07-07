@@ -42,6 +42,7 @@ pub mod user_services;
 pub mod auth_login;
 pub mod app_launcher;
 pub mod package_manager;
+pub mod hardware_probe;
 pub mod coordinator;
 pub mod credential;
 pub mod delivery;

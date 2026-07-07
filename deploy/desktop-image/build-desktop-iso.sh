@@ -122,7 +122,7 @@ echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs /
 # + rclone / curl：H-4 大文件/网盘（rclone 远端挂载 + curl 直传）。
 # + pamtester：F-2 PAM 凭据验证（agent 调 `pamtester <service> <user> authenticate`
 #   密码经 stdin 传入·loginctl 由 systemd-sysv 已提供·用于 list-sessions/show-session）。
-DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils snapd flatpak"
+DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils snapd flatpak pciutils usbutils lshw dmidecode alsa-utils ethtool"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -929,6 +929,20 @@ check        "snap CLI"               "$ROOTFS/usr/bin/snap"
 check_soft   "snapd 守护进程"          "$ROOTFS/lib/systemd/system/snapd.service"
 check        "flatpak CLI"            "$ROOTFS/usr/bin/flatpak"
 check_soft   "AppImage 系统目录"      "$ROOTFS/opt/appimages"
+echo "-- 硬件识别（hw.* 工具族依赖）--"
+# hw.*：让 agent 能识别 PCI/USB/CPU/内存/GPU/音频/系统/网卡硬件。
+# lspci（pciutils）：PCI 设备枚举（vendor/device/class/driver 绑定）。
+# lsusb（usbutils）：USB 设备枚举（vendor/product ID）。
+# lshw：整体硬件拓扑（JSON 输出）。
+# dmidecode：DMI/SMBIOS（系统型号/序列号/BIOS·需 root）。
+# aplay（alsa-utils）：ALSA 声卡枚举。
+# ethtool：网卡驱动绑定查询（`ethtool -i <iface>`）。
+check        "lspci (pciutils)"       "$ROOTFS/usr/bin/lspci"
+check        "lsusb (usbutils)"       "$ROOTFS/usr/bin/lsusb"
+check        "lshw"                   "$ROOTFS/usr/bin/lshw"
+check        "dmidecode"              "$ROOTFS/usr/sbin/dmidecode"
+check        "aplay (alsa-utils)"     "$ROOTFS/usr/bin/aplay"
+check_soft   "ethtool"                "$ROOTFS/usr/sbin/ethtool"
 echo "-- 集群网络方案（H-5 WireGuard / H-3 热点 / H-4 网盘）--"
 check "wg"            "$ROOTFS/usr/bin/wg"
 check "wg-quick"      "$ROOTFS/usr/bin/wg-quick"
