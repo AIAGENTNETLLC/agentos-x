@@ -3270,6 +3270,180 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ─── printer.* — G-2 CUPS 打印服务 ────────────────────────────────────────
+    //
+    // - printer.list       — 列出所有打印机（lpstat -p -v -d -a 合并）
+    // - printer.add        — 添加打印机（lpadmin -p -v -m -E·需 root）
+    // - printer.remove     — 移除打印机（lpadmin -x·需 root）
+    // - printer.default    — 设默认打印机（lpadmin -d·需 root）
+    // - printer.print      — 打印文件（lp -d -n -c <copies> <file>）
+    // - printer.cancel     — 取消作业（cancel <job_id>）
+    // - printer.queue      — 查询作业队列（lpstat -o）
+    // - printer.status     — CUPS 整体状态（lpstat -t）
+
+    fn printer_list(&self) -> AgentXConversationToolResult {
+        match crate::printer_manager::printer_list() {
+            Ok(printers) => AgentXConversationToolResult {
+                tool_name: "printer.list".to_string(),
+                status: "completed".to_string(),
+                output: json!({"printers": printers, "count": printers.len()}),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("printer.list", &e.to_string()),
+        }
+    }
+
+    fn printer_add(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["name", "printer"]) else {
+            return failed_tool("printer.add", "name (printer name) is required");
+        };
+        let Some(uri) = required_string_arg(args, &["uri", "device_uri"]) else {
+            return failed_tool("printer.add", "uri (device uri) is required");
+        };
+        let Some(model) = required_string_arg(args, &["model", "ppd"]) else {
+            return failed_tool("printer.add", "model (driver/ppd) is required");
+        };
+        match crate::printer_manager::printer_add(&name, &uri, &model) {
+            Ok(result) => {
+                let status = if result.success { "completed" } else { "failed" };
+                AgentXConversationToolResult {
+                    tool_name: "printer.add".to_string(),
+                    status: status.to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: result.error.clone(),
+                }
+            }
+            Err(e) => failed_tool("printer.add", &e.to_string()),
+        }
+    }
+
+    fn printer_remove(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["name", "printer"]) else {
+            return failed_tool("printer.remove", "name (printer name) is required");
+        };
+        match crate::printer_manager::printer_remove(&name) {
+            Ok(result) => {
+                let status = if result.success { "completed" } else { "failed" };
+                AgentXConversationToolResult {
+                    tool_name: "printer.remove".to_string(),
+                    status: status.to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: result.error.clone(),
+                }
+            }
+            Err(e) => failed_tool("printer.remove", &e.to_string()),
+        }
+    }
+
+    fn printer_set_default(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(name) = required_string_arg(args, &["name", "printer"]) else {
+            return failed_tool("printer.default", "name (printer name) is required");
+        };
+        match crate::printer_manager::printer_set_default(&name) {
+            Ok(result) => {
+                let status = if result.success { "completed" } else { "failed" };
+                AgentXConversationToolResult {
+                    tool_name: "printer.default".to_string(),
+                    status: status.to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: result.error.clone(),
+                }
+            }
+            Err(e) => failed_tool("printer.default", &e.to_string()),
+        }
+    }
+
+    fn printer_print(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(printer) = required_string_arg(args, &["printer", "name"]) else {
+            return failed_tool("printer.print", "printer (name) is required");
+        };
+        let Some(file_path) = required_string_arg(args, &["file", "path", "file_path"]) else {
+            return failed_tool("printer.print", "file (path) is required");
+        };
+        let copies = args
+            .get("copies")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(1) as i32;
+        match crate::printer_manager::print_file(&printer, &file_path, copies) {
+            Ok(result) => {
+                let status = if result.success { "completed" } else { "failed" };
+                AgentXConversationToolResult {
+                    tool_name: "printer.print".to_string(),
+                    status: status.to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: result.error.clone(),
+                }
+            }
+            Err(e) => failed_tool("printer.print", &e.to_string()),
+        }
+    }
+
+    fn printer_cancel(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        // 支持两种模式：取消单个作业（job_id）或取消打印机所有作业（printer）
+        if let Some(job_id) = required_string_arg(args, &["job_id", "job"]) {
+            return match crate::printer_manager::cancel_job(&job_id) {
+                Ok(result) => {
+                    let status = if result.success { "completed" } else { "failed" };
+                    AgentXConversationToolResult {
+                        tool_name: "printer.cancel".to_string(),
+                        status: status.to_string(),
+                        output: serde_json::to_value(&result).unwrap_or(json!({})),
+                        evidence_refs: vec!["runtime_receipt".to_string()],
+                        error: result.error.clone(),
+                    }
+                }
+                Err(e) => failed_tool("printer.cancel", &e.to_string()),
+            };
+        }
+        if let Some(printer) = required_string_arg(args, &["printer", "name"]) {
+            return match crate::printer_manager::cancel_all(&printer) {
+                Ok(result) => {
+                    let status = if result.success { "completed" } else { "failed" };
+                    AgentXConversationToolResult {
+                        tool_name: "printer.cancel".to_string(),
+                        status: status.to_string(),
+                        output: serde_json::to_value(&result).unwrap_or(json!({})),
+                        evidence_refs: vec!["runtime_receipt".to_string()],
+                        error: result.error.clone(),
+                    }
+                }
+                Err(e) => failed_tool("printer.cancel", &e.to_string()),
+            };
+        }
+        failed_tool("printer.cancel", "job_id or printer is required")
+    }
+
+    fn printer_queue(&self) -> AgentXConversationToolResult {
+        match crate::printer_manager::job_list() {
+            Ok(jobs) => AgentXConversationToolResult {
+                tool_name: "printer.queue".to_string(),
+                status: "completed".to_string(),
+                output: json!({"jobs": jobs, "count": jobs.len()}),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("printer.queue", &e.to_string()),
+        }
+    }
+
+    fn printer_status(&self) -> AgentXConversationToolResult {
+        match crate::printer_manager::cups_status() {
+            Ok(status) => AgentXConversationToolResult {
+                tool_name: "printer.status".to_string(),
+                status: "completed".to_string(),
+                output: serde_json::to_value(&status).unwrap_or(json!({})),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("printer.status", &e.to_string()),
+        }
+    }
+
     fn tool_todo_write(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
     let Some(todos) = args.get("todos") else {
         return failed_tool("todo.write", "todos is required");
@@ -3578,6 +3752,15 @@ impl SystemAgentXToolExecutor {
             "screen.autologin.status",
             "screen.autologin.enable",
             "screen.autologin.disable",
+            // printer.* CUPS 打印服务工具族（lpstat/lpadmin/lp/cancel）
+            "printer.list",
+            "printer.add",
+            "printer.remove",
+            "printer.default",
+            "printer.print",
+            "printer.cancel",
+            "printer.queue",
+            "printer.status",
         ];
 
         let Some(query) = required_string_arg(args, &["query"]) else {
@@ -5800,6 +5983,14 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "screen.autologin.status" => self.screen_autologin_status(),
             "screen.autologin.enable" => self.screen_autologin_enable(args),
             "screen.autologin.disable" => self.screen_autologin_disable(),
+            "printer.list" => self.printer_list(),
+            "printer.add" => self.printer_add(args),
+            "printer.remove" => self.printer_remove(args),
+            "printer.default" => self.printer_set_default(args),
+            "printer.print" => self.printer_print(args),
+            "printer.cancel" => self.printer_cancel(args),
+            "printer.queue" => self.printer_queue(),
+            "printer.status" => self.printer_status(),
             "todo.write" => self.tool_todo_write(args),
             "notebook.read" => self.tool_notebook_read(args),
             "notebook.edit" => self.tool_notebook_edit(args),
@@ -9845,6 +10036,143 @@ mod persona_tool_tests {
         let result = ex.screen_autologin_disable();
         assert_eq!(result.tool_name, "screen.autologin.disable");
         assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    // ─── printer.* dispatch tests ────────────────────────────────────────────
+
+    #[test]
+    fn printer_list_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_list();
+        assert_eq!(result.tool_name, "printer.list");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn printer_add_dispatch_rejects_missing_name() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_add(&json!({}));
+        assert_eq!(result.tool_name, "printer.add");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("name"));
+    }
+
+    #[test]
+    fn printer_add_dispatch_rejects_missing_uri() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_add(&json!({"name": "HP"}));
+        assert_eq!(result.tool_name, "printer.add");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("uri"));
+    }
+
+    #[test]
+    fn printer_add_dispatch_rejects_missing_model() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_add(&json!({"name": "HP", "uri": "socket://1.2.3.4:9100"}));
+        assert_eq!(result.tool_name, "printer.add");
+        assert_eq!(result.status, "failed");
+        assert!(result.error.unwrap().contains("model"));
+    }
+
+    #[test]
+    fn printer_add_dispatch_rejects_invalid_name() {
+        // macOS CI 无 lpadmin → 返回 failed 且错误含 'cups' 或 'invalid'
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_add(&json!({
+            "name": "bad;rm -rf /",
+            "uri": "socket://1.2.3.4:9100",
+            "model": "everywhere"
+        }));
+        assert_eq!(result.tool_name, "printer.add");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn printer_remove_dispatch_rejects_missing_name() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_remove(&json!({}));
+        assert_eq!(result.tool_name, "printer.remove");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn printer_default_dispatch_rejects_missing_name() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_set_default(&json!({}));
+        assert_eq!(result.tool_name, "printer.default");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn printer_print_dispatch_rejects_missing_printer() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_print(&json!({}));
+        assert_eq!(result.tool_name, "printer.print");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn printer_print_dispatch_rejects_missing_file() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_print(&json!({"printer": "HP"}));
+        assert_eq!(result.tool_name, "printer.print");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn printer_cancel_dispatch_rejects_missing_args() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_cancel(&json!({}));
+        assert_eq!(result.tool_name, "printer.cancel");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn printer_queue_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_queue();
+        assert_eq!(result.tool_name, "printer.queue");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn printer_status_dispatch_returns_completed_or_failed() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.printer_status();
+        assert_eq!(result.tool_name, "printer.status");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn printer_tool_search_finds_printer_tools() {
+        // 验证 KNOWN_TOOLS 已注册 printer.* —— tool.search "printer" + limit 50 应返回 8 个匹配
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "printer", "limit": 50}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let printer_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("printer."))
+            .collect();
+        assert_eq!(
+            printer_matches.len(),
+            8,
+            "expected 8 printer.* tools in KNOWN_TOOLS, got: {printer_matches:?}"
+        );
+        for name in &[
+            "printer.list",
+            "printer.add",
+            "printer.remove",
+            "printer.default",
+            "printer.print",
+            "printer.cancel",
+            "printer.queue",
+            "printer.status",
+        ] {
+            assert!(printer_matches.contains(name), "missing tool: {name}");
+        }
     }
 
     #[test]

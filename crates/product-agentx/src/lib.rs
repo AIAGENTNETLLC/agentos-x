@@ -45,6 +45,7 @@ pub mod package_manager;
 pub mod hardware_probe;
 pub mod driver_manager;
 pub mod screen_lock;
+pub mod printer_manager;
 pub mod coordinator;
 pub mod credential;
 pub mod delivery;
