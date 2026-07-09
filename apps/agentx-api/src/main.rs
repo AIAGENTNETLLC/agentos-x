@@ -3,7 +3,7 @@ use axum::{
     http::StatusCode,
     response::{
         sse::{Event, KeepAlive, Sse},
-        IntoResponse,
+        Html, IntoResponse,
     },
     routing::{get, post},
     Json, Router,
@@ -121,6 +121,8 @@ fn bind_addr_from_env() -> SocketAddr {
 
 fn agentx_router(state: AppState) -> Router {
     Router::new()
+        .route("/", get(web_index))
+        .route("/web", get(web_index))
         .route("/health", get(health))
         .route("/api/v1/ax/templates", get(list_templates))
         .route("/api/v1/ax/ota/updates", get(agentx_ota_updates))
@@ -160,6 +162,13 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/projection/notify", post(projection_notify))
         .with_state(state)
     }
+
+/// GET / · GET /web — 服务器版 Web 控制台（对话 + 投影审阅）。
+/// 单文件 HTML（含内嵌 CSS+JS）编译进 binary · 无外部依赖 · 无 Node.js 构建链。
+/// 桌面版用 COSMIC 侧栏·服务器版用此 Web 页面覆盖人机交互入口。
+async fn web_index() -> Html<&'static str> {
+    Html(include_str!("web/index.html"))
+}
 
 async fn health() -> impl IntoResponse {
     Json(serde_json::json!({"status":"ok","service":"agentx-api","chat_endpoint":"/api/v1/ax/chat"}))
