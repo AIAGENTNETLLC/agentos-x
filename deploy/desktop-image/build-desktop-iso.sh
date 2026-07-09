@@ -952,8 +952,8 @@ echo "-- 驱动管理（driver.* 工具族依赖）--"
 # firmware 加载（/sys/class/firmware/*）：由 kernel firmware_class 子系统提供，linux-image-generic 已含。
 check        "lsmod (kmod)"           "$ROOTFS/usr/bin/lsmod"
 check        "modprobe (kmod)"        "$ROOTFS/usr/bin/modprobe"
-check        "rmmod (kmod)"           "$ROOTFS/usr/bin/rmmod"
-check        "modinfo (kmod)"         "$ROOTFS/usr/bin/modinfo"
+check        "rmmod (kmod)"           "$ROOTFS/usr/sbin/rmmod"
+check        "modinfo (kmod)"         "$ROOTFS/usr/sbin/modinfo"
 check        "dmesg (util-linux)"     "$ROOTFS/usr/bin/dmesg"
 echo "-- 锁屏与自动登录（screen.* 工具族依赖）--"
 # screen.*：让 agent 能锁屏/解锁会话、配置自动登录、设置空闲超时。
@@ -1070,7 +1070,8 @@ check_soft "dnsmasq"  "$ROOTFS/usr/sbin/dnsmasq"
 check_soft "rclone"   "$ROOTFS/usr/bin/rclone"
 check_soft "cluster config dir" "$ROOTFS/etc/agentx/cluster"
 # headless Chromium（browser.*/web.search 硬依赖·路径含版本 rev 故用 glob·防再被丢=搜索不可用）
-if sudo sh -c "ls $ROOTFS/opt/agentx/browsers/*/chrome*/headless_shell $ROOTFS/opt/agentx/browsers/*/*/chrome-headless-shell" >/dev/null 2>&1; then printf '  [OK]   %-40s\n' "headless Chromium (browser/web.search)"; else printf '  [MISS] %-40s\n' "headless Chromium (browser/web.search)"; CHECK_OK=0; fi
+# OR 语义：playwright@1.50 路径 = */chrome*/headless_shell；旧路径 = */chrome-headless-shell。任一存在即 OK。
+if sudo sh -c "ls $ROOTFS/opt/agentx/browsers/*/chrome*/headless_shell 2>/dev/null || ls $ROOTFS/opt/agentx/browsers/*/*/chrome-headless-shell 2>/dev/null" >/dev/null 2>&1; then printf '  [OK]   %-40s\n' "headless Chromium (browser/web.search)"; else printf '  [MISS] %-40s\n' "headless Chromium (browser/web.search)"; CHECK_OK=0; fi
 echo "-- kernel + ISO --"
 check "ISO vmlinuz" "$WORK_DIR/iso/boot/vmlinuz"
 check "ISO 文件"    "$ISO_OUT"
