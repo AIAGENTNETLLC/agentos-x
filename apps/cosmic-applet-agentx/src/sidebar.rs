@@ -248,7 +248,7 @@ impl cosmic::Application for AgentXSidebar {
             Message::ApproveCheckpoint(id) => {
                 self.reviewed_checkpoint_ids.insert(id.clone());
                 Task::perform(
-                    submit_projection_feedback(&id, "approve", None),
+                    submit_projection_feedback(id.clone(), "approve", None),
                     move |r| Action::App(Message::FeedbackSubmitted(r.map(|_| id.clone()))),
                 )
             }
@@ -256,7 +256,7 @@ impl cosmic::Application for AgentXSidebar {
             Message::RejectCheckpoint(id) => {
                 self.reviewed_checkpoint_ids.insert(id.clone());
                 Task::perform(
-                    submit_projection_feedback(&id, "reject", None),
+                    submit_projection_feedback(id.clone(), "reject", None),
                     move |r| Action::App(Message::FeedbackSubmitted(r.map(|_| id.clone()))),
                 )
             }
@@ -264,7 +264,7 @@ impl cosmic::Application for AgentXSidebar {
             Message::ModifyCheckpoint(id) => {
                 self.reviewed_checkpoint_ids.insert(id.clone());
                 Task::perform(
-                    submit_projection_feedback(&id, "modify", None),
+                    submit_projection_feedback(id.clone(), "modify", None),
                     move |r| Action::App(Message::FeedbackSubmitted(r.map(|_| id.clone()))),
                 )
             }

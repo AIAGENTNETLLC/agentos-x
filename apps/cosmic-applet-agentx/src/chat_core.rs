@@ -342,7 +342,7 @@ fn parse_pending_checkpoint(v: &serde_json::Value) -> PendingCheckpoint {
 
 /// 提交人类反馈 → 成功返回 true。失败返 false（侧栏显示重试提示）。
 pub async fn submit_projection_feedback(
-    checkpoint_id: &str,
+    checkpoint_id: String,
     decision: &str,
     comment: Option<String>,
 ) -> Result<(), String> {
