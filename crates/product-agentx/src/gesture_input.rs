@@ -281,14 +281,18 @@ impl GestureInput {
 
     /// 列出所有可识别手势。
     pub fn list_gestures(&self) -> Vec<GestureMapping> {
+        tracing::debug!("list_gestures: listing gestures");
         let inner = self.inner.lock().unwrap();
-        inner.mappings.values().cloned().collect()
+        let mappings: Vec<GestureMapping> = inner.mappings.values().cloned().collect();
+        tracing::debug!(count = mappings.len(), "list_gestures: gestures listed");
+        mappings
     }
 
     /// 识别手势（模拟·实际需 camera_manager + MediaPipe）。
     ///
     /// **注意**：测试环境无摄像头·返回 NoGestureDetected。
     pub fn recognize(&self) -> Result<GestureResult, GestureError> {
+        tracing::debug!("recognize: recognizing gesture");
         // 实际实现应调用 camera_manager 捕获帧 + MediaPipe 识别
         // 这里只做框架
         let result = GestureResult {
@@ -297,20 +301,29 @@ impl GestureInput {
             timestamp: unix_now(),
             bounding_box: None,
         };
-        Err(GestureError::NoGestureDetected)
+        tracing::info!(gesture = ?result.gesture, confidence = result.confidence, "recognize: gesture recognized");
+        let e = GestureError::NoGestureDetected;
+        tracing::warn!(error = %e, "recognize: failed");
+        Err(e)
     }
 
     /// 从给定手势结果解析意图。
     pub fn gesture_to_intent(&self, result: &GestureResult) -> Result<Intent, GestureError> {
+        tracing::debug!(gesture = ?result.gesture, "gesture_to_intent: resolving intent");
         let inner = self.inner.lock().unwrap();
         let mapping = inner
             .mappings
             .get(&result.gesture)
-            .ok_or_else(|| GestureError::UnknownGesture(result.gesture.as_str().to_string()))?;
+            .ok_or_else(|| GestureError::UnknownGesture(result.gesture.as_str().to_string()))
+            .map_err(|e| {
+                tracing::warn!(error = %e, "gesture_to_intent: failed");
+                e
+            })?;
 
         let mut intent = Intent::new(mapping.action.clone(), mapping.entity.clone(), &mapping.description);
         intent.confidence = result.confidence;
         intent.needs_clarification = result.confidence < 0.7;
+        tracing::debug!(action = ?intent.action, "gesture_to_intent: intent resolved");
         Ok(intent)
     }
 

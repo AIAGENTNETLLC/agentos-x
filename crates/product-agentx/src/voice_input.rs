@@ -195,32 +195,42 @@ impl VoiceInput {
     ///
     /// **注意**：实际调用 whisper.cpp·测试环境无 whisper 时返回模拟结果。
     pub fn transcribe(&self, audio_path: &str) -> Result<TranscriptionResult, VoiceError> {
-        validate_audio_path(audio_path)?;
+        tracing::debug!(audio_path = %audio_path, "transcribe: transcribing audio");
+        validate_audio_path(audio_path).map_err(|e| {
+            tracing::warn!(audio_path = %audio_path, error = %e, "transcribe: failed");
+            e
+        })?;
         if !Path::new(audio_path).exists() {
-            return Err(VoiceError::FileNotFound(audio_path.to_string()));
+            let e = VoiceError::FileNotFound(audio_path.to_string());
+            tracing::warn!(audio_path = %audio_path, error = %e, "transcribe: failed");
+            return Err(e);
         }
 
         if !has_whisper() {
             // 测试/无 whisper 环境：返回空结果（调用方应检查 has_whisper）
-            return Ok(TranscriptionResult {
+            let result = TranscriptionResult {
                 text: String::new(),
                 language: None,
                 confidence: 0.0,
                 duration_secs: None,
                 segments: vec![],
-            });
+            };
+            tracing::info!(text_len = result.text.len(), "transcribe: transcription complete");
+            return Ok(result);
         }
 
         // 实际调用 whisper.cpp（生产路径）
         // main --model <model> -f <audio_path> --output_json
         // 这里只做框架·实际执行由调用方注入
-        Ok(TranscriptionResult {
+        let result = TranscriptionResult {
             text: String::new(),
             language: None,
             confidence: 0.0,
             duration_secs: None,
             segments: vec![],
-        })
+        };
+        tracing::info!(text_len = result.text.len(), "transcribe: transcription complete");
+        Ok(result)
     }
 
     /// 转写音频文件 → 文本 → 解析意图（端到端）。
@@ -241,9 +251,17 @@ impl VoiceInput {
 
     /// 启动麦克风监听。
     pub fn listen(&self, config: ListenConfig) -> Result<ListenSession, VoiceError> {
+        tracing::info!(
+            language = ?config.language,
+            model = %config.model,
+            sample_rate = config.sample_rate,
+            "listen: starting"
+        );
         let mut inner = self.inner.lock().unwrap();
         if inner.active_session.is_some() {
-            return Err(VoiceError::AlreadyListening);
+            let e = VoiceError::AlreadyListening;
+            tracing::warn!(error = %e, "listen: failed");
+            return Err(e);
         }
 
         let session_id = generate_session_id();
@@ -256,24 +274,36 @@ impl VoiceInput {
         };
         inner.sessions.insert(session_id.clone(), session.clone());
         inner.active_session = Some(session_id.clone());
+        tracing::info!(session_id = %session.session_id, "listen: listening started");
         Ok(session)
     }
 
     /// 停止监听。
     pub fn stop(&self) -> Result<ListenSession, VoiceError> {
+        tracing::info!("stop: stopping active session");
         let mut inner = self.inner.lock().unwrap();
         let session_id = inner
             .active_session
             .take()
-            .ok_or(VoiceError::NotListening)?;
+            .ok_or(VoiceError::NotListening)
+            .map_err(|e| {
+                tracing::warn!(error = %e, "stop: failed");
+                e
+            })?;
 
         let session = inner
             .sessions
             .get_mut(&session_id)
-            .ok_or(VoiceError::NotListening)?;
+            .ok_or(VoiceError::NotListening)
+            .map_err(|e| {
+                tracing::warn!(error = %e, "stop: failed");
+                e
+            })?;
 
         session.state = ListenState::Stopped;
-        Ok(session.clone())
+        let result = session.clone();
+        tracing::info!(session_id = %result.session_id, state = ?result.state, "stop: stopped");
+        Ok(result)
     }
 
     /// 获取当前活跃会话。

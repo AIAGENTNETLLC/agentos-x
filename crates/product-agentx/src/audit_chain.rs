@@ -205,7 +205,11 @@ impl AuditChain {
 
     /// 当前链头 hash（最后一条 entry 的 current_hash）。
     pub fn audit_chain_head(&self) -> Result<Option<String>, AuditChainError> {
-        let entries = self.read_all()?;
+        tracing::debug!("audit_chain_head: enter");
+        let entries = self.read_all().map_err(|e| {
+            tracing::warn!(error = %e, "audit_chain_head: read_all failed");
+            e
+        })?;
         Ok(entries.last().map(|e| e.current_hash.clone()))
     }
 
@@ -224,8 +228,20 @@ impl AuditChain {
         target: &str,
         detail: serde_json::Value,
     ) -> Result<AuditChainEntry, AuditChainError> {
-        self.ensure_dir()?;
-        let entries = self.read_all()?;
+        tracing::info!(
+            operator = %operator,
+            operation = %operation.as_str(),
+            target = %target,
+            "append: enter",
+        );
+        self.ensure_dir().map_err(|e| {
+            tracing::error!(error = %e, "append: ensure_dir failed");
+            e
+        })?;
+        let entries = self.read_all().map_err(|e| {
+            tracing::error!(error = %e, "append: read_all failed");
+            e
+        })?;
         let sequence = entries.len() as u64;
         let prev_hash = entries.last().map(|e| e.current_hash.clone());
         let timestamp = unix_now();
@@ -255,11 +271,29 @@ impl AuditChain {
             .create(true)
             .append(true)
             .open(&self.chain_file)
-            .map_err(|e| AuditChainError::Io(e.to_string()))?;
-        let line = serde_json::to_string(&entry)
-            .map_err(|e| AuditChainError::Serialize(e.to_string()))?;
-        writeln!(file, "{line}").map_err(|e| AuditChainError::Io(e.to_string()))?;
+            .map_err(|e| {
+                let err = AuditChainError::Io(e.to_string());
+                tracing::error!(error = %err, "append: open file failed");
+                err
+            })?;
+        let line = serde_json::to_string(&entry).map_err(|e| {
+            let err = AuditChainError::Serialize(e.to_string());
+            tracing::error!(error = %err, "append: serialize failed");
+            err
+        })?;
+        writeln!(file, "{line}").map_err(|e| {
+            let err = AuditChainError::Io(e.to_string());
+            tracing::error!(error = %err, "append: write failed");
+            err
+        })?;
 
+        tracing::info!(
+            sequence = entry.sequence,
+            operator = %entry.operator,
+            operation = %entry.operation.as_str(),
+            target = %entry.target,
+            "append: entry appended",
+        );
         Ok(entry)
     }
 
@@ -270,11 +304,25 @@ impl AuditChain {
         reason: &str,
         operator: &str,
     ) -> Result<AuditChainEntry, AuditChainError> {
+        tracing::info!(
+            checkpoint_id = %checkpoint_id,
+            reason = %reason,
+            operator = %operator,
+            "record_rollback: enter",
+        );
         let detail = serde_json::json!({
             "checkpoint_id": checkpoint_id,
             "reason": reason,
         });
-        self.append(operator, AuditOp::Rollback, checkpoint_id, detail)
+        self.append(operator, AuditOp::Rollback, checkpoint_id, detail).map_err(|e| {
+            tracing::error!(
+                checkpoint_id = %checkpoint_id,
+                operator = %operator,
+                error = %e,
+                "record_rollback: append failed",
+            );
+            e
+        })
     }
 
     /// 记录检查点保存。
@@ -284,11 +332,25 @@ impl AuditChain {
         name: &str,
         operator: &str,
     ) -> Result<AuditChainEntry, AuditChainError> {
+        tracing::info!(
+            checkpoint_id = %checkpoint_id,
+            name = %name,
+            operator = %operator,
+            "record_checkpoint_save: enter",
+        );
         let detail = serde_json::json!({
             "checkpoint_id": checkpoint_id,
             "name": name,
         });
-        self.append(operator, AuditOp::CheckpointSave, checkpoint_id, detail)
+        self.append(operator, AuditOp::CheckpointSave, checkpoint_id, detail).map_err(|e| {
+            tracing::error!(
+                checkpoint_id = %checkpoint_id,
+                operator = %operator,
+                error = %e,
+                "record_checkpoint_save: append failed",
+            );
+            e
+        })
     }
 
     /// 记录检查点恢复。
@@ -298,11 +360,25 @@ impl AuditChain {
         entities_restored: usize,
         operator: &str,
     ) -> Result<AuditChainEntry, AuditChainError> {
+        tracing::info!(
+            checkpoint_id = %checkpoint_id,
+            entities_restored = entities_restored,
+            operator = %operator,
+            "record_checkpoint_restore: enter",
+        );
         let detail = serde_json::json!({
             "checkpoint_id": checkpoint_id,
             "entities_restored": entities_restored,
         });
-        self.append(operator, AuditOp::CheckpointRestore, checkpoint_id, detail)
+        self.append(operator, AuditOp::CheckpointRestore, checkpoint_id, detail).map_err(|e| {
+            tracing::error!(
+                checkpoint_id = %checkpoint_id,
+                operator = %operator,
+                error = %e,
+                "record_checkpoint_restore: append failed",
+            );
+            e
+        })
     }
 
     /// 校验整条链完整性。
@@ -311,7 +387,11 @@ impl AuditChain {
     /// 1. `current_hash` 与重算结果一致
     /// 2. `prev_hash` 与前一条的 `current_hash` 一致
     pub fn audit_chain_verify(&self) -> Result<ChainVerifyResult, AuditChainError> {
-        let entries = self.read_all()?;
+        tracing::info!("audit_chain_verify: enter");
+        let entries = self.read_all().map_err(|e| {
+            tracing::error!(error = %e, "audit_chain_verify: read_all failed");
+            e
+        })?;
         let total = entries.len() as u64;
         let mut verified: u64 = 0;
         let mut prev_hash: Option<String> = None;
@@ -319,7 +399,7 @@ impl AuditChain {
         for entry in &entries {
             // 检查 prev_hash 链接
             if entry.prev_hash != prev_hash {
-                return Ok(ChainVerifyResult {
+                let result = ChainVerifyResult {
                     valid: false,
                     total_entries: total,
                     verified_entries: verified,
@@ -328,12 +408,20 @@ impl AuditChain {
                         "broken link at sequence {}: prev_hash mismatch",
                         entry.sequence
                     )),
-                });
+                };
+                tracing::info!(
+                    valid = result.valid,
+                    total = result.total_entries,
+                    verified = result.verified_entries,
+                    broken_at = entry.sequence,
+                    "audit_chain_verify: done (broken link)",
+                );
+                return Ok(result);
             }
             // 重算 current_hash
             let recomputed = compute_entry_hash(entry);
             if recomputed != entry.current_hash {
-                return Ok(ChainVerifyResult {
+                let result = ChainVerifyResult {
                     valid: false,
                     total_entries: total,
                     verified_entries: verified,
@@ -342,19 +430,34 @@ impl AuditChain {
                         "hash mismatch at sequence {}: expected {}, got {}",
                         entry.sequence, recomputed, entry.current_hash
                     )),
-                });
+                };
+                tracing::info!(
+                    valid = result.valid,
+                    total = result.total_entries,
+                    verified = result.verified_entries,
+                    broken_at = entry.sequence,
+                    "audit_chain_verify: done (hash mismatch)",
+                );
+                return Ok(result);
             }
             verified += 1;
             prev_hash = Some(entry.current_hash.clone());
         }
 
-        Ok(ChainVerifyResult {
+        let result = ChainVerifyResult {
             valid: true,
             total_entries: total,
             verified_entries: verified,
             first_broken_at: None,
             error: None,
-        })
+        };
+        tracing::info!(
+            valid = result.valid,
+            total = result.total_entries,
+            verified = result.verified_entries,
+            "audit_chain_verify: done",
+        );
+        Ok(result)
     }
 
     /// 按序列号范围查询条目。
@@ -363,7 +466,20 @@ impl AuditChain {
         from_seq: u64,
         to_seq: u64,
     ) -> Result<Vec<AuditChainEntry>, AuditChainError> {
-        let entries = self.read_all()?;
+        tracing::debug!(
+            from_seq = from_seq,
+            to_seq = to_seq,
+            "query_range: enter",
+        );
+        let entries = self.read_all().map_err(|e| {
+            tracing::warn!(
+                from_seq = from_seq,
+                to_seq = to_seq,
+                error = %e,
+                "query_range: read_all failed",
+            );
+            e
+        })?;
         Ok(entries
             .into_iter()
             .filter(|e| e.sequence >= from_seq && e.sequence <= to_seq)
@@ -372,7 +488,11 @@ impl AuditChain {
 
     /// 按操作类型查询。
     pub fn query_by_op(&self, op: &AuditOp) -> Result<Vec<AuditChainEntry>, AuditChainError> {
-        let entries = self.read_all()?;
+        tracing::debug!(op = %op.as_str(), "query_by_op: enter");
+        let entries = self.read_all().map_err(|e| {
+            tracing::warn!(op = %op.as_str(), error = %e, "query_by_op: read_all failed");
+            e
+        })?;
         Ok(entries
             .into_iter()
             .filter(|e| e.operation.as_str() == op.as_str())
@@ -384,7 +504,11 @@ impl AuditChain {
         &self,
         target: &str,
     ) -> Result<Vec<AuditChainEntry>, AuditChainError> {
-        let entries = self.read_all()?;
+        tracing::debug!(target = %target, "query_by_target: enter");
+        let entries = self.read_all().map_err(|e| {
+            tracing::warn!(target = %target, error = %e, "query_by_target: read_all failed");
+            e
+        })?;
         Ok(entries
             .into_iter()
             .filter(|e| e.target == target)

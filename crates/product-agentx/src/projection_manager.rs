@@ -737,9 +737,24 @@ impl ProjectionStore {
         payload: RenderPayload,
         summary: Option<String>,
     ) -> Result<Checkpoint, ProjectionError> {
-        validate_task_id(task_id)?;
-        validate_agent_id(agent_id)?;
-        validate_payload(&payload)?;
+        tracing::debug!(
+            task_id = %task_id,
+            agent_id = %agent_id,
+            payload_type = %payload.type_name(),
+            "push: entry"
+        );
+        validate_task_id(task_id).map_err(|e| {
+            tracing::warn!(error = %e, "push: validate_task_id failed");
+            e
+        })?;
+        validate_agent_id(agent_id).map_err(|e| {
+            tracing::warn!(error = %e, "push: validate_agent_id failed");
+            e
+        })?;
+        validate_payload(&payload).map_err(|e| {
+            tracing::warn!(error = %e, "push: validate_payload failed");
+            e
+        })?;
         let cp = Checkpoint {
             id: generate_checkpoint_id(),
             task_id: task_id.to_string(),
@@ -752,8 +767,20 @@ impl ProjectionStore {
             human_feedback: None,
             summary,
         };
-        self.write_checkpoint(&cp)?;
-        self.cleanup_old()?;
+        self.write_checkpoint(&cp).map_err(|e| {
+            tracing::warn!(error = %e, checkpoint_id = %cp.id, "push: write_checkpoint failed");
+            e
+        })?;
+        self.cleanup_old().map_err(|e| {
+            tracing::warn!(error = %e, "push: cleanup_old failed");
+            e
+        })?;
+        tracing::info!(
+            checkpoint_id = %cp.id,
+            task_id = %cp.task_id,
+            agent_id = %cp.agent_id,
+            "push: checkpoint created"
+        );
         Ok(cp)
     }
 
@@ -768,9 +795,25 @@ impl ProjectionStore {
         summary: Option<String>,
         timeout_secs: Option<u64>,
     ) -> Result<Checkpoint, ProjectionError> {
-        validate_task_id(task_id)?;
-        validate_agent_id(agent_id)?;
-        validate_payload(&payload)?;
+        tracing::debug!(
+            task_id = %task_id,
+            agent_id = %agent_id,
+            payload_type = %payload.type_name(),
+            timeout_secs = ?timeout_secs,
+            "checkpoint: entry"
+        );
+        validate_task_id(task_id).map_err(|e| {
+            tracing::warn!(error = %e, "checkpoint: validate_task_id failed");
+            e
+        })?;
+        validate_agent_id(agent_id).map_err(|e| {
+            tracing::warn!(error = %e, "checkpoint: validate_agent_id failed");
+            e
+        })?;
+        validate_payload(&payload).map_err(|e| {
+            tracing::warn!(error = %e, "checkpoint: validate_payload failed");
+            e
+        })?;
         let cp = Checkpoint {
             id: generate_checkpoint_id(),
             task_id: task_id.to_string(),
@@ -783,14 +826,39 @@ impl ProjectionStore {
             human_feedback: None,
             summary,
         };
-        self.write_checkpoint(&cp)?;
-        self.cleanup_old()?;
+        self.write_checkpoint(&cp).map_err(|e| {
+            tracing::warn!(
+                error = %e,
+                checkpoint_id = %cp.id,
+                "checkpoint: write_checkpoint failed"
+            );
+            e
+        })?;
+        self.cleanup_old().map_err(|e| {
+            tracing::warn!(error = %e, "checkpoint: cleanup_old failed");
+            e
+        })?;
+        tracing::info!(
+            checkpoint_id = %cp.id,
+            task_id = %cp.task_id,
+            agent_id = %cp.agent_id,
+            requires_review = true,
+            "checkpoint: review checkpoint created"
+        );
         Ok(cp)
     }
 
     /// `projection.render`：渲染 payload（纯计算·不存储·返回渲染元数据）。
     pub fn render(&self, payload: &RenderPayload) -> Result<RenderResult, ProjectionError> {
-        validate_payload(payload)?;
+        tracing::debug!(
+            payload_type = %payload.type_name(),
+            estimated_size = payload.estimated_size(),
+            "render: entry"
+        );
+        validate_payload(payload).map_err(|e| {
+            tracing::warn!(error = %e, "render: validate_payload failed");
+            e
+        })?;
         Ok(RenderResult {
             payload_type: payload.type_name().to_string(),
             render_hint: payload.render_hint().to_string(),
@@ -805,9 +873,29 @@ impl ProjectionStore {
         checkpoint_id: &str,
         timeout_secs: Option<u64>,
     ) -> Result<Checkpoint, ProjectionError> {
-        validate_checkpoint_id(checkpoint_id)?;
-        let mut cp = self.read_checkpoint(checkpoint_id)?;
+        tracing::info!(
+            checkpoint_id = %checkpoint_id,
+            timeout_secs = ?timeout_secs,
+            "request_review: entry"
+        );
+        validate_checkpoint_id(checkpoint_id).map_err(|e| {
+            tracing::warn!(error = %e, "request_review: validate_checkpoint_id failed");
+            e
+        })?;
+        let mut cp = self.read_checkpoint(checkpoint_id).map_err(|e| {
+            tracing::warn!(
+                error = %e,
+                checkpoint_id = %checkpoint_id,
+                "request_review: read_checkpoint failed"
+            );
+            e
+        })?;
         if cp.status.is_terminal() {
+            tracing::warn!(
+                checkpoint_id = %checkpoint_id,
+                status = ?cp.status,
+                "request_review: checkpoint already in terminal state"
+            );
             return Err(ProjectionError::CheckpointAlreadyReviewed(
                 checkpoint_id.to_string(),
                 format!("{:?}", cp.status),
@@ -815,28 +903,62 @@ impl ProjectionStore {
         }
         cp.requires_review = true;
         cp.timeout_secs = timeout_secs;
-        self.write_checkpoint(&cp)?;
+        self.write_checkpoint(&cp).map_err(|e| {
+            tracing::warn!(
+                error = %e,
+                checkpoint_id = %cp.id,
+                "request_review: write_checkpoint failed"
+            );
+            e
+        })?;
         Ok(cp)
     }
 
     /// `projection.cancel_review`：取消审阅。
     pub fn cancel_review(&self, checkpoint_id: &str) -> Result<Checkpoint, ProjectionError> {
-        validate_checkpoint_id(checkpoint_id)?;
-        let mut cp = self.read_checkpoint(checkpoint_id)?;
+        tracing::info!(checkpoint_id = %checkpoint_id, "cancel_review: entry");
+        validate_checkpoint_id(checkpoint_id).map_err(|e| {
+            tracing::warn!(error = %e, "cancel_review: validate_checkpoint_id failed");
+            e
+        })?;
+        let mut cp = self.read_checkpoint(checkpoint_id).map_err(|e| {
+            tracing::warn!(
+                error = %e,
+                checkpoint_id = %checkpoint_id,
+                "cancel_review: read_checkpoint failed"
+            );
+            e
+        })?;
         if cp.status.is_terminal() {
+            tracing::warn!(
+                checkpoint_id = %checkpoint_id,
+                status = ?cp.status,
+                "cancel_review: checkpoint already in terminal state"
+            );
             return Err(ProjectionError::CheckpointAlreadyReviewed(
                 checkpoint_id.to_string(),
                 format!("{:?}", cp.status),
             ));
         }
         cp.status = CheckpointStatus::Cancelled;
-        self.write_checkpoint(&cp)?;
+        self.write_checkpoint(&cp).map_err(|e| {
+            tracing::warn!(
+                error = %e,
+                checkpoint_id = %cp.id,
+                "cancel_review: write_checkpoint failed"
+            );
+            e
+        })?;
         Ok(cp)
     }
 
     /// `projection.list_pending`：列出待审阅的检查点（自动应用超时）。
     pub fn list_pending(&self) -> Result<Vec<CheckpointMeta>, ProjectionError> {
-        self.apply_timeouts()?;
+        tracing::debug!("list_pending: entry");
+        self.apply_timeouts().map_err(|e| {
+            tracing::warn!(error = %e, "list_pending: apply_timeouts failed");
+            e
+        })?;
         let ids = self.list_checkpoint_ids();
         let mut metas = Vec::new();
         for id in ids {
@@ -852,7 +974,11 @@ impl ProjectionStore {
 
     /// `projection.status`：查询投影服务整体状态。
     pub fn status(&self) -> Result<ProjectionStatus, ProjectionError> {
-        self.apply_timeouts()?;
+        tracing::debug!("status: entry");
+        self.apply_timeouts().map_err(|e| {
+            tracing::warn!(error = %e, "status: apply_timeouts failed");
+            e
+        })?;
         let ids = self.list_checkpoint_ids();
         let total = ids.len() as u64;
         let mut pending = 0u64;
@@ -893,21 +1019,58 @@ impl ProjectionStore {
         checkpoint_id: &str,
         feedback: HumanFeedback,
     ) -> Result<Checkpoint, ProjectionError> {
-        validate_checkpoint_id(checkpoint_id)?;
-        let mut cp = self.read_checkpoint(checkpoint_id)?;
+        tracing::info!(
+            checkpoint_id = %checkpoint_id,
+            decision = ?feedback.decision,
+            reviewer = %feedback.reviewer,
+            "submit_feedback: entry"
+        );
+        validate_checkpoint_id(checkpoint_id).map_err(|e| {
+            tracing::warn!(error = %e, "submit_feedback: validate_checkpoint_id failed");
+            e
+        })?;
+        let mut cp = self.read_checkpoint(checkpoint_id).map_err(|e| {
+            tracing::warn!(
+                error = %e,
+                checkpoint_id = %checkpoint_id,
+                "submit_feedback: read_checkpoint failed"
+            );
+            e
+        })?;
         if cp.status.is_terminal() {
+            tracing::warn!(
+                checkpoint_id = %checkpoint_id,
+                status = ?cp.status,
+                "submit_feedback: checkpoint already in terminal state"
+            );
             return Err(ProjectionError::CheckpointAlreadyReviewed(
                 checkpoint_id.to_string(),
                 format!("{:?}", cp.status),
             ));
         }
+        let decision = feedback.decision;
         cp.status = match feedback.decision {
             ReviewDecision::Approve => CheckpointStatus::Approved,
             ReviewDecision::Reject => CheckpointStatus::Rejected,
             ReviewDecision::Modify => CheckpointStatus::Modified,
         };
         cp.human_feedback = Some(feedback);
-        self.write_checkpoint(&cp)?;
+        self.write_checkpoint(&cp).map_err(|e| {
+            tracing::warn!(
+                error = %e,
+                checkpoint_id = %cp.id,
+                "submit_feedback: write_checkpoint failed"
+            );
+            e
+        })?;
+        tracing::info!(
+            checkpoint_id = %cp.id,
+            task_id = %cp.task_id,
+            agent_id = %cp.agent_id,
+            decision = ?decision,
+            status = ?cp.status,
+            "submit_feedback: human feedback applied"
+        );
         Ok(cp)
     }
 

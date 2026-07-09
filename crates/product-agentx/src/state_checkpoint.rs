@@ -196,8 +196,21 @@ impl StateCheckpointStore {
         task_id: Option<&str>,
         counter: u64,
     ) -> Result<(CheckpointId, CheckpointMeta), CheckpointError> {
-        validate_checkpoint_name(name)?;
-        self.ensure_dir()?;
+        tracing::info!(
+            name = %name,
+            task_id = ?task_id,
+            counter = counter,
+            entity_count = snapshot.len(),
+            "save_checkpoint: enter",
+        );
+        validate_checkpoint_name(name).map_err(|e| {
+            tracing::error!(name = %name, error = %e, "save_checkpoint: invalid name");
+            e
+        })?;
+        self.ensure_dir().map_err(|e| {
+            tracing::error!(error = %e, "save_checkpoint: ensure_dir failed");
+            e
+        })?;
 
         let id = generate_checkpoint_id(counter);
         let created_at = unix_now();
@@ -209,11 +222,17 @@ impl StateCheckpointStore {
             task_id: task_id.map(String::from),
             snapshot: snapshot.clone(),
         };
-        let serialized = serde_json::to_string_pretty(&data)
-            .map_err(|e| CheckpointError::Serialize(e.to_string()))?;
+        let serialized = serde_json::to_string_pretty(&data).map_err(|e| {
+            let err = CheckpointError::Serialize(e.to_string());
+            tracing::error!(error = %err, "save_checkpoint: serialize failed");
+            err
+        })?;
         let state_size_bytes = serialized.len() as u64;
-        std::fs::write(self.checkpoint_path(&id), serialized.as_bytes())
-            .map_err(|e| CheckpointError::Io(e.to_string()))?;
+        std::fs::write(self.checkpoint_path(&id), serialized.as_bytes()).map_err(|e| {
+            let err = CheckpointError::Io(e.to_string());
+            tracing::error!(checkpoint_id = %id, error = %err, "save_checkpoint: write failed");
+            err
+        })?;
 
         let meta = CheckpointMeta {
             id: id.clone(),
@@ -224,7 +243,16 @@ impl StateCheckpointStore {
             entity_count,
         };
 
-        self.cleanup_old()?;
+        self.cleanup_old().map_err(|e| {
+            tracing::error!(checkpoint_id = %id, error = %e, "save_checkpoint: cleanup_old failed");
+            e
+        })?;
+        tracing::info!(
+            checkpoint_id = %id,
+            entity_count = entity_count,
+            state_size_bytes = state_size_bytes,
+            "save_checkpoint: checkpoint saved",
+        );
         Ok((id, meta))
     }
 
@@ -237,11 +265,26 @@ impl StateCheckpointStore {
         id: &str,
         current_snapshot: &HashMap<String, serde_json::Value>,
     ) -> Result<RestoreResult, CheckpointError> {
-        let data = self.read_checkpoint(id)?;
+        tracing::info!(
+            checkpoint_id = %id,
+            current_entities = current_snapshot.len(),
+            "restore_checkpoint: enter",
+        );
+        let data = self.read_checkpoint(id).map_err(|e| {
+            tracing::error!(checkpoint_id = %id, error = %e, "restore_checkpoint: read_checkpoint failed");
+            e
+        })?;
         let diff_before_restore = compute_diff(current_snapshot, &data.snapshot, id);
         let entities_before = current_snapshot.len();
         let entities_restored = data.snapshot.len();
 
+        tracing::info!(
+            checkpoint_id = %id,
+            entities_before = entities_before,
+            entities_restored = entities_restored,
+            total_changes = diff_before_restore.total_changes(),
+            "restore_checkpoint: restored",
+        );
         Ok(RestoreResult {
             checkpoint_id: id.to_string(),
             restored: true,
@@ -253,17 +296,31 @@ impl StateCheckpointStore {
 
     /// 获取检查点的快照数据。
     pub fn get_snapshot(&self, id: &str) -> Result<HashMap<String, serde_json::Value>, CheckpointError> {
-        Ok(self.read_checkpoint(id)?.snapshot)
+        tracing::debug!(checkpoint_id = %id, "get_snapshot: enter");
+        match self.read_checkpoint(id) {
+            Ok(data) => Ok(data.snapshot),
+            Err(e) => {
+                tracing::warn!(checkpoint_id = %id, error = %e, "get_snapshot: read_checkpoint failed");
+                Err(e)
+            }
+        }
     }
 
     /// 列出所有检查点（按时间降序·最新在前）。
     pub fn list_checkpoints(&self) -> Result<Vec<CheckpointMeta>, CheckpointError> {
+        tracing::debug!("list_checkpoints: enter");
         if !self.checkpoints_dir.exists() {
             return Ok(Vec::new());
         }
         let mut metas = Vec::new();
-        let entries = std::fs::read_dir(&self.checkpoints_dir)
-            .map_err(|e| CheckpointError::Io(e.to_string()))?;
+        let entries = match std::fs::read_dir(&self.checkpoints_dir) {
+            Ok(e) => e,
+            Err(e) => {
+                let err = CheckpointError::Io(e.to_string());
+                tracing::warn!(error = %err, "list_checkpoints: read_dir failed");
+                return Err(err);
+            }
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -284,16 +341,24 @@ impl StateCheckpointStore {
             }
         }
         metas.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        tracing::debug!(count = metas.len(), "list_checkpoints: ok");
         Ok(metas)
     }
 
     /// 删除检查点。
     pub fn delete_checkpoint(&mut self, id: &str) -> Result<bool, CheckpointError> {
+        tracing::info!(checkpoint_id = %id, "delete_checkpoint: enter");
         let path = self.checkpoint_path(id);
         if !path.exists() {
+            tracing::info!(checkpoint_id = %id, "delete_checkpoint: not found, no-op");
             return Ok(false);
         }
-        std::fs::remove_file(&path).map_err(|e| CheckpointError::Io(e.to_string()))?;
+        std::fs::remove_file(&path).map_err(|e| {
+            let err = CheckpointError::Io(e.to_string());
+            tracing::error!(checkpoint_id = %id, error = %err, "delete_checkpoint: remove_file failed");
+            err
+        })?;
+        tracing::info!(checkpoint_id = %id, "delete_checkpoint: deleted");
         Ok(true)
     }
 
@@ -303,8 +368,22 @@ impl StateCheckpointStore {
         id: &str,
         current_snapshot: &HashMap<String, serde_json::Value>,
     ) -> Result<StateDiff, CheckpointError> {
-        let data = self.read_checkpoint(id)?;
-        Ok(compute_diff(&data.snapshot, current_snapshot, id))
+        tracing::debug!(
+            checkpoint_id = %id,
+            current_entities = current_snapshot.len(),
+            "diff_checkpoint: enter",
+        );
+        let data = self.read_checkpoint(id).map_err(|e| {
+            tracing::warn!(checkpoint_id = %id, error = %e, "diff_checkpoint: read_checkpoint failed");
+            e
+        })?;
+        let diff = compute_diff(&data.snapshot, current_snapshot, id);
+        tracing::debug!(
+            checkpoint_id = %id,
+            total_changes = diff.total_changes(),
+            "diff_checkpoint: ok",
+        );
+        Ok(diff)
     }
 
     /// 清理旧检查点：超过 max_checkpoints 时删除最旧的。

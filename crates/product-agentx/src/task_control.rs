@@ -291,18 +291,28 @@ impl TaskController {
         reason: &str,
         actor: &str,
     ) -> Result<CancelResult, TaskControlError> {
-        validate_task_id(task_id)?;
+        tracing::info!(task_id = %task_id, reason = %reason, actor = %actor, "cancel_task: cancelling task");
+        validate_task_id(task_id).map_err(|e| {
+            tracing::warn!(task_id = %task_id, error = %e, "cancel_task: cancel failed");
+            e
+        })?;
         let mut inner = self.inner.lock().unwrap();
         let handle = inner
             .tasks
             .get_mut(task_id)
-            .ok_or_else(|| TaskControlError::TaskNotFound(task_id.to_string()))?;
+            .ok_or_else(|| TaskControlError::TaskNotFound(task_id.to_string()))
+            .map_err(|e| {
+                tracing::warn!(task_id = %task_id, error = %e, "cancel_task: cancel failed");
+                e
+            })?;
 
         if handle.status.is_terminal() {
-            return Err(TaskControlError::TerminalState(
+            let e = TaskControlError::TerminalState(
                 task_id.to_string(),
                 handle.status.as_str().to_string(),
-            ));
+            );
+            tracing::warn!(task_id = %task_id, error = %e, "cancel_task: cancel failed");
+            return Err(e);
         }
 
         let previous = handle.status.clone();
@@ -318,6 +328,7 @@ impl TaskController {
             detail: reason.to_string(),
         });
 
+        tracing::info!(task_id = %task_id, "cancel_task: task cancelled");
         Ok(CancelResult {
             task_id: task_id.to_string(),
             previous_status: previous.as_str().to_string(),
@@ -334,18 +345,28 @@ impl TaskController {
         reason: &str,
         actor: &str,
     ) -> Result<CancelResult, TaskControlError> {
-        validate_task_id(task_id)?;
+        tracing::info!(task_id = %task_id, reason = %reason, actor = %actor, "abort_task: aborting task");
+        validate_task_id(task_id).map_err(|e| {
+            tracing::warn!(task_id = %task_id, error = %e, "abort_task: abort failed");
+            e
+        })?;
         let mut inner = self.inner.lock().unwrap();
         let handle = inner
             .tasks
             .get_mut(task_id)
-            .ok_or_else(|| TaskControlError::TaskNotFound(task_id.to_string()))?;
+            .ok_or_else(|| TaskControlError::TaskNotFound(task_id.to_string()))
+            .map_err(|e| {
+                tracing::warn!(task_id = %task_id, error = %e, "abort_task: abort failed");
+                e
+            })?;
 
         if handle.status.is_terminal() {
-            return Err(TaskControlError::TerminalState(
+            let e = TaskControlError::TerminalState(
                 task_id.to_string(),
                 handle.status.as_str().to_string(),
-            ));
+            );
+            tracing::warn!(task_id = %task_id, error = %e, "abort_task: abort failed");
+            return Err(e);
         }
 
         let previous = handle.status.clone();
@@ -360,6 +381,7 @@ impl TaskController {
             detail: reason.to_string(),
         });
 
+        tracing::info!(task_id = %task_id, "abort_task: task aborted");
         Ok(CancelResult {
             task_id: task_id.to_string(),
             previous_status: previous.as_str().to_string(),
@@ -375,24 +397,36 @@ impl TaskController {
         task_id: &str,
         actor: &str,
     ) -> Result<PauseResult, TaskControlError> {
-        validate_task_id(task_id)?;
+        tracing::info!(task_id = %task_id, actor = %actor, "pause_task: pausing task");
+        validate_task_id(task_id).map_err(|e| {
+            tracing::warn!(task_id = %task_id, error = %e, "pause_task: pause failed");
+            e
+        })?;
         let mut inner = self.inner.lock().unwrap();
         let handle = inner
             .tasks
             .get_mut(task_id)
-            .ok_or_else(|| TaskControlError::TaskNotFound(task_id.to_string()))?;
+            .ok_or_else(|| TaskControlError::TaskNotFound(task_id.to_string()))
+            .map_err(|e| {
+                tracing::warn!(task_id = %task_id, error = %e, "pause_task: pause failed");
+                e
+            })?;
 
         if !handle.status.can_transition_to(&TaskStatus::Paused) {
             if handle.status.is_terminal() {
-                return Err(TaskControlError::TerminalState(
+                let e = TaskControlError::TerminalState(
                     task_id.to_string(),
                     handle.status.as_str().to_string(),
-                ));
+                );
+                tracing::warn!(task_id = %task_id, error = %e, "pause_task: pause failed");
+                return Err(e);
             }
-            return Err(TaskControlError::InvalidTransition(
+            let e = TaskControlError::InvalidTransition(
                 handle.status.as_str().to_string(),
                 TaskStatus::Paused.as_str().to_string(),
-            ));
+            );
+            tracing::warn!(task_id = %task_id, error = %e, "pause_task: pause failed");
+            return Err(e);
         }
 
         let previous = handle.status.clone();
@@ -408,6 +442,7 @@ impl TaskController {
             detail: format!("paused at step: {:?}", paused_step),
         });
 
+        tracing::info!(task_id = %task_id, "pause_task: task paused");
         Ok(PauseResult {
             task_id: task_id.to_string(),
             previous_status: previous.as_str().to_string(),
@@ -422,24 +457,36 @@ impl TaskController {
         task_id: &str,
         actor: &str,
     ) -> Result<ResumeResult, TaskControlError> {
-        validate_task_id(task_id)?;
+        tracing::info!(task_id = %task_id, actor = %actor, "resume_task: resuming task");
+        validate_task_id(task_id).map_err(|e| {
+            tracing::warn!(task_id = %task_id, error = %e, "resume_task: resume failed");
+            e
+        })?;
         let mut inner = self.inner.lock().unwrap();
         let handle = inner
             .tasks
             .get_mut(task_id)
-            .ok_or_else(|| TaskControlError::TaskNotFound(task_id.to_string()))?;
+            .ok_or_else(|| TaskControlError::TaskNotFound(task_id.to_string()))
+            .map_err(|e| {
+                tracing::warn!(task_id = %task_id, error = %e, "resume_task: resume failed");
+                e
+            })?;
 
         if !handle.status.can_transition_to(&TaskStatus::Resuming) {
             if handle.status.is_terminal() {
-                return Err(TaskControlError::TerminalState(
+                let e = TaskControlError::TerminalState(
                     task_id.to_string(),
                     handle.status.as_str().to_string(),
-                ));
+                );
+                tracing::warn!(task_id = %task_id, error = %e, "resume_task: resume failed");
+                return Err(e);
             }
-            return Err(TaskControlError::InvalidTransition(
+            let e = TaskControlError::InvalidTransition(
                 handle.status.as_str().to_string(),
                 TaskStatus::Resuming.as_str().to_string(),
-            ));
+            );
+            tracing::warn!(task_id = %task_id, error = %e, "resume_task: resume failed");
+            return Err(e);
         }
 
         let previous = handle.status.clone();
@@ -455,6 +502,7 @@ impl TaskController {
             detail: format!("resumed from step: {:?}", resume_step),
         });
 
+        tracing::info!(task_id = %task_id, "resume_task: task resumed");
         Ok(ResumeResult {
             task_id: task_id.to_string(),
             previous_status: previous.as_str().to_string(),
@@ -465,13 +513,16 @@ impl TaskController {
 
     /// 列出所有运行中（活跃）的任务。
     pub fn list_running_tasks(&self) -> Vec<TaskHandle> {
+        tracing::debug!("list_running_tasks: listing running tasks");
         let inner = self.inner.lock().unwrap();
-        inner
+        let tasks: Vec<TaskHandle> = inner
             .tasks
             .values()
             .filter(|h| h.status.is_active())
             .cloned()
-            .collect()
+            .collect();
+        tracing::debug!(count = tasks.len(), "list_running_tasks: ok");
+        tasks
     }
 
     /// 列出所有任务。

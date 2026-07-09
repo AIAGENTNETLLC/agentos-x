@@ -218,7 +218,18 @@ impl IntentParser {
 
     /// 解析意图。
     pub fn parse_intent(&self, input: &str) -> Result<Intent, IntentParseError> {
-        self.parse_intent_with_context(input, &IntentContext::default())
+        tracing::debug!(input_len = input.len(), "parse_intent: parsing");
+        let result = self.parse_intent_with_context(input, &IntentContext::default());
+        match &result {
+            Ok(intent) => tracing::debug!(
+                action = ?intent.action,
+                entity = ?intent.entity,
+                confidence = intent.confidence,
+                "parse_intent: ok"
+            ),
+            Err(e) => tracing::warn!(error = %e, "parse_intent: failed"),
+        }
+        result
     }
 
     /// 带上下文解析意图。
@@ -227,8 +238,11 @@ impl IntentParser {
         input: &str,
         context: &IntentContext,
     ) -> Result<Intent, IntentParseError> {
+        tracing::debug!(input_len = input.len(), "parse_intent_with_context: parsing");
         if input.trim().is_empty() {
-            return Err(IntentParseError::EmptyInput);
+            let err = IntentParseError::EmptyInput;
+            tracing::warn!(error = %err, "parse_intent_with_context: failed");
+            return Err(err);
         }
 
         let action = self.detect_action(input);
@@ -254,6 +268,13 @@ impl IntentParser {
         if ctx.timestamp.is_none() {
             ctx.timestamp = Some(unix_now());
         }
+
+        tracing::debug!(
+            action = ?action,
+            entity = ?entity,
+            confidence = confidence,
+            "parse_intent_with_context: ok"
+        );
 
         Ok(Intent {
             action,

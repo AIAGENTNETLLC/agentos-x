@@ -3929,150 +3929,217 @@ impl SystemAgentXToolExecutor {
 
     fn projection_push(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(task_id) = required_string_arg(args, &["task_id", "task"]) else {
+            tracing::warn!("projection.push: missing task_id");
             return failed_tool("projection.push", "task_id is required");
         };
         let Some(agent_id) = required_string_arg(args, &["agent_id", "agent"]) else {
+            tracing::warn!(task_id = %task_id, "projection.push: missing agent_id");
             return failed_tool("projection.push", "agent_id is required");
         };
         let Some(payload_v) = args.get("payload") else {
+            tracing::warn!(task_id = %task_id, agent_id = %agent_id, "projection.push: missing payload");
             return failed_tool("projection.push", "payload is required");
         };
         let payload = match crate::projection_manager::parse_render_payload(payload_v) {
             Ok(p) => p,
-            Err(e) => return failed_tool("projection.push", &format!("invalid payload: {e}")),
+            Err(e) => {
+                tracing::warn!(task_id = %task_id, agent_id = %agent_id, error = %e, "projection.push: invalid payload");
+                return failed_tool("projection.push", &format!("invalid payload: {e}"));
+            }
         };
         let summary = optional_string_arg(args, &["summary"]);
+        tracing::debug!(task_id = %task_id, agent_id = %agent_id, summary = ?summary, "projection.push: pushing checkpoint");
         let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
         match store.push(&task_id, &agent_id, payload, summary) {
-            Ok(cp) => AgentXConversationToolResult {
-                tool_name: "projection.push".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&cp).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(cp) => {
+                tracing::info!(checkpoint_id = %cp.id, task_id = %task_id, agent_id = %agent_id, "projection.push: checkpoint created");
+                AgentXConversationToolResult {
+                    tool_name: "projection.push".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&cp).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("projection.push", &e.to_string()),
+            Err(e) => {
+                tracing::error!(task_id = %task_id, agent_id = %agent_id, error = %e, "projection.push: store.push failed");
+                failed_tool("projection.push", &e.to_string())
+            }
         }
     }
 
     fn projection_checkpoint(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(task_id) = required_string_arg(args, &["task_id", "task"]) else {
+            tracing::warn!("projection.checkpoint: missing task_id");
             return failed_tool("projection.checkpoint", "task_id is required");
         };
         let Some(agent_id) = required_string_arg(args, &["agent_id", "agent"]) else {
+            tracing::warn!(task_id = %task_id, "projection.checkpoint: missing agent_id");
             return failed_tool("projection.checkpoint", "agent_id is required");
         };
         let Some(payload_v) = args.get("payload") else {
+            tracing::warn!(task_id = %task_id, agent_id = %agent_id, "projection.checkpoint: missing payload");
             return failed_tool("projection.checkpoint", "payload is required");
         };
         let payload = match crate::projection_manager::parse_render_payload(payload_v) {
             Ok(p) => p,
-            Err(e) => return failed_tool("projection.checkpoint", &format!("invalid payload: {e}")),
+            Err(e) => {
+                tracing::warn!(task_id = %task_id, agent_id = %agent_id, error = %e, "projection.checkpoint: invalid payload");
+                return failed_tool("projection.checkpoint", &format!("invalid payload: {e}"));
+            }
         };
         let summary = optional_string_arg(args, &["summary"]);
         let timeout_secs = args
             .get("timeout_secs")
             .and_then(|v| v.as_u64());
+        tracing::info!(task_id = %task_id, agent_id = %agent_id, timeout_secs = ?timeout_secs, "projection.checkpoint: creating blocking review checkpoint");
         let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
         match store.checkpoint(&task_id, &agent_id, payload, summary, timeout_secs) {
-            Ok(cp) => AgentXConversationToolResult {
-                tool_name: "projection.checkpoint".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&cp).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(cp) => {
+                tracing::info!(checkpoint_id = %cp.id, task_id = %task_id, "projection.checkpoint: review checkpoint created (blocking)");
+                AgentXConversationToolResult {
+                    tool_name: "projection.checkpoint".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&cp).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("projection.checkpoint", &e.to_string()),
+            Err(e) => {
+                tracing::error!(task_id = %task_id, agent_id = %agent_id, error = %e, "projection.checkpoint: store.checkpoint failed");
+                failed_tool("projection.checkpoint", &e.to_string())
+            }
         }
     }
 
     fn projection_render(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(payload_v) = args.get("payload") else {
+            tracing::warn!("projection.render: missing payload");
             return failed_tool("projection.render", "payload is required");
         };
         let payload = match crate::projection_manager::parse_render_payload(payload_v) {
             Ok(p) => p,
-            Err(e) => return failed_tool("projection.render", &format!("invalid payload: {e}")),
+            Err(e) => {
+                tracing::warn!(error = %e, "projection.render: invalid payload");
+                return failed_tool("projection.render", &format!("invalid payload: {e}"));
+            }
         };
+        tracing::debug!("projection.render: rendering payload");
         match crate::projection_manager::ProjectionStore::open(self.storage_path.clone())
             .render(&payload)
         {
-            Ok(result) => AgentXConversationToolResult {
-                tool_name: "projection.render".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&result).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(result) => {
+                tracing::debug!("projection.render: render ok");
+                AgentXConversationToolResult {
+                    tool_name: "projection.render".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("projection.render", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(error = %e, "projection.render: render failed");
+                failed_tool("projection.render", &e.to_string())
+            }
         }
     }
 
     fn projection_request_review(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(checkpoint_id) = required_string_arg(args, &["checkpoint_id", "id", "checkpoint"])
         else {
+            tracing::warn!("projection.request_review: missing checkpoint_id");
             return failed_tool("projection.request_review", "checkpoint_id is required");
         };
         let timeout_secs = args.get("timeout_secs").and_then(|v| v.as_u64());
+        tracing::info!(checkpoint_id = %checkpoint_id, timeout_secs = ?timeout_secs, "projection.request_review: requesting human review");
         let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
         match store.request_review(&checkpoint_id, timeout_secs) {
-            Ok(cp) => AgentXConversationToolResult {
-                tool_name: "projection.request_review".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&cp).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(cp) => {
+                tracing::info!(checkpoint_id = %checkpoint_id, "projection.request_review: review requested");
+                AgentXConversationToolResult {
+                    tool_name: "projection.request_review".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&cp).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("projection.request_review", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(checkpoint_id = %checkpoint_id, error = %e, "projection.request_review: request_review failed");
+                failed_tool("projection.request_review", &e.to_string())
+            }
         }
     }
 
     fn projection_cancel_review(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(checkpoint_id) = required_string_arg(args, &["checkpoint_id", "id", "checkpoint"])
         else {
+            tracing::warn!("projection.cancel_review: missing checkpoint_id");
             return failed_tool("projection.cancel_review", "checkpoint_id is required");
         };
+        tracing::info!(checkpoint_id = %checkpoint_id, "projection.cancel_review: cancelling review");
         let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
         match store.cancel_review(&checkpoint_id) {
-            Ok(cp) => AgentXConversationToolResult {
-                tool_name: "projection.cancel_review".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&cp).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(cp) => {
+                tracing::info!(checkpoint_id = %checkpoint_id, "projection.cancel_review: review cancelled");
+                AgentXConversationToolResult {
+                    tool_name: "projection.cancel_review".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&cp).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("projection.cancel_review", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(checkpoint_id = %checkpoint_id, error = %e, "projection.cancel_review: cancel_review failed");
+                failed_tool("projection.cancel_review", &e.to_string())
+            }
         }
     }
 
     fn projection_list_pending(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        tracing::debug!("projection.list_pending: listing pending checkpoints");
         let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
         match store.list_pending() {
-            Ok(pending) => AgentXConversationToolResult {
-                tool_name: "projection.list_pending".to_string(),
-                status: "completed".to_string(),
-                output: json!({
-                    "pending": pending,
-                    "count": pending.len(),
-                }),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(pending) => {
+                tracing::debug!(count = pending.len(), "projection.list_pending: ok");
+                AgentXConversationToolResult {
+                    tool_name: "projection.list_pending".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "pending": pending,
+                        "count": pending.len(),
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("projection.list_pending", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(error = %e, "projection.list_pending: list_pending failed");
+                failed_tool("projection.list_pending", &e.to_string())
+            }
         }
     }
 
     fn projection_status(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        tracing::debug!("projection.status: querying projection service status");
         let store = crate::projection_manager::ProjectionStore::open(self.storage_path.clone());
         match store.status() {
-            Ok(status) => AgentXConversationToolResult {
-                tool_name: "projection.status".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&status).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(status) => {
+                tracing::debug!(active = status.service_active, pending = status.pending_checkpoints, "projection.status: ok");
+                AgentXConversationToolResult {
+                    tool_name: "projection.status".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&status).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("projection.status", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(error = %e, "projection.status: status failed");
+                failed_tool("projection.status", &e.to_string())
+            }
         }
     }
 
@@ -4080,6 +4147,7 @@ impl SystemAgentXToolExecutor {
 
     fn state_checkpoint_save(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(label) = required_string_arg(args, &["label", "name"]) else {
+            tracing::warn!("state.checkpoint.save: missing label");
             return failed_tool("state.checkpoint.save", "label is required");
         };
         let snapshot_v = args.get("snapshot").cloned().unwrap_or(json!({}));
@@ -4092,81 +4160,118 @@ impl SystemAgentXToolExecutor {
                 .unwrap_or_default()
                 .as_secs()
         });
+        tracing::info!(label = %label, task_id = ?task_id, counter = counter, keys = snapshot.len(), "state.checkpoint.save: saving checkpoint");
         let mut store = crate::state_checkpoint::StateCheckpointStore::open(self.storage_path.clone());
         match store.save_checkpoint(&label, &snapshot, task_id.as_deref(), counter) {
-            Ok((id, meta)) => AgentXConversationToolResult {
-                tool_name: "state.checkpoint.save".to_string(),
-                status: "completed".to_string(),
-                output: json!({"checkpoint_id": id, "meta": meta}),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok((id, meta)) => {
+                tracing::info!(checkpoint_id = %id, label = %label, "state.checkpoint.save: checkpoint saved");
+                AgentXConversationToolResult {
+                    tool_name: "state.checkpoint.save".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({"checkpoint_id": id, "meta": meta}),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("state.checkpoint.save", &e.to_string()),
+            Err(e) => {
+                tracing::error!(label = %label, error = %e, "state.checkpoint.save: save_checkpoint failed");
+                failed_tool("state.checkpoint.save", &e.to_string())
+            }
         }
     }
 
     fn state_checkpoint_restore(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(id) = required_string_arg(args, &["checkpoint_id", "id"]) else {
+            tracing::warn!("state.checkpoint.restore: missing checkpoint_id");
             return failed_tool("state.checkpoint.restore", "checkpoint_id is required");
         };
         let current_v = args.get("current_snapshot").cloned().unwrap_or(json!({}));
         let current: std::collections::HashMap<String, serde_json::Value> =
             serde_json::from_value(current_v).unwrap_or_default();
+        tracing::info!(checkpoint_id = %id, current_keys = current.len(), "state.checkpoint.restore: restoring checkpoint");
         let store = crate::state_checkpoint::StateCheckpointStore::open(self.storage_path.clone());
         match store.restore_checkpoint(&id, &current) {
-            Ok(result) => AgentXConversationToolResult {
-                tool_name: "state.checkpoint.restore".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&result).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(result) => {
+                tracing::info!(checkpoint_id = %id, "state.checkpoint.restore: checkpoint restored");
+                AgentXConversationToolResult {
+                    tool_name: "state.checkpoint.restore".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("state.checkpoint.restore", &e.to_string()),
+            Err(e) => {
+                tracing::error!(checkpoint_id = %id, error = %e, "state.checkpoint.restore: restore_checkpoint failed");
+                failed_tool("state.checkpoint.restore", &e.to_string())
+            }
         }
     }
 
     fn state_checkpoint_list(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        tracing::debug!("state.checkpoint.list: listing checkpoints");
         let store = crate::state_checkpoint::StateCheckpointStore::open(self.storage_path.clone());
         match store.list_checkpoints() {
-            Ok(list) => AgentXConversationToolResult {
-                tool_name: "state.checkpoint.list".to_string(),
-                status: "completed".to_string(),
-                output: json!({"checkpoints": list, "count": list.len()}),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(list) => {
+                tracing::debug!(count = list.len(), "state.checkpoint.list: ok");
+                AgentXConversationToolResult {
+                    tool_name: "state.checkpoint.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({"checkpoints": list, "count": list.len()}),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("state.checkpoint.list", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(error = %e, "state.checkpoint.list: list_checkpoints failed");
+                failed_tool("state.checkpoint.list", &e.to_string())
+            }
         }
     }
 
     fn state_checkpoint_delete(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(id) = required_string_arg(args, &["checkpoint_id", "id"]) else {
+            tracing::warn!("state.checkpoint.delete: missing checkpoint_id");
             return failed_tool("state.checkpoint.delete", "checkpoint_id is required");
         };
+        tracing::info!(checkpoint_id = %id, "state.checkpoint.delete: deleting checkpoint");
         let mut store = crate::state_checkpoint::StateCheckpointStore::open(self.storage_path.clone());
         match store.delete_checkpoint(&id) {
-            Ok(deleted) => AgentXConversationToolResult {
-                tool_name: "state.checkpoint.delete".to_string(),
-                status: "completed".to_string(),
-                output: json!({"deleted": deleted, "checkpoint_id": id}),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(deleted) => {
+                tracing::info!(checkpoint_id = %id, deleted, "state.checkpoint.delete: checkpoint deleted");
+                AgentXConversationToolResult {
+                    tool_name: "state.checkpoint.delete".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({"deleted": deleted, "checkpoint_id": id}),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("state.checkpoint.delete", &e.to_string()),
+            Err(e) => {
+                tracing::error!(checkpoint_id = %id, error = %e, "state.checkpoint.delete: delete_checkpoint failed");
+                failed_tool("state.checkpoint.delete", &e.to_string())
+            }
         }
     }
 
     fn audit_verify(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        tracing::info!("audit.verify: verifying audit chain integrity");
         let chain = crate::audit_chain::AuditChain::open(self.storage_path.clone());
         match chain.audit_chain_verify() {
-            Ok(result) => AgentXConversationToolResult {
-                tool_name: "audit.verify".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&result).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(result) => {
+                tracing::info!(valid = result.valid, total = result.total_entries, verified = result.verified_entries, "audit.verify: chain verified");
+                AgentXConversationToolResult {
+                    tool_name: "audit.verify".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("audit.verify", &e.to_string()),
+            Err(e) => {
+                tracing::error!(error = %e, "audit.verify: chain verify failed");
+                failed_tool("audit.verify", &e.to_string())
+            }
         }
     }
 
@@ -4174,6 +4279,7 @@ impl SystemAgentXToolExecutor {
         let chain = crate::audit_chain::AuditChain::open(self.storage_path.clone());
         let op_filter = optional_string_arg(args, &["operation", "op"]);
         let target_filter = optional_string_arg(args, &["target"]);
+        tracing::debug!(op = ?op_filter, target = ?target_filter, "audit.query: querying audit chain");
         let result: Result<Vec<crate::audit_chain::AuditChainEntry>, _> = if let Some(op_str) = op_filter.as_deref() {
             let op = match op_str {
                 "execute" => crate::audit_chain::AuditOp::Execute,
@@ -4194,94 +4300,134 @@ impl SystemAgentXToolExecutor {
             chain.query_range(0, 100)
         };
         match result {
-            Ok(entries) => AgentXConversationToolResult {
-                tool_name: "audit.query".to_string(),
-                status: "completed".to_string(),
-                output: json!({"entries": entries, "count": entries.len()}),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(entries) => {
+                tracing::debug!(count = entries.len(), "audit.query: ok");
+                AgentXConversationToolResult {
+                    tool_name: "audit.query".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({"entries": entries, "count": entries.len()}),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("audit.query", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(error = %e, "audit.query: query failed");
+                failed_tool("audit.query", &e.to_string())
+            }
         }
     }
 
     fn task_control_cancel(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(task_id) = required_string_arg(args, &["task_id", "task"]) else {
+            tracing::warn!("task_control.cancel: missing task_id");
             return failed_tool("task_control.cancel", "task_id is required");
         };
         let reason = optional_string_arg(args, &["reason"]).unwrap_or_default();
         let actor = optional_string_arg(args, &["actor"]).unwrap_or_else(|| "agent".to_string());
+        tracing::info!(task_id = %task_id, actor = %actor, reason = %reason, "task_control.cancel: cancelling task");
         let ctrl = crate::task_control::TaskController::new();
         match ctrl.cancel_task(&task_id, &reason, &actor) {
-            Ok(result) => AgentXConversationToolResult {
-                tool_name: "task_control.cancel".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&result).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(result) => {
+                tracing::info!(task_id = %task_id, "task_control.cancel: task cancelled");
+                AgentXConversationToolResult {
+                    tool_name: "task_control.cancel".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("task_control.cancel", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(task_id = %task_id, error = %e, "task_control.cancel: cancel_task failed");
+                failed_tool("task_control.cancel", &e.to_string())
+            }
         }
     }
 
     fn task_control_abort(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(task_id) = required_string_arg(args, &["task_id", "task"]) else {
+            tracing::warn!("task_control.abort: missing task_id");
             return failed_tool("task_control.abort", "task_id is required");
         };
         let reason = optional_string_arg(args, &["reason"]).unwrap_or_default();
         let actor = optional_string_arg(args, &["actor"]).unwrap_or_else(|| "agent".to_string());
+        tracing::info!(task_id = %task_id, actor = %actor, reason = %reason, "task_control.abort: aborting task (immediate)");
         let ctrl = crate::task_control::TaskController::new();
         match ctrl.abort_task(&task_id, &reason, &actor) {
-            Ok(result) => AgentXConversationToolResult {
-                tool_name: "task_control.abort".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&result).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(result) => {
+                tracing::info!(task_id = %task_id, "task_control.abort: task aborted");
+                AgentXConversationToolResult {
+                    tool_name: "task_control.abort".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("task_control.abort", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(task_id = %task_id, error = %e, "task_control.abort: abort_task failed");
+                failed_tool("task_control.abort", &e.to_string())
+            }
         }
     }
 
     fn task_control_pause(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(task_id) = required_string_arg(args, &["task_id", "task"]) else {
+            tracing::warn!("task_control.pause: missing task_id");
             return failed_tool("task_control.pause", "task_id is required");
         };
         let actor = optional_string_arg(args, &["actor"]).unwrap_or_else(|| "agent".to_string());
+        tracing::info!(task_id = %task_id, actor = %actor, "task_control.pause: pausing task");
         let ctrl = crate::task_control::TaskController::new();
         match ctrl.pause_task(&task_id, &actor) {
-            Ok(result) => AgentXConversationToolResult {
-                tool_name: "task_control.pause".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&result).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(result) => {
+                tracing::info!(task_id = %task_id, "task_control.pause: task paused");
+                AgentXConversationToolResult {
+                    tool_name: "task_control.pause".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("task_control.pause", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(task_id = %task_id, error = %e, "task_control.pause: pause_task failed");
+                failed_tool("task_control.pause", &e.to_string())
+            }
         }
     }
 
     fn task_control_resume(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(task_id) = required_string_arg(args, &["task_id", "task"]) else {
+            tracing::warn!("task_control.resume: missing task_id");
             return failed_tool("task_control.resume", "task_id is required");
         };
         let actor = optional_string_arg(args, &["actor"]).unwrap_or_else(|| "agent".to_string());
+        tracing::info!(task_id = %task_id, actor = %actor, "task_control.resume: resuming task");
         let ctrl = crate::task_control::TaskController::new();
         match ctrl.resume_task(&task_id, &actor) {
-            Ok(result) => AgentXConversationToolResult {
-                tool_name: "task_control.resume".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&result).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(result) => {
+                tracing::info!(task_id = %task_id, "task_control.resume: task resumed");
+                AgentXConversationToolResult {
+                    tool_name: "task_control.resume".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("task_control.resume", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(task_id = %task_id, error = %e, "task_control.resume: resume_task failed");
+                failed_tool("task_control.resume", &e.to_string())
+            }
         }
     }
 
     fn task_control_list_running(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        tracing::debug!("task_control.list_running: listing running tasks");
         let ctrl = crate::task_control::TaskController::new();
         let tasks = ctrl.list_running_tasks();
+        tracing::debug!(count = tasks.len(), "task_control.list_running: ok");
         AgentXConversationToolResult {
             tool_name: "task_control.list_running".to_string(),
             status: "completed".to_string(),
@@ -4293,18 +4439,22 @@ impl SystemAgentXToolExecutor {
 
     fn plan_replan_tool(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(plan_id) = required_string_arg(args, &["plan_id", "id"]) else {
+            tracing::warn!("plan.replan: missing plan_id");
             return failed_tool("plan.replan", "plan_id is required");
         };
         let Some(steps_v) = args.get("steps") else {
+            tracing::warn!(plan_id = %plan_id, "plan.replan: missing steps");
             return failed_tool("plan.replan", "steps is required");
         };
         let reason = optional_string_arg(args, &["reason"]).unwrap_or_default();
+        let steps_count = steps_v.as_array().map(|a| a.len()).unwrap_or(0);
+        tracing::info!(plan_id = %plan_id, steps = steps_count, reason = %reason, "plan.replan: replan request accepted (persist + apply pending plan loader)");
         // placeholder — real impl 需要 from_plan(plan) 加载已存在的 plan 并执行 replan
         // 这里只回执接收到的重规划请求
         AgentXConversationToolResult {
             tool_name: "plan.replan".to_string(),
             status: "completed".to_string(),
-            output: json!({"plan_id": plan_id, "reason": reason, "steps_provided": steps_v.as_array().map(|a| a.len()).unwrap_or(0), "note": "replan request accepted; persist + apply pending plan loader"}),
+            output: json!({"plan_id": plan_id, "reason": reason, "steps_provided": steps_count, "note": "replan request accepted; persist + apply pending plan loader"}),
             evidence_refs: vec!["runtime_receipt".to_string()],
             error: None,
         }
@@ -4312,12 +4462,15 @@ impl SystemAgentXToolExecutor {
 
     fn plan_adjust_tool(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(plan_id) = required_string_arg(args, &["plan_id", "id"]) else {
+            tracing::warn!("plan.adjust: missing plan_id");
             return failed_tool("plan.adjust", "plan_id is required");
         };
         let Some(step_id) = required_string_arg(args, &["step_id", "step"]) else {
+            tracing::warn!(plan_id = %plan_id, "plan.adjust: missing step_id");
             return failed_tool("plan.adjust", "step_id is required");
         };
         let params = args.get("params").cloned().unwrap_or(json!({}));
+        tracing::info!(plan_id = %plan_id, step_id = %step_id, "plan.adjust: adjusting step params");
         AgentXConversationToolResult {
             tool_name: "plan.adjust".to_string(),
             status: "completed".to_string(),
@@ -4329,12 +4482,14 @@ impl SystemAgentXToolExecutor {
 
     fn preference_list_tool(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let user_id = optional_string_arg(args, &["user_id", "user"]);
+        tracing::debug!(user_id = ?user_id, "preference.list: listing preferences");
         let store = crate::preference_store::PreferenceStore::open(self.storage_path.clone());
         // list_preferences 返回 Vec<&PreferenceRule>（引用）·serde 可序列化引用
         let prefs: Vec<&crate::preference_store::PreferenceRule> = match user_id.as_deref() {
             Some(uid) => store.list_preferences(uid),
             None => store.list_all_preferences(),
         };
+        tracing::debug!(count = prefs.len(), "preference.list: ok");
         AgentXConversationToolResult {
             tool_name: "preference.list".to_string(),
             status: "completed".to_string(),
@@ -4346,11 +4501,14 @@ impl SystemAgentXToolExecutor {
 
     fn preference_apply_tool(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(user_id) = required_string_arg(args, &["user_id", "user"]) else {
+            tracing::warn!("preference.apply: missing user_id");
             return failed_tool("preference.apply", "user_id is required");
         };
         let context_v = args.get("context").cloned().unwrap_or(json!({}));
+        tracing::debug!(user_id = %user_id, "preference.apply: listing applicable preferences");
         let store = crate::preference_store::PreferenceStore::open(self.storage_path.clone());
         let applicable = store.list_applicable(&user_id, 0.5);
+        tracing::debug!(user_id = %user_id, applied = applicable.len(), "preference.apply: ok");
         AgentXConversationToolResult {
             tool_name: "preference.apply".to_string(),
             status: "completed".to_string(),
@@ -4362,73 +4520,106 @@ impl SystemAgentXToolExecutor {
 
     fn capability_find_combination_tool(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(goal) = required_string_arg(args, &["goal"]) else {
+            tracing::warn!("capability.find_combination: missing goal");
             return failed_tool("capability.find_combination", "goal is required");
         };
+        tracing::debug!(goal = %goal, "capability.find_combination: searching combinations");
         let combiner = crate::capability_combination::CapabilityCombiner::new();
         match combiner.find_combination(&goal) {
-            Ok(results) => AgentXConversationToolResult {
-                tool_name: "capability.find_combination".to_string(),
-                status: "completed".to_string(),
-                output: json!({"combinations": results, "count": results.len()}),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(results) => {
+                tracing::debug!(goal = %goal, count = results.len(), "capability.find_combination: ok");
+                AgentXConversationToolResult {
+                    tool_name: "capability.find_combination".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({"combinations": results, "count": results.len()}),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("capability.find_combination", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(goal = %goal, error = %e, "capability.find_combination: find failed");
+                failed_tool("capability.find_combination", &e.to_string())
+            }
         }
     }
 
     fn capability_compose_tool(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(goal) = required_string_arg(args, &["goal"]) else {
+            tracing::warn!("capability.compose: missing goal");
             return failed_tool("capability.compose", "goal is required");
         };
         let Some(caps_v) = args.get("capabilities").and_then(|v| v.as_array()) else {
+            tracing::warn!(goal = %goal, "capability.compose: missing capabilities array");
             return failed_tool("capability.compose", "capabilities array is required");
         };
         let cap_ids: Vec<&str> = caps_v.iter().filter_map(|v| v.as_str()).collect();
+        tracing::debug!(goal = %goal, caps = cap_ids.len(), "capability.compose: composing capabilities");
         let combiner = crate::capability_combination::CapabilityCombiner::new();
         match combiner.compose_capabilities(&cap_ids, &goal) {
-            Ok(combo) => AgentXConversationToolResult {
-                tool_name: "capability.compose".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&combo).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(combo) => {
+                tracing::debug!(goal = %goal, "capability.compose: ok");
+                AgentXConversationToolResult {
+                    tool_name: "capability.compose".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&combo).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("capability.compose", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(goal = %goal, error = %e, "capability.compose: compose failed");
+                failed_tool("capability.compose", &e.to_string())
+            }
         }
     }
 
     fn intent_parse_tool(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(input) = required_string_arg(args, &["input", "text"]) else {
+            tracing::warn!("intent.parse: missing input");
             return failed_tool("intent.parse", "input is required");
         };
+        tracing::debug!(input_len = input.len(), "intent.parse: parsing intent");
         let parser = crate::intent_parser::IntentParser::new();
         match parser.parse_intent(&input) {
-            Ok(intent) => AgentXConversationToolResult {
-                tool_name: "intent.parse".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&intent).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(intent) => {
+                tracing::debug!(action = ?intent.action, entity = ?intent.entity, confidence = intent.confidence, "intent.parse: ok");
+                AgentXConversationToolResult {
+                    tool_name: "intent.parse".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&intent).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("intent.parse", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(input_len = input.len(), error = %e, "intent.parse: parse failed");
+                failed_tool("intent.parse", &e.to_string())
+            }
         }
     }
 
     fn voice_transcribe_tool(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(audio_path) = required_string_arg(args, &["audio_path", "path"]) else {
+            tracing::warn!("voice.transcribe: missing audio_path");
             return failed_tool("voice.transcribe", "audio_path is required");
         };
+        tracing::debug!(audio_path = %audio_path, "voice.transcribe: transcribing audio");
         let voice = crate::voice_input::VoiceInput::new();
         match voice.transcribe(&audio_path) {
-            Ok(result) => AgentXConversationToolResult {
-                tool_name: "voice.transcribe".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&result).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(result) => {
+                tracing::debug!(audio_path = %audio_path, "voice.transcribe: ok");
+                AgentXConversationToolResult {
+                    tool_name: "voice.transcribe".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("voice.transcribe", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(audio_path = %audio_path, error = %e, "voice.transcribe: transcribe failed");
+                failed_tool("voice.transcribe", &e.to_string())
+            }
         }
     }
 
@@ -4442,35 +4633,51 @@ impl SystemAgentXToolExecutor {
             sample_rate: args.get("sample_rate").and_then(|v| v.as_u64()).unwrap_or(16000) as u32,
             model: optional_string_arg(args, &["model"]).unwrap_or_else(|| "base".to_string()),
         };
+        tracing::info!(language = ?config.language, model = %config.model, sample_rate = config.sample_rate, max_secs = config.max_duration_secs, "voice.listen: starting voice listen session");
         match voice.listen(config) {
-            Ok(session) => AgentXConversationToolResult {
-                tool_name: "voice.listen".to_string(),
-                status: "completed".to_string(),
-                output: json!({"session_id": session.session_id, "listening": true, "started_at": session.started_at}),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(session) => {
+                tracing::info!(session_id = %session.session_id, "voice.listen: listening started");
+                AgentXConversationToolResult {
+                    tool_name: "voice.listen".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({"session_id": session.session_id, "listening": true, "started_at": session.started_at}),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("voice.listen", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(error = %e, "voice.listen: listen failed");
+                failed_tool("voice.listen", &e.to_string())
+            }
         }
     }
 
     fn voice_stop_tool(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        tracing::info!("voice.stop: stopping voice listen session");
         let voice = crate::voice_input::VoiceInput::new();
         match voice.stop() {
-            Ok(session) => AgentXConversationToolResult {
-                tool_name: "voice.stop".to_string(),
-                status: "completed".to_string(),
-                output: json!({"session_id": session.session_id, "listening": false, "state": session.state}),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(session) => {
+                tracing::info!(session_id = %session.session_id, state = ?session.state, "voice.stop: listening stopped");
+                AgentXConversationToolResult {
+                    tool_name: "voice.stop".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({"session_id": session.session_id, "listening": false, "state": session.state}),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("voice.stop", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(error = %e, "voice.stop: stop failed");
+                failed_tool("voice.stop", &e.to_string())
+            }
         }
     }
 
     fn gesture_list_tool(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        tracing::debug!("gesture.list: listing gestures");
         let input = crate::gesture_input::GestureInput::new();
         let gestures = input.list_gestures();
+        tracing::debug!(count = gestures.len(), "gesture.list: ok");
         AgentXConversationToolResult {
             tool_name: "gesture.list".to_string(),
             status: "completed".to_string(),
@@ -4481,28 +4688,37 @@ impl SystemAgentXToolExecutor {
     }
 
     fn gesture_recognize_tool(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        tracing::debug!("gesture.recognize: recognizing gesture from camera");
         let input = crate::gesture_input::GestureInput::new();
         // recognize() 不接受参数（实际从摄像头识别）·测试环境返回 NoGestureDetected
         match input.recognize() {
-            Ok(result) => AgentXConversationToolResult {
-                tool_name: "gesture.recognize".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&result).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(result) => {
+                tracing::debug!(gesture = ?result.gesture, confidence = result.confidence, "gesture.recognize: ok");
+                AgentXConversationToolResult {
+                    tool_name: "gesture.recognize".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&result).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("gesture.recognize", &e.to_string()),
+            Err(e) => {
+                tracing::warn!(error = %e, "gesture.recognize: recognize failed");
+                failed_tool("gesture.recognize", &e.to_string())
+            }
         }
     }
 
     fn gesture_to_intent_tool(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(gesture_str) = required_string_arg(args, &["gesture"]) else {
+            tracing::warn!("gesture.to_intent: missing gesture");
             return failed_tool("gesture.to_intent", "gesture is required");
         };
         let input = crate::gesture_input::GestureInput::new();
         let gesture = crate::gesture_input::Gesture::from_str(&gesture_str)
             .unwrap_or(crate::gesture_input::Gesture::Unknown);
         let confidence = args.get("confidence").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+        tracing::debug!(gesture = ?gesture, confidence = confidence, "gesture.to_intent: mapping gesture to intent");
         let result = crate::gesture_input::GestureResult {
             gesture: gesture.clone(),
             confidence,
@@ -4513,14 +4729,20 @@ impl SystemAgentXToolExecutor {
             bounding_box: None,
         };
         match input.gesture_to_intent(&result) {
-            Ok(intent) => AgentXConversationToolResult {
-                tool_name: "gesture.to_intent".to_string(),
-                status: "completed".to_string(),
-                output: serde_json::to_value(&intent).unwrap_or(json!({})),
-                evidence_refs: vec!["runtime_receipt".to_string()],
-                error: None,
+            Ok(intent) => {
+                tracing::debug!(gesture = ?gesture, "gesture.to_intent: ok");
+                AgentXConversationToolResult {
+                    tool_name: "gesture.to_intent".to_string(),
+                    status: "completed".to_string(),
+                    output: serde_json::to_value(&intent).unwrap_or(json!({})),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: None,
+                }
             },
-            Err(e) => failed_tool("gesture.to_intent", &format!("no mapping for gesture {:?}: {}", gesture, e)),
+            Err(e) => {
+                tracing::warn!(gesture = ?gesture, error = %e, "gesture.to_intent: no mapping");
+                failed_tool("gesture.to_intent", &format!("no mapping for gesture {:?}: {}", gesture, e))
+            }
         }
     }
 
@@ -7013,6 +7235,7 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
         tool_name: &str,
         args: &serde_json::Value,
     ) -> AgentXConversationToolResult {
+        tracing::debug!(tool = tool_name, "execute_tool: dispatching");
         match tool_name {
             "server.status" => self.server_status(),
             "service.health.http" => self.service_health_http(args).await,
@@ -7247,7 +7470,10 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "forge_task_command" => self.forge_task_command_tool(args).await,
             "forge_inbox_list" => self.forge_inbox_list_tool(args).await,
             "forge_task_query" => self.forge_task_query_tool(args).await,
-            other => failed_tool(other, "tool is not in the AgentX server guardian allowlist"),
+            other => {
+                tracing::warn!(tool = other, "execute_tool: rejected — not in AgentX server guardian allowlist");
+                failed_tool(other, "tool is not in the AgentX server guardian allowlist")
+            }
         }
     }
 }

@@ -123,8 +123,11 @@ impl CapabilityCombiner {
     ///
     /// 优先匹配模板·无模板匹配时用规则匹配。
     pub fn find_combination(&self, goal: &str) -> Result<Vec<CapabilityCombination>, CombinationError> {
+        tracing::debug!(goal = %goal, "find_combination: searching");
         if goal.trim().is_empty() {
-            return Err(CombinationError::EmptyGoal);
+            let err = CombinationError::EmptyGoal;
+            tracing::warn!(goal = %goal, error = %err, "find_combination: failed");
+            return Err(err);
         }
 
         let mut results = Vec::new();
@@ -145,6 +148,7 @@ impl CapabilityCombiner {
             }
         }
 
+        tracing::debug!(goal = %goal, count = results.len(), "find_combination: ok");
         Ok(results)
     }
 
@@ -259,17 +263,25 @@ impl CapabilityCombiner {
         capability_ids: &[&str],
         goal: &str,
     ) -> Result<CapabilityCombination, CombinationError> {
+        tracing::debug!(goal = %goal, caps = capability_ids.len(), "compose_capabilities: composing");
         if capability_ids.is_empty() {
-            return Err(CombinationError::EmptyGoal);
+            let err = CombinationError::EmptyGoal;
+            tracing::warn!(goal = %goal, error = %err, "compose_capabilities: failed");
+            return Err(err);
         }
 
         let mut capabilities = Vec::new();
         let mut chain = Vec::new();
 
         for (idx, cap_id) in capability_ids.iter().enumerate() {
-            let cap = self.capabilities.get(*cap_id).cloned().ok_or_else(|| {
-                CombinationError::CapabilityNotFound((*cap_id).to_string())
-            })?;
+            let cap = match self.capabilities.get(*cap_id).cloned() {
+                Some(c) => c,
+                None => {
+                    let err = CombinationError::CapabilityNotFound((*cap_id).to_string());
+                    tracing::warn!(goal = %goal, error = %err, "compose_capabilities: failed");
+                    return Err(err);
+                }
+            };
             capabilities.push(cap);
 
             let step_label = format!("step_{}", idx + 1);
@@ -292,6 +304,7 @@ impl CapabilityCombiner {
             });
         }
 
+        tracing::debug!(goal = %goal, "compose_capabilities: ok");
         Ok(CapabilityCombination {
             goal: goal.to_string(),
             capabilities,
@@ -303,6 +316,8 @@ impl CapabilityCombiner {
 
     /// 列出所有模板。
     pub fn list_templates(&self) -> &[CombinationTemplate] {
+        tracing::debug!("list_templates: querying");
+        tracing::debug!(count = self.templates.len(), "list_templates: ok");
         &self.templates
     }
 

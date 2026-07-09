@@ -225,12 +225,19 @@ impl EditablePlan {
         step_id: &str,
         new_params: Value,
     ) -> Result<(), PlanEditError> {
+        tracing::info!(plan_id = %self.run_id, step_id = %step_id, "adjust_step: adjusting step");
         if self.status.is_terminal() {
-            return Err(PlanEditError::TerminalState(self.status.as_str().to_string()));
+            let e = PlanEditError::TerminalState(self.status.as_str().to_string());
+            tracing::warn!(plan_id = %self.run_id, step_id = %step_id, error = %e, "adjust_step: adjust failed");
+            return Err(e);
         }
         let idx = self
             .find_step_index(step_id)
-            .ok_or_else(|| PlanEditError::StepNotFound(step_id.to_string()))?;
+            .ok_or_else(|| PlanEditError::StepNotFound(step_id.to_string()))
+            .map_err(|e| {
+                tracing::warn!(plan_id = %self.run_id, step_id = %step_id, error = %e, "adjust_step: adjust failed");
+                e
+            })?;
 
         // merge params
         if let (Some(existing), Some(new_obj)) =
@@ -256,6 +263,7 @@ impl EditablePlan {
         if self.status == PlanStatus::Running {
             self.status = PlanStatus::Adjusted;
         }
+        tracing::info!(plan_id = %self.run_id, step_id = %step_id, "adjust_step: step adjusted");
         Ok(())
     }
 
@@ -265,16 +273,28 @@ impl EditablePlan {
         after_step_id: &str,
         new_step: CapabilityPlanStep,
     ) -> Result<(), PlanEditError> {
+        tracing::info!(plan_id = %self.run_id, step_id = %after_step_id, "insert_step: inserting step");
         if self.status.is_terminal() {
-            return Err(PlanEditError::TerminalState(self.status.as_str().to_string()));
+            let e = PlanEditError::TerminalState(self.status.as_str().to_string());
+            tracing::warn!(plan_id = %self.run_id, step_id = %after_step_id, error = %e, "insert_step: insert failed");
+            return Err(e);
         }
-        validate_step_id(&new_step.step_id)?;
+        validate_step_id(&new_step.step_id).map_err(|e| {
+            tracing::warn!(plan_id = %self.run_id, step_id = %after_step_id, error = %e, "insert_step: insert failed");
+            e
+        })?;
         if self.has_step_id(&new_step.step_id) {
-            return Err(PlanEditError::StepIdConflict(new_step.step_id.clone()));
+            let e = PlanEditError::StepIdConflict(new_step.step_id.clone());
+            tracing::warn!(plan_id = %self.run_id, step_id = %after_step_id, error = %e, "insert_step: insert failed");
+            return Err(e);
         }
         let idx = self
             .find_step_index(after_step_id)
-            .ok_or_else(|| PlanEditError::StepNotFound(after_step_id.to_string()))?;
+            .ok_or_else(|| PlanEditError::StepNotFound(after_step_id.to_string()))
+            .map_err(|e| {
+                tracing::warn!(plan_id = %self.run_id, step_id = %after_step_id, error = %e, "insert_step: insert failed");
+                e
+            })?;
 
         self.steps.insert(idx + 1, new_step);
 
@@ -288,6 +308,7 @@ impl EditablePlan {
         if self.status == PlanStatus::Running {
             self.status = PlanStatus::Adjusted;
         }
+        tracing::info!(plan_id = %self.run_id, step_id = %after_step_id, "insert_step: step inserted");
         Ok(())
     }
 
@@ -317,15 +338,24 @@ impl EditablePlan {
 
     /// 移除步骤。
     pub fn remove_step(&mut self, step_id: &str) -> Result<CapabilityPlanStep, PlanEditError> {
+        tracing::info!(plan_id = %self.run_id, step_id = %step_id, "remove_step: removing step");
         if self.status.is_terminal() {
-            return Err(PlanEditError::TerminalState(self.status.as_str().to_string()));
+            let e = PlanEditError::TerminalState(self.status.as_str().to_string());
+            tracing::warn!(plan_id = %self.run_id, step_id = %step_id, error = %e, "remove_step: remove failed");
+            return Err(e);
         }
         if self.steps.len() == 1 {
-            return Err(PlanEditError::EmptyPlan);
+            let e = PlanEditError::EmptyPlan;
+            tracing::warn!(plan_id = %self.run_id, step_id = %step_id, error = %e, "remove_step: remove failed");
+            return Err(e);
         }
         let idx = self
             .find_step_index(step_id)
-            .ok_or_else(|| PlanEditError::StepNotFound(step_id.to_string()))?;
+            .ok_or_else(|| PlanEditError::StepNotFound(step_id.to_string()))
+            .map_err(|e| {
+                tracing::warn!(plan_id = %self.run_id, step_id = %step_id, error = %e, "remove_step: remove failed");
+                e
+            })?;
 
         let removed = self.steps.remove(idx);
 
@@ -339,6 +369,7 @@ impl EditablePlan {
         if self.status == PlanStatus::Running {
             self.status = PlanStatus::Adjusted;
         }
+        tracing::info!(plan_id = %self.run_id, step_id = %step_id, "remove_step: step removed");
         Ok(removed)
     }
 
@@ -348,18 +379,30 @@ impl EditablePlan {
         step_id: &str,
         new_step: CapabilityPlanStep,
     ) -> Result<(), PlanEditError> {
+        tracing::info!(plan_id = %self.run_id, step_id = %step_id, "replace_step: replacing step");
         if self.status.is_terminal() {
-            return Err(PlanEditError::TerminalState(self.status.as_str().to_string()));
+            let e = PlanEditError::TerminalState(self.status.as_str().to_string());
+            tracing::warn!(plan_id = %self.run_id, step_id = %step_id, error = %e, "replace_step: replace failed");
+            return Err(e);
         }
         let idx = self
             .find_step_index(step_id)
-            .ok_or_else(|| PlanEditError::StepNotFound(step_id.to_string()))?;
+            .ok_or_else(|| PlanEditError::StepNotFound(step_id.to_string()))
+            .map_err(|e| {
+                tracing::warn!(plan_id = %self.run_id, step_id = %step_id, error = %e, "replace_step: replace failed");
+                e
+            })?;
 
         // 替换时保持原 step_id（或允许改·但新 ID 不能冲突）
         if new_step.step_id != step_id {
-            validate_step_id(&new_step.step_id)?;
+            validate_step_id(&new_step.step_id).map_err(|e| {
+                tracing::warn!(plan_id = %self.run_id, step_id = %step_id, error = %e, "replace_step: replace failed");
+                e
+            })?;
             if self.has_step_id(&new_step.step_id) {
-                return Err(PlanEditError::StepIdConflict(new_step.step_id.clone()));
+                let e = PlanEditError::StepIdConflict(new_step.step_id.clone());
+                tracing::warn!(plan_id = %self.run_id, step_id = %step_id, error = %e, "replace_step: replace failed");
+                return Err(e);
             }
         }
 
@@ -375,6 +418,7 @@ impl EditablePlan {
         if self.status == PlanStatus::Running {
             self.status = PlanStatus::Adjusted;
         }
+        tracing::info!(plan_id = %self.run_id, step_id = %step_id, "replace_step: step replaced");
         Ok(())
     }
 
@@ -383,15 +427,23 @@ impl EditablePlan {
     /// 调用方提供新的步骤列表·完全替换现有步骤。
     /// 旧步骤被记录在历史中。
     pub fn replan(&mut self, new_steps: Vec<CapabilityPlanStep>, reason: &str) -> Result<(), PlanEditError> {
+        tracing::info!(plan_id = %self.run_id, new_steps = new_steps.len(), reason = %reason, "replan: replanning");
         if self.status.is_terminal() {
-            return Err(PlanEditError::TerminalState(self.status.as_str().to_string()));
+            let e = PlanEditError::TerminalState(self.status.as_str().to_string());
+            tracing::warn!(plan_id = %self.run_id, reason = %reason, error = %e, "replan: replan failed");
+            return Err(e);
         }
         // 校验新步骤 ID 唯一性
         let mut seen_ids = std::collections::HashSet::new();
         for step in &new_steps {
-            validate_step_id(&step.step_id)?;
+            validate_step_id(&step.step_id).map_err(|e| {
+                tracing::warn!(plan_id = %self.run_id, reason = %reason, error = %e, "replan: replan failed");
+                e
+            })?;
             if !seen_ids.insert(step.step_id.clone()) {
-                return Err(PlanEditError::StepIdConflict(step.step_id.clone()));
+                let e = PlanEditError::StepIdConflict(step.step_id.clone());
+                tracing::warn!(plan_id = %self.run_id, reason = %reason, error = %e, "replan: replan failed");
+                return Err(e);
             }
         }
 
@@ -406,6 +458,7 @@ impl EditablePlan {
         });
 
         self.status = PlanStatus::Replanning;
+        tracing::info!(plan_id = %self.run_id, "replan: replanned");
         Ok(())
     }
 

@@ -286,14 +286,21 @@ impl PreferenceStore {
 
     /// 手动添加偏好规则。
     pub fn add_rule(&mut self, rule: PreferenceRule) -> Result<(), PreferenceError> {
+        tracing::info!(rule_id = %rule.id, user_id = %rule.user_id, "add_rule: adding");
         validate_rule_id(&rule.id)?;
         validate_user_id(&rule.user_id)?;
         self.data.rules.push(rule);
-        self.save()
+        let result = self.save();
+        match &result {
+            Ok(()) => tracing::info!("add_rule: ok"),
+            Err(e) => tracing::warn!(error = %e, "add_rule: failed"),
+        }
+        result
     }
 
     /// 列出用户的所有偏好规则（按 confidence 降序）。
     pub fn list_preferences(&self, user_id: &str) -> Vec<&PreferenceRule> {
+        tracing::debug!(user_id = %user_id, "list_preferences: querying");
         let mut rules: Vec<&PreferenceRule> = self
             .data
             .rules
@@ -301,38 +308,55 @@ impl PreferenceStore {
             .filter(|r| r.user_id == user_id)
             .collect();
         rules.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+        tracing::debug!(user_id = %user_id, count = rules.len(), "list_preferences: ok");
         rules
     }
 
     /// 列出所有用户的全部偏好规则（按 confidence 降序）。
     pub fn list_all_preferences(&self) -> Vec<&PreferenceRule> {
+        tracing::debug!("list_all_preferences: querying");
         let mut rules: Vec<&PreferenceRule> = self.data.rules.iter().collect();
         rules.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap_or(std::cmp::Ordering::Equal));
+        tracing::debug!(count = rules.len(), "list_all_preferences: ok");
         rules
     }
 
     /// 列出可应用的偏好规则（confidence >= 阈值）。
     pub fn list_applicable(&self, user_id: &str, min_confidence: f32) -> Vec<&PreferenceRule> {
-        self.list_preferences(user_id)
+        tracing::debug!(user_id = %user_id, min_confidence = min_confidence, "list_applicable: querying");
+        let result: Vec<&PreferenceRule> = self.list_preferences(user_id)
             .into_iter()
             .filter(|r| r.confidence >= min_confidence)
-            .collect()
+            .collect();
+        tracing::debug!(user_id = %user_id, count = result.len(), "list_applicable: ok");
+        result
     }
 
     /// 获取偏好规则。
     pub fn get_rule(&self, rule_id: &str) -> Option<&PreferenceRule> {
-        self.data.rules.iter().find(|r| r.id == rule_id)
+        tracing::info!(rule_id = %rule_id, "get_rule: querying");
+        let result = self.data.rules.iter().find(|r| r.id == rule_id);
+        tracing::info!(rule_id = %rule_id, found = result.is_some(), "get_rule: done");
+        result
     }
 
     /// 删除偏好规则。
     pub fn delete_rule(&mut self, rule_id: &str) -> Result<bool, PreferenceError> {
+        tracing::info!(rule_id = %rule_id, "delete_rule: deleting");
         let before = self.data.rules.len();
         self.data.rules.retain(|r| r.id != rule_id);
         let deleted = self.data.rules.len() < before;
         if deleted {
-            self.save()?;
+            let result = self.save();
+            match &result {
+                Ok(()) => tracing::info!(rule_id = %rule_id, deleted = true, "delete_rule: ok"),
+                Err(e) => tracing::warn!(error = %e, "delete_rule: failed"),
+            }
+            result.map(|_| true)
+        } else {
+            tracing::info!(rule_id = %rule_id, deleted = false, "delete_rule: not found");
+            Ok(false)
         }
-        Ok(deleted)
     }
 
     /// 标记规则已应用（applied_count + 1）。

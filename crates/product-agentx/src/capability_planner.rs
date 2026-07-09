@@ -147,6 +147,7 @@ Respond with ONLY the JSON, no markdown."#,
 
     /// 解析 LLM 输出为 LlmPlanResult。
     pub fn parse_llm_output(&self, output: &str) -> Result<LlmPlanResult, CombinationError> {
+        tracing::info!(output_len = output.len(), "parse_llm_output: parsing LLM output");
         // 去除可能的 markdown 代码块
         let cleaned = output
             .trim()
@@ -157,9 +158,14 @@ Respond with ONLY the JSON, no markdown."#,
             .trim_end_matches("```")
             .trim();
 
-        serde_json::from_str::<LlmPlanResult>(cleaned).map_err(|e| {
+        let result = serde_json::from_str::<LlmPlanResult>(cleaned).map_err(|e| {
             CombinationError::CapabilityNotFound(format!("LLM output parse error: {e}"))
-        })
+        });
+        match &result {
+            Ok(plan) => tracing::info!(goal = %plan.goal, steps = plan.steps.len(), "parse_llm_output: ok"),
+            Err(e) => tracing::warn!(error = %e, "parse_llm_output: failed"),
+        }
+        result
     }
 
     /// 把 LlmPlanResult 转为 CapabilityCombination（带校验）。
@@ -167,11 +173,14 @@ Respond with ONLY the JSON, no markdown."#,
         &self,
         plan: &LlmPlanResult,
     ) -> Result<CapabilityCombination, CombinationError> {
+        tracing::info!(goal = %plan.goal, steps = plan.steps.len(), "build_combination: building from LLM plan");
         let validation = self.validate_combination(plan);
         if !validation.valid {
-            return Err(CombinationError::CircularDependency(
+            let err = CombinationError::CircularDependency(
                 validation.errors.join("; "),
-            ));
+            );
+            tracing::warn!(goal = %plan.goal, error = %err, "build_combination: validation failed");
+            return Err(err);
         }
 
         let mut capabilities = Vec::new();
@@ -208,6 +217,7 @@ Respond with ONLY the JSON, no markdown."#,
             });
         }
 
+        tracing::info!(goal = %plan.goal, "build_combination: ok");
         Ok(CapabilityCombination {
             goal: plan.goal.clone(),
             capabilities,
@@ -219,11 +229,13 @@ Respond with ONLY the JSON, no markdown."#,
 
     /// 校验 LLM 规划结果（防幻觉）。
     pub fn validate_combination(&self, plan: &LlmPlanResult) -> ValidationResult {
+        tracing::debug!(goal = %plan.goal, steps = plan.steps.len(), "validate_combination: validating");
         let mut result = ValidationResult::ok();
 
         // 1. 步骤数校验
         if plan.steps.is_empty() {
             result.add_error("plan has no steps");
+            tracing::warn!(goal = %plan.goal, valid = false, "validate_combination: no steps");
             return result;
         }
         if plan.steps.len() > self.max_steps {
@@ -285,6 +297,11 @@ Respond with ONLY the JSON, no markdown."#,
             }
         }
 
+        if result.valid {
+            tracing::debug!(goal = %plan.goal, valid = true, "validate_combination: ok");
+        } else {
+            tracing::warn!(goal = %plan.goal, valid = false, "validate_combination: invalid");
+        }
         result
     }
 
