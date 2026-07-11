@@ -7448,14 +7448,10 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "im.ask" => self.im_ask(args),
             "im.send" => self.im_send(args).await,
             // 浏览器工具族（headless Chromium CDP 控制·开机零配置联网能力）
-            "browser.navigate" => self.browser_navigate(args).await,
-            "browser.snapshot" => self.browser_snapshot(args).await,
-            "browser.extract_text" => self.browser_extract_text(args).await,
-            "browser.click" => self.browser_click(args).await,
-            "browser.type" => self.browser_type(args).await,
-            "browser.evaluate" => self.browser_evaluate(args).await,
-            "browser.screenshot" => self.browser_screenshot(args).await,
-            "browser.close" => self.browser_close(args).await,
+            // Full Chrome AHCP surface (chrome.*) + legacy browser.* aliases
+            name if name.starts_with("chrome.") || name.starts_with("browser.") => {
+                crate::chrome_tools::dispatch(&self.browser, name, args).await
+            }
             // WP-4 透明工具：用户查看/纠正 agent 对自己的理解
             "persona.view" => self.persona_view(args).await,
             "persona.correct" => self.persona_correct(args).await,

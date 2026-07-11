@@ -454,14 +454,26 @@ pub fn tool_requires_approval(tool_name: &str) -> bool {
                 | "database.write"
                 | "firewall.change"
                 | "secret.rotate"
-                // 浏览器工具写/执行类：guarded 模式需审批·operator_full+ALLOWED_TOOLS=* 时自动放行。
-                //   browser.evaluate 执行任意 JS（可访 DOM/cookie/localStorage）=最高危；
-                //   navigate/click/type 驱动本机网络浏览器交互（导航出网/点击/填表单可提交凭据）。
-                //   读类 browser.snapshot/extract_text/screenshot/close 不入门（低风险只读）。
+                // Chrome / browser write-exec surface (AHCP full browser).
+                // High-risk JS / nav / form / password / extension / clear-data require approval in guarded mode.
                 | "browser.evaluate"
                 | "browser.navigate"
                 | "browser.click"
                 | "browser.type"
+                | "chrome.page.evaluate_js"
+                | "chrome.nav.open_url"
+                | "chrome.page.click"
+                | "chrome.page.type"
+                | "chrome.password.get"
+                | "chrome.password.save"
+                | "chrome.extension.install"
+                | "chrome.extension.uninstall"
+                | "chrome.extension.set_permissions"
+                | "chrome.privacy.clear_data"
+                | "chrome.privacy.cookies_delete"
+                | "chrome.history.clear"
+                | "chrome.download.start"
+                | "chrome.cast.start"
         )
 }
 

@@ -19,6 +19,8 @@ pub mod functional_agent;
 pub mod capability_registry;
 pub mod agent_id;
 pub mod browser_state;
+pub mod chrome_profile;
+pub mod chrome_tools;
 pub mod api;
 // WP-1: 人设与关系记忆存储（地基）
 pub mod persona;

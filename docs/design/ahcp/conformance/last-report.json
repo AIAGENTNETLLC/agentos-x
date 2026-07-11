@@ -1,0 +1,31 @@
+{
+  "ok": true,
+  "checked_at": "2026-07-11T21:58:33.080628+00:00",
+  "surface": "docs/design/ahcp/samples/browser/ahcp.surface.json",
+  "badge": "full",
+  "feature_count": 78,
+  "command_count": 78,
+  "parity_task_count": 79,
+  "parity_feature_coverage": 1.0,
+  "missing_parity_features": [],
+  "dispatch_aligned": true,
+  "schema_validated": true,
+  "conformance_status": "conformant_full",
+  "declared_conformance": {
+    "status": "conformant_full",
+    "feature_count": 78,
+    "command_count": 78,
+    "parity_task_count": 79,
+    "parity_feature_coverage": 1.0,
+    "dispatch_aligned": true,
+    "schema_validated": true,
+    "harness_last_run": "2026-07-11T21:56:42Z",
+    "harness_results_uri": "ahcp/conformance/last-report.json",
+    "notes": [
+      "Validated by validate_surface.py against ahcp.surface.schema.json",
+      "Host catalog = chrome_tools dispatch arms",
+      "Profile-domain parity tests run without Chromium; CDP tasks require binary"
+    ]
+  },
+  "errors": []
+}

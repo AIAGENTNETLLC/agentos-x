@@ -1,0 +1,76 @@
+{
+  "name": "AHCP",
+  "title": "Agent-Human Capability Parity Protocol",
+  "version": "1.0.0",
+  "status": "normative",
+  "published": "2026-07-11",
+  "end_state": true,
+  "axiom": {
+    "en": "Any software: whatever depth a human can reach, an agent can reach. Humans use keyboard/mouse; agents use commands.",
+    "zh": "任何软件，人能用到什么地步，agent 就能用到什么地步。人使用键鼠，agent 使用命令。"
+  },
+  "documents": {
+    "human_protocol": "AHCP_PROTOCOL_v1.0.md",
+    "surface_schema": "/ahcp/v1/schema/ahcp.surface.schema.json",
+    "errors": "/ahcp/v1/errors.json",
+    "transports": "/ahcp/v1/bindings/transports.json",
+    "browser_sample": "/ahcp/v1/samples/browser.surface.json",
+    "conformance_report_sample": "/ahcp/v1/conformance/last-report.json",
+    "agent_web_paradigm": "/agent-web/v1/paradigm.json",
+    "agent_web_entrance": "/agent-web/v1/entrance.json"
+  },
+  "badges": [
+    "full",
+    "partial",
+    "experimental"
+  ],
+  "required_surface_fields": [
+    "ahcp_version",
+    "badge",
+    "software",
+    "vendor",
+    "features",
+    "uncovered_features",
+    "commands",
+    "parity_tasks",
+    "conformance"
+  ],
+  "full_badge_rules": [
+    "uncovered_features empty",
+    "every command runtime=shipped",
+    "every feature appears in >=1 parity_task",
+    "dispatch_aligned true",
+    "schema_validated true"
+  ],
+  "implementation_values": [
+    "native",
+    "cli",
+    "http",
+    "mcp",
+    "plugin",
+    "ui-drive",
+    "other"
+  ],
+  "ui_drive_policy": {
+    "allowed": true,
+    "must_label": true,
+    "must_not_claim_native": true,
+    "parity_still_required": true
+  },
+  "scope_policy": {
+    "declare_all_features_of_software_object": true,
+    "narrow_software_object_allowed": true,
+    "must_not_overclaim_larger_product": true,
+    "reference_sample_must_be_full_product_chrome": true
+  },
+  "reference_sample": {
+    "software_name": "org.chromium.Chromium",
+    "badge": "full",
+    "feature_count": 78,
+    "parity_feature_coverage": 1.0
+  },
+  "harness": {
+    "command": "python3 docs/design/ahcp/conformance/validate_surface.py --surface <surface.json> --schema schema/ahcp.surface.schema.json --host-catalog <catalog.json> --require-full-parity-coverage"
+  },
+  "generated_at": "2026-07-11T21:57:27.708273+00:00"
+}
