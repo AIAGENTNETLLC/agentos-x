@@ -10,9 +10,9 @@
 use cosmic_applet_agentx::chat_core::{
     CapacityInfo, ChatMessage, HumanSessionInfo, OsSettingsInfo, PROTOCOL_IDS, PROTOCOL_LABELS,
     build_history, fetch_capacity, fetch_human_session, fetch_llm_config, fetch_os_settings,
-    main_login, office_refresh, push_stream, save_llm_config, send_chat, settings_apply_dhcp,
-    settings_firewall_apply, settings_set_hostname, settings_set_timezone, settings_ssh_enable,
-    switch_guest,
+    main_login, office_refresh, push_stream, save_llm_config, send_chat, session_renew,
+    settings_apply_dhcp, settings_firewall_apply, settings_set_hostname, settings_set_timezone,
+    settings_ssh_enable, switch_guest,
 };
 use cosmic_applet_agentx::{fl, i18n};
 use cosmic::{
@@ -127,6 +127,7 @@ enum Message {
     DoMainLogin,
     DoGuest,
     DoOfficeRefresh,
+    DoSessionRenew,
     AuthActionDone(Result<HumanSessionInfo, String>),
     OsSettingsLoaded(Option<OsSettingsInfo>),
     OsHostnameInput(String),
@@ -429,6 +430,10 @@ impl cosmic::Application for AgentXApplet {
                 self.login_busy = true;
                 Task::perform(office_refresh(), |r| Action::App(Message::AuthActionDone(r)))
             }
+            Message::DoSessionRenew => {
+                self.login_busy = true;
+                Task::perform(session_renew(), |r| Action::App(Message::AuthActionDone(r)))
+            }
             Message::AuthActionDone(result) => {
                 self.login_busy = false;
                 match result {
@@ -602,14 +607,15 @@ impl AgentXApplet {
             None => "…".to_string(),
         };
         let session_bar = row![
-            text(session_label).size(12).width(Length::Fill),
+            text(session_label).size(11).width(Length::Fill),
             button::text("刷新").on_press(Message::RefreshSession),
+            button::text("续期").on_press(Message::DoSessionRenew),
             button::text("访客").on_press(Message::DoGuest),
             button::text("Office").on_press(Message::DoOfficeRefresh),
         ]
-        .spacing(4)
+        .spacing(3)
         .align_y(Alignment::Center)
-        .padding([4, 8]);
+        .padding([4, 6]);
 
         // 主账号登录条（访客/未登录时展示）
         let is_main = self

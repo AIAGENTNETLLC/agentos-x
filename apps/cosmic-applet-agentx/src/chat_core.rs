@@ -180,6 +180,29 @@ pub async fn switch_guest() -> Result<HumanSessionInfo, String> {
         .ok_or_else(|| "guest ok but session fetch failed".into())
 }
 
+/// POST 设备/会话 access 续期（SESSION_DEVICE silent renew）。
+pub async fn session_renew() -> Result<HumanSessionInfo, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/auth/session-renew"))
+        .send()
+        .await
+        .map_err(|e| format!("session-renew: {e}"))?;
+    if !resp.status().is_success() {
+        let t = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "session-renew failed: {}",
+            t.chars().take(200).collect::<String>()
+        ));
+    }
+    fetch_human_session()
+        .await
+        .ok_or_else(|| "session-renew ok but session fetch failed".into())
+}
+
 /// POST Office 权益刷新（license / entitlement URL）。
 pub async fn office_refresh() -> Result<HumanSessionInfo, String> {
     let client = reqwest::Client::builder()
