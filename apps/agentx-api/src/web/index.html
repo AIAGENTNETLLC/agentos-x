@@ -34,6 +34,50 @@ body {
   flex-direction: column;
 }
 
+/* ── Session gate overlay ─────────────────────── */
+#session-gate {
+  position: fixed; inset: 0; z-index: 1000;
+  background: rgba(10,12,20,.92);
+  display: flex; align-items: center; justify-content: center;
+}
+#session-gate.hidden { display: none; }
+.gate-card {
+  width: min(420px, 92vw);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 28px 24px;
+}
+.gate-card h1 { font-size: 20px; margin-bottom: 8px; }
+.gate-card p.dim { color: var(--text-dim); font-size: 13px; margin-bottom: 18px; line-height: 1.5; }
+.gate-card label { display: block; font-size: 12px; color: var(--text-dim); margin: 10px 0 4px; }
+.gate-card input {
+  width: 100%; padding: 10px 12px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text);
+  font-size: 14px;
+}
+.gate-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; }
+.gate-actions button {
+  padding: 11px 14px; border-radius: 8px; border: 1px solid var(--border);
+  font-size: 14px; cursor: pointer; background: var(--surface-hi); color: var(--text);
+}
+.gate-actions button.primary { background: var(--primary); color: #0b1020; border-color: transparent; font-weight: 600; }
+.gate-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.gate-error { color: var(--danger); font-size: 13px; margin-top: 10px; min-height: 1.2em; }
+#session-badge {
+  font-size: 12px; color: var(--text-dim);
+  padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface-hi);
+}
+#session-badge.main { color: var(--success); border-color: #3d5a2e; }
+#nav-office, #nav-im { display: none; }
+#nav-office.locked::after { content: " 🔒"; }
+.office-lock-banner {
+  display: none; margin: 8px 16px; padding: 10px 12px; border-radius: 8px;
+  background: #3a2f1a; border: 1px solid var(--warning); color: var(--warning); font-size: 13px;
+}
+.office-lock-banner.show { display: block; }
+
 /* ── Header ───────────────────────────────────── */
 header {
   display: flex;
@@ -52,6 +96,17 @@ header .logo {
 }
 header .logo span { color: var(--primary); }
 header .spacer { flex: 1; }
+#session-badge {
+  font-size: 12px; color: var(--text-dim);
+  padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface-hi); margin-right: 8px;
+}
+#session-badge.main { color: var(--success); border-color: #3d5a2e; }
+.office-lock-banner {
+  display: none; margin: 8px 16px; padding: 10px 12px; border-radius: 8px;
+  background: #3a2f1a; border: 1px solid var(--warning); color: var(--warning); font-size: 13px;
+}
+.office-lock-banner.show { display: block; }
 .conn-status {
   display: flex;
   align-items: center;
@@ -448,8 +503,27 @@ main {
 </head>
 <body>
 
+<div id="session-gate">
+  <div class="gate-card">
+    <h1>AgentOS X 会话</h1>
+    <p class="dim">主账号：网站邮箱密码（经 IM account-login）。访客：可配网络/系统，不可见 IM 与 Office。</p>
+    <label>邮箱</label>
+    <input id="login-email" type="email" autocomplete="username" placeholder="you@example.com">
+    <label>密码</label>
+    <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••">
+    <div class="gate-actions">
+      <button type="button" class="primary" id="btn-main-login">主账号登录</button>
+      <button type="button" id="btn-guest">访客进入（无密码）</button>
+    </div>
+    <div class="gate-error" id="gate-error"></div>
+  </div>
+</div>
+
+
 <header>
   <div class="logo">AgentOS<span>X</span></div>
+  <span id="session-badge">session…</span>
+  <button class="btn-icon" id="btn-logout" type="button" style="display:none">访客/登出</button>
   <div class="spacer"></div>
   <div class="conn-status">
     <span class="conn-dot" id="conn-dot"></span>
@@ -461,6 +535,7 @@ main {
 <main>
   <!-- ── Chat Panel ─────────────────────────── -->
   <section id="chat-panel">
+    <div class="office-lock-banner" id="office-lock-banner">Office 已预装：可见但未付费解锁。请在网站购买后执行 office-refresh。</div>
     <div class="chat-header">
       <span>💬 对话</span>
       <span class="llm-warning" id="llm-warning" style="display:none">· LLM 未配置</span>
@@ -945,11 +1020,80 @@ function statusLabel(status) {
   return map[status] || status;
 }
 
+
+// ── Session gate (main / guest) ─────────────────
+async function refreshSessionUI() {
+  try {
+    const r = await fetch('/api/v1/ax/auth/session');
+    const s = await r.json();
+    const badge = document.getElementById('session-badge');
+    const gate = document.getElementById('session-gate');
+    const logout = document.getElementById('btn-logout');
+    const banner = document.getElementById('office-lock-banner');
+    if (!s || s.error) throw new Error(s && s.error || 'session error');
+    const role = s.role || (s.visibility && s.visibility.role) || 'guest';
+    const vis = s.visibility || {};
+    if (badge) {
+      badge.textContent = role === 'main' ? ('主账号 ' + (s.email || s.principal_id || '')) : '访客';
+      badge.className = role === 'main' ? 'main' : '';
+    }
+    if (logout) logout.style.display = 'inline-block';
+    if (gate) gate.classList.add('hidden');
+    if (banner) {
+      if (role === 'main' && vis.office_visible && !vis.office_usable) banner.classList.add('show');
+      else banner.classList.remove('show');
+    }
+    window.__axSession = s;
+    return s;
+  } catch (e) {
+    console.warn(e);
+    return null;
+  }
+}
+async function doMainLogin() {
+  const email = document.getElementById('login-email').value.trim();
+  const password = document.getElementById('login-password').value;
+  const err = document.getElementById('gate-error');
+  const btn = document.getElementById('btn-main-login');
+  err.textContent = '';
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/v1/ax/auth/main-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.message || data.error || ('HTTP ' + r.status));
+    document.getElementById('login-password').value = '';
+    await refreshSessionUI();
+  } catch (e) {
+    err.textContent = String(e.message || e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function doGuest() {
+  const err = document.getElementById('gate-error');
+  err.textContent = '';
+  try {
+    const r = await fetch('/api/v1/ax/auth/guest', { method: 'POST' });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || 'guest failed');
+    await refreshSessionUI();
+  } catch (e) {
+    err.textContent = String(e.message || e);
+  }
+}
+
 // ═══════════════════════════════════════════════════════════════
 // Keyboard shortcuts
 // ═══════════════════════════════════════════════════════════════
 document.addEventListener('DOMContentLoaded', () => {
   const input = document.getElementById('chat-input');
+  document.getElementById('btn-main-login')?.addEventListener('click', doMainLogin);
+  document.getElementById('btn-guest')?.addEventListener('click', doGuest);
+  document.getElementById('btn-logout')?.addEventListener('click', doGuest);
 
   // Enter 发送，Shift+Enter 换行
   input.addEventListener('keydown', (e) => {
@@ -965,13 +1109,21 @@ document.addEventListener('DOMContentLoaded', () => {
     input.style.height = Math.min(input.scrollHeight, 120) + 'px';
   });
 
-  // 启动
-  connectSSE();
-  refreshProjections();
-  loadLlmConfig();
-
-  // 每 30 秒刷新一次投影列表（兜底 SSE 断连）
-  setInterval(refreshProjections, 30000);
+  // 会话门：先刷新；访客也可进主界面（gate 仅首屏选择）
+  refreshSessionUI().then(() => {
+    // 若已有会话则隐藏 gate；无会话默认显示 gate 让人选主/访客
+    // load_session 默认 guest 文件可能不存在 → API 返回 guest → 仍可进
+    const gate = document.getElementById('session-gate');
+    // 首次强制展示 gate 直到用户点主账号或访客
+    // 若 whoami 已是 main 则隐藏
+    fetch('/api/v1/ax/auth/session').then(r=>r.json()).then(s => {
+      if (s && s.role === 'main') gate?.classList.add('hidden');
+    }).catch(()=>{});
+    connectSSE();
+    refreshProjections();
+    loadLlmConfig();
+    setInterval(refreshProjections, 30000);
+  });
 });
 </script>
 

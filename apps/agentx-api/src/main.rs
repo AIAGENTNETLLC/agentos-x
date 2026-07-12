@@ -15,7 +15,8 @@ use product_agentx::api::{
     RegisterAgentXRuntimeRequest, TestRunAgentXAgentRequest,
 };
 use product_agentx::human_session::{
-    load_session, login_main_with_im, refresh_office_unlock, switch_to_guest, SessionPublicView,
+    load_session, login_main_with_im, refresh_office_unlock, renew_session_access, switch_to_guest,
+    SessionPublicView, SessionRole,
 };
 use product_agentx::config::{write_llm_json, LlmConfig, LlmProtocol, LlmSidecarExt};
 use product_agentx::runtime::{ApprovalDecision, RuntimeShell};
@@ -169,6 +170,8 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/auth/logout", post(auth_guest))
         .route("/api/v1/ax/auth/session", get(auth_session))
         .route("/api/v1/ax/auth/office-refresh", post(auth_office_refresh))
+        .route("/api/v1/ax/auth/session-renew", post(auth_session_renew))
+        .route("/api/v1/ax/auth/visibility", get(auth_visibility))
         .with_state(state)
     }
 
@@ -252,6 +255,70 @@ async fn auth_office_refresh(State(state): State<AppState>) -> impl IntoResponse
             Json(serde_json::json!({"error": e.to_string()})),
         )
             .into_response(),
+    }
+}
+
+async fn auth_session_renew(State(state): State<AppState>) -> impl IntoResponse {
+    let home = state.storage_path.clone();
+    let result = tokio::task::spawn_blocking(move || renew_session_access(&home)).await;
+    match result {
+        Ok(Ok(session)) => {
+            let view = SessionPublicView::from(&session);
+            (StatusCode::OK, Json(serde_json::to_value(view).unwrap_or_default())).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn auth_visibility(State(state): State<AppState>) -> impl IntoResponse {
+    match load_session(&state.storage_path) {
+        Ok(session) => {
+            let v = session.visibility();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "role": session.role,
+                    "visibility": v,
+                    "nav": {
+                        "im": { "visible": v.im_visible, "usable": v.im_usable },
+                        "office": {
+                            "visible": v.office_visible,
+                            "usable": v.office_usable,
+                            "lock_reason": v.office_lock_reason,
+                        },
+                        "network": { "visible": true, "usable": true },
+                        "system": { "visible": true, "usable": true },
+                    }
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+/// 门禁：主账号才允许的 API（chat 对访客仍开放——属 OS 对话；Office 工具在 executor 侧硬拦）。
+fn require_main_session(storage: &std::path::Path) -> Result<(), (StatusCode, String)> {
+    match load_session(storage) {
+        Ok(s) if s.role == SessionRole::Main => Ok(()),
+        Ok(_) => Err((
+            StatusCode::FORBIDDEN,
+            "main_account_required".into(),
+        )),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     }
 }
 
@@ -587,6 +654,10 @@ fn encode_principal_id_for_path(pid: &str) -> String {
 /// GET /api/v1/ax/capacity — 读本机凭据，代理查树根订阅权益 + 本月用量，合并返回。
 /// 凭据缺失或树根查询失败均降级返回（200），不 500，不透出树根 error body。
 async fn get_capacity(State(state): State<AppState>) -> impl IntoResponse {
+    // 订阅/产能仅主账号可见（访客无权益查询）
+    if let Err((code, msg)) = require_main_session(&state.storage_path) {
+        return (code, Json(serde_json::json!({"error": msg}))).into_response();
+    }
     // ① 读凭据 + 提取 principal_id
     let rc_json = product_agentx::registration::read_runtime_credential_plaintext(&state.storage_path);
     let principal_id = rc_json.as_deref().and_then(extract_principal_id);

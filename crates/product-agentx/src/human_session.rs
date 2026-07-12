@@ -177,8 +177,9 @@ pub fn save_session(home: &Path, session: &HumanSession) -> Result<(), HumanSess
     Ok(())
 }
 
-/// 切访客（清主账号凭据）。
+/// 切访客（清主账号凭据 + device credential）。
 pub fn switch_to_guest(home: &Path) -> Result<HumanSession, HumanSessionError> {
+    crate::root_session::clear_device_pair(home);
     let s = HumanSession::guest();
     save_session(home, &s)?;
     Ok(s)
@@ -281,9 +282,26 @@ pub fn login_main_with_im(
             "login response missing principal_id".into(),
         ));
     }
-    let access = parsed
-        .operator_session_token
-        .clone()
+    let operator = parsed.operator_session_token.clone().filter(|s| !s.is_empty());
+    let platform = std::env::var("AGENTX_DEVICE_PLATFORM").unwrap_or_else(|_| {
+        if cfg!(target_os = "macos") {
+            "macos".into()
+        } else if cfg!(target_os = "windows") {
+            "windows".into()
+        } else {
+            "linux".into()
+        }
+    });
+    // SESSION_DEVICE：operator 票 → device → session access（best-effort，树根不可达不破登录）
+    let root_access = crate::root_session::establish_root_session_after_login(
+        home,
+        operator.as_deref(),
+        Some(parsed.principal_id.as_str()),
+        &platform,
+        "agentx",
+    );
+    let access = root_access
+        .or(operator.clone())
         .or(parsed.access_token.clone())
         .or(parsed.token.clone())
         .filter(|s| !s.is_empty());
@@ -293,13 +311,51 @@ pub fn login_main_with_im(
         email: Some(email.to_string()),
         session_id: parsed.session_id,
         refresh_token: parsed.refresh_token,
-        operator_session_token: parsed.operator_session_token,
+        operator_session_token: operator,
         access_token: access,
         updated_at: Utc::now(),
         office_unlocked: probe_office_unlocked(),
     };
     save_session(home, &session)?;
     Ok(session)
+}
+
+/// 静默续期树根 session access，写回 human_session.access_token。
+pub fn renew_session_access(home: &Path) -> Result<HumanSession, HumanSessionError> {
+    let mut s = load_session(home)?;
+    if s.role != SessionRole::Main {
+        return Err(HumanSessionError::NotMain);
+    }
+    match crate::root_session::silent_renew(home, "agentx") {
+        Ok(access) => {
+            s.access_token = Some(access.access_token);
+            if let Some(sid) = access.session_id {
+                s.session_id = Some(sid);
+            }
+            s.updated_at = Utc::now();
+            save_session(home, &s)?;
+            Ok(s)
+        }
+        Err(e) => {
+            // 尝试用 operator 重注册
+            if let Some(op) = s.operator_session_token.clone() {
+                let platform = std::env::var("AGENTX_DEVICE_PLATFORM").unwrap_or_else(|_| "linux".into());
+                if let Some(tok) = crate::root_session::establish_root_session_after_login(
+                    home,
+                    Some(&op),
+                    s.principal_id.as_deref(),
+                    &platform,
+                    "agentx",
+                ) {
+                    s.access_token = Some(tok);
+                    s.updated_at = Utc::now();
+                    save_session(home, &s)?;
+                    return Ok(s);
+                }
+            }
+            Err(HumanSessionError::Network(e.to_string()))
+        }
+    }
 }
 
 /// 刷新本机 office_unlocked 探测并写回。

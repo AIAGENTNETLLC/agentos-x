@@ -248,6 +248,8 @@ enum Commands {
     Whoami,
     /// 刷新本机 Office 解锁探测（license.dat / AGENTX_OFFICE_UNLOCKED）
     OfficeRefresh,
+    /// 树根 SESSION_DEVICE 静默续期 session access
+    SessionRenew,
 }
 
 #[derive(Subcommand)]
@@ -4728,6 +4730,18 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 }
                 Err(e) => {
                     eprintln!("office-refresh failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Commands::SessionRenew => {
+            match product_agentx::human_session::renew_session_access(&home) {
+                Ok(s) => {
+                    let v = product_agentx::human_session::SessionPublicView::from(&s);
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                }
+                Err(e) => {
+                    eprintln!("session-renew failed: {e}");
                     std::process::exit(1);
                 }
             }

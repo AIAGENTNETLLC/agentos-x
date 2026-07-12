@@ -6957,6 +6957,29 @@ impl SystemAgentXToolExecutor {
         let Some(capability_id) = required_string_arg(args, &["capability_id", "capability"]) else {
             return failed_tool("office.dispatch", "capability_id is required");
         };
+        // 人会话门禁：访客找不到 Office；主账号未开权 = 可见锁态不可用
+        match crate::human_session::load_session(&self.storage_path) {
+            Ok(sess) => {
+                if !crate::human_session::product_id_allowed(&sess, &capability_id) {
+                    return failed_tool(
+                        "office.dispatch",
+                        "office not available in guest session (sign in as main account)",
+                    );
+                }
+                if !crate::human_session::product_id_usable(&sess, &capability_id) {
+                    return failed_tool(
+                        "office.dispatch",
+                        "office locked: purchase on website then agentx office-refresh",
+                    );
+                }
+            }
+            Err(e) => {
+                return failed_tool(
+                    "office.dispatch",
+                    &format!("session load failed: {e}"),
+                );
+            }
+        }
         // capability_id 校验：必须 office. 前缀 + 仅 [a-z0-9._-]（防穿越到非 office 路由 / SSRF）。
         if !capability_id.starts_with("office.") {
             return failed_tool(
