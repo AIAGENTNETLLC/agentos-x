@@ -1172,4 +1172,54 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["status"], "session_denied");
     }
+
+    /// Main + office_unlocked=false 且无 flag/license → session_denied（可见锁态业务拒）。
+    #[tokio::test]
+    async fn dispatch_denied_when_main_office_locked() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("office-api-main-locked-{n}"));
+        let _ = std::fs::create_dir_all(&home);
+        // 无 office/unlocked.flag；不写 /etc license（测试机若有 license.dat 则跳过断言细节）
+        let _ = std::fs::write(
+            home.join("human_session.json"),
+            r#"{"role":"main","office_unlocked":false,"principal_id":"human:locked","updated_at":"2026-07-12T00:00:00Z"}"#,
+        );
+        std::env::set_var("AGENTX_HOME", &home);
+        // 确保 home 下无 unlocked flag
+        let _ = std::fs::remove_file(home.join("office/unlocked.flag"));
+
+        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::with_snapshot(
+            active_snapshot(),
+        ))));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/office/dispatch/office.approval.submit")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // 若系统存在全局 license.dat 则可能放行到后续门；无 license 时必须 403 session_denied
+        if !std::path::Path::new("/etc/agentx/office/license.dat").is_file() {
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["status"], "session_denied");
+            let reason = v["reason"].as_str().unwrap_or("");
+            assert!(
+                reason.contains("office_locked") || reason.contains("purchase"),
+                "reason={reason}"
+            );
+        } else {
+            // 有全局 license 时会话门放行；仍须非 200（无 DB 等）— 至少不是无门禁
+            assert_ne!(resp.status(), StatusCode::OK);
+        }
+    }
 }

@@ -769,4 +769,63 @@ mod tests {
         std::env::remove_var("AGENTX_IM_API_BASE");
         let _ = fs::remove_dir_all(&home);
     }
+
+    /// 访客不得续期。
+    #[test]
+    fn renew_session_access_rejects_guest() {
+        let home = tmp_home();
+        save_session(&home, &HumanSession::guest()).unwrap();
+        let err = renew_session_access(&home).unwrap_err();
+        assert!(matches!(err, HumanSessionError::NotMain));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// Main + 本机 device_credential → POST /api/v1/session → 写回 access_token（真 silent_renew 路径）。
+    #[tokio::test]
+    async fn renew_session_access_updates_token_via_root_session() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = ENV_LOCK.lock().unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "access-renewed-xyz",
+                "token_type": "Bearer",
+                "expires_in": 3600,
+                "session_id": "sess-renew-1"
+            })))
+            .mount(&server)
+            .await;
+
+        let home = tmp_home();
+        let mut s = HumanSession::guest();
+        s.role = SessionRole::Main;
+        s.principal_id = Some("human:renew".into());
+        s.access_token = Some("access-old".into());
+        save_session(&home, &s).unwrap();
+        crate::root_session::save_device_pair(
+            &home,
+            &crate::root_session::DeviceCredentialPair {
+                device_id: "dev-renew-1".into(),
+                device_credential: "cred-renew-1".into(),
+                owner_principal_id: Some("human:renew".into()),
+            },
+        )
+        .unwrap();
+
+        std::env::set_var("AGENTX_ROOT_IDENTITY_BASE", server.uri());
+        let home2 = home.clone();
+        let renewed = tokio::task::spawn_blocking(move || renew_session_access(&home2))
+            .await
+            .unwrap()
+            .expect("renew_session_access should succeed against mock root");
+        assert_eq!(renewed.access_token.as_deref(), Some("access-renewed-xyz"));
+        assert_eq!(renewed.session_id.as_deref(), Some("sess-renew-1"));
+        let loaded = load_session(&home).unwrap();
+        assert_eq!(loaded.access_token.as_deref(), Some("access-renewed-xyz"));
+        std::env::remove_var("AGENTX_ROOT_IDENTITY_BASE");
+        let _ = fs::remove_dir_all(&home);
+    }
 }
