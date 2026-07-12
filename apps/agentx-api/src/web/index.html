@@ -1172,6 +1172,32 @@ async function osSshDisable() {
     if (r.ok) await loadOsSettings();
   } catch (e) { setOsMsg(String(e), false); }
 }
+async function osDriversLsmod() {
+  try {
+    const r = await fetch('/api/v1/ax/driver/lsmod');
+    const j = await r.json();
+    const pre = document.getElementById('os-settings-json');
+    if (pre) pre.textContent = JSON.stringify(j, null, 2);
+    setOsMsg(r.ok ? ('lsmod: ' + (Array.isArray(j) ? j.length : '?') + ' 模块') : (j.error||'失败'), r.ok);
+  } catch (e) { setOsMsg(String(e), false); }
+}
+async function osDriversAvailable() {
+  try {
+    const r = await fetch('/api/v1/ax/driver/available');
+    const j = await r.json();
+    const pre = document.getElementById('os-settings-json');
+    if (pre) pre.textContent = JSON.stringify(j, null, 2);
+    setOsMsg(r.ok ? '可用驱动列表已写入 JSON' : (j.error||'失败'), r.ok);
+  } catch (e) { setOsMsg(String(e), false); }
+}
+async function osSessionRenew() {
+  try {
+    const r = await fetch('/api/v1/ax/auth/session-renew', { method: 'POST' });
+    const j = await r.json();
+    setOsMsg(r.ok ? ('会话续期: ' + JSON.stringify(j.role||j)) : (j.error||'失败'), r.ok);
+    if (r.ok) await refreshSessionUI();
+  } catch (e) { setOsMsg(String(e), false); }
+}
 
 // ── Session gate (main / guest) ─────────────────
 async function refreshSessionUI() {
@@ -1320,6 +1346,9 @@ document.addEventListener('DOMContentLoaded', () => {
       <button class="btn-secondary" type="button" onclick="osSshDisable()">停用 SSH</button>
       <button class="btn-secondary" type="button" onclick="osSettingsFirewallApply()">应用防火墙</button>
       <button class="btn-secondary" type="button" onclick="osSettingsOfficeRefresh()">Office 刷新</button>
+      <button class="btn-secondary" type="button" onclick="osSessionRenew()">设备续期</button>
+      <button class="btn-secondary" type="button" onclick="osDriversLsmod()">驱动 lsmod</button>
+      <button class="btn-secondary" type="button" onclick="osDriversAvailable()">可用驱动</button>
       <button class="btn-secondary" type="button" onclick="doGuest()">切访客</button>
       <button class="btn-primary" type="button" onclick="closeOsSettings()">关闭</button>
     </div>

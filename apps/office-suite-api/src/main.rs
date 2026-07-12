@@ -608,12 +608,62 @@ async fn list_capabilities(State(state): State<AppState>) -> impl IntoResponse {
     Json(serde_json::json!({ "capabilities": caps, "count": caps.len() }))
 }
 
-/// 各域统一 dispatch 入口：gating gate → approval_required gate → 路由到对应 crate::dispatch。
+/// 人会话门：须 Main 且 office_unlocked（产品真源 2026-07-12）。
+/// 读 `$AGENTX_HOME/human_session.json`（默认 `/opt/agentx` 或 `$HOME/.agentx`）；
+/// 不依赖 product-agentx 以避免 office 壳反向重依赖。
+fn require_main_office_session() -> Result<(), String> {
+    let home = std::env::var("AGENTX_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::env::var("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".agentx"))
+                .unwrap_or_else(|_| std::path::PathBuf::from("/opt/agentx"))
+        });
+    let path = home.join("human_session.json");
+    if !path.exists() {
+        return Err("no human session (guest default); office requires main login".into());
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("read session: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("parse session: {e}"))?;
+    let role = v
+        .get("role")
+        .and_then(|x| x.as_str())
+        .unwrap_or("guest");
+    if role != "main" {
+        return Err("office requires main session (guest cannot use office)".into());
+    }
+    let unlocked = v
+        .get("office_unlocked")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    let flag = home.join("office/unlocked.flag").is_file();
+    let license = std::path::Path::new("/etc/agentx/office/license.dat").is_file();
+    if !(unlocked || flag || license) {
+        return Err("office_locked_purchase_required".into());
+    }
+    Ok(())
+}
+
+/// 各域统一 dispatch 入口：会话门 → gating gate → approval_required → crate dispatch。
 async fn dispatch(
     State(state): State<AppState>,
     AxumPath(capability_id): AxumPath<String>,
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
+    // ---- 0. 人会话门（主账号 + Office 开权）----
+    if let Err(reason) = require_main_office_session() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "status": "session_denied",
+                "reason": reason,
+                "capability_id": capability_id,
+            })),
+        )
+            .into_response();
+    }
+
     // ---- 1. 许可证门 ----
     match state.gating.check_allowed().await {
         Err(e) => {
@@ -872,7 +922,11 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use office_suite_core::{InstanceContext, LicenseSnapshot, OfficeCapabilityCategory};
+    use std::sync::Mutex;
     use tower::ServiceExt;
+
+    /// 串行化改 AGENTX_HOME 的单测，避免并行互踩。
+    static SESSION_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn test_state(gating: Arc<dyn GatingClient>) -> AppState {
         let ctx = InstanceContext::new("test-org", "test-instance").unwrap();
@@ -896,6 +950,22 @@ mod tests {
             expires_at: Some(Utc::now() + chrono::Duration::days(30)),
             grace_until: None,
         }
+    }
+
+    /// 为 dispatch 单测准备 Main+开权会话（写临时 AGENTX_HOME）。调用方须持有 SESSION_ENV_LOCK。
+    fn install_main_unlocked_session() {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("office-api-sess-{n}"));
+        let _ = std::fs::create_dir_all(home.join("office"));
+        let _ = std::fs::write(
+            home.join("human_session.json"),
+            r#"{"role":"main","office_unlocked":true,"updated_at":"2026-07-12T00:00:00Z"}"#,
+        );
+        let _ = std::fs::write(home.join("office/unlocked.flag"), b"1");
+        std::env::set_var("AGENTX_HOME", &home);
     }
 
     /// 能力总目录 = 各业务 crate 注册数之和（与 build_capability_registry 单一事实源对齐）。
@@ -1026,6 +1096,8 @@ mod tests {
     /// gating 通过 + 已知能力 + 无 DB → 503 no_database。
     #[tokio::test]
     async fn dispatch_no_db_returns_503_when_licensed() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        install_main_unlocked_session();
         let app = office_router(test_state(Arc::new(PlaceholderGatingClient::with_snapshot(
             active_snapshot(),
         ))));
@@ -1047,6 +1119,8 @@ mod tests {
     /// gating 通过 + 未知能力 → 404。
     #[tokio::test]
     async fn dispatch_unknown_capability_404_when_licensed() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        install_main_unlocked_session();
         let app = office_router(test_state(Arc::new(PlaceholderGatingClient::with_snapshot(
             active_snapshot(),
         ))));
@@ -1062,5 +1136,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// 访客/无会话 → session_denied（403）。
+    #[tokio::test]
+    async fn dispatch_denied_when_guest_session() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("office-api-guest-{n}"));
+        let _ = std::fs::create_dir_all(&home);
+        let _ = std::fs::write(
+            home.join("human_session.json"),
+            r#"{"role":"guest","office_unlocked":false,"updated_at":"2026-07-12T00:00:00Z"}"#,
+        );
+        std::env::set_var("AGENTX_HOME", &home);
+        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::with_snapshot(
+            active_snapshot(),
+        ))));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/office/dispatch/office.approval.submit")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["status"], "session_denied");
     }
 }
