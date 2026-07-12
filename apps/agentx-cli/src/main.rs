@@ -229,6 +229,25 @@ enum Commands {
         #[arg(long, default_value = "8765")]
         port: u16,
     },
+    /// 主账号登录：网站邮箱+密码 → **只**调 IM `POST /api/v1/im/auth/account-login`。
+    /// Server 机房无屏：访客配网后 SSH 执行本命令切主账号。密码不落日志。
+    Login {
+        #[arg(long)]
+        email: String,
+        #[arg(long)]
+        password: String,
+        /// IM API base（默认 https://im.aiagentnet.cloud 或 env AGENTX_IM_API_BASE）
+        #[arg(long)]
+        im_base: Option<String>,
+    },
+    /// 切回访客（清主账号会话；IM/Office 不可见，网络/系统仍可用）
+    Guest,
+    /// 登出 = 切访客
+    Logout,
+    /// 当前人会话摘要（role / principal / 产品可见性；无 token）
+    Whoami,
+    /// 刷新本机 Office 解锁探测（license.dat / AGENTX_OFFICE_UNLOCKED）
+    OfficeRefresh,
 }
 
 #[derive(Subcommand)]
@@ -4670,6 +4689,48 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
         },
         Commands::OauthLogin { port } => {
             oauth::login(home, port).await?;
+        }
+        Commands::Login {
+            email,
+            password,
+            im_base,
+        } => {
+            if let Some(base) = im_base {
+                std::env::set_var("AGENTX_IM_API_BASE", base);
+            }
+            // 密码仅传给 IM 客户端；不 println
+            match product_agentx::human_session::login_main_with_im(&home, &email, &password) {
+                Ok(s) => {
+                    let v = product_agentx::human_session::SessionPublicView::from(&s);
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                }
+                Err(e) => {
+                    eprintln!("login failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Commands::Guest | Commands::Logout => {
+            let s = product_agentx::human_session::switch_to_guest(&home)?;
+            let v = product_agentx::human_session::SessionPublicView::from(&s);
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+        Commands::Whoami => {
+            let s = product_agentx::human_session::load_session(&home)?;
+            let v = product_agentx::human_session::SessionPublicView::from(&s);
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+        Commands::OfficeRefresh => {
+            match product_agentx::human_session::refresh_office_unlock(&home) {
+                Ok(s) => {
+                    let v = product_agentx::human_session::SessionPublicView::from(&s);
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                }
+                Err(e) => {
+                    eprintln!("office-refresh failed: {e}");
+                    std::process::exit(1);
+                }
+            }
         }
     }
     Ok(())

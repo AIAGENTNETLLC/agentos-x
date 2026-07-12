@@ -14,6 +14,9 @@ use product_agentx::api::{
     CreateAgentXAgentRequest, CreateAgentXRunRequest, RecordAgentXEvidenceRequest,
     RegisterAgentXRuntimeRequest, TestRunAgentXAgentRequest,
 };
+use product_agentx::human_session::{
+    load_session, login_main_with_im, refresh_office_unlock, switch_to_guest, SessionPublicView,
+};
 use product_agentx::config::{write_llm_json, LlmConfig, LlmProtocol, LlmSidecarExt};
 use product_agentx::runtime::{ApprovalDecision, RuntimeShell};
 use serde::{Deserialize, Serialize};
@@ -160,8 +163,97 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/projection/:id", get(projection_get))
         .route("/api/v1/ax/projection/:id/feedback", post(projection_feedback))
         .route("/api/v1/ax/projection/notify", post(projection_notify))
+        // ── 人会话：主账号 IM account-login / 访客 / whoami（无头·SSH 可 curl）──
+        .route("/api/v1/ax/auth/main-login", post(auth_main_login))
+        .route("/api/v1/ax/auth/guest", post(auth_guest))
+        .route("/api/v1/ax/auth/logout", post(auth_guest))
+        .route("/api/v1/ax/auth/session", get(auth_session))
+        .route("/api/v1/ax/auth/office-refresh", post(auth_office_refresh))
         .with_state(state)
     }
+
+/// POST /api/v1/ax/auth/main-login — body {email,password} → IM account-login → Main 会话
+#[derive(Debug, Deserialize)]
+struct MainLoginRequest {
+    email: String,
+    password: String,
+}
+
+async fn auth_main_login(
+    State(state): State<AppState>,
+    Json(body): Json<MainLoginRequest>,
+) -> impl IntoResponse {
+    // 在 blocking 池调 IM（密码不入 tracing）
+    let home = state.storage_path.clone();
+    let email = body.email;
+    let password = body.password;
+    let result = tokio::task::spawn_blocking(move || login_main_with_im(&home, &email, &password))
+        .await;
+    match result {
+        Ok(Ok(session)) => {
+            let view = SessionPublicView::from(&session);
+            (StatusCode::OK, Json(serde_json::to_value(view).unwrap_or_default())).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "main_login_failed",
+                "message": e.to_string(),
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": "join_error",
+                "message": e.to_string(),
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn auth_guest(State(state): State<AppState>) -> impl IntoResponse {
+    match switch_to_guest(&state.storage_path) {
+        Ok(session) => {
+            let view = SessionPublicView::from(&session);
+            (StatusCode::OK, Json(serde_json::to_value(view).unwrap_or_default())).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn auth_session(State(state): State<AppState>) -> impl IntoResponse {
+    match load_session(&state.storage_path) {
+        Ok(session) => {
+            let view = SessionPublicView::from(&session);
+            (StatusCode::OK, Json(serde_json::to_value(view).unwrap_or_default())).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn auth_office_refresh(State(state): State<AppState>) -> impl IntoResponse {
+    match refresh_office_unlock(&state.storage_path) {
+        Ok(session) => {
+            let view = SessionPublicView::from(&session);
+            (StatusCode::OK, Json(serde_json::to_value(view).unwrap_or_default())).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
 
 /// GET / · GET /web — 服务器版 Web 控制台（对话 + 投影审阅）。
 /// 单文件 HTML（含内嵌 CSS+JS）编译进 binary · 无外部依赖 · 无 Node.js 构建链。

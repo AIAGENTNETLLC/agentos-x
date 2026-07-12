@@ -42,6 +42,8 @@ pub mod cluster_network;
 pub mod user_management;
 pub mod user_services;
 pub mod auth_login;
+/// 人会话：主账号（IM account-login）/ 访客（kent 2026-07-12 真源）
+pub mod human_session;
 pub mod app_launcher;
 pub mod package_manager;
 // AGPK: Agent Package lifecycle facade (first-class; pairs with AGIN). Spec D1–D9.
