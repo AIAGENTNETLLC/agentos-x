@@ -250,6 +250,37 @@ enum Commands {
     OfficeRefresh,
     /// 树根 SESSION_DEVICE 静默续期 session access
     SessionRenew,
+    /// 驱动：列表 / 加载 / HTTPS 下载安装（主账号；访客可 list）
+    Driver {
+        #[command(subcommand)]
+        action: DriverAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum DriverAction {
+    /// 已加载模块（lsmod）
+    Lsmod,
+    /// 可用模块扫描
+    Available,
+    /// modprobe 加载
+    Load {
+        #[arg(long)]
+        module: String,
+        #[arg(long)]
+        arg: Vec<String>,
+    },
+    /// HTTPS 下载驱动文件（可选 sha256 + 下载后 modprobe）
+    DownloadInstall {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        sha256: Option<String>,
+        #[arg(long)]
+        modprobe: Option<String>,
+        #[arg(long, default_value = "/var/lib/agentx/drivers")]
+        dest_dir: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -4746,6 +4777,39 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 }
             }
         }
+        Commands::Driver { action } => match action {
+            DriverAction::Lsmod => {
+                let rows = product_agentx::driver_manager::lsmod()?;
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            }
+            DriverAction::Available => {
+                let rows = product_agentx::driver_manager::available_modules()?;
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+            }
+            DriverAction::Load { module, arg } => {
+                // 访客也可做系统驱动（真源：系统能力访客可用）
+                let r = product_agentx::driver_manager::modprobe_load(&module, &arg)?;
+                println!("{}", serde_json::to_string_pretty(&r)?);
+                if !r.success {
+                    std::process::exit(1);
+                }
+            }
+            DriverAction::DownloadInstall {
+                url,
+                sha256,
+                modprobe,
+                dest_dir,
+            } => {
+                // 下载装驱动：访客可用（系统能力）；与 Office/IM 无关
+                let r = product_agentx::driver_manager::download_and_install_driver(
+                    &url,
+                    std::path::Path::new(&dest_dir),
+                    sha256.as_deref(),
+                    modprobe.as_deref(),
+                )?;
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            }
+        },
     }
     Ok(())
 }

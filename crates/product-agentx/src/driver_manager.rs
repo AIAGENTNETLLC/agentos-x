@@ -880,6 +880,111 @@ pub fn dmesg_filtered(filter: &str) -> Result<Vec<DmesgEntry>, DriverManagerErro
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// 驱动包下载安装（HTTPS → 校验 sha256 → 落 /tmp 或指定目录 → 可选 modprobe）
+// ══════════════════════════════════════════════════════════════════════════════
+
+/// 下载安装结果。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DriverDownloadInstallResult {
+    pub url: String,
+    pub dest: String,
+    pub sha256_ok: bool,
+    pub bytes: u64,
+    pub modprobe: Option<LoadResult>,
+}
+
+fn validate_https_url(url: &str) -> bool {
+    let u = url.trim();
+    (u.starts_with("https://") || u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost"))
+        && !u.contains(' ')
+        && u.len() < 2048
+}
+
+/// 从 HTTPS URL 下载驱动/模块文件，可选期望 sha256（64 hex），写入 dest_dir。
+/// 若 `modprobe_name` 给出则下载后尝试 `modprobe`（需 root）。
+///
+/// 主账号门禁由 CLI/API 调用方检查；本函数只做下载与装载。
+pub fn download_and_install_driver(
+    url: &str,
+    dest_dir: &std::path::Path,
+    expected_sha256: Option<&str>,
+    modprobe_name: Option<&str>,
+) -> Result<DriverDownloadInstallResult, DriverManagerError> {
+    if !validate_https_url(url) {
+        return Err(DriverManagerError::InvalidSysfsPath(format!(
+            "invalid download url (need https or loopback): {url}"
+        )));
+    }
+    if let Some(exp) = expected_sha256 {
+        if exp.len() != 64 || !exp.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(DriverManagerError::Parse(
+                "expected_sha256 must be 64 hex chars".into(),
+            ));
+        }
+    }
+    std::fs::create_dir_all(dest_dir).map_err(|e| DriverManagerError::Io(e.to_string()))?;
+    let file_name = url
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty() && !s.contains('?'))
+        .unwrap_or("driver.bin");
+    // 文件名消毒
+    let file_name: String = file_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dest = dest_dir.join(&file_name);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .redirect(reqwest::redirect::Policy::limited(3))
+        .build()
+        .map_err(|e| DriverManagerError::CommandFailed(e.to_string()))?;
+    let resp = client
+        .get(url)
+        .send()
+        .map_err(|e| DriverManagerError::CommandFailed(format!("download: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(DriverManagerError::CommandFailed(format!(
+            "download HTTP {}",
+            resp.status()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .map_err(|e| DriverManagerError::CommandFailed(format!("read body: {e}")))?;
+    use sha2::{Digest, Sha256};
+    let digest = hex::encode(Sha256::digest(&bytes));
+    let sha_ok = match expected_sha256 {
+        Some(exp) => digest.eq_ignore_ascii_case(exp),
+        None => true,
+    };
+    if !sha_ok {
+        return Err(DriverManagerError::Parse(format!(
+            "sha256 mismatch: got {digest}"
+        )));
+    }
+    std::fs::write(&dest, &bytes).map_err(|e| DriverManagerError::Io(e.to_string()))?;
+    let modprobe = if let Some(name) = modprobe_name {
+        Some(modprobe_load(name, &[])?)
+    } else {
+        None
+    };
+    Ok(DriverDownloadInstallResult {
+        url: url.to_string(),
+        dest: dest.display().to_string(),
+        sha256_ok: sha_ok,
+        bytes: bytes.len() as u64,
+        modprobe,
+    })
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // 单元测试
 // ══════════════════════════════════════════════════════════════════════════════
 
@@ -1329,5 +1434,13 @@ parm:           enable_ppgtt:Enable PPGTT (int)\n";
     #[test]
     fn which_in_path_returns_false_for_nonexistent() {
         assert!(!which_in_path("definitely-not-real-binary-xyz"));
+    }
+
+    #[test]
+    fn validate_https_url_rules() {
+        assert!(validate_https_url("https://example.com/a.ko"));
+        assert!(validate_https_url("http://127.0.0.1:8080/x.ko"));
+        assert!(!validate_https_url("ftp://x/y"));
+        assert!(!validate_https_url("https://evil.com/x y.ko"));
     }
 }

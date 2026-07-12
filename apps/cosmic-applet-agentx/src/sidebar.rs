@@ -15,8 +15,8 @@
 // applet（顶栏 popup 入口）保留不动；侧栏是并行的第二 binary，复用同库。
 
 use cosmic_applet_agentx::chat_core::{
-    ChatMessage, PendingCheckpoint, build_history, fetch_pending_projections, parse_push_event,
-    push_stream, send_chat, submit_projection_feedback,
+    ChatMessage, HumanSessionInfo, PendingCheckpoint, build_history, fetch_human_session,
+    fetch_pending_projections, parse_push_event, push_stream, send_chat, submit_projection_feedback,
 };
 use cosmic_applet_agentx::{fl, i18n};
 use cosmic::{
@@ -73,6 +73,8 @@ struct AgentXSidebar {
     pending_checkpoints: Vec<PendingCheckpoint>,
     /// 已审阅的 checkpoint id 集合（避免重复显示按钮·UI 立即反馈）。
     reviewed_checkpoint_ids: std::collections::HashSet<String>,
+    /// 主账号 / 访客会话（来自 agentx-api human_session）。
+    human_session: Option<HumanSessionInfo>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +99,10 @@ enum Message {
     FeedbackSubmitted(Result<String, String>),
     /// 手动刷新待审阅列表。
     RefreshPending,
+    /// 人会话（主/访客）加载完成。
+    SessionLoaded(Option<HumanSessionInfo>),
+    /// 手动刷新会话。
+    RefreshSession,
 }
 
 // ─── Application impl ────────────────────────────────────────────────────────
@@ -120,6 +126,7 @@ impl cosmic::Application for AgentXSidebar {
             waiting: false,
             pending_checkpoints: Vec::new(),
             reviewed_checkpoint_ids: std::collections::HashSet::new(),
+            human_session: None,
         };
 
         // 开机即建右侧常驻 layer surface（照 cosmic-notifications 范式）。
@@ -144,8 +151,10 @@ impl cosmic::Application for AgentXSidebar {
                 .min_height(1.0),
             ..Default::default()
         });
-
-        (app, init_surface)
+        let load_session = Task::perform(fetch_human_session(), |s| {
+            Action::App(Message::SessionLoaded(s))
+        });
+        (app, Task::batch([init_surface, load_session]))
     }
 
     // 主窗：no_main_window=true 时框架永不调用此函数（main_window=Id::NONE）。
@@ -284,6 +293,14 @@ impl cosmic::Application for AgentXSidebar {
                     }
                 }
             }
+
+            Message::SessionLoaded(info) => {
+                self.human_session = info;
+                Task::none()
+            }
+            Message::RefreshSession => Task::perform(fetch_human_session(), |s| {
+                Action::App(Message::SessionLoaded(s))
+            }),
         }
     }
 
@@ -310,6 +327,34 @@ impl AgentXSidebar {
     }
 
     fn chat_view(&self) -> Element<'_, Message> {
+        // 会话条：主/访客 + Office 锁态
+        let session_label = match &self.human_session {
+            Some(s) if s.role == "main" => {
+                let office = if s.office_usable {
+                    "Office 已开权"
+                } else if s.office_visible {
+                    "Office 可见·未付费锁定"
+                } else {
+                    "Office 隐藏"
+                };
+                let who = if s.email.is_empty() {
+                    "主账号"
+                } else {
+                    s.email.as_str()
+                };
+                format!("主账号 · {who} · {office}")
+            }
+            Some(_) => "访客 · 可配网络 · 无 IM/Office".to_string(),
+            None => "会话加载中…".to_string(),
+        };
+        let session_bar = row![
+            text(session_label).size(12).width(Length::Fill),
+            button::text("会话").on_press(Message::RefreshSession),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .padding([6, 12]);
+
         // ── 标题栏：标题 + 刷新待审 + 语言切换 ──
         let header = row![
             text(fl!("popup-title")).size(16).width(Length::Fill),
@@ -321,7 +366,7 @@ impl AgentXSidebar {
         .padding([10, 12]);
 
         // ── T-PROJ-2：待审阅检查点卡片列表（在消息区上方）──
-        let mut content_column = column![header, Self::divider()]
+        let mut content_column = column![session_bar, Self::divider(), header, Self::divider()]
             .spacing(0)
             .width(Length::Fill);
 

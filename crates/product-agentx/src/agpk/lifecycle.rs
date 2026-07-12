@@ -196,6 +196,18 @@ impl AgpkService {
         approval: &ApprovalInput,
         source_ref: Option<&str>,
     ) -> Result<LifecycleResult, AgpkError> {
+        // 访客不可装包（主账号会话 · kent 真源）；AGENTX_HOME 默认 store 上级或 env
+        let home = std::env::var("AGENTX_HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| self.store.root().parent().unwrap_or(self.store.root()).to_path_buf());
+        if let Ok(sess) = crate::human_session::load_session(&home) {
+            if sess.role != crate::human_session::SessionRole::Main {
+                return Err(AgpkError::new(
+                    AgpkErrorCode::ApprovalRequired,
+                    "agpk install requires main account session (agentx login); guest cannot install packages",
+                ));
+            }
+        }
         let plan = self.plan(path)?;
         let m = load_manifest(path)?;
         let req = ApprovalRequest {

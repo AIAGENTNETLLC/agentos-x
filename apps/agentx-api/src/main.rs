@@ -172,8 +172,78 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/auth/office-refresh", post(auth_office_refresh))
         .route("/api/v1/ax/auth/session-renew", post(auth_session_renew))
         .route("/api/v1/ax/auth/visibility", get(auth_visibility))
+        // 驱动（系统能力：访客可用 list；download-install 无头）
+        .route("/api/v1/ax/driver/lsmod", get(driver_lsmod))
+        .route("/api/v1/ax/driver/available", get(driver_available))
+        .route("/api/v1/ax/driver/download-install", post(driver_download_install))
         .with_state(state)
     }
+
+#[derive(Debug, Deserialize)]
+struct DriverDownloadInstallRequest {
+    url: String,
+    sha256: Option<String>,
+    modprobe: Option<String>,
+    #[serde(default = "default_driver_dest")]
+    dest_dir: String,
+}
+
+fn default_driver_dest() -> String {
+    "/var/lib/agentx/drivers".into()
+}
+
+async fn driver_lsmod() -> impl IntoResponse {
+    match product_agentx::driver_manager::lsmod() {
+        Ok(rows) => (StatusCode::OK, Json(serde_json::to_value(rows).unwrap_or_default())).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn driver_available() -> impl IntoResponse {
+    match product_agentx::driver_manager::available_modules() {
+        Ok(rows) => (StatusCode::OK, Json(serde_json::to_value(rows).unwrap_or_default())).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn driver_download_install(
+    Json(body): Json<DriverDownloadInstallRequest>,
+) -> impl IntoResponse {
+    let dest = body.dest_dir.clone();
+    let url = body.url.clone();
+    let sha = body.sha256.clone();
+    let mp = body.modprobe.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        product_agentx::driver_manager::download_and_install_driver(
+            &url,
+            std::path::Path::new(&dest),
+            sha.as_deref(),
+            mp.as_deref(),
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(r)) => (StatusCode::OK, Json(serde_json::to_value(r).unwrap_or_default())).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
 
 /// POST /api/v1/ax/auth/main-login — body {email,password} → IM account-login → Main 会话
 #[derive(Debug, Deserialize)]
