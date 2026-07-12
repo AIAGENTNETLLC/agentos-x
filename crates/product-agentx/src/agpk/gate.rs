@@ -5,7 +5,7 @@ use super::types::{
 };
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const GATE_TTL_SECS: i64 = 30 * 60;
 const SCHEMA_OPTIONS: &str = "agpk.options.v1";
@@ -95,6 +95,52 @@ impl GateStore {
             .collect::<String>();
         let path = self.root.join(format!("active_{safe}.txt"));
         fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+    }
+
+    /// Most recently modified gate file (local TTY without conversation_id).
+    pub fn latest_gate_id(&self) -> Option<String> {
+        let rd = fs::read_dir(&self.root).ok()?;
+        let mut best: Option<(std::time::SystemTime, String)> = None;
+        for ent in rd.flatten() {
+            let path = ent.path();
+            let name = path.file_name()?.to_str()?.to_string();
+            if !name.starts_with("gate_") || !name.ends_with(".json") {
+                continue;
+            }
+            let meta = ent.metadata().ok()?;
+            let mtime = meta.modified().ok()?;
+            let id = name.trim_end_matches(".json").to_string();
+            match &best {
+                None => best = Some((mtime, id)),
+                Some((t, _)) if mtime > *t => best = Some((mtime, id)),
+                _ => {}
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// Resolve gate_id from explicit id, conversation active pointer, or latest.
+    pub fn resolve_gate_id(
+        &self,
+        gate_id: Option<&str>,
+        conversation_id: Option<&str>,
+    ) -> Result<String, AgpkError> {
+        if let Some(g) = gate_id {
+            if !g.is_empty() {
+                return Ok(g.to_string());
+            }
+        }
+        if let Some(cid) = conversation_id {
+            if let Some(g) = self.active_for_conversation(cid) {
+                return Ok(g);
+            }
+        }
+        self.latest_gate_id().ok_or_else(|| {
+            AgpkError::new(
+                AgpkErrorCode::NotFound,
+                "no active options gate; run list-options first",
+            )
+        })
     }
 }
 

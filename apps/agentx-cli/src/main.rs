@@ -606,6 +606,43 @@ enum AgpkAction {
         locale: String,
         #[arg(long)]
         conversation_id: Option<String>,
+        /// After listing, prompt for ordinal and install the chosen option (TTY).
+        #[arg(long)]
+        interactive: bool,
+        /// With --interactive: pass --approve semantics after selection.
+        #[arg(long)]
+        approve: bool,
+        /// With --interactive: ack unsigned packages (y).
+        #[arg(long, short = 'y')]
+        ack_unsigned: bool,
+    },
+    /// Apply human choice against active/latest gate (local TTY menu).
+    ///
+    /// Without --ordinal/--option-id, prints options and reads a number from stdin.
+    /// With --install, runs install for the selected option's source_ref.
+    Choose {
+        #[arg(long)]
+        gate_id: Option<String>,
+        #[arg(long)]
+        conversation_id: Option<String>,
+        /// Ordinal number (1-based) from list-options.
+        #[arg(long, short = 'n')]
+        ordinal: Option<u32>,
+        #[arg(long)]
+        option_id: Option<String>,
+        /// After select, install the chosen package.
+        #[arg(long)]
+        install: bool,
+        #[arg(long)]
+        approve: bool,
+        #[arg(long, short = 'y')]
+        ack_unsigned: bool,
+        #[arg(long)]
+        local_prompt: bool,
+        #[arg(long, default_value = "local")]
+        channel: String,
+        #[arg(long)]
+        actor: Option<String>,
     },
     /// Dry-run plan for path or source_ref / package_id@version.
     Plan {
@@ -3523,10 +3560,12 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
         }
         Commands::Agpk { action } => {
             use product_agentx::agpk::{
-                list_options, pack_dir, render_options_markdown, scaffold_sample,
-                validate_package_dir, AgpkService, AgpkStore, ApprovalInput,
+                apply_choice, list_options, make_choice, pack_dir, render_options_markdown,
+                render_unsigned_prompt, scaffold_sample, selected_option, validate_package_dir,
+                AgpkService, AgpkStore, ApprovalInput, GateStore,
             };
             use product_agentx::agpk::host::sdk::write_surface_scaffold;
+            use std::io::{self, Write as IoWrite};
             let mut svc = AgpkService::from_env();
             match action {
                 AgpkAction::List => {
@@ -3548,17 +3587,181 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                     query,
                     locale,
                     conversation_id,
+                    interactive,
+                    approve,
+                    ack_unsigned,
                 } => {
                     let store = AgpkStore::from_env();
                     let gate = list_options(
                         &store,
                         query.as_deref(),
-                        conversation_id,
+                        conversation_id.clone(),
                         &locale,
                         true,
                     )?;
                     println!("{}", render_options_markdown(&gate));
-                    println!("{}", serde_json::to_string_pretty(&gate)?);
+                    if !interactive {
+                        let _ = (approve, ack_unsigned);
+                        println!("{}", serde_json::to_string_pretty(&gate)?);
+                    } else {
+                        // TTY: number select → optional install
+                        eprint!("选择序号 (cancel 取消): ");
+                        let _ = io::stderr().flush();
+                        let mut line = String::new();
+                        io::stdin().read_line(&mut line)?;
+                        let text = line.trim();
+                        if text.is_empty()
+                            || matches!(
+                                text.to_ascii_lowercase().as_str(),
+                                "cancel" | "取消" | "q" | "n"
+                            )
+                        {
+                            println!(
+                                "{}",
+                                serde_json::json!({"ok": false, "cancelled": true, "gate_id": gate.gate_id})
+                            );
+                            return Ok(());
+                        }
+                        let gs = GateStore::from_agpk_root(store.root());
+                        let choice = product_agentx::agpk::parse_choice_text(&gate, text)?;
+                        let mut gate = apply_choice(&gs, &choice)?;
+                        if gate.state
+                            == product_agentx::agpk::GateState::AwaitingUnsignedAck
+                        {
+                            let opt = selected_option(&gate)?;
+                            eprintln!("{}", render_unsigned_prompt(opt));
+                            if !ack_unsigned {
+                                eprint!("无签确认 (y): ");
+                                let _ = io::stderr().flush();
+                                let mut yline = String::new();
+                                io::stdin().read_line(&mut yline)?;
+                                if !matches!(
+                                    yline.trim().to_ascii_lowercase().as_str(),
+                                    "y" | "yes" | "我已知晓"
+                                ) {
+                                    println!(
+                                        "{}",
+                                        serde_json::json!({
+                                            "ok": false,
+                                            "error": "unsigned_ack_required",
+                                            "gate_id": gate.gate_id
+                                        })
+                                    );
+                                    std::process::exit(1);
+                                }
+                            }
+                            gate = product_agentx::agpk::ack_unsigned(&gs, &gate.gate_id)?;
+                        }
+                        let opt = selected_option(&gate)?.clone();
+                        let _ = approve; // selection implies human confirmed
+                        let approval = ApprovalInput {
+                            confirmed: true,
+                            ack_unsigned: ack_unsigned || gate.ack_unsigned,
+                            channel: Some("local".into()),
+                            actor: None,
+                            allow_local_prompt: false,
+                            session_approved: true,
+                            gate_id: Some(gate.gate_id.clone()),
+                            options_fingerprint: Some(gate.message.options_fingerprint.clone()),
+                        };
+                        let result = svc.install_ref(&opt.source_ref, &approval)?;
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                        if !result.ok {
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                AgpkAction::Choose {
+                    gate_id,
+                    conversation_id,
+                    ordinal,
+                    option_id,
+                    install,
+                    approve,
+                    ack_unsigned,
+                    local_prompt,
+                    channel,
+                    actor,
+                } => {
+                    let store = AgpkStore::from_env();
+                    let gs = GateStore::from_agpk_root(store.root());
+                    let gid = gs.resolve_gate_id(gate_id.as_deref(), conversation_id.as_deref())?;
+                    let gate = gs.load(&gid)?;
+                    println!("{}", render_options_markdown(&gate));
+                    let text = if let Some(oid) = option_id {
+                        oid
+                    } else if let Some(n) = ordinal {
+                        n.to_string()
+                    } else {
+                        eprint!("选择序号 (cancel 取消): ");
+                        let _ = io::stderr().flush();
+                        let mut line = String::new();
+                        io::stdin().read_line(&mut line)?;
+                        line.trim().to_string()
+                    };
+                    if text.is_empty()
+                        || matches!(
+                            text.to_ascii_lowercase().as_str(),
+                            "cancel" | "取消" | "q" | "n"
+                        )
+                    {
+                        let choice = make_choice(&gid, "reject", None, None, false, &text);
+                        let gate = apply_choice(&gs, &choice)?;
+                        println!("{}", serde_json::to_string_pretty(&gate)?);
+                        return Ok(());
+                    }
+                    let choice = product_agentx::agpk::parse_choice_text(&gate, &text)?;
+                    let mut gate = apply_choice(&gs, &choice)?;
+                    if gate.state == product_agentx::agpk::GateState::AwaitingUnsignedAck {
+                        let opt = selected_option(&gate)?;
+                        eprintln!("{}", render_unsigned_prompt(opt));
+                        if !ack_unsigned {
+                            eprint!("无签确认 (y): ");
+                            let _ = io::stderr().flush();
+                            let mut yline = String::new();
+                            io::stdin().read_line(&mut yline)?;
+                            if !matches!(
+                                yline.trim().to_ascii_lowercase().as_str(),
+                                "y" | "yes" | "我已知晓"
+                            ) {
+                                println!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "ok": false,
+                                        "error": "unsigned_ack_required",
+                                        "gate_id": gate.gate_id,
+                                        "hint": "pass -y or reply y"
+                                    })
+                                );
+                                std::process::exit(1);
+                            }
+                        }
+                        gate = product_agentx::agpk::ack_unsigned(&gs, &gate.gate_id)?;
+                    }
+                    if !install {
+                        println!("{}", serde_json::to_string_pretty(&gate)?);
+                    } else {
+                        if local_prompt {
+                            svc.approver.allow_interactive_local = true;
+                        }
+                        let opt = selected_option(&gate)?.clone();
+                        let _ = approve;
+                        let approval = ApprovalInput {
+                            confirmed: true,
+                            ack_unsigned: ack_unsigned || gate.ack_unsigned,
+                            channel: Some(channel),
+                            actor,
+                            allow_local_prompt: local_prompt,
+                            session_approved: true,
+                            gate_id: Some(gate.gate_id.clone()),
+                            options_fingerprint: Some(gate.message.options_fingerprint.clone()),
+                        };
+                        let result = svc.install_ref(&opt.source_ref, &approval)?;
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                        if !result.ok {
+                            std::process::exit(1);
+                        }
+                    }
                 }
                 AgpkAction::Plan { target } => {
                     let plan = if std::path::Path::new(&target).is_dir() {

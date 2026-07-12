@@ -21,10 +21,12 @@ pub mod store;
 pub mod types;
 
 pub use approval::{ApprovalChannel, ApprovalRequest, ApprovalResult, Approver};
-pub use catalog::{load_catalogs, parse_source_ref, SourceRef};
+pub use catalog::{
+    file_sha256_hex, load_catalogs, materialize_package_dir, parse_source_ref, SourceRef,
+};
 pub use gate::{
-    ack_unsigned, apply_choice, create_options_gate, parse_choice_text, render_options_markdown,
-    render_unsigned_prompt, selected_option, GateStore,
+    ack_unsigned, apply_choice, create_options_gate, make_choice, parse_choice_text,
+    render_options_markdown, render_unsigned_prompt, selected_option, GateStore,
 };
 pub use host::{AhcpHostRegistry, SurfaceRegistration};
 pub use lifecycle::{AgpkService, LifecycleResult};
