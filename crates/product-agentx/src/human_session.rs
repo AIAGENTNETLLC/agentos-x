@@ -216,8 +216,16 @@ pub struct ImAccountLoginResponse {
     pub message: Option<String>,
 }
 
-/// 探测本机 Office 是否已解锁（license.dat 存在且非空，或 env 显式打开）。
+/// 探测本机 Office 是否已解锁。
+///
+/// 顺序：env → `/etc/agentx/office/license.dat` → `$AGENTX_HOME/office/unlocked.flag`
+/// → 可选 `AGENTX_OFFICE_ENTITLEMENT_URL` + Bearer 拉 JSON `{ "office_unlocked": true }`。
 pub fn probe_office_unlocked() -> bool {
+    probe_office_unlocked_in_home(None)
+}
+
+/// 同 [`probe_office_unlocked`]，可指定 home（拉 entitlement 时用 session bearer）。
+pub fn probe_office_unlocked_in_home(home: Option<&Path>) -> bool {
     if std::env::var("AGENTX_OFFICE_UNLOCKED")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
@@ -227,10 +235,72 @@ pub fn probe_office_unlocked() -> bool {
     let license = Path::new("/etc/agentx/office/license.dat");
     if license.is_file() {
         if let Ok(meta) = fs::metadata(license) {
-            return meta.len() > 0;
+            if meta.len() > 0 {
+                return true;
+            }
+        }
+    }
+    if let Some(h) = home {
+        let flag = h.join("office/unlocked.flag");
+        if flag.is_file() {
+            return true;
+        }
+        // 在线探测（可选·配置了 URL 才打）
+        if let Ok(url) = std::env::var("AGENTX_OFFICE_ENTITLEMENT_URL") {
+            if !url.trim().is_empty() {
+                if let Ok(sess) = load_session(h) {
+                    if let Some(bearer) = sess
+                        .access_token
+                        .as_deref()
+                        .or(sess.operator_session_token.as_deref())
+                    {
+                        if let Ok(client) = reqwest::blocking::Client::builder()
+                            .timeout(std::time::Duration::from_secs(8))
+                            .build()
+                        {
+                            if let Ok(resp) = client.get(url.trim()).bearer_auth(bearer).send() {
+                                if resp.status().is_success() {
+                                    if let Ok(v) = resp.json::<serde_json::Value>() {
+                                        if v.get("office_unlocked")
+                                            .and_then(|x| x.as_bool())
+                                            == Some(true)
+                                            || v.get("entitled").and_then(|x| x.as_bool())
+                                                == Some(true)
+                                        {
+                                            let _ = write_office_unlocked_flag(h, true);
+                                            return true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     false
+}
+
+/// 写/清本机 office 开权标记（网站付费回调或运维写入；非密码）。
+pub fn write_office_unlocked_flag(home: &Path, unlocked: bool) -> Result<(), HumanSessionError> {
+    let dir = home.join("office");
+    fs::create_dir_all(&dir).map_err(|e| HumanSessionError::Io(e.to_string()))?;
+    let flag = dir.join("unlocked.flag");
+    if unlocked {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&flag)
+            .map_err(|e| HumanSessionError::Io(e.to_string()))?;
+        f.write_all(b"1\n")
+            .map_err(|e| HumanSessionError::Io(e.to_string()))?;
+    } else if flag.exists() {
+        fs::remove_file(&flag).map_err(|e| HumanSessionError::Io(e.to_string()))?;
+    }
+    Ok(())
 }
 
 /// 主账号登录：只打 IM account-login；成功后写 Main 会话。
@@ -314,7 +384,7 @@ pub fn login_main_with_im(
         operator_session_token: operator,
         access_token: access,
         updated_at: Utc::now(),
-        office_unlocked: probe_office_unlocked(),
+        office_unlocked: probe_office_unlocked_in_home(Some(home)),
     };
     save_session(home, &session)?;
     Ok(session)
@@ -364,7 +434,23 @@ pub fn refresh_office_unlock(home: &Path) -> Result<HumanSession, HumanSessionEr
     if s.role != SessionRole::Main {
         return Err(HumanSessionError::NotMain);
     }
-    s.office_unlocked = probe_office_unlocked();
+    s.office_unlocked = probe_office_unlocked_in_home(Some(home));
+    s.updated_at = Utc::now();
+    save_session(home, &s)?;
+    Ok(s)
+}
+
+/// 显式标记开权（付费回调落地文件或运维 `agentx office-unlock --set`）。
+pub fn set_office_unlocked(
+    home: &Path,
+    unlocked: bool,
+) -> Result<HumanSession, HumanSessionError> {
+    let mut s = load_session(home)?;
+    if s.role != SessionRole::Main {
+        return Err(HumanSessionError::NotMain);
+    }
+    write_office_unlocked_flag(home, unlocked)?;
+    s.office_unlocked = unlocked || probe_office_unlocked_in_home(Some(home));
     s.updated_at = Utc::now();
     save_session(home, &s)?;
     Ok(s)

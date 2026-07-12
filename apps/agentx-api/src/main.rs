@@ -15,8 +15,8 @@ use product_agentx::api::{
     RegisterAgentXRuntimeRequest, TestRunAgentXAgentRequest,
 };
 use product_agentx::human_session::{
-    load_session, login_main_with_im, refresh_office_unlock, renew_session_access, switch_to_guest,
-    SessionPublicView, SessionRole,
+    load_session, login_main_with_im, refresh_office_unlock, renew_session_access,
+    set_office_unlocked, switch_to_guest, SessionPublicView, SessionRole,
 };
 use product_agentx::config::{write_llm_json, LlmConfig, LlmProtocol, LlmSidecarExt};
 use product_agentx::runtime::{ApprovalDecision, RuntimeShell};
@@ -170,6 +170,7 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/auth/logout", post(auth_guest))
         .route("/api/v1/ax/auth/session", get(auth_session))
         .route("/api/v1/ax/auth/office-refresh", post(auth_office_refresh))
+        .route("/api/v1/ax/auth/office-unlock", post(auth_office_unlock))
         .route("/api/v1/ax/auth/session-renew", post(auth_session_renew))
         .route("/api/v1/ax/auth/visibility", get(auth_visibility))
         // 驱动（系统能力：访客可用 list；download-install 无头）
@@ -316,6 +317,29 @@ async fn auth_session(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn auth_office_refresh(State(state): State<AppState>) -> impl IntoResponse {
     match refresh_office_unlock(&state.storage_path) {
+        Ok(session) => {
+            let view = SessionPublicView::from(&session);
+            (StatusCode::OK, Json(serde_json::to_value(view).unwrap_or_default())).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OfficeUnlockRequest {
+    /// true=开权 false=关权
+    unlocked: bool,
+}
+
+async fn auth_office_unlock(
+    State(state): State<AppState>,
+    Json(body): Json<OfficeUnlockRequest>,
+) -> impl IntoResponse {
+    match set_office_unlocked(&state.storage_path, body.unlocked) {
         Ok(session) => {
             let view = SessionPublicView::from(&session);
             (StatusCode::OK, Json(serde_json::to_value(view).unwrap_or_default())).into_response()

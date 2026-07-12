@@ -75,6 +75,8 @@ struct AgentXApplet {
     // ── 产能视图 ──
     capacity: Option<CapacityInfo>,
     capacity_loading: bool,
+    /// 主/访客会话
+    human_session: Option<cosmic_applet_agentx::chat_core::HumanSessionInfo>,
 }
 
 // ─── 消息类型 ─────────────────────────────────────────────────────────────────
@@ -104,6 +106,8 @@ enum Message {
     LlmConfigLoaded(Option<(usize, String, String, bool)>),
     SaveLlm,
     LlmSaved(Result<(), String>),
+    SessionLoaded(Option<cosmic_applet_agentx::chat_core::HumanSessionInfo>),
+    RefreshSession,
 }
 
 // ─── Application impl ────────────────────────────────────────────────────────
@@ -134,8 +138,13 @@ impl cosmic::Application for AgentXApplet {
             llm_feedback: None,
             capacity: None,
             capacity_loading: false,
+            human_session: None,
         };
-        (app, Task::none())
+        let load_sess = Task::perform(
+            cosmic_applet_agentx::chat_core::fetch_human_session(),
+            |s| Action::App(Message::SessionLoaded(s)),
+        );
+        (app, load_sess)
     }
 
     // Panel bar 按钮（COSMIC applet 标准范式·对标 cosmic-applet-time）：
@@ -338,6 +347,14 @@ impl cosmic::Application for AgentXApplet {
                     |r| Action::App(Message::LlmSaved(r)),
                 )
             }
+            Message::SessionLoaded(info) => {
+                self.human_session = info;
+                Task::none()
+            }
+            Message::RefreshSession => Task::perform(
+                cosmic_applet_agentx::chat_core::fetch_human_session(),
+                |s| Action::App(Message::SessionLoaded(s)),
+            ),
             Message::LlmSaved(result) => {
                 self.llm_saving = false;
                 match result {
@@ -384,6 +401,26 @@ impl AgentXApplet {
     }
 
     fn chat_view(&self) -> Element<'_, Message> {
+        let session_label = match &self.human_session {
+            Some(s) if s.role == "main" => {
+                let o = if s.office_usable {
+                    "Office✓"
+                } else {
+                    "Office🔒"
+                };
+                format!("主账号 · {o}")
+            }
+            Some(_) => "访客".to_string(),
+            None => "…".to_string(),
+        };
+        let session_bar = row![
+            text(session_label).size(12).width(Length::Fill),
+            button::text("会话").on_press(Message::RefreshSession),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .padding([4, 12]);
+
         // ── 标题栏：标题 + 语言切换 + 产能 + 设置 ──
         let header = row![
             text(fl!("popup-title")).size(16).width(Length::Fill),
@@ -456,7 +493,7 @@ impl AgentXApplet {
         .align_y(Alignment::Center)
         .padding([8, 12]);
 
-        column![header, Self::divider(), msg_list, input_row]
+        column![session_bar, Self::divider(), header, Self::divider(), msg_list, input_row]
             .width(Length::Fixed(POPUP_WIDTH))
             .height(Length::Fixed(POPUP_HEIGHT))
             .into()

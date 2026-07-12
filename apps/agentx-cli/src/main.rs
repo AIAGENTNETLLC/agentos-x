@@ -246,8 +246,15 @@ enum Commands {
     Logout,
     /// 当前人会话摘要（role / principal / 产品可见性；无 token）
     Whoami,
-    /// 刷新本机 Office 解锁探测（license.dat / AGENTX_OFFICE_UNLOCKED）
+    /// 刷新本机 Office 解锁探测（license.dat / flag / 可选 entitlement URL）
     OfficeRefresh,
+    /// 显式标记 Office 开权（主账号；写入 $AGENTX_HOME/office/unlocked.flag）
+    OfficeUnlock {
+        #[arg(long)]
+        set: bool,
+        #[arg(long)]
+        clear: bool,
+    },
     /// 树根 SESSION_DEVICE 静默续期 session access
     SessionRenew,
     /// 驱动：列表 / 加载 / HTTPS 下载安装（主账号；访客可 list）
@@ -4761,6 +4768,22 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 }
                 Err(e) => {
                     eprintln!("office-refresh failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Commands::OfficeUnlock { set, clear } => {
+            if set == clear {
+                eprintln!("use exactly one of --set or --clear");
+                std::process::exit(2);
+            }
+            match product_agentx::human_session::set_office_unlocked(&home, set) {
+                Ok(s) => {
+                    let v = product_agentx::human_session::SessionPublicView::from(&s);
+                    println!("{}", serde_json::to_string_pretty(&v)?);
+                }
+                Err(e) => {
+                    eprintln!("office-unlock failed: {e}");
                     std::process::exit(1);
                 }
             }
