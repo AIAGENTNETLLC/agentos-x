@@ -187,6 +187,8 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/settings/office", get(settings_office))
         .route("/api/v1/ax/settings/hostname", post(settings_set_hostname))
         .route("/api/v1/ax/settings/timezone", post(settings_set_timezone))
+        .route("/api/v1/ax/settings/locale", get(settings_locale_get))
+        .route("/api/v1/ax/settings/locale", post(settings_set_locale))
         .route("/api/v1/ax/settings/ssh", get(settings_ssh_status))
         .route("/api/v1/ax/settings/ssh/enable", post(settings_ssh_enable))
         .route("/api/v1/ax/settings/ssh/disable", post(settings_ssh_disable))
@@ -289,6 +291,55 @@ async fn settings_set_timezone(
         Ok(()) => (
             StatusCode::OK,
             Json(serde_json::json!({"ok": true, "timezone": body.tz})),
+        )
+            .into_response(),
+        Err(e) => settings_err(e),
+    }
+}
+
+async fn settings_locale_get(State(state): State<AppState>) -> impl IntoResponse {
+    match product_agentx::os_settings::settings_summary(&state.storage_path) {
+        Ok(s) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(s.locale).unwrap_or_default()),
+        )
+            .into_response(),
+        Err(e) => settings_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct LocaleBody {
+    /// 直接 locale + keymap
+    locale: Option<String>,
+    keymap: Option<String>,
+    /// 或 language 联动（zh-CN / en）
+    language: Option<String>,
+}
+
+async fn settings_set_locale(
+    State(state): State<AppState>,
+    Json(body): Json<LocaleBody>,
+) -> impl IntoResponse {
+    if let Some(lang) = body.language.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        return match product_agentx::os_settings::set_locale_from_language(
+            &state.storage_path,
+            lang,
+        ) {
+            Ok(()) => (
+                StatusCode::OK,
+                Json(serde_json::json!({"ok": true, "language": lang})),
+            )
+                .into_response(),
+            Err(e) => settings_err(e),
+        };
+    }
+    let locale = body.locale.as_deref().unwrap_or("").trim();
+    let keymap = body.keymap.as_deref().unwrap_or("").trim();
+    match product_agentx::os_settings::set_locale(&state.storage_path, locale, keymap) {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "locale": locale, "keymap": keymap})),
         )
             .into_response(),
         Err(e) => settings_err(e),

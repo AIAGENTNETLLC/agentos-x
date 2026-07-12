@@ -1049,6 +1049,10 @@ async function loadOsSettings() {
     if (el('os-kernel')) el('os-kernel').textContent = j.kernel || '—';
     if (el('os-tz')) el('os-tz').textContent = j.timezone || '—';
     if (el('os-time')) el('os-time').textContent = j.time_local || j.time_utc || '—';
+    if (el('os-locale')) {
+      const loc = j.locale || {};
+      el('os-locale').textContent = (loc.lang || '—') + ' / ' + (loc.keymap || '—');
+    }
     if (el('os-ssh')) {
       const ssh = j.ssh || {};
       el('os-ssh').textContent = (ssh.unit || 'ssh') + ': ' + (ssh.active ? 'active' : 'inactive')
@@ -1128,6 +1132,17 @@ async function osSetTimezone() {
     });
     const j = await r.json();
     setOsMsg(r.ok ? ('时区 → ' + tz) : (j.error||'失败'), r.ok);
+    if (r.ok) await loadOsSettings();
+  } catch (e) { setOsMsg(String(e), false); }
+}
+async function osSetLanguage(lang) {
+  try {
+    const r = await fetch('/api/v1/ax/settings/locale', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ language: lang })
+    });
+    const j = await r.json();
+    setOsMsg(r.ok ? ('语言 → ' + lang) : (j.error||'失败'), r.ok);
     if (r.ok) await loadOsSettings();
   } catch (e) { setOsMsg(String(e), false); }
 }
@@ -1335,6 +1350,7 @@ document.addEventListener('DOMContentLoaded', () => {
       <div><span class="dim">内核</span><div id="os-kernel">—</div></div>
       <div><span class="dim">时区</span><div id="os-tz">—</div></div>
       <div><span class="dim">本地时间</span><div id="os-time">—</div></div>
+      <div><span class="dim">区域/键盘</span><div id="os-locale">—</div></div>
       <div><span class="dim">SSH</span><div id="os-ssh">—</div></div>
       <div><span class="dim">网络</span><div id="os-net">—</div></div>
       <div><span class="dim">用户数</span><div id="os-users">—</div></div>
@@ -1347,6 +1363,8 @@ document.addEventListener('DOMContentLoaded', () => {
       <button class="btn-secondary" type="button" onclick="osSetHostname()">设主机名</button>
       <input id="set-tz-input" type="text" placeholder="Asia/Shanghai" style="width:140px">
       <button class="btn-secondary" type="button" onclick="osSetTimezone()">设时区</button>
+      <button class="btn-secondary" type="button" onclick="osSetLanguage('zh-CN')">中文</button>
+      <button class="btn-secondary" type="button" onclick="osSetLanguage('en')">English</button>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;font-size:12px">
       <span class="dim">静态网</span>

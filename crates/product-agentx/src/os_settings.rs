@@ -5,7 +5,7 @@
 //! - **IM/Office** 仍走 `human_session` 可见性；Office 写操作仅 Main 且需 unlocked 才可用业务。
 //! - 密码登录只经 IM account-login；本模块不碰密码表。
 
-use crate::firstboot_apply::{FirstbootApplier, NetworkInput, TimezoneInput};
+use crate::firstboot_apply::{FirstbootApplier, LocaleInput, NetworkInput, TimezoneInput};
 use crate::human_session::{
     load_session, product_id_allowed, product_id_usable, SessionPublicView, SessionRole,
 };
@@ -22,6 +22,7 @@ pub struct OsSettingsSummary {
     pub time_utc: String,
     pub time_local: String,
     pub timezone: String,
+    pub locale: LocaleSettingsView,
     pub ssh: SshSettingsView,
     pub session: SessionPublicView,
     pub network: NetworkSettingsView,
@@ -56,6 +57,12 @@ pub struct OfficeSettingsView {
     pub usable: bool,
     pub lock_reason: Option<String>,
     pub unlocked_flag: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocaleSettingsView {
+    pub lang: String,
+    pub keymap: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -122,6 +129,32 @@ fn local_time() -> String {
         .and_then(|o| String::from_utf8(o.stdout).ok())
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|| chrono::Local::now().to_rfc3339())
+}
+
+fn current_locale() -> LocaleSettingsView {
+    let lang = std::fs::read_to_string("/etc/locale.conf")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| {
+                    let l = l.trim();
+                    l.strip_prefix("LANG=")
+                        .map(|v| v.trim_matches('"').to_string())
+                })
+        })
+        .or_else(|| std::env::var("LANG").ok())
+        .unwrap_or_else(|| "C.UTF-8".into());
+    let keymap = std::fs::read_to_string("/etc/vconsole.conf")
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|l| {
+                let l = l.trim();
+                l.strip_prefix("KEYMAP=")
+                    .map(|v| v.trim_matches('"').to_string())
+            })
+        })
+        .unwrap_or_else(|| "us".into());
+    LocaleSettingsView { lang, keymap }
 }
 
 fn current_timezone() -> String {
@@ -263,6 +296,7 @@ pub fn settings_summary(home: &Path) -> Result<OsSettingsSummary, OsSettingsErro
         time_utc: chrono::Utc::now().to_rfc3339(),
         time_local: local_time(),
         timezone: current_timezone(),
+        locale: current_locale(),
         ssh: ssh_status(),
         session: SessionPublicView::from(&session),
         network: NetworkSettingsView {
@@ -340,6 +374,39 @@ pub fn set_timezone(home: &Path, tz: &str) -> Result<(), OsSettingsError> {
         })
         .map_err(|e| OsSettingsError::Msg(e.to_string()))?;
     Ok(())
+}
+
+/// 设置区域与键盘布局（访客可）：复用 firstboot `write_locale_config`。
+pub fn set_locale(home: &Path, locale: &str, keymap: &str) -> Result<(), OsSettingsError> {
+    let locale = locale.trim();
+    let keymap = keymap.trim();
+    if locale.is_empty() || keymap.is_empty() {
+        return Err(OsSettingsError::Msg(
+            "locale and keymap required (e.g. zh_CN.UTF-8 + cn)".into(),
+        ));
+    }
+    // 防路径穿越：locale/keymap 仅允许常见字符
+    let ok = |s: &str| {
+        s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@'))
+    };
+    if !ok(locale) || !ok(keymap) {
+        return Err(OsSettingsError::Msg("invalid locale or keymap charset".into()));
+    }
+    let mut applier = FirstbootApplier::new(Some(home.to_path_buf()));
+    applier
+        .write_locale_config(&LocaleInput {
+            locale: locale.to_string(),
+            keymap: keymap.to_string(),
+        })
+        .map_err(|e| OsSettingsError::Msg(e.to_string()))?;
+    Ok(())
+}
+
+/// 从语言代码联动 locale（zh-CN / en）。
+pub fn set_locale_from_language(home: &Path, language: &str) -> Result<(), OsSettingsError> {
+    let input = LocaleInput::from_language(language);
+    set_locale(home, &input.locale, &input.keymap)
 }
 
 /// 应用网络配置（访客可）：DHCP / Static / Wi-Fi → firstboot applier。
@@ -503,5 +570,24 @@ mod tests {
         let r = NetworkApplyRequest::Dhcp;
         let n: NetworkInput = r.into();
         assert!(matches!(n, NetworkInput::Dhcp));
+    }
+
+    #[test]
+    fn locale_charset_rejects_path_traversal() {
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("ax-loc-{n}"));
+        let _ = std::fs::create_dir_all(&home);
+        assert!(set_locale(&home, "../etc/passwd", "us").is_err());
+        assert!(set_locale(&home, "zh_CN.UTF-8", "cn;rm").is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn system_write_allowed_for_guest() {
+        assert!(system_write_allowed(SessionRole::Guest));
+        assert!(system_write_allowed(SessionRole::Main));
     }
 }

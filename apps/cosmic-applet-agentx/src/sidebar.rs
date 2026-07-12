@@ -17,7 +17,7 @@
 use cosmic_applet_agentx::chat_core::{
     ChatMessage, HumanSessionInfo, PendingCheckpoint, build_history, fetch_human_session,
     fetch_pending_projections, main_login, office_refresh, parse_push_event, push_stream, send_chat,
-    submit_projection_feedback, switch_guest,
+    session_renew, submit_projection_feedback, switch_guest,
 };
 use cosmic_applet_agentx::{fl, i18n};
 use cosmic::{
@@ -113,6 +113,7 @@ enum Message {
     DoMainLogin,
     DoGuest,
     DoOfficeRefresh,
+    DoSessionRenew,
     AuthActionDone(Result<HumanSessionInfo, String>),
 }
 
@@ -348,6 +349,10 @@ impl cosmic::Application for AgentXSidebar {
                 self.login_busy = true;
                 Task::perform(office_refresh(), |r| Action::App(Message::AuthActionDone(r)))
             }
+            Message::DoSessionRenew => {
+                self.login_busy = true;
+                Task::perform(session_renew(), |r| Action::App(Message::AuthActionDone(r)))
+            }
             Message::AuthActionDone(result) => {
                 self.login_busy = false;
                 match result {
@@ -407,14 +412,15 @@ impl AgentXSidebar {
             None => "会话加载中…".to_string(),
         };
         let session_bar = row![
-            text(session_label).size(12).width(Length::Fill),
+            text(session_label).size(11).width(Length::Fill),
             button::text("刷新").on_press(Message::RefreshSession),
+            button::text("续期").on_press(Message::DoSessionRenew),
             button::text("访客").on_press(Message::DoGuest),
             button::text("Office").on_press(Message::DoOfficeRefresh),
         ]
-        .spacing(4)
+        .spacing(3)
         .align_y(Alignment::Center)
-        .padding([6, 8]);
+        .padding([6, 6]);
 
         let is_main = self
             .human_session

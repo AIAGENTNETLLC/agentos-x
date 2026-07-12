@@ -320,6 +320,20 @@ enum SettingsAction {
     SshDisable,
     /// 服务器运维一览：会话+网络+SSH+防火墙+Office 门禁（无头）
     Doctor,
+    /// 查看区域/键盘
+    LocaleShow,
+    /// 设置区域与键盘（访客可）
+    SetLocale {
+        #[arg(long)]
+        locale: String,
+        #[arg(long)]
+        keymap: String,
+    },
+    /// 按语言代码联动（zh-CN / en）
+    SetLanguage {
+        #[arg(long)]
+        language: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -4980,6 +4994,10 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 println!("kernel:   {}", s.kernel);
                 println!("timezone: {} | local={}", s.timezone, s.time_local);
                 println!(
+                    "locale:   LANG={} KEYMAP={}",
+                    s.locale.lang, s.locale.keymap
+                );
+                println!(
                     "session:  role={:?} email={:?} office_unlocked={}",
                     s.session.role, s.session.email, s.session.office_unlocked
                 );
@@ -5007,6 +5025,21 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 }
                 println!("=== full JSON ===");
                 println!("{}", serde_json::to_string_pretty(&s)?);
+            }
+            SettingsAction::LocaleShow => {
+                let s = product_agentx::os_settings::settings_summary(&home)
+                    .map_err(|e| format!("{e}"))?;
+                println!("{}", serde_json::to_string_pretty(&s.locale)?);
+            }
+            SettingsAction::SetLocale { locale, keymap } => {
+                product_agentx::os_settings::set_locale(&home, &locale, &keymap)
+                    .map_err(|e| format!("{e}"))?;
+                println!("locale={locale} keymap={keymap}");
+            }
+            SettingsAction::SetLanguage { language } => {
+                product_agentx::os_settings::set_locale_from_language(&home, &language)
+                    .map_err(|e| format!("{e}"))?;
+                println!("language={language} applied");
             }
         },
     }
