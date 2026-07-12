@@ -80,6 +80,64 @@ pub struct CapacityInfo {
     pub reason: String,
 }
 
+/// 人会话摘要（主/访客 + Office 可见锁态）。
+#[derive(Debug, Clone)]
+pub struct HumanSessionInfo {
+    pub role: String,
+    pub email: String,
+    pub im_visible: bool,
+    pub office_visible: bool,
+    pub office_usable: bool,
+    pub office_lock_reason: String,
+}
+
+/// GET /api/v1/ax/auth/session
+pub async fn fetch_human_session() -> Option<HumanSessionInfo> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(format!("{API_BASE}/api/v1/ax/auth/session"))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: serde_json::Value = resp.json().await.ok()?;
+    let vis = v.get("visibility").cloned().unwrap_or(serde_json::json!({}));
+    Some(HumanSessionInfo {
+        role: v
+            .get("role")
+            .and_then(|x| x.as_str())
+            .unwrap_or("guest")
+            .to_string(),
+        email: v
+            .get("email")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        im_visible: vis
+            .get("im_visible")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        office_visible: vis
+            .get("office_visible")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        office_usable: vis
+            .get("office_usable")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        office_lock_reason: vis
+            .get("office_lock_reason")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
 // ─── HTTP：对话 ───────────────────────────────────────────────────────────────
 
 pub async fn send_chat(message: String, history: Vec<(bool, String)>) -> Result<String, String> {
