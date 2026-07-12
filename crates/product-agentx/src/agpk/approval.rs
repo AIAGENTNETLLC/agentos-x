@@ -134,10 +134,36 @@ impl Approver {
         req: &ApprovalRequest,
         input: &ApprovalInput,
     ) -> Result<ApprovalResult, AgpkError> {
+        // Desktop first (zenity/kdialog), then TTY — Spec D6 local fallback / P3.2.
+        if desktop_session_present() {
+            if let Some(ok) = try_desktop_confirm(req) {
+                if !ok {
+                    return Err(AgpkError::new(
+                        AgpkErrorCode::ApprovalRequired,
+                        "human declined desktop approval dialog",
+                    ));
+                }
+                let mut merged = input.clone();
+                merged.confirmed = true;
+                if !req.ahcp_signed {
+                    merged.ack_unsigned = true;
+                }
+                return self.finalize(ApprovalChannel::Local, &merged, req);
+            }
+            // fall through to TTY if no dialog tool
+        }
+        self.prompt_tty(req, input)
+    }
+
+    fn prompt_tty(
+        &self,
+        req: &ApprovalRequest,
+        input: &ApprovalInput,
+    ) -> Result<ApprovalResult, AgpkError> {
         let mut stdout = io::stdout();
         let _ = writeln!(
             stdout,
-            "\n=== AGPK human approval (local) ===\n\
+            "\n=== AGPK human approval (local TTY) ===\n\
              op: {}\n\
              package: {} ({})\n\
              version: {}\n\
@@ -182,6 +208,75 @@ impl Approver {
         }
         self.finalize(ApprovalChannel::Local, &merged, req)
     }
+}
+
+fn desktop_session_present() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some()
+}
+
+/// Returns Some(true/false) if a desktop dialog was shown; None if no dialog tool available.
+fn try_desktop_confirm(req: &ApprovalRequest) -> Option<bool> {
+    let title = format!("AGPK · {}", req.op);
+    let mut text = format!(
+        "操作: {}\n软件: {} ({})\n版本: {}\nAHCP 签名: {}\n\n{}",
+        req.op,
+        req.package_name,
+        req.package_id,
+        req.version,
+        if req.ahcp_signed { "是" } else { "否 ⚠" },
+        req.options_summary
+    );
+    if !req.ahcp_signed {
+        text.push_str(
+            "\n\n⚠ 安全提示：该包未带 AgentNet AHCP 签名。\n\
+             仅在你信任厂商与制品时继续。\n\
+             点击「确定」视为已勾选「我已知晓」。",
+        );
+    } else {
+        text.push_str("\n\n点击「确定」批准此操作。");
+    }
+
+    // Prefer zenity (common on Linux desktops), then kdialog, then yad.
+    if which("zenity") {
+        let mut cmd = std::process::Command::new("zenity");
+        cmd.args(["--question", "--title", &title, "--width=420", "--text", &text]);
+        if !req.ahcp_signed {
+            cmd.args(["--ok-label", "我已知晓并继续", "--cancel-label", "取消"]);
+        } else {
+            cmd.args(["--ok-label", "确认", "--cancel-label", "取消"]);
+        }
+        return Some(cmd.status().map(|s| s.success()).unwrap_or(false));
+    }
+    if which("kdialog") {
+        let mut cmd = std::process::Command::new("kdialog");
+        cmd.args(["--yesno", &text, "--title", &title]);
+        return Some(cmd.status().map(|s| s.success()).unwrap_or(false));
+    }
+    if which("yad") {
+        let mut cmd = std::process::Command::new("yad");
+        cmd.args([
+            "--question",
+            "--title",
+            &title,
+            "--text",
+            &text,
+            "--button=确认:0",
+            "--button=取消:1",
+        ]);
+        return Some(cmd.status().map(|s| s.success()).unwrap_or(false));
+    }
+    None
+}
+
+fn which(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| {
+                let p = dir.join(name);
+                p.is_file()
+            })
+        })
+        .unwrap_or(false)
 }
 
 /// Security prompt text for unsigned packages (for session/UI display).
