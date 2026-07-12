@@ -2695,6 +2695,208 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ─── AGPK.* Agent Package 生命周期（对外一等门面；package.* 为遗留底层） ──
+
+    fn agpk_approval_from_args(args: &serde_json::Value) -> crate::agpk::ApprovalInput {
+        let confirmed = args
+            .get("confirmed")
+            .and_then(|v| v.as_bool())
+            .or_else(|| args.get("approve").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
+        let ack_unsigned = args
+            .get("ack_unsigned")
+            .and_then(|v| v.as_bool())
+            .or_else(|| {
+                args.get("y")
+                    .and_then(|v| v.as_bool())
+                    .or_else(|| {
+                        args.get("y")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.eq_ignore_ascii_case("y") || s.eq_ignore_ascii_case("yes"))
+                    })
+            })
+            .unwrap_or(false);
+        let session_approved = args
+            .get("session_approved")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(confirmed);
+        crate::agpk::ApprovalInput {
+            confirmed,
+            ack_unsigned,
+            channel: optional_string_arg(args, &["approval_channel", "channel"]),
+            actor: optional_string_arg(args, &["actor", "human", "agin"]),
+            allow_local_prompt: args
+                .get("allow_local_prompt")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            session_approved,
+        }
+    }
+
+    fn agpk_list(&self) -> AgentXConversationToolResult {
+        let svc = crate::agpk::AgpkService::from_env();
+        match svc.list() {
+            Ok(pkgs) => {
+                let count = pkgs.len();
+                AgentXConversationToolResult {
+                    tool_name: "agpk.list".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({ "packages": pkgs, "count": count }),
+                    evidence_refs: vec!["agpk_receipt".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("agpk.list", &e.to_string()),
+        }
+    }
+
+    fn agpk_show(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(id) = required_string_arg(args, &["id", "name", "package_id", "package"]) else {
+            return failed_tool("agpk.show", "id is required");
+        };
+        let svc = crate::agpk::AgpkService::from_env();
+        match svc.show(&id) {
+            Ok(pkg) => AgentXConversationToolResult {
+                tool_name: "agpk.show".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "package": pkg }),
+                evidence_refs: vec!["agpk_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("agpk.show", &e.to_string()),
+        }
+    }
+
+    fn agpk_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(query) = required_string_arg(args, &["query", "q", "keyword"]) else {
+            return failed_tool("agpk.search", "query is required");
+        };
+        let svc = crate::agpk::AgpkService::from_env();
+        match svc.search(&query) {
+            Ok(pkgs) => AgentXConversationToolResult {
+                tool_name: "agpk.search".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "query": query, "matches": pkgs, "count": pkgs.len() }),
+                evidence_refs: vec!["agpk_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("agpk.search", &e.to_string()),
+        }
+    }
+
+    fn agpk_plan(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(path) = required_string_arg(args, &["path", "package", "src"]) else {
+            return failed_tool("agpk.plan", "path is required");
+        };
+        let svc = crate::agpk::AgpkService::from_env();
+        match svc.plan(std::path::Path::new(&path)) {
+            Ok(plan) => AgentXConversationToolResult {
+                tool_name: "agpk.plan".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "plan": plan }),
+                evidence_refs: vec!["agpk_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("agpk.plan", &e.to_string()),
+        }
+    }
+
+    fn agpk_install(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(path) = required_string_arg(args, &["path", "package", "src"]) else {
+            return failed_tool("agpk.install", "path is required");
+        };
+        let approval = Self::agpk_approval_from_args(args);
+        let svc = crate::agpk::AgpkService::from_env();
+        match svc.install(std::path::Path::new(&path), &approval) {
+            Ok(result) => {
+                let status = if result.ok {
+                    "completed"
+                } else {
+                    "failed"
+                };
+                AgentXConversationToolResult {
+                    tool_name: "agpk.install".to_string(),
+                    status: status.to_string(),
+                    output: json!(result),
+                    evidence_refs: vec![format!("agpk:{}", result.receipt.receipt_id)],
+                    error: result.error.as_ref().map(|e| e.to_string()),
+                }
+            }
+            Err(e) => failed_tool("agpk.install", &e.to_string()),
+        }
+    }
+
+    fn agpk_upgrade(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(path) = required_string_arg(args, &["path", "package", "src"]) else {
+            return failed_tool("agpk.upgrade", "path is required");
+        };
+        let approval = Self::agpk_approval_from_args(args);
+        let svc = crate::agpk::AgpkService::from_env();
+        match svc.upgrade(std::path::Path::new(&path), &approval) {
+            Ok(result) => {
+                let status = if result.ok {
+                    "completed"
+                } else {
+                    "failed"
+                };
+                AgentXConversationToolResult {
+                    tool_name: "agpk.upgrade".to_string(),
+                    status: status.to_string(),
+                    output: json!(result),
+                    evidence_refs: vec![format!("agpk:{}", result.receipt.receipt_id)],
+                    error: result.error.as_ref().map(|e| e.to_string()),
+                }
+            }
+            Err(e) => failed_tool("agpk.upgrade", &e.to_string()),
+        }
+    }
+
+    fn agpk_remove(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(id) = required_string_arg(args, &["id", "name", "package_id", "package"]) else {
+            return failed_tool("agpk.remove", "id is required");
+        };
+        let approval = Self::agpk_approval_from_args(args);
+        let svc = crate::agpk::AgpkService::from_env();
+        match svc.remove(&id, &approval) {
+            Ok(result) => {
+                let status = if result.ok {
+                    "completed"
+                } else {
+                    "failed"
+                };
+                AgentXConversationToolResult {
+                    tool_name: "agpk.remove".to_string(),
+                    status: status.to_string(),
+                    output: json!(result),
+                    evidence_refs: vec![format!("agpk:{}", result.receipt.receipt_id)],
+                    error: result.error.as_ref().map(|e| e.to_string()),
+                }
+            }
+            Err(e) => failed_tool("agpk.remove", &e.to_string()),
+        }
+    }
+
+    fn agpk_verify(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(id) = required_string_arg(args, &["id", "path", "name", "package"]) else {
+            return failed_tool("agpk.verify", "id or path is required");
+        };
+        let svc = crate::agpk::AgpkService::from_env();
+        match svc.verify(&id) {
+            Ok(report) => AgentXConversationToolResult {
+                tool_name: "agpk.verify".to_string(),
+                status: "completed".to_string(),
+                output: report,
+                evidence_refs: vec!["agpk_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("agpk.verify", &e.to_string()),
+        }
+    }
+
+    fn agpk_status(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        self.agpk_show(args)
+    }
+
     // ─── hw.* 硬件识别工具族 ──────────────────────────────────────────────────
 
     fn hw_pci_list(&self) -> AgentXConversationToolResult {
@@ -5006,7 +5208,17 @@ impl SystemAgentXToolExecutor {
             "app.show",
             "app.launch",
             "app.desktop_paths",
-            // H-1 第三方包管理 snap/flatpak/AppImage
+            // AGPK first-class
+            "agpk.list",
+            "agpk.show",
+            "agpk.search",
+            "agpk.plan",
+            "agpk.install",
+            "agpk.upgrade",
+            "agpk.remove",
+            "agpk.verify",
+            "agpk.status",
+            // H-1 legacy backends (not first-class channels)
             "package.snap.list",
             "package.snap.search",
             "package.snap.install",
@@ -7306,7 +7518,17 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "app.show" => self.app_show(args),
             "app.launch" => self.app_launch(args),
             "app.desktop_paths" => self.app_desktop_paths(),
-            // H-1 第三方包管理 snap/flatpak/AppImage
+            // AGPK first-class lifecycle (Spec D8)
+            "agpk.list" => self.agpk_list(),
+            "agpk.show" => self.agpk_show(args),
+            "agpk.search" => self.agpk_search(args),
+            "agpk.plan" => self.agpk_plan(args),
+            "agpk.install" => self.agpk_install(args),
+            "agpk.upgrade" => self.agpk_upgrade(args),
+            "agpk.remove" => self.agpk_remove(args),
+            "agpk.verify" => self.agpk_verify(args),
+            "agpk.status" => self.agpk_status(args),
+            // H-1 遗留底层：snap/flatpak/AppImage（非一等通道；实现细节）
             "package.snap.list" => self.package_snap_list(),
             "package.snap.search" => self.package_snap_search(args),
             "package.snap.install" => self.package_snap_install(args),

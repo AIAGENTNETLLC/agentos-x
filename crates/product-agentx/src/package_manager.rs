@@ -1,4 +1,8 @@
-//! H-1 第三方包管理：snap / flatpak / AppImage — agent 工具族 `package.*` 底层。
+//! H-1 遗留底层：snap / flatpak / AppImage — agent 工具族 `package.*`。
+//!
+//! **2026-07-11 Spec**：对外一等软件生命周期门面是 **AGPK**（`agpk.*` / `agentx agpk`），
+//! 通道仅 `preinstall` + `agent_package`。本模块不再是一等装包通道身份；仅作可选实现细节
+//! 保留，供兼容旧工具名。新能力请接 `crate::agpk`。
 //!
 //! 让 agent 能：
 //! - **snap**：列出/搜索/安装/卸载/查看 snap 包（调 `snap` CLI·snapd 守护进程）；

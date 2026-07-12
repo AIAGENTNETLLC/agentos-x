@@ -1,0 +1,29 @@
+{
+  "agpk_preinstall_catalog_version": "1.0",
+  "policy": {
+    "runtime_deps_preinstall": true,
+    "business_apps_preinstall": false,
+    "offline_first_boot": true,
+    "replaceable_via_agpk": true
+  },
+  "entries": [
+    {
+      "package_id": "org.chromium.Chromium.runtime",
+      "name": "Chromium browser runtime",
+      "kind": "runtime_browser",
+      "install_path": "/opt/agentx/browsers",
+      "replaceable": true,
+      "immutable": false,
+      "notes": "Playwright chromium-headless-shell baked in ISO; discoverable by AGPK preinstall + browser_state."
+    },
+    {
+      "package_id": "org.agentnet.agentos-x.core",
+      "name": "AgentOS X Core",
+      "kind": "platform_core",
+      "install_path": "/opt/agentx",
+      "replaceable": false,
+      "immutable": true,
+      "notes": "Platform core — not removable via AGPK."
+    }
+  ]
+}

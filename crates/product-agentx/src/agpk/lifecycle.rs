@@ -1,0 +1,571 @@
+//! AGPK lifecycle engine: plan / install / upgrade / remove / list / show / verify.
+
+use super::approval::{unsigned_security_prompt, ApprovalRequest, Approver};
+use super::host::AhcpHostRegistry;
+use super::pack::{load_manifest, validate_package_dir};
+use super::preinstall::discover_preinstalls;
+use super::store::AgpkStore;
+use super::types::{
+    AgpkError, AgpkErrorCode, AgpkManifest, AgpkReceipt, ApprovalInput, InstalledPackage,
+    PlanItem,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LifecycleResult {
+    pub ok: bool,
+    pub receipt: AgpkReceipt,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<InstalledPackage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AgpkService {
+    pub store: AgpkStore,
+    pub host: AhcpHostRegistry,
+    pub approver: Approver,
+}
+
+impl Default for AgpkService {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl AgpkService {
+    pub fn from_env() -> Self {
+        let store = AgpkStore::from_env();
+        let host = AhcpHostRegistry::new(store.clone());
+        Self {
+            store,
+            host,
+            approver: Approver {
+                allow_interactive_local: std::env::var("AGPK_ALLOW_LOCAL_PROMPT")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false),
+            },
+        }
+    }
+
+    pub fn with_store(store: AgpkStore) -> Self {
+        let host = AhcpHostRegistry::new(store.clone());
+        Self {
+            store,
+            host,
+            approver: Approver {
+                allow_interactive_local: false,
+            },
+        }
+    }
+
+    pub fn list(&self) -> Result<Vec<InstalledPackage>, AgpkError> {
+        let mut pkgs = self.store.list()?;
+        // Merge preinstall discovery (do not overwrite agent_package installs of same id).
+        for pre in discover_preinstalls() {
+            if !pkgs.iter().any(|p| p.package_id == pre.package_id) {
+                pkgs.push(pre.into());
+            }
+        }
+        Ok(pkgs)
+    }
+
+    pub fn show(&self, id: &str) -> Result<InstalledPackage, AgpkError> {
+        if let Some(p) = self.store.get(id)? {
+            return Ok(p);
+        }
+        discover_preinstalls()
+            .into_iter()
+            .find(|e| e.package_id == id || e.name == id)
+            .map(Into::into)
+            .ok_or_else(|| {
+                AgpkError::new(AgpkErrorCode::NotFound, format!("package not found: {id}"))
+            })
+    }
+
+    pub fn plan(&self, path: &Path) -> Result<PlanItem, AgpkError> {
+        let report = validate_package_dir(path)?;
+        if !report.ok {
+            return Err(AgpkError::new(
+                AgpkErrorCode::InvalidPackage,
+                report.errors.join("; "),
+            ));
+        }
+        let m = load_manifest(path)?;
+        let unsigned = !m.ahcp.signed;
+        Ok(PlanItem {
+            package_id: m.id.clone(),
+            name: m.name.clone(),
+            version: m.version.clone(),
+            source: m.source().as_str().to_string(),
+            ahcp_signed: m.ahcp.signed,
+            requires_approval: true,
+            requires_unsigned_ack: unsigned,
+            security_prompt: if unsigned {
+                Some(unsigned_security_prompt(&m.id, &m.name))
+            } else {
+                None
+            },
+            actions: vec!["validate".into(), "copy_payload".into(), "register_surface_if_any".into()],
+        })
+    }
+
+    pub fn install(
+        &self,
+        path: &Path,
+        approval: &ApprovalInput,
+    ) -> Result<LifecycleResult, AgpkError> {
+        let plan = self.plan(path)?;
+        let m = load_manifest(path)?;
+        let req = ApprovalRequest {
+            op: "install".into(),
+            package_id: m.id.clone(),
+            package_name: m.name.clone(),
+            version: m.version.clone(),
+            ahcp_signed: m.ahcp.signed,
+            options_summary: format!("install {} {}", m.name, m.version),
+        };
+        let approved = match self.approver.resolve(&req, approval) {
+            Ok(a) => a,
+            Err(e) => {
+                return Ok(self.fail_receipt("install", &m, approval, &e));
+            }
+        };
+
+        let install_root = self.store.packages_dir().join(&m.id);
+        if install_root.exists() {
+            // upgrade path when already present
+            let _ = fs::remove_dir_all(&install_root);
+        }
+        fs::create_dir_all(&install_root).map_err(|e| {
+            AgpkError::new(AgpkErrorCode::Io, format!("mkdir install root: {e}"))
+        })?;
+
+        // Copy package tree for audit + run INSTALL
+        let staging = self.store.packages_dir().join(format!(".staging-{}", m.id));
+        let _ = fs::remove_dir_all(&staging);
+        copy_dir_all(path, &staging)?;
+        run_install_script(&staging, &install_root, &m)?;
+
+        let mut surface_path = None;
+        if let Some(rel) = &m.ahcp.surface {
+            let src = path.join(rel);
+            if src.is_file() {
+                match self.host.register(&m.id, &src, m.ahcp.badge.clone()) {
+                    Ok(reg) => surface_path = Some(reg.surface_path),
+                    Err(e) => {
+                        // Non-fatal for unsigned partial; fatal for full claims already validated
+                        tracing::warn!("AHCP surface register failed: {e}");
+                    }
+                }
+            }
+        }
+
+        let installed = InstalledPackage {
+            package_id: m.id.clone(),
+            name: m.name.clone(),
+            version: m.version.clone(),
+            source: m.source().as_str().to_string(),
+            ahcp_signed: m.ahcp.signed,
+            install_path: Some(install_root.clone()),
+            surface_path,
+            installed_at: chrono::Utc::now().to_rfc3339(),
+            replaceable: true,
+            immutable: false,
+        };
+        self.store.upsert(installed.clone())?;
+        let _ = fs::remove_dir_all(&staging);
+
+        let receipt = AgpkReceipt {
+            receipt_id: new_receipt_id(),
+            op: "install".into(),
+            package_id: m.id.clone(),
+            version: m.version.clone(),
+            source: m.source().as_str().to_string(),
+            ahcp_signed: m.ahcp.signed,
+            approval: approved.to_record(),
+            at: chrono::Utc::now().to_rfc3339(),
+            actor: approval.actor.clone(),
+            ok: true,
+            error: None,
+            installed_path: Some(install_root),
+        };
+        self.store.write_receipt(&receipt)?;
+        let _ = plan; // plan already enforced via validate
+        Ok(LifecycleResult {
+            ok: true,
+            receipt,
+            package: Some(installed),
+            error: None,
+        })
+    }
+
+    pub fn upgrade(
+        &self,
+        path: &Path,
+        approval: &ApprovalInput,
+    ) -> Result<LifecycleResult, AgpkError> {
+        // Same as install (replace).
+        self.install(path, approval).map(|mut r| {
+            r.receipt.op = "upgrade".into();
+            r
+        })
+    }
+
+    pub fn remove(
+        &self,
+        id: &str,
+        approval: &ApprovalInput,
+    ) -> Result<LifecycleResult, AgpkError> {
+        // Preinstall immutable guard
+        if let Some(pre) = discover_preinstalls()
+            .into_iter()
+            .find(|e| e.package_id == id || e.name == id)
+        {
+            if pre.immutable {
+                let err = AgpkError::new(
+                    AgpkErrorCode::PreinstallImmutable,
+                    format!("cannot remove immutable preinstall: {id}"),
+                );
+                return Ok(LifecycleResult {
+                    ok: false,
+                    receipt: AgpkReceipt {
+                        receipt_id: new_receipt_id(),
+                        op: "remove".into(),
+                        package_id: id.into(),
+                        version: pre.version,
+                        source: "preinstall".into(),
+                        ahcp_signed: true,
+                        approval: super::types::ApprovalRecord {
+                            channel: "none".into(),
+                            confirmed: false,
+                            ack_unsigned: false,
+                            actor: approval.actor.clone(),
+                            note: None,
+                        },
+                        at: chrono::Utc::now().to_rfc3339(),
+                        actor: approval.actor.clone(),
+                        ok: false,
+                        error: Some(err.code().as_str().into()),
+                        installed_path: None,
+                    },
+                    package: None,
+                    error: Some(err.to_json()),
+                });
+            }
+        }
+
+        let existing = self.store.get(id)?.ok_or_else(|| {
+            AgpkError::new(AgpkErrorCode::NotFound, format!("not installed: {id}"))
+        })?;
+
+        let req = ApprovalRequest {
+            op: "remove".into(),
+            package_id: existing.package_id.clone(),
+            package_name: existing.name.clone(),
+            version: existing.version.clone(),
+            ahcp_signed: existing.ahcp_signed,
+            options_summary: format!("remove {}", existing.package_id),
+        };
+        let approved = match self.approver.resolve(&req, approval) {
+            Ok(a) => a,
+            Err(e) => {
+                return Ok(LifecycleResult {
+                    ok: false,
+                    receipt: AgpkReceipt {
+                        receipt_id: new_receipt_id(),
+                        op: "remove".into(),
+                        package_id: existing.package_id.clone(),
+                        version: existing.version.clone(),
+                        source: existing.source.clone(),
+                        ahcp_signed: existing.ahcp_signed,
+                        approval: super::types::ApprovalRecord {
+                            channel: "none".into(),
+                            confirmed: false,
+                            ack_unsigned: false,
+                            actor: approval.actor.clone(),
+                            note: None,
+                        },
+                        at: chrono::Utc::now().to_rfc3339(),
+                        actor: approval.actor.clone(),
+                        ok: false,
+                        error: Some(e.code().as_str().into()),
+                        installed_path: existing.install_path.clone(),
+                    },
+                    package: None,
+                    error: Some(e.to_json()),
+                });
+            }
+        };
+
+        if let Some(path) = &existing.install_path {
+            let _ = fs::remove_dir_all(path);
+        }
+        let _ = self.host.unregister(&existing.package_id);
+        self.store.remove(&existing.package_id)?;
+
+        let receipt = AgpkReceipt {
+            receipt_id: new_receipt_id(),
+            op: "remove".into(),
+            package_id: existing.package_id.clone(),
+            version: existing.version.clone(),
+            source: existing.source.clone(),
+            ahcp_signed: existing.ahcp_signed,
+            approval: approved.to_record(),
+            at: chrono::Utc::now().to_rfc3339(),
+            actor: approval.actor.clone(),
+            ok: true,
+            error: None,
+            installed_path: existing.install_path.clone(),
+        };
+        self.store.write_receipt(&receipt)?;
+        Ok(LifecycleResult {
+            ok: true,
+            receipt,
+            package: None,
+            error: None,
+        })
+    }
+
+    pub fn verify(&self, id_or_path: &str) -> Result<serde_json::Value, AgpkError> {
+        let path = Path::new(id_or_path);
+        if path.is_dir() {
+            let report = validate_package_dir(path)?;
+            return Ok(serde_json::to_value(report).unwrap());
+        }
+        let pkg = self.show(id_or_path)?;
+        let mut checks = vec![serde_json::json!({
+            "check": "registry",
+            "ok": true,
+            "package_id": pkg.package_id,
+            "version": pkg.version,
+            "source": pkg.source,
+            "ahcp_signed": pkg.ahcp_signed,
+        })];
+        if let Some(p) = &pkg.install_path {
+            checks.push(serde_json::json!({
+                "check": "install_path_exists",
+                "ok": p.exists(),
+                "path": p,
+            }));
+        }
+        if let Some(s) = &pkg.surface_path {
+            checks.push(serde_json::json!({
+                "check": "surface_registered",
+                "ok": s.exists(),
+                "path": s,
+            }));
+        }
+        Ok(serde_json::json!({
+            "ok": checks.iter().all(|c| c["ok"] == true),
+            "package": pkg,
+            "checks": checks,
+        }))
+    }
+
+    pub fn search(&self, query: &str) -> Result<Vec<InstalledPackage>, AgpkError> {
+        let q = query.to_ascii_lowercase();
+        Ok(self
+            .list()?
+            .into_iter()
+            .filter(|p| {
+                p.package_id.to_ascii_lowercase().contains(&q)
+                    || p.name.to_ascii_lowercase().contains(&q)
+            })
+            .collect())
+    }
+
+    fn fail_receipt(
+        &self,
+        op: &str,
+        m: &AgpkManifest,
+        approval: &ApprovalInput,
+        err: &AgpkError,
+    ) -> LifecycleResult {
+        let receipt = AgpkReceipt {
+            receipt_id: new_receipt_id(),
+            op: op.into(),
+            package_id: m.id.clone(),
+            version: m.version.clone(),
+            source: m.source().as_str().to_string(),
+            ahcp_signed: m.ahcp.signed,
+            approval: super::types::ApprovalRecord {
+                channel: "none".into(),
+                confirmed: false,
+                ack_unsigned: approval.ack_unsigned,
+                actor: approval.actor.clone(),
+                note: None,
+            },
+            at: chrono::Utc::now().to_rfc3339(),
+            actor: approval.actor.clone(),
+            ok: false,
+            error: Some(err.code().as_str().into()),
+            installed_path: None,
+        };
+        let _ = self.store.write_receipt(&receipt);
+        LifecycleResult {
+            ok: false,
+            receipt,
+            package: None,
+            error: Some(err.to_json()),
+        }
+    }
+}
+
+fn new_receipt_id() -> String {
+    format!("agpk-{}", uuid_like())
+}
+
+fn uuid_like() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{t:x}")
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), AgpkError> {
+    fs::create_dir_all(dst)
+        .map_err(|e| AgpkError::new(AgpkErrorCode::Io, format!("mkdir {}: {e}", dst.display())))?;
+    for ent in fs::read_dir(src)
+        .map_err(|e| AgpkError::new(AgpkErrorCode::Io, format!("read_dir: {e}")))?
+    {
+        let ent = ent.map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+        let from = ent.path();
+        let to = dst.join(ent.file_name());
+        if from.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            fs::copy(&from, &to).map_err(|e| {
+                AgpkError::new(
+                    AgpkErrorCode::Io,
+                    format!("copy {} -> {}: {e}", from.display(), to.display()),
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn run_install_script(
+    package_dir: &Path,
+    install_root: &Path,
+    m: &AgpkManifest,
+) -> Result<(), AgpkError> {
+    // Prefer INSTALL file (shell)
+    let install_sh = package_dir.join("INSTALL");
+    if install_sh.is_file() {
+        let status = Command::new("sh")
+            .arg(&install_sh)
+            .current_dir(package_dir)
+            .env("AGPK_INSTALL_ROOT", install_root)
+            .env("AGPK_PACKAGE_ID", &m.id)
+            .env("AGPK_PACKAGE_VERSION", &m.version)
+            .status()
+            .map_err(|e| {
+                AgpkError::new(AgpkErrorCode::CommandFailed, format!("spawn INSTALL: {e}"))
+            })?;
+        if !status.success() {
+            return Err(AgpkError::new(
+                AgpkErrorCode::CommandFailed,
+                format!("INSTALL exited {}", status.code().unwrap_or(-1)),
+            ));
+        }
+        return Ok(());
+    }
+    // Fallback: copy payload
+    let payload = package_dir.join("payload");
+    if payload.is_dir() {
+        copy_dir_all(&payload, install_root)?;
+        return Ok(());
+    }
+    Err(AgpkError::new(
+        AgpkErrorCode::InvalidPackage,
+        "no INSTALL script and no payload/",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agpk::pack::scaffold_sample;
+    use tempfile::tempdir;
+
+    #[test]
+    fn install_requires_approval() {
+        let dir = tempdir().unwrap();
+        let store = AgpkStore::new(dir.path().join("agpk"));
+        let svc = AgpkService::with_store(store);
+        let pkg = dir.path().join("pkg");
+        scaffold_sample(&pkg, "demo.hello", "Hello", "1.0.0", false).unwrap();
+        let r = svc
+            .install(&pkg, &ApprovalInput::default())
+            .unwrap();
+        assert!(!r.ok);
+        assert_eq!(
+            r.error.as_ref().unwrap()["error"],
+            "approval_unavailable"
+        );
+    }
+
+    #[test]
+    fn install_unsigned_with_ack() {
+        let dir = tempdir().unwrap();
+        let store = AgpkStore::new(dir.path().join("agpk"));
+        let svc = AgpkService::with_store(store);
+        let pkg = dir.path().join("pkg");
+        scaffold_sample(&pkg, "demo.hello", "Hello", "1.0.0", false).unwrap();
+        let r = svc
+            .install(
+                &pkg,
+                &ApprovalInput {
+                    confirmed: true,
+                    session_approved: true,
+                    ack_unsigned: true,
+                    actor: Some("human:test".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(r.ok, "{:?}", r.error);
+        assert!(svc.show("demo.hello").unwrap().install_path.unwrap().exists());
+        let rm = svc
+            .remove(
+                "demo.hello",
+                &ApprovalInput {
+                    confirmed: true,
+                    session_approved: true,
+                    ack_unsigned: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(rm.ok);
+    }
+
+    #[test]
+    fn install_unsigned_without_ack_fails() {
+        let dir = tempdir().unwrap();
+        let store = AgpkStore::new(dir.path().join("agpk"));
+        let svc = AgpkService::with_store(store);
+        let pkg = dir.path().join("pkg");
+        scaffold_sample(&pkg, "demo.u", "U", "1.0.0", false).unwrap();
+        let r = svc
+            .install(
+                &pkg,
+                &ApprovalInput {
+                    confirmed: true,
+                    session_approved: true,
+                    ack_unsigned: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!r.ok);
+        assert_eq!(r.error.as_ref().unwrap()["error"], "unsigned_ack_required");
+    }
+}

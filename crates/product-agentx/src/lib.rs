@@ -44,6 +44,8 @@ pub mod user_services;
 pub mod auth_login;
 pub mod app_launcher;
 pub mod package_manager;
+// AGPK: Agent Package lifecycle facade (first-class; pairs with AGIN). Spec D1–D9.
+pub mod agpk;
 pub mod hardware_probe;
 pub mod driver_manager;
 pub mod screen_lock;

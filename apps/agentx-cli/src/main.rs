@@ -132,6 +132,14 @@ enum Commands {
         #[arg(long, default_value = "standard")]
         tier: String,
     },
+    /// AGPK — Agent Package lifecycle (apt-style CLI). Pairs with AGIN.
+    ///
+    /// Channels: preinstall | agent_package. Human approval required for
+    /// install/upgrade/remove; unsigned AHCP needs explicit -y / --ack-unsigned.
+    Agpk {
+        #[command(subcommand)]
+        action: AgpkAction,
+    },
     HostGuardianManifest {
         #[arg(long, default_value = "agent_x")]
         product_name: String,
@@ -574,6 +582,104 @@ enum RolloutAction {
     Report {
         #[arg(long)]
         rollout_id: String,
+    },
+}
+
+/// AGPK apt-style subcommands (Spec §4.1 / §6).
+#[derive(Subcommand)]
+enum AgpkAction {
+    /// List installed + preinstall packages.
+    List,
+    /// Show one package by id/name.
+    Show {
+        id: String,
+    },
+    /// Search installed/preinstall by keyword.
+    Search {
+        query: String,
+    },
+    /// Dry-run plan for a package directory.
+    Plan {
+        path: String,
+    },
+    /// Install agent package from directory path.
+    Install {
+        path: String,
+        /// Human approved (session or UI).
+        #[arg(long)]
+        approve: bool,
+        /// Explicit ack for packages without AHCP signature (checkbox / y).
+        #[arg(long, short = 'y')]
+        ack_unsigned: bool,
+        /// Prefer session channel label in receipt.
+        #[arg(long, default_value = "session")]
+        channel: String,
+        /// Actor label (human id / AGIN id).
+        #[arg(long)]
+        actor: Option<String>,
+        /// Allow interactive local TTY prompt if not pre-approved.
+        #[arg(long)]
+        local_prompt: bool,
+    },
+    /// Upgrade = reinstall from package path.
+    Upgrade {
+        path: String,
+        #[arg(long)]
+        approve: bool,
+        #[arg(long, short = 'y')]
+        ack_unsigned: bool,
+        #[arg(long, default_value = "session")]
+        channel: String,
+        #[arg(long)]
+        actor: Option<String>,
+        #[arg(long)]
+        local_prompt: bool,
+    },
+    /// Remove installed agent package by id.
+    Remove {
+        id: String,
+        #[arg(long)]
+        approve: bool,
+        #[arg(long, short = 'y')]
+        ack_unsigned: bool,
+        #[arg(long, default_value = "session")]
+        channel: String,
+        #[arg(long)]
+        actor: Option<String>,
+        #[arg(long)]
+        local_prompt: bool,
+    },
+    /// Verify package directory or installed id.
+    Verify {
+        target: String,
+    },
+    /// Validate package directory (no install).
+    Validate {
+        path: String,
+    },
+    /// Pack: write DIGESTS + validate.
+    Pack {
+        path: String,
+    },
+    /// Scaffold a minimal sample package directory.
+    Scaffold {
+        path: String,
+        #[arg(long, default_value = "demo.sample")]
+        id: String,
+        #[arg(long, default_value = "Sample")]
+        name: String,
+        #[arg(long, default_value = "1.0.0")]
+        version: String,
+        #[arg(long)]
+        signed: bool,
+    },
+    /// Write AHCP surface.json scaffold into a directory.
+    SurfaceScaffold {
+        path: String,
+        #[arg(long, default_value = "my.app")]
+        software: String,
+        #[arg(long, default_value = "Vendor")]
+        vendor: String,
     },
 }
 
@@ -3396,6 +3502,140 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                     delivery_tier,
                     evidence_path.display()
                 );
+            }
+        }
+        Commands::Agpk { action } => {
+            use product_agentx::agpk::{
+                pack::{pack_dir, scaffold_sample, validate_package_dir},
+                AgpkService, ApprovalInput,
+            };
+            use product_agentx::agpk::host::sdk::write_surface_scaffold;
+            let mut svc = AgpkService::from_env();
+            match action {
+                AgpkAction::List => {
+                    let pkgs = svc.list()?;
+                    println!("{}", serde_json::to_string_pretty(&pkgs)?);
+                }
+                AgpkAction::Show { id } => {
+                    let pkg = svc.show(&id)?;
+                    println!("{}", serde_json::to_string_pretty(&pkg)?);
+                }
+                AgpkAction::Search { query } => {
+                    let pkgs = svc.search(&query)?;
+                    println!("{}", serde_json::to_string_pretty(&pkgs)?);
+                }
+                AgpkAction::Plan { path } => {
+                    let plan = svc.plan(std::path::Path::new(&path))?;
+                    println!("{}", serde_json::to_string_pretty(&plan)?);
+                }
+                AgpkAction::Install {
+                    path,
+                    approve,
+                    ack_unsigned,
+                    channel,
+                    actor,
+                    local_prompt,
+                } => {
+                    if local_prompt {
+                        svc.approver.allow_interactive_local = true;
+                    }
+                    let approval = ApprovalInput {
+                        confirmed: approve || local_prompt,
+                        ack_unsigned,
+                        channel: Some(channel),
+                        actor,
+                        allow_local_prompt: local_prompt,
+                        session_approved: approve,
+                    };
+                    let result = svc.install(std::path::Path::new(&path), &approval)?;
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                    if !result.ok {
+                        std::process::exit(1);
+                    }
+                }
+                AgpkAction::Upgrade {
+                    path,
+                    approve,
+                    ack_unsigned,
+                    channel,
+                    actor,
+                    local_prompt,
+                } => {
+                    if local_prompt {
+                        svc.approver.allow_interactive_local = true;
+                    }
+                    let approval = ApprovalInput {
+                        confirmed: approve || local_prompt,
+                        ack_unsigned,
+                        channel: Some(channel),
+                        actor,
+                        allow_local_prompt: local_prompt,
+                        session_approved: approve,
+                    };
+                    let result = svc.upgrade(std::path::Path::new(&path), &approval)?;
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                    if !result.ok {
+                        std::process::exit(1);
+                    }
+                }
+                AgpkAction::Remove {
+                    id,
+                    approve,
+                    ack_unsigned,
+                    channel,
+                    actor,
+                    local_prompt,
+                } => {
+                    if local_prompt {
+                        svc.approver.allow_interactive_local = true;
+                    }
+                    let approval = ApprovalInput {
+                        confirmed: approve || local_prompt,
+                        ack_unsigned,
+                        channel: Some(channel),
+                        actor,
+                        allow_local_prompt: local_prompt,
+                        session_approved: approve,
+                    };
+                    let result = svc.remove(&id, &approval)?;
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                    if !result.ok {
+                        std::process::exit(1);
+                    }
+                }
+                AgpkAction::Verify { target } => {
+                    let report = svc.verify(&target)?;
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+                AgpkAction::Validate { path } => {
+                    let report = validate_package_dir(std::path::Path::new(&path))?;
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                    if !report.ok {
+                        std::process::exit(1);
+                    }
+                }
+                AgpkAction::Pack { path } => {
+                    let report = pack_dir(std::path::Path::new(&path))?;
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+                AgpkAction::Scaffold {
+                    path,
+                    id,
+                    name,
+                    version,
+                    signed,
+                } => {
+                    let p = scaffold_sample(std::path::Path::new(&path), &id, &name, &version, signed)?;
+                    println!("scaffolded {}", p.display());
+                }
+                AgpkAction::SurfaceScaffold {
+                    path,
+                    software,
+                    vendor,
+                } => {
+                    let p = write_surface_scaffold(std::path::Path::new(&path), &software, &vendor)?;
+                    println!("surface scaffold {}", p.display());
+                }
             }
         }
         Commands::Sync { direction, peer } => {
