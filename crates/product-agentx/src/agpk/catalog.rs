@@ -13,8 +13,17 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Load all catalogs from env and default paths under agpk root.
+///
+/// Order:
+/// 1. `$AGENTX_HOME/agpk/catalog.d/*.json` (authoritative when present)
+/// 2. `AGPK_CATALOG_PATHS` / `AGPK_CATALOG_URLS`
+/// 3. **Dev/default discovery** when `catalog.d` is empty:
+///    - `AGPK_SAMPLES_DIR` (+ sibling `agpk-catalog/`)
+///    - walk cwd / exe / `CARGO_MANIFEST_DIR` for `deploy/agpk-catalog` + `deploy/agpk-samples`
+///    - rewrite sample `local_path` URIs to absolute paths under the discovered samples dir
 pub fn load_catalogs(agpk_root: &Path) -> Vec<AgpkCatalog> {
     let mut out = Vec::new();
+    let mut catalog_d_count = 0usize;
     let dir = agpk_root.join("catalog.d");
     if dir.is_dir() {
         if let Ok(rd) = fs::read_dir(&dir) {
@@ -31,7 +40,8 @@ pub fn load_catalogs(agpk_root: &Path) -> Vec<AgpkCatalog> {
             paths.sort();
             for p in paths {
                 if let Ok(c) = load_catalog_file(&p) {
-                    out.push(c);
+                    catalog_d_count += 1;
+                    push_catalog_unique(&mut out, c);
                 }
             }
         }
@@ -45,7 +55,7 @@ pub fn load_catalogs(agpk_root: &Path) -> Vec<AgpkCatalog> {
             }
             let path = strip_file_uri(part);
             if let Ok(c) = load_catalog_file(Path::new(&path)) {
-                out.push(c);
+                push_catalog_unique(&mut out, c);
             }
         }
     }
@@ -57,14 +67,319 @@ pub fn load_catalogs(agpk_root: &Path) -> Vec<AgpkCatalog> {
                 continue;
             }
             match fetch_catalog_url(part) {
-                Ok(c) => out.push(c),
+                Ok(c) => push_catalog_unique(&mut out, c),
                 Err(e) => {
                     tracing::warn!(url = part, error = %e, "AGPK catalog URL load failed");
                 }
             }
         }
     }
+    // When catalog.d is empty, auto-discover deploy tree / AGPK_SAMPLES_DIR for local demos.
+    if catalog_d_count == 0 {
+        for c in discover_default_catalogs() {
+            push_catalog_unique(&mut out, c);
+        }
+    }
     out
+}
+
+fn push_catalog_unique(out: &mut Vec<AgpkCatalog>, cat: AgpkCatalog) {
+    if out.iter().any(|c| c.catalog_id == cat.catalog_id) {
+        return;
+    }
+    out.push(cat);
+}
+
+/// Discover official/sample catalogs when `$AGENTX_HOME/agpk/catalog.d` is empty.
+///
+/// Search order:
+/// 1. `AGPK_SAMPLES_DIR` (sibling `../agpk-catalog` or synthesize from sample dirs)
+/// 2. Ancestors of cwd, current exe, and compile-time `CARGO_MANIFEST_DIR` workspace root
+///    looking for `deploy/agpk-catalog/*.json` + `deploy/agpk-samples`
+pub fn discover_default_catalogs() -> Vec<AgpkCatalog> {
+    // Prefer explicit samples dir (dev-smoke / CI).
+    if let Ok(samples) = std::env::var("AGPK_SAMPLES_DIR") {
+        let samples = PathBuf::from(samples.trim());
+        if samples.is_dir() {
+            if let Some(cats) = load_catalogs_near_samples(&samples) {
+                return cats;
+            }
+        }
+    }
+
+    for root in discovery_search_roots() {
+        let catalog_dir = root.join("deploy").join("agpk-catalog");
+        let samples_dir = root.join("deploy").join("agpk-samples");
+        if catalog_dir.is_dir() {
+            let cats = load_catalog_dir_rewriting(&catalog_dir, samples_dir_if_present(&samples_dir));
+            if !cats.is_empty() {
+                return cats;
+            }
+        }
+        // Also accept root already pointing at deploy/
+        let alt_cat = root.join("agpk-catalog");
+        let alt_samples = root.join("agpk-samples");
+        if alt_cat.is_dir() {
+            let cats = load_catalog_dir_rewriting(&alt_cat, samples_dir_if_present(&alt_samples));
+            if !cats.is_empty() {
+                return cats;
+            }
+        }
+    }
+
+    // Last resort: walk roots and synthesize from samples only.
+    for root in discovery_search_roots() {
+        let samples = root.join("deploy").join("agpk-samples");
+        if samples.is_dir() {
+            if let Some(cat) = synthesize_catalog_from_samples(&samples) {
+                return vec![cat];
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn samples_dir_if_present(p: &Path) -> Option<&Path> {
+    if p.is_dir() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn load_catalogs_near_samples(samples: &Path) -> Option<Vec<AgpkCatalog>> {
+    // Sibling: .../agpk-samples + .../agpk-catalog
+    if let Some(parent) = samples.parent() {
+        let cat_dir = parent.join("agpk-catalog");
+        if cat_dir.is_dir() {
+            let cats = load_catalog_dir_rewriting(&cat_dir, Some(samples));
+            if !cats.is_empty() {
+                return Some(cats);
+            }
+        }
+        // Parent is deploy/; grandparent has deploy/agpk-catalog
+        let deploy_cat = parent.join("agpk-catalog");
+        if !deploy_cat.is_dir() {
+            let via_deploy = parent
+                .parent()
+                .map(|r| r.join("deploy").join("agpk-catalog"))
+                .unwrap_or_default();
+            if via_deploy.is_dir() {
+                let cats = load_catalog_dir_rewriting(&via_deploy, Some(samples));
+                if !cats.is_empty() {
+                    return Some(cats);
+                }
+            }
+        }
+    }
+    synthesize_catalog_from_samples(samples).map(|c| vec![c])
+}
+
+fn discovery_search_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+
+    if let Ok(cwd) = std::env::current_dir() {
+        for a in cwd.ancestors() {
+            roots.push(a.to_path_buf());
+        }
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for a in dir.ancestors() {
+                roots.push(a.to_path_buf());
+            }
+            // cargo target/{debug,release} → walk further for repo root
+            // also check sibling of target: ../../../deploy
+        }
+    }
+
+    if let Some(manifest) = option_env!("CARGO_MANIFEST_DIR") {
+        let p = PathBuf::from(manifest);
+        roots.push(p.clone());
+        // crates/product-agentx → workspace root
+        if let Some(crates) = p.parent() {
+            roots.push(crates.to_path_buf());
+            if let Some(ws) = crates.parent() {
+                roots.push(ws.to_path_buf());
+            }
+        }
+    }
+
+    // Dedup while preserving order
+    let mut seen = std::collections::HashSet::new();
+    roots.retain(|r| seen.insert(r.clone()));
+    roots
+}
+
+fn load_catalog_dir_rewriting(
+    catalog_dir: &Path,
+    samples_dir: Option<&Path>,
+) -> Vec<AgpkCatalog> {
+    let mut out = Vec::new();
+    let rd = match fs::read_dir(catalog_dir) {
+        Ok(rd) => rd,
+        Err(_) => return out,
+    };
+    let mut paths: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e == "json")
+                .unwrap_or(false)
+        })
+        .collect();
+    paths.sort();
+    for p in paths {
+        if let Ok(mut c) = load_catalog_file(&p) {
+            if let Some(samples) = samples_dir {
+                c = rewrite_sample_uris(c, samples);
+            }
+            push_catalog_unique(&mut out, c);
+        }
+    }
+    out
+}
+
+/// Rewrite `local_path` / `inline_dir` artifact URIs to absolute dirs under `samples_dir`
+/// when the package id (or URI basename) matches a sample package directory.
+pub fn rewrite_sample_uris(mut cat: AgpkCatalog, samples_dir: &Path) -> AgpkCatalog {
+    for pkg in &mut cat.packages {
+        let kind = pkg.artifact.kind.as_str();
+        if kind != "local_path" && kind != "inline_dir" {
+            continue;
+        }
+        // Prefer package_id subdirectory under samples.
+        let by_id = samples_dir.join(&pkg.package_id);
+        if by_id.is_dir() && by_id.join("agpk.json").is_file() {
+            pkg.artifact.uri = by_id.to_string_lossy().into_owned();
+            continue;
+        }
+        // Basename of configured uri (e.g. /opt/agentx/agpk/samples/demo.unsigned)
+        let uri_path = PathBuf::from(strip_file_uri(&pkg.artifact.uri));
+        if let Some(name) = uri_path.file_name() {
+            let by_name = samples_dir.join(name);
+            if by_name.is_dir() && by_name.join("agpk.json").is_file() {
+                pkg.artifact.uri = by_name.to_string_lossy().into_owned();
+                continue;
+            }
+        }
+        // Absolute path already valid — keep
+        if uri_path.is_dir() && uri_path.join("agpk.json").is_file() {
+            pkg.artifact.uri = uri_path.to_string_lossy().into_owned();
+        }
+    }
+    cat
+}
+
+/// Build a synthetic official catalog by scanning sample package directories.
+pub fn synthesize_catalog_from_samples(samples_dir: &Path) -> Option<AgpkCatalog> {
+    let rd = fs::read_dir(samples_dir).ok()?;
+    let mut packages = Vec::new();
+    let mut dirs: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && p.join("agpk.json").is_file())
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        let raw = match fs::read_to_string(dir.join("agpk.json")) {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let v: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let package_id = v
+            .get("id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        if package_id.is_empty() {
+            continue;
+        }
+        let name = v
+            .get("name")
+            .and_then(|x| x.as_str())
+            .unwrap_or(&package_id)
+            .to_string();
+        let version = v
+            .get("version")
+            .and_then(|x| x.as_str())
+            .unwrap_or("0.0.0")
+            .to_string();
+        let ahcp_signed = v
+            .get("ahcp")
+            .and_then(|a| a.get("signed"))
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        let ahcp_badge = v
+            .get("ahcp")
+            .and_then(|a| a.get("badge"))
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string());
+        let summary = v
+            .get("description")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string());
+        let os = v
+            .get("os")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|e| e.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let arch = v
+            .get("arch")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|e| e.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let vendor = v.get("vendor").and_then(|vv| {
+            let n = vv.get("name").and_then(|x| x.as_str())?;
+            Some(super::types::AgpkVendor {
+                name: n.to_string(),
+                url: vv
+                    .get("url")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string()),
+            })
+        });
+        packages.push(CatalogPackage {
+            package_id,
+            name,
+            version,
+            summary,
+            ahcp_signed,
+            ahcp_badge,
+            os,
+            arch,
+            artifact: super::types::CatalogArtifact {
+                kind: "local_path".into(),
+                uri: dir.to_string_lossy().into_owned(),
+                sha256: None,
+                size_bytes: None,
+            },
+            vendor,
+        });
+    }
+    if packages.is_empty() {
+        return None;
+    }
+    Some(AgpkCatalog {
+        schema: "agpk.catalog.v1".into(),
+        catalog_id: "official".into(),
+        updated_at: None,
+        packages,
+    })
 }
 
 pub fn load_catalog_file(path: &Path) -> Result<AgpkCatalog, AgpkError> {
@@ -597,7 +912,16 @@ mod tests {
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use std::process::Command;
+    use std::sync::{Mutex, OnceLock};
     use tempfile::tempdir;
+
+    /// Serialize tests that mutate process-global env vars.
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn parse_refs() {
@@ -830,5 +1154,203 @@ mod tests {
     fn https_catalog_url_rejected_for_http() {
         let err = fetch_catalog_url("http://example.com/catalog.json").unwrap_err();
         assert_eq!(err.code(), &AgpkErrorCode::SourceUnsupported);
+    }
+
+    #[test]
+    fn rewrite_sample_uris_maps_opt_paths() {
+        let dir = tempdir().unwrap();
+        let samples = dir.path().join("samples");
+        let pkg = samples.join("demo.unsigned");
+        scaffold_sample(&pkg, "demo.unsigned", "U", "1.0.0", false).unwrap();
+        let cat = AgpkCatalog {
+            schema: "agpk.catalog.v1".into(),
+            catalog_id: "official".into(),
+            updated_at: None,
+            packages: vec![CatalogPackage {
+                package_id: "demo.unsigned".into(),
+                name: "U".into(),
+                version: "1.0.0".into(),
+                summary: None,
+                ahcp_signed: false,
+                ahcp_badge: Some("none".into()),
+                os: vec![],
+                arch: vec![],
+                artifact: CatalogArtifact {
+                    kind: "local_path".into(),
+                    uri: "/opt/agentx/agpk/samples/demo.unsigned".into(),
+                    sha256: None,
+                    size_bytes: None,
+                },
+                vendor: None,
+            }],
+        };
+        let rewritten = rewrite_sample_uris(cat, &samples);
+        assert_eq!(
+            rewritten.packages[0].artifact.uri,
+            pkg.to_string_lossy().as_ref()
+        );
+        assert!(Path::new(&rewritten.packages[0].artifact.uri).is_dir());
+    }
+
+    #[test]
+    fn synthesize_catalog_from_samples_dir() {
+        let dir = tempdir().unwrap();
+        let samples = dir.path().join("samples");
+        scaffold_sample(
+            &samples.join("demo.unsigned"),
+            "demo.unsigned",
+            "Unsigned",
+            "1.0.0",
+            false,
+        )
+        .unwrap();
+        scaffold_sample(
+            &samples.join("demo.signed"),
+            "demo.signed",
+            "Signed",
+            "1.0.0",
+            true,
+        )
+        .unwrap();
+        let cat = synthesize_catalog_from_samples(&samples).expect("catalog");
+        assert_eq!(cat.catalog_id, "official");
+        assert_eq!(cat.packages.len(), 2);
+        assert!(cat
+            .packages
+            .iter()
+            .any(|p| p.package_id == "demo.unsigned" && !p.ahcp_signed));
+        assert!(cat
+            .packages
+            .iter()
+            .any(|p| p.package_id == "demo.signed" && p.ahcp_signed));
+    }
+
+    #[test]
+    fn load_catalogs_falls_back_via_agpk_samples_dir() {
+        let _guard = env_lock();
+        let dir = tempdir().unwrap();
+        let deploy = dir.path().join("deploy");
+        let samples = deploy.join("agpk-samples");
+        let catalog_dir = deploy.join("agpk-catalog");
+        fs::create_dir_all(&samples).unwrap();
+        fs::create_dir_all(&catalog_dir).unwrap();
+        let pkg = samples.join("demo.unsigned");
+        scaffold_sample(&pkg, "demo.unsigned", "U", "1.0.0", false).unwrap();
+        let official = serde_json::json!({
+            "schema": "agpk.catalog.v1",
+            "catalog_id": "official",
+            "packages": [{
+                "package_id": "demo.unsigned",
+                "name": "U",
+                "version": "1.0.0",
+                "ahcp_signed": false,
+                "ahcp_badge": "none",
+                "os": [],
+                "arch": [],
+                "artifact": {
+                    "kind": "local_path",
+                    "uri": "/opt/agentx/agpk/samples/demo.unsigned"
+                }
+            }]
+        });
+        fs::write(
+            catalog_dir.join("official.json"),
+            serde_json::to_string_pretty(&official).unwrap(),
+        )
+        .unwrap();
+
+        // Empty catalog.d under isolated agpk root
+        let agpk = dir.path().join("home").join("agpk");
+        fs::create_dir_all(agpk.join("catalog.d")).unwrap();
+
+        // Isolate from real workspace env if set
+        let prev_samples = std::env::var("AGPK_SAMPLES_DIR").ok();
+        let prev_paths = std::env::var("AGPK_CATALOG_PATHS").ok();
+        let prev_urls = std::env::var("AGPK_CATALOG_URLS").ok();
+        std::env::set_var("AGPK_SAMPLES_DIR", &samples);
+        std::env::remove_var("AGPK_CATALOG_PATHS");
+        std::env::remove_var("AGPK_CATALOG_URLS");
+
+        let cats = load_catalogs(&agpk);
+
+        // restore env
+        match prev_samples {
+            Some(v) => std::env::set_var("AGPK_SAMPLES_DIR", v),
+            None => std::env::remove_var("AGPK_SAMPLES_DIR"),
+        }
+        match prev_paths {
+            Some(v) => std::env::set_var("AGPK_CATALOG_PATHS", v),
+            None => std::env::remove_var("AGPK_CATALOG_PATHS"),
+        }
+        match prev_urls {
+            Some(v) => std::env::set_var("AGPK_CATALOG_URLS", v),
+            None => std::env::remove_var("AGPK_CATALOG_URLS"),
+        }
+
+        assert_eq!(cats.len(), 1);
+        assert_eq!(cats[0].catalog_id, "official");
+        assert_eq!(cats[0].packages[0].artifact.uri, pkg.to_string_lossy());
+        // materialize must succeed with rewritten path
+        let out = materialize_package_dir(
+            &agpk,
+            &cats,
+            &parse_source_ref("demo.unsigned"),
+        )
+        .unwrap();
+        assert_eq!(out, pkg);
+    }
+
+    #[test]
+    fn catalog_d_present_skips_default_discovery() {
+        let _guard = env_lock();
+        let dir = tempdir().unwrap();
+        let samples = dir.path().join("samples");
+        scaffold_sample(
+            &samples.join("demo.unsigned"),
+            "demo.unsigned",
+            "U",
+            "1.0.0",
+            false,
+        )
+        .unwrap();
+        let agpk = dir.path().join("agpk");
+        let cat_d = agpk.join("catalog.d");
+        fs::create_dir_all(&cat_d).unwrap();
+        // Seed a *different* catalog only in catalog.d
+        let other_pkg = dir.path().join("other");
+        scaffold_sample(&other_pkg, "other.pkg", "Other", "2.0.0", true).unwrap();
+        let catalog = serde_json::json!({
+            "schema": "agpk.catalog.v1",
+            "catalog_id": "local-only",
+            "packages": [{
+                "package_id": "other.pkg",
+                "name": "Other",
+                "version": "2.0.0",
+                "ahcp_signed": true,
+                "os": [],
+                "arch": [],
+                "artifact": { "kind": "local_path", "uri": other_pkg.to_string_lossy() }
+            }]
+        });
+        fs::write(
+            cat_d.join("local.json"),
+            serde_json::to_string_pretty(&catalog).unwrap(),
+        )
+        .unwrap();
+
+        let prev = std::env::var("AGPK_SAMPLES_DIR").ok();
+        std::env::set_var("AGPK_SAMPLES_DIR", &samples);
+        let cats = load_catalogs(&agpk);
+        match prev {
+            Some(v) => std::env::set_var("AGPK_SAMPLES_DIR", v),
+            None => std::env::remove_var("AGPK_SAMPLES_DIR"),
+        }
+
+        assert_eq!(cats.len(), 1);
+        assert_eq!(cats[0].catalog_id, "local-only");
+        assert!(!cats[0]
+            .packages
+            .iter()
+            .any(|p| p.package_id == "demo.unsigned"));
     }
 }

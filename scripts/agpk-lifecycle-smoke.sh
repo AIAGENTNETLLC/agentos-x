@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # AGPK lifecycle smoke (Track A · Spec v2.1 local acceptance slice)
 #
+# Seeds $AGENTX_HOME/agpk/catalog.d with absolute sample paths (catalog.d path).
+# For empty catalog.d + deploy-tree discovery, use scripts/agpk-dev-smoke.sh.
+#
 # Steps:
 #   1. list-options (catalog + samples)
 #   2. install unsigned WITHOUT -y → must fail
