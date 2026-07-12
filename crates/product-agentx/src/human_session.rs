@@ -56,6 +56,9 @@ pub struct HumanSession {
     /// 主账号：IM principal_id（如 human:… 或 IM 返回的 id）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal_id: Option<String>,
+    /// 树根用户库 account_id（若 IM/身份响应提供；用于 commercial facts 查询）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     /// IM refresh / session（不入日志）。
@@ -69,7 +72,7 @@ pub struct HumanSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_token: Option<String>,
     pub updated_at: DateTime<Utc>,
-    /// 本机探测：Office 是否已解锁（license.dat / 显式标记）。
+    /// 本机：Office 是否已开权（树根权益拉取成功 / 次要：license·flag）。
     #[serde(default)]
     pub office_unlocked: bool,
 }
@@ -79,6 +82,7 @@ impl HumanSession {
         Self {
             role: SessionRole::Guest,
             principal_id: None,
+            account_id: None,
             email: None,
             session_id: None,
             refresh_token: None,
@@ -199,6 +203,8 @@ pub fn im_api_base() -> String {
 pub struct ImAccountLoginResponse {
     pub principal_id: String,
     #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]
     pub refresh_token: Option<String>,
@@ -216,15 +222,188 @@ pub struct ImAccountLoginResponse {
     pub message: Option<String>,
 }
 
-/// 探测本机 Office 是否已解锁。
+/// 树根基址（Office 权益查询）。
+pub fn tree_root_base() -> Option<String> {
+    std::env::var("AGENTX_TREE_ROOT_BASE")
+        .or_else(|_| std::env::var("AGENTX_ROOT_IDENTITY_BASE"))
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn entitlement_bearer(session: &HumanSession) -> Option<String> {
+    std::env::var("AGENTX_ROOT_FACTS_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| session.operator_session_token.clone())
+        .or_else(|| session.access_token.clone())
+        .filter(|s| !s.is_empty())
+}
+
+/// 从树根商业事实 JSON 判定是否已购 Office/AgentOS X 类权益。
 ///
-/// 顺序：env → `/etc/agentx/office/license.dat` → `$AGENTX_HOME/office/unlocked.flag`
-/// → 可选 `AGENTX_OFFICE_ENTITLEMENT_URL` + Bearer 拉 JSON `{ "office_unlocked": true }`。
+/// 支持：
+/// - `entitlementStatus` / `entitlement_status` = `paid_active`
+/// - `office_unlocked` / `entitled` = true
+/// - `entitlements[]` 中 product/product_line 命中 + status active/paid_active + plan 非 personal_free
+pub fn office_entitled_from_json(v: &serde_json::Value) -> bool {
+    if v.get("office_unlocked").and_then(|x| x.as_bool()) == Some(true)
+        || v.get("entitled").and_then(|x| x.as_bool()) == Some(true)
+    {
+        return true;
+    }
+    let status = v
+        .get("entitlementStatus")
+        .or_else(|| v.get("entitlement_status"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    if status.eq_ignore_ascii_case("paid_active") {
+        return true;
+    }
+    let plan = v
+        .get("planId")
+        .or_else(|| v.get("plan_id"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    if !plan.is_empty()
+        && plan != "personal_free"
+        && (status.eq_ignore_ascii_case("active") || status.eq_ignore_ascii_case("paid_active"))
+    {
+        return true;
+    }
+    if let Some(arr) = v.get("entitlements").and_then(|x| x.as_array()) {
+        for e in arr {
+            let product = e
+                .get("product")
+                .or_else(|| e.get("product_line"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let st = e
+                .get("status")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let plan_id = e
+                .get("plan_id")
+                .or_else(|| e.get("planId"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let product_hit = product.contains("agentos")
+                || product == "office"
+                || product.contains("office")
+                || product == "website";
+            let status_hit = st == "active" || st == "paid_active";
+            let plan_hit = plan_id != "personal_free" && !plan_id.is_empty();
+            if product_hit && status_hit && (plan_hit || st == "paid_active") {
+                return true;
+            }
+            // agentos_x product with active status even if plan free-tier name missing
+            if (product == "agentos_x" || product.contains("agentos_x")) && status_hit {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 向树根查询 Office/AgentOS 权益（主路径）。
+///
+/// 配置：
+/// - `AGENTX_TREE_ROOT_BASE`（或 `AGENTX_ROOT_IDENTITY_BASE`）
+/// - Bearer：`AGENTX_ROOT_FACTS_TOKEN` 优先，否则会话 operator/access 票
+///
+/// 查询顺序：
+/// 1. `GET {base}/api/v1/root-commercial/facts?account_id=`（有 account_id）
+/// 2. `GET {base}/api/v1/office/entitlement?email=` 或 `?account_id=`（AgentOS 客户端契约）
+/// 3. 兼容完整 URL `AGENTX_OFFICE_ENTITLEMENT_URL`
+///
+/// 返回：`Some(true/false)` 查询成功；`None` 未配置或网络失败（不伪造已购）。
+pub fn query_tree_root_office_entitlement(session: &HumanSession) -> Option<bool> {
+    if session.role != SessionRole::Main {
+        return Some(false);
+    }
+    let bearer = entitlement_bearer(session)?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .ok()?;
+
+    let mut urls: Vec<String> = Vec::new();
+    if let Some(base) = tree_root_base() {
+        if let Some(acct) = session
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            urls.push(format!(
+                "{base}/api/v1/root-commercial/facts?account_id={}",
+                urlencoding_loose(acct)
+            ));
+            urls.push(format!(
+                "{base}/api/v1/office/entitlement?account_id={}",
+                urlencoding_loose(acct)
+            ));
+        }
+        if let Some(email) = session
+            .email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            urls.push(format!(
+                "{base}/api/v1/office/entitlement?email={}",
+                urlencoding_loose(email)
+            ));
+        }
+    }
+    if let Ok(full) = std::env::var("AGENTX_OFFICE_ENTITLEMENT_URL") {
+        let full = full.trim();
+        if !full.is_empty() {
+            urls.push(full.to_string());
+        }
+    }
+    if urls.is_empty() {
+        return None;
+    }
+
+    for url in urls {
+        if let Ok(resp) = client.get(&url).bearer_auth(&bearer).send() {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<serde_json::Value>() {
+                    return Some(office_entitled_from_json(&v));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn urlencoding_loose(s: &str) -> String {
+    // 最小编码：email @ 等
+    s.chars()
+        .map(|c| match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
+            _ => format!("%{:02X}", c as u8),
+        })
+        .collect()
+}
+
+/// 探测本机 Office 是否已开权。
+///
+/// 顺序（主语义 = 树根权益）：
+/// 1. env `AGENTX_OFFICE_UNLOCKED`
+/// 2. **树根 entitlement 查询**（Main 会话 + 配置了树根基址/URL）
+/// 3. 次要：`/etc/agentx/office/license.dat`（离线交付）
+/// 4. 次要：`$AGENTX_HOME/office/unlocked.flag`
+///
+/// **不把「贴硬件锚」当主路径**（见 delivery 工程对齐文档）。
 pub fn probe_office_unlocked() -> bool {
     probe_office_unlocked_in_home(None)
 }
 
-/// 同 [`probe_office_unlocked`]，可指定 home（拉 entitlement 时用 session bearer）。
+/// 同 [`probe_office_unlocked`]，可指定 home。
 pub fn probe_office_unlocked_in_home(home: Option<&Path>) -> bool {
     if std::env::var("AGENTX_OFFICE_UNLOCKED")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -232,6 +411,21 @@ pub fn probe_office_unlocked_in_home(home: Option<&Path>) -> bool {
     {
         return true;
     }
+    // 主路径：树根权益（需 Main 会话）
+    if let Some(h) = home {
+        if let Ok(sess) = load_session(h) {
+            if sess.role == SessionRole::Main {
+                if let Some(entitled) = query_tree_root_office_entitlement(&sess) {
+                    if entitled {
+                        let _ = write_office_unlocked_flag(h, true);
+                        return true;
+                    }
+                    // 明确未购：不因旧 flag 误开？仍允许本地 license/flag 作为次要离线手段
+                }
+            }
+        }
+    }
+    // 次要：离线 license 文件
     let license = Path::new("/etc/agentx/office/license.dat");
     if license.is_file() {
         if let Ok(meta) = fs::metadata(license) {
@@ -244,39 +438,6 @@ pub fn probe_office_unlocked_in_home(home: Option<&Path>) -> bool {
         let flag = h.join("office/unlocked.flag");
         if flag.is_file() {
             return true;
-        }
-        // 在线探测（可选·配置了 URL 才打）
-        if let Ok(url) = std::env::var("AGENTX_OFFICE_ENTITLEMENT_URL") {
-            if !url.trim().is_empty() {
-                if let Ok(sess) = load_session(h) {
-                    if let Some(bearer) = sess
-                        .access_token
-                        .as_deref()
-                        .or(sess.operator_session_token.as_deref())
-                    {
-                        if let Ok(client) = reqwest::blocking::Client::builder()
-                            .timeout(std::time::Duration::from_secs(8))
-                            .build()
-                        {
-                            if let Ok(resp) = client.get(url.trim()).bearer_auth(bearer).send() {
-                                if resp.status().is_success() {
-                                    if let Ok(v) = resp.json::<serde_json::Value>() {
-                                        if v.get("office_unlocked")
-                                            .and_then(|x| x.as_bool())
-                                            == Some(true)
-                                            || v.get("entitled").and_then(|x| x.as_bool())
-                                                == Some(true)
-                                        {
-                                            let _ = write_office_unlocked_flag(h, true);
-                                            return true;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
     false
@@ -375,18 +536,28 @@ pub fn login_main_with_im(
         .or(parsed.access_token.clone())
         .or(parsed.token.clone())
         .filter(|s| !s.is_empty());
+    let account_id = parsed
+        .account_id
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            // 部分响应嵌套 shared_principal / account
+            None
+        });
     let session = HumanSession {
         role: SessionRole::Main,
         principal_id: Some(parsed.principal_id),
+        account_id,
         email: Some(email.to_string()),
         session_id: parsed.session_id,
         refresh_token: parsed.refresh_token,
         operator_session_token: operator,
         access_token: access,
         updated_at: Utc::now(),
-        office_unlocked: probe_office_unlocked_in_home(Some(home)),
+        office_unlocked: false, // 先落会话再探测树根，避免未登录态误判
     };
     save_session(home, &session)?;
+    // 登录后立即按树根权益刷新 Office 开权
+    let session = refresh_office_unlock(home).unwrap_or(session);
     Ok(session)
 }
 
@@ -428,13 +599,19 @@ pub fn renew_session_access(home: &Path) -> Result<HumanSession, HumanSessionErr
     }
 }
 
-/// 刷新本机 office_unlocked 探测并写回。
+/// 刷新本机 office_unlocked：优先树根 entitlement，再叠加本地次要信号。
 pub fn refresh_office_unlock(home: &Path) -> Result<HumanSession, HumanSessionError> {
     let mut s = load_session(home)?;
     if s.role != SessionRole::Main {
         return Err(HumanSessionError::NotMain);
     }
-    s.office_unlocked = probe_office_unlocked_in_home(Some(home));
+    // 显式先打树根（写入 flag 若已购）
+    if let Some(true) = query_tree_root_office_entitlement(&s) {
+        let _ = write_office_unlocked_flag(home, true);
+        s.office_unlocked = true;
+    } else {
+        s.office_unlocked = probe_office_unlocked_in_home(Some(home));
+    }
     s.updated_at = Utc::now();
     save_session(home, &s)?;
     Ok(s)
@@ -643,7 +820,125 @@ mod tests {
         let _ = fs::remove_dir_all(&home);
     }
 
-    /// 付费权益 URL 探测：JSON office_unlocked=true → 写 flag 并返回 true。
+    #[test]
+    fn office_entitled_from_json_paid_status_and_agentos_product() {
+        assert!(office_entitled_from_json(&serde_json::json!({
+            "entitlementStatus": "paid_active",
+            "planId": "smb_business"
+        })));
+        assert!(office_entitled_from_json(&serde_json::json!({
+            "entitlements": [{
+                "product": "agentos_x",
+                "status": "active",
+                "plan_id": "agentos_pro_monthly"
+            }]
+        })));
+        assert!(!office_entitled_from_json(&serde_json::json!({
+            "entitlementStatus": "free_active",
+            "planId": "personal_free"
+        })));
+        assert!(!office_entitled_from_json(&serde_json::json!({
+            "entitlements": [{
+                "product": "website",
+                "status": "active",
+                "plan_id": "personal_free"
+            }]
+        })));
+    }
+
+    /// 树根 commercial facts 形态：已购 agentos_x → refresh 开权。
+    #[tokio::test]
+    async fn tree_root_facts_unlocks_office_for_main() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = ENV_LOCK.lock().unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/root-commercial/facts"))
+            .and(query_param("account_id", "acct_paid_1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "account": { "account_id": "acct_paid_1", "email": "p@example.com" },
+                "entitlements": [{
+                    "product_line": "agentos_x",
+                    "status": "paid_active",
+                    "plan_id": "agentos_pro_monthly"
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let home = tmp_home();
+        let mut s = HumanSession::guest();
+        s.role = SessionRole::Main;
+        s.principal_id = Some("human:pay".into());
+        s.account_id = Some("acct_paid_1".into());
+        s.email = Some("p@example.com".into());
+        s.operator_session_token = Some("op-tok".into());
+        s.office_unlocked = false;
+        save_session(&home, &s).unwrap();
+
+        std::env::set_var("AGENTX_TREE_ROOT_BASE", server.uri());
+        std::env::remove_var("AGENTX_OFFICE_UNLOCKED");
+        std::env::remove_var("AGENTX_OFFICE_ENTITLEMENT_URL");
+
+        let home2 = home.clone();
+        let refreshed = tokio::task::spawn_blocking(move || refresh_office_unlock(&home2))
+            .await
+            .unwrap()
+            .expect("refresh");
+        assert!(refreshed.office_unlocked);
+        assert!(home.join("office/unlocked.flag").is_file());
+
+        std::env::remove_var("AGENTX_TREE_ROOT_BASE");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// 树根明确未购 → Main 仍锁。
+    #[tokio::test]
+    async fn tree_root_not_entitled_keeps_office_locked() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = ENV_LOCK.lock().unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/office/entitlement"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "entitlementStatus": "free_active",
+                "planId": "personal_free",
+                "office_unlocked": false
+            })))
+            .mount(&server)
+            .await;
+
+        let home = tmp_home();
+        let mut s = HumanSession::guest();
+        s.role = SessionRole::Main;
+        s.principal_id = Some("human:free".into());
+        s.email = Some("free@example.com".into());
+        s.access_token = Some("tok".into());
+        s.office_unlocked = false;
+        save_session(&home, &s).unwrap();
+
+        std::env::set_var("AGENTX_TREE_ROOT_BASE", server.uri());
+        std::env::remove_var("AGENTX_OFFICE_UNLOCKED");
+        std::env::remove_var("AGENTX_OFFICE_ENTITLEMENT_URL");
+
+        let home2 = home.clone();
+        let refreshed = tokio::task::spawn_blocking(move || refresh_office_unlock(&home2))
+            .await
+            .unwrap()
+            .expect("refresh");
+        assert!(!refreshed.office_unlocked);
+        assert!(!refreshed.visibility().office_usable);
+        assert!(refreshed.visibility().office_visible);
+
+        std::env::remove_var("AGENTX_TREE_ROOT_BASE");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// 兼容完整 URL 钩子（非主语义，仍可工作）。
     #[tokio::test]
     async fn entitlement_url_unlocks_and_persists_flag() {
         use wiremock::matchers::{header, method, path};
@@ -671,7 +966,7 @@ mod tests {
 
         let url = format!("{}/entitlement/office", server.uri());
         std::env::set_var("AGENTX_OFFICE_ENTITLEMENT_URL", &url);
-        // 清除 env unlock 干扰
+        std::env::remove_var("AGENTX_TREE_ROOT_BASE");
         std::env::remove_var("AGENTX_OFFICE_UNLOCKED");
 
         let home2 = home.clone();
