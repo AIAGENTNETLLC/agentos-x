@@ -1,0 +1,31 @@
+{
+  "agpk_version": "1.0",
+  "id": "org.agentnet.im.desktop",
+  "name": "AgentNet IM Desktop",
+  "version": "1.0.0",
+  "os": ["agentos-x-desktop"],
+  "arch": ["x86_64", "aarch64"],
+  "vendor": {"name": "AIAGENTNET LLC", "url": "https://www.aiagentnet.cloud"},
+  "source_class": "agent_package",
+  "ahcp": {
+    "signed": true,
+    "surface": "surface.json",
+    "badge": "partial",
+    "signature": "agentnet-firstparty-dev"
+  },
+  "lifecycle": {
+    "install": {"method": "cli", "entry": ["sh", "INSTALL"]},
+    "uninstall": {"method": "cli", "entry": ["sh", "UNINSTALL"]}
+  },
+  "cli": {"apt_style": true, "provides": ["agentnet-im-desktop"]},
+  "description": "AgentNet IM 桌面端（人+agent 对等通讯）。安装后注册本机入口与 surface；云服务需账号。",
+  "entitlement": {
+    "required": false,
+    "product": "im",
+    "tier": "free_with_account",
+    "notes": "基础 IM 通讯随账号；高级协作/组织能力可能受套餐权益约束（树根 entitlement 校验）",
+    "paid_features": ["org_workspace", "advanced_agent_channel"],
+    "check_at": ["runtime"],
+    "check_via": "root_entitlement"
+  }
+}

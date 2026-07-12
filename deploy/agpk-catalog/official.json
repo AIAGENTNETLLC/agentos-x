@@ -78,7 +78,7 @@
       "package_id": "org.agentnet.office.suite",
       "name": "AgentOS X Office Suite",
       "version": "1.0.0",
-      "summary": "First-party office suite meta package \u2014 registers local office capability marker for agents",
+      "summary": "Office suite (paid entitlement for full modules) \u2014 AGPK installable meta package",
       "ahcp_signed": true,
       "ahcp_badge": "partial",
       "os": [
@@ -92,6 +92,29 @@
       "artifact": {
         "kind": "local_path",
         "uri": "/opt/agentx/agpk/samples/org.agentnet.office.suite"
+      },
+      "vendor": {
+        "name": "AIAGENTNET LLC",
+        "url": "https://www.aiagentnet.cloud"
+      }
+    },
+    {
+      "package_id": "org.agentnet.im.desktop",
+      "name": "AgentNet IM Desktop",
+      "version": "1.0.0",
+      "summary": "IM desktop client (account free tier; org/advanced may be paid)",
+      "ahcp_signed": true,
+      "ahcp_badge": "partial",
+      "os": [
+        "agentos-x-desktop"
+      ],
+      "arch": [
+        "x86_64",
+        "aarch64"
+      ],
+      "artifact": {
+        "kind": "local_path",
+        "uri": "/opt/agentx/agpk/samples/org.agentnet.im.desktop"
       },
       "vendor": {
         "name": "AIAGENTNET LLC",

@@ -539,7 +539,9 @@ Environment=OFFICE_EOS_THIN_HMAC_KEY_ID=office-eos-thin-v1
 Environment=AX_ORG_ID=
 Environment=OFFICE_INSTANCE_FINGERPRINT_HASH=
 Environment=OFFICE_EOS_THIN_TIMEOUT_MS=5000
+Environment=AGPK_SHARE_SOURCES_URL=https://api.agentnet.ink/share/v1/agpk/sources
 EnvironmentFile=-/etc/agentx/eos.env
+EnvironmentFile=-/etc/agentx/market.env
 ExecStart=/usr/local/bin/agentx run --foreground --restart-policy on_failure
 Restart=always
 RestartSec=3
@@ -558,7 +560,9 @@ User=agentx
 Group=agentx
 Environment=AGENTX_HOME=/opt/agentx
 Environment=AGENTX_API_BIND=127.0.0.1:18086
+Environment=AGPK_SHARE_SOURCES_URL=https://api.agentnet.ink/share/v1/agpk/sources
 EnvironmentFile=-/etc/agentx/eos.env
+EnvironmentFile=-/etc/agentx/market.env
 ExecStart=/usr/local/bin/agentx-api
 Restart=on-failure
 RestartSec=3
@@ -773,8 +777,12 @@ else
   echo '{ "keys": [] }' | sudo tee "$WORK_DIR/rootfs/etc/agentx/office/license_pubkeys.json" >/dev/null
 fi
 
-# A-17：share 应用市场配置占位（端点未配时客户端 NotConfigured·不阻塞启动）
+# A-17：share 应用市场 + AGPK 公网软件源（出厂默认 · 可被环境覆盖）
 sudo tee "$WORK_DIR/rootfs/etc/agentx/market.env" >/dev/null <<'EOF'
+# AgentOS X 默认从 AgentNet share 发现可装 AGPK 软件源（只元数据；包从登记的下载源拉）
+AGPK_SHARE_SOURCES_URL=https://api.agentnet.ink/share/v1/agpk/sources
+# 设为空可关闭公网发现（仅本机 catalog.d / 预装）
+# AGPK_SHARE_SOURCES_URL=
 # AGENTOSX_MARKET_ENDPOINT=https://share-market.example/mcp
 # AGENTOSX_MARKET_AUTH=Bearer <token>
 EOF

@@ -1,0 +1,48 @@
+{
+  "ahcp_version": "1.0.0",
+  "badge": "partial",
+  "software": {
+    "name": "org.agentnet.im.desktop",
+    "title": "AgentNet IM Desktop",
+    "version": "1.0.0",
+    "product_class": "im_client",
+    "description": "Human–agent equal messaging client for AgentOS X desktop",
+    "platforms": ["agentos-x-desktop"]
+  },
+  "vendor": {"name": "AIAGENTNET LLC"},
+  "features": [
+    {
+      "feature_id": "im.session",
+      "title": "IM conversation",
+      "description": "Open human–agent threads",
+      "human_path": "IM app",
+      "commands": ["im.open_thread"],
+      "side_effects": ["network"],
+      "sensitivity": "operator"
+    }
+  ],
+  "uncovered_features": ["mobile_clients"],
+  "commands": [
+    {
+      "command_id": "im.open_thread",
+      "title": "Open thread",
+      "implementation": "local",
+      "runtime": "shipped",
+      "input_schema": {"type": "object"},
+      "output_schema": {"type": "object"}
+    }
+  ],
+  "parity_tasks": [
+    {
+      "task_id": "chat",
+      "title": "Chat with agent",
+      "human_steps": ["open IM", "select agent"],
+      "agent_commands": ["im.open_thread"]
+    }
+  ],
+  "conformance": {"schema_validated": true, "dispatch_aligned": false},
+  "entitlement": {
+    "product": "im",
+    "paid_gates": ["org_workspace"]
+  }
+}

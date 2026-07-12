@@ -1,4 +1,37 @@
 #!/bin/sh
+# Office suite AGPK install.
+# 付费：完整办公运行时必须过 entitlement；此处只落包与 marker，不伪造已授权。
 set -e
-mkdir -p "$AGPK_INSTALL_ROOT"
-cp -R payload/* "$AGPK_INSTALL_ROOT/"
+ROOT="${AGPK_INSTALL_ROOT:-.}"
+mkdir -p "$ROOT"
+if [ -d payload ]; then
+  cp -R payload/* "$ROOT/"
+fi
+mkdir -p "$ROOT/share/office"
+cat >"$ROOT/share/office/marker.json" <<'EOF'
+{
+  "package_id": "org.agentnet.office.suite",
+  "version": "1.0.0",
+  "entitlement": {
+    "product": "office_suite",
+    "required": true,
+    "tier": "paid_seat",
+    "message_zh": "完整办公套件为付费能力；请在 AgentNet 账号完成套餐/席位权益后再启用 office-suite-api 业务。",
+    "message_en": "Full office suite requires a paid plan/seat entitlement before business APIs are enabled."
+  },
+  "modules": [
+    "approval", "hr", "calendar", "docs", "bi", "project", "form", "mail", "finance", "fapiao"
+  ]
+}
+EOF
+# 若环境无 entitlement，写明 blocked 标记（不静默开通）
+if [ "${AGPK_SKIP_ENTITLEMENT_CHECK:-0}" != "1" ]; then
+  if [ -z "${AGENTNET_OFFICE_ENTITLED:-}" ] && [ -z "${AX_OFFICE_LICENSE:-}" ]; then
+    echo "WARN: office suite package installed, but entitlement not verified in this shell."
+    echo "WARN: runtime must refuse paid modules until tree-root entitlement / local license is valid."
+    echo "not_verified" >"$ROOT/share/office/entitlement.status"
+  else
+    echo "verified_env" >"$ROOT/share/office/entitlement.status"
+  fi
+fi
+echo "installed org.agentnet.office.suite -> $ROOT"

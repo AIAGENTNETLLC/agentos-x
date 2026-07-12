@@ -654,18 +654,38 @@ pub struct ShareAgpkSource {
     pub status: Option<String>,
 }
 
-/// List discoverable share sources. Env `AGPK_SHARE_SOURCES_URL` = full GET URL.
+/// 操作系统默认公网 AGPK 软件源发现地址（AgentOS X 出厂默认 · 可被 env 覆盖）。
+pub const DEFAULT_AGPK_SHARE_SOURCES_URL: &str =
+    "https://api.agentnet.ink/share/v1/agpk/sources";
+
+/// Resolve list URL: env `AGPK_SHARE_SOURCES_URL` 优先，否则出厂默认。
+/// 设为空字符串可显式关闭 share 发现。
+pub fn resolve_share_sources_list_url() -> Option<String> {
+    match std::env::var("AGPK_SHARE_SOURCES_URL") {
+        Ok(v) => {
+            let t = v.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        }
+        Err(_) => Some(DEFAULT_AGPK_SHARE_SOURCES_URL.to_string()),
+    }
+}
+
+/// List discoverable share sources.
+/// Default: [`DEFAULT_AGPK_SHARE_SOURCES_URL`]. Override with `AGPK_SHARE_SOURCES_URL`.
 /// Failures return empty (caller continues with local catalogs).
 pub fn fetch_share_sources_list() -> Vec<ShareAgpkSource> {
-    let Ok(url) = std::env::var("AGPK_SHARE_SOURCES_URL") else {
+    let Some(url) = resolve_share_sources_list_url() else {
         return Vec::new();
     };
-    let url = url.trim();
-    if url.is_empty() || !url.starts_with("https://") {
-        tracing::warn!("AGPK_SHARE_SOURCES_URL must be https://; ignoring");
+    if !url.starts_with("https://") {
+        tracing::warn!(%url, "AGPK share sources URL must be https://; ignoring");
         return Vec::new();
     }
-    match fetch_share_sources_url(url) {
+    match fetch_share_sources_url(&url) {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!(error = %e, "share AGPK sources list failed");
@@ -711,15 +731,22 @@ fn fetch_share_sources_url(url: &str) -> Result<Vec<ShareAgpkSource>, AgpkError>
 /// derives from `AGPK_SHARE_SOURCES_URL` by appending `/{id}`.
 pub fn fetch_share_source(registration_id: &str) -> Result<ShareAgpkSource, AgpkError> {
     let url = if let Ok(tmpl) = std::env::var("AGPK_SHARE_SOURCE_GET_URL") {
-        tmpl.replace("{id}", registration_id)
-    } else if let Ok(list_url) = std::env::var("AGPK_SHARE_SOURCES_URL") {
+        let t = tmpl.trim();
+        if t.is_empty() {
+            return Err(AgpkError::new(
+                AgpkErrorCode::SourceUnsupported,
+                "AGPK_SHARE_SOURCE_GET_URL empty",
+            ));
+        }
+        t.replace("{id}", registration_id)
+    } else if let Some(list_url) = resolve_share_sources_list_url() {
         let base = list_url.trim_end_matches('/');
         // list URL ends with /sources → /sources/:id
         format!("{base}/{registration_id}")
     } else {
         return Err(AgpkError::new(
             AgpkErrorCode::SourceUnsupported,
-            "AGPK_SHARE_SOURCES_URL not set for share: install",
+            "share discovery disabled (AGPK_SHARE_SOURCES_URL empty)",
         ));
     };
     if !url.starts_with("https://") {

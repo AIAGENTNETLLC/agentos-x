@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+ROOT="${AGPK_INSTALL_ROOT:-/opt/agentx/agpk/packages/org.agentnet.im.desktop}"
+rm -rf "$ROOT"
+echo "removed org.agentnet.im.desktop"
