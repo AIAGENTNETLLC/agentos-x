@@ -1198,6 +1198,23 @@ async function osSessionRenew() {
     if (r.ok) await refreshSessionUI();
   } catch (e) { setOsMsg(String(e), false); }
 }
+async function osDriverDownloadInstall() {
+  const url = document.getElementById('drv-url')?.value?.trim();
+  const sha = document.getElementById('drv-sha')?.value?.trim() || null;
+  const mod = document.getElementById('drv-mod')?.value?.trim() || null;
+  if (!url) return setOsMsg('请填写驱动下载 URL', false);
+  try {
+    const body = { url, dest_dir: '/var/lib/agentx/drivers' };
+    if (sha) body.sha256 = sha;
+    if (mod) body.modprobe = mod;
+    const r = await fetch('/api/v1/ax/driver/download-install', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(body)
+    });
+    const j = await r.json();
+    setOsMsg(r.ok ? ('驱动安装: ' + JSON.stringify(j)) : (j.error||'失败'), r.ok);
+  } catch (e) { setOsMsg(String(e), false); }
+}
 
 // ── Session gate (main / guest) ─────────────────
 async function refreshSessionUI() {
@@ -1338,6 +1355,13 @@ document.addEventListener('DOMContentLoaded', () => {
       <input id="net-gw" type="text" placeholder="网关" style="width:110px">
       <input id="net-dns" type="text" placeholder="DNS,逗号分隔" style="width:140px">
       <button class="btn-secondary" type="button" onclick="osApplyStatic()">应用静态</button>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;font-size:12px">
+      <span class="dim">驱动安装</span>
+      <input id="drv-url" type="url" placeholder="https://…/driver.ko" style="width:200px">
+      <input id="drv-sha" type="text" placeholder="sha256 可选" style="width:120px">
+      <input id="drv-mod" type="text" placeholder="modprobe 名" style="width:100px">
+      <button class="btn-secondary" type="button" onclick="osDriverDownloadInstall()">下载安装</button>
     </div>
     <div class="modal-actions" style="flex-wrap:wrap;gap:8px">
       <button class="btn-secondary" type="button" onclick="loadOsSettings()">刷新</button>
