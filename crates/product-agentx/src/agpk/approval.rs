@@ -46,6 +46,8 @@ impl ApprovalResult {
             ack_unsigned: self.ack_unsigned,
             actor: self.actor.clone(),
             note: self.note.clone(),
+            gate_id: None,
+            options_fingerprint: None,
         }
     }
 }

@@ -1,0 +1,17 @@
+{
+  "agpk_version": "1.0",
+  "id": "demo.signed",
+  "name": "Demo signed",
+  "version": "1.0.0",
+  "os": ["agentos-x-desktop", "agentos-x-server"],
+  "arch": ["x86_64", "aarch64"],
+  "vendor": {"name": "AgentNet Sample"},
+  "source_class": "agent_package",
+  "ahcp": {"signed": true, "surface": "surface.json", "badge": "partial", "signature": "sample-dev-signature"},
+  "lifecycle": {
+    "install": {"method": "cli", "entry": ["sh", "-c", "cp -R payload/* \"$AGPK_INSTALL_ROOT/\""]},
+    "uninstall": {"method": "cli", "entry": ["sh", "-c", "rm -rf \"$AGPK_INSTALL_ROOT\""]}
+  },
+  "cli": {"apt_style": true, "provides": ["demo.signed"]},
+  "description": "Official AGPK sample (signed)"
+}

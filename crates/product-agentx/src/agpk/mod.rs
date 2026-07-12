@@ -1,6 +1,6 @@
 //! AGPK — Agent Package lifecycle facade (pairs with AGIN).
 //!
-//! Spec: monorepo `delivery/AGPK_AHCP_SOFTWARE_LIFECYCLE_SPEC_2026-07-11.md`
+//! Spec: monorepo `delivery/AGPK_MATURE_OS_LIFECYCLE_PRODUCT_SPEC_2026-07-12.md` v2.1
 //!
 //! Channels (first-class only):
 //! - `preinstall` — image-baked runtime defaults (e.g. browser)
@@ -10,17 +10,26 @@
 //! Unsigned AHCP: install allowed only after explicit checkbox / `y`.
 
 pub mod approval;
+pub mod catalog;
+pub mod gate;
 pub mod host;
 pub mod lifecycle;
+pub mod options;
 pub mod pack;
 pub mod preinstall;
 pub mod store;
 pub mod types;
 
 pub use approval::{ApprovalChannel, ApprovalRequest, ApprovalResult, Approver};
+pub use catalog::{load_catalogs, parse_source_ref, SourceRef};
+pub use gate::{
+    ack_unsigned, apply_choice, create_options_gate, parse_choice_text, render_options_markdown,
+    render_unsigned_prompt, selected_option, GateStore,
+};
 pub use host::{AhcpHostRegistry, SurfaceRegistration};
 pub use lifecycle::{AgpkService, LifecycleResult};
-pub use pack::{pack_dir, validate_package_dir, validate_package_path};
+pub use options::list_options;
+pub use pack::{pack_dir, scaffold_sample, validate_package_dir, validate_package_path};
 pub use preinstall::{discover_preinstalls, PreinstallEntry};
 pub use store::AgpkStore;
 pub use types::*;

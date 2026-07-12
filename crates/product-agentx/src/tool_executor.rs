@@ -2730,6 +2730,44 @@ impl SystemAgentXToolExecutor {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
             session_approved,
+            gate_id: optional_string_arg(args, &["gate_id", "gate"]),
+            options_fingerprint: optional_string_arg(args, &["options_fingerprint", "fingerprint"]),
+        }
+    }
+
+    fn agpk_list_options(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let query = optional_string_arg(args, &["query", "q", "keyword"]);
+        let include_installed = args
+            .get("include_installed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let locale = optional_string_arg(args, &["locale"]).unwrap_or_else(|| "zh-CN".into());
+        let conversation_id = optional_string_arg(args, &["conversation_id"]);
+        let store = crate::agpk::AgpkStore::from_env();
+        match crate::agpk::list_options(
+            &store,
+            query.as_deref(),
+            conversation_id,
+            &locale,
+            include_installed,
+        ) {
+            Ok(gate) => {
+                let markdown = crate::agpk::render_options_markdown(&gate);
+                AgentXConversationToolResult {
+                    tool_name: "agpk.list_options".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "gate": gate,
+                        "markdown": markdown,
+                        "gate_id": gate.gate_id,
+                        "options_fingerprint": gate.message.options_fingerprint,
+                        "count": gate.message.options.len(),
+                    }),
+                    evidence_refs: vec![format!("agpk_gate:{}", gate.gate_id)],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("agpk.list_options", &e.to_string()),
         }
     }
 
@@ -2768,28 +2806,27 @@ impl SystemAgentXToolExecutor {
     }
 
     fn agpk_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
-        let Some(query) = required_string_arg(args, &["query", "q", "keyword"]) else {
-            return failed_tool("agpk.search", "query is required");
-        };
-        let svc = crate::agpk::AgpkService::from_env();
-        match svc.search(&query) {
-            Ok(pkgs) => AgentXConversationToolResult {
-                tool_name: "agpk.search".to_string(),
-                status: "completed".to_string(),
-                output: json!({ "query": query, "matches": pkgs, "count": pkgs.len() }),
-                evidence_refs: vec!["agpk_receipt".to_string()],
-                error: None,
-            },
-            Err(e) => failed_tool("agpk.search", &e.to_string()),
-        }
+        // Spec v2.1: search == list_options (catalog + preinstall + installed).
+        let mut out = self.agpk_list_options(args);
+        out.tool_name = "agpk.search".to_string();
+        out
     }
 
     fn agpk_plan(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
-        let Some(path) = required_string_arg(args, &["path", "package", "src"]) else {
-            return failed_tool("agpk.plan", "path is required");
+        let source = required_string_arg(
+            args,
+            &["source_ref", "path", "package", "src", "package_id", "id"],
+        );
+        let Some(source) = source else {
+            return failed_tool("agpk.plan", "source_ref|path|package_id is required");
         };
         let svc = crate::agpk::AgpkService::from_env();
-        match svc.plan(std::path::Path::new(&path)) {
+        let plan = if std::path::Path::new(&source).is_dir() {
+            svc.plan(std::path::Path::new(&source))
+        } else {
+            svc.plan_ref(&source)
+        };
+        match plan {
             Ok(plan) => AgentXConversationToolResult {
                 tool_name: "agpk.plan".to_string(),
                 status: "completed".to_string(),
@@ -2802,12 +2839,34 @@ impl SystemAgentXToolExecutor {
     }
 
     fn agpk_install(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
-        let Some(path) = required_string_arg(args, &["path", "package", "src"]) else {
-            return failed_tool("agpk.install", "path is required");
+        let source = required_string_arg(
+            args,
+            &["source_ref", "path", "package", "src", "package_id", "id"],
+        );
+        let Some(source) = source else {
+            return failed_tool(
+                "agpk.install",
+                "source_ref|path|package_id is required",
+            );
+        };
+        // Allow package_id@version via version field
+        let source = if let Some(ver) = optional_string_arg(args, &["version"]) {
+            if !source.contains('@') && !source.contains('/') && !source.contains(':') {
+                format!("{source}@{ver}")
+            } else {
+                source
+            }
+        } else {
+            source
         };
         let approval = Self::agpk_approval_from_args(args);
         let svc = crate::agpk::AgpkService::from_env();
-        match svc.install(std::path::Path::new(&path), &approval) {
+        let result = if std::path::Path::new(&source).is_dir() {
+            svc.install(std::path::Path::new(&source), &approval)
+        } else {
+            svc.install_ref(&source, &approval)
+        };
+        match result {
             Ok(result) => {
                 let status = if result.ok {
                     "completed"
@@ -2827,28 +2886,10 @@ impl SystemAgentXToolExecutor {
     }
 
     fn agpk_upgrade(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
-        let Some(path) = required_string_arg(args, &["path", "package", "src"]) else {
-            return failed_tool("agpk.upgrade", "path is required");
-        };
-        let approval = Self::agpk_approval_from_args(args);
-        let svc = crate::agpk::AgpkService::from_env();
-        match svc.upgrade(std::path::Path::new(&path), &approval) {
-            Ok(result) => {
-                let status = if result.ok {
-                    "completed"
-                } else {
-                    "failed"
-                };
-                AgentXConversationToolResult {
-                    tool_name: "agpk.upgrade".to_string(),
-                    status: status.to_string(),
-                    output: json!(result),
-                    evidence_refs: vec![format!("agpk:{}", result.receipt.receipt_id)],
-                    error: result.error.as_ref().map(|e| e.to_string()),
-                }
-            }
-            Err(e) => failed_tool("agpk.upgrade", &e.to_string()),
-        }
+        // upgrade = install_ref replace
+        let mut out = self.agpk_install(args);
+        out.tool_name = "agpk.upgrade".to_string();
+        out
     }
 
     fn agpk_remove(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
@@ -5212,6 +5253,7 @@ impl SystemAgentXToolExecutor {
             "agpk.list",
             "agpk.show",
             "agpk.search",
+            "agpk.list_options",
             "agpk.plan",
             "agpk.install",
             "agpk.upgrade",
@@ -7518,10 +7560,11 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "app.show" => self.app_show(args),
             "app.launch" => self.app_launch(args),
             "app.desktop_paths" => self.app_desktop_paths(),
-            // AGPK first-class lifecycle (Spec D8)
+            // AGPK first-class lifecycle (Spec v2.1)
             "agpk.list" => self.agpk_list(),
             "agpk.show" => self.agpk_show(args),
             "agpk.search" => self.agpk_search(args),
+            "agpk.list_options" => self.agpk_list_options(args),
             "agpk.plan" => self.agpk_plan(args),
             "agpk.install" => self.agpk_install(args),
             "agpk.upgrade" => self.agpk_upgrade(args),

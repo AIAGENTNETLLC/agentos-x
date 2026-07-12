@@ -196,6 +196,12 @@ impl MessageHandlerCtx {
         ConversationAutonomyEngine::validate_llm_config(&self.llm_config)
             .map_err(|e| ImConversationError::Config(e.to_string()))?;
 
+        // AGPK session gate: parse ordinal / option_id / y before LLM when active gate exists.
+        if let Some(gate_reply) = try_handle_agpk_gate_text(conversation_id, text) {
+            // Still append user message when PG available later; return gate UX immediately.
+            return Ok(gate_reply);
+        }
+
         // ── WP-3：加载 agent 人设 + 用户观察人设，构造人设感知 system prompt ──────────
         // 失败时非阻断：退化用原 system_prompt()，不中断对话。
         let system_prompt_text: String = {
@@ -445,6 +451,23 @@ impl MessageHandlerCtx {
             // 不按工具名预分类。High 且无 operator 放行 → L5 门挂起，停本轮循环。
             // AGPK 会话优先：若本轮人消息已显式确认（y/确认），视为 session 已批，放行并注入入参。
             let session_human_ack = human_session_ack_from_text(&input.text);
+            let gate_is_approved = {
+                let store = crate::agpk::AgpkStore::from_env();
+                let gs = crate::agpk::GateStore::from_agpk_root(store.root());
+                gs.active_for_conversation(conversation_id)
+                    .and_then(|id| gs.load(&id).ok())
+                    .map(|g| {
+                        if g.state != crate::agpk::GateState::Approved {
+                            return false;
+                        }
+                        match crate::agpk::selected_option(&g) {
+                            Ok(opt) if opt.ahcp_signed => true,
+                            Ok(_) => g.ack_unsigned, // unsigned needs ack
+                            Err(_) => g.ack_unsigned,
+                        }
+                    })
+                    .unwrap_or(false)
+            };
             let high_risk_calls: Vec<&agentx_soul::capability::ToolCall> = comp
                 .tool_calls
                 .iter()
@@ -456,8 +479,10 @@ impl MessageHandlerCtx {
                     if crate::conversation::operator_direct_execution_allowed() {
                         return false;
                     }
-                    // Session-first AGPK: human y/确认 clears the gate for this turn.
-                    if session_human_ack && is_agpk_lifecycle_mutation(&call.name) {
+                    // Session-first AGPK: human confirm or approved gate clears this turn.
+                    if is_agpk_lifecycle_mutation(&call.name)
+                        && (session_human_ack || gate_is_approved)
+                    {
                         return false;
                     }
                     true
@@ -496,21 +521,57 @@ impl MessageHandlerCtx {
                 comp.tool_calls.clone(),
             ));
 
+            // Active gate (if any) for injecting source_ref + fingerprint.
+            let active_gate = {
+                let store = crate::agpk::AgpkStore::from_env();
+                let gs = crate::agpk::GateStore::from_agpk_root(store.root());
+                gs.active_for_conversation(conversation_id)
+                    .and_then(|id| gs.load(&id).ok())
+            };
+            let ack_unsigned = human_unsigned_ack_from_text(&input.text)
+                || active_gate
+                    .as_ref()
+                    .map(|g| g.ack_unsigned)
+                    .unwrap_or(false);
+            let gate_approved = active_gate
+                .as_ref()
+                .map(|g| g.state == crate::agpk::GateState::Approved)
+                .unwrap_or(false);
+
             // Low-risk calls（或 operator 已放行的 High）：execute_tool_pub 已迁 async，直接 await。
             for call in &comp.tool_calls {
                 let call_name = call.name.clone();
                 let mut call_args = call.arguments.clone();
-                // AGPK session channel: inject human approval into tool args.
+                // AGPK session channel: inject human approval + gate fields into tool args.
                 if is_agpk_lifecycle_mutation(&call_name)
                     && (session_human_ack
+                        || gate_approved
                         || crate::conversation::operator_direct_execution_allowed())
                 {
-                    inject_agpk_session_approval(&mut call_args, session_human_ack);
+                    inject_agpk_session_approval_full(
+                        &mut call_args,
+                        session_human_ack || gate_approved,
+                        ack_unsigned,
+                        active_gate.as_ref(),
+                    );
+                }
+                // list_options: stamp conversation_id for active gate binding
+                if call_name == "agpk.list_options" || call_name == "agpk.search" {
+                    if let Some(obj) = call_args.as_object_mut() {
+                        obj.entry("conversation_id")
+                            .or_insert_with(|| serde_json::json!(conversation_id));
+                    }
                 }
                 let call_id = call.id.clone();
                 let result = executor.execute_tool_pub(&call_name, &call_args).await;
-                let result_json = serde_json::to_string(&result.output)
-                    .unwrap_or_else(|_| "{}".to_string());
+                // Surface options markdown to the model for human display.
+                let result_json = if (call_name == "agpk.list_options" || call_name == "agpk.search")
+                    && result.output.get("markdown").is_some()
+                {
+                    serde_json::to_string(&result.output).unwrap_or_else(|_| "{}".to_string())
+                } else {
+                    serde_json::to_string(&result.output).unwrap_or_else(|_| "{}".to_string())
+                };
                 messages.push(LlmChatMessage::tool_result(call_id, result_json));
                 all_tool_results.push(result);
             }
@@ -1011,7 +1072,7 @@ fn is_agpk_lifecycle_mutation(tool_name: &str) -> bool {
 }
 
 /// Session-first human ack: explicit y / yes / 确认 / 同意 / 批准.
-/// Also treats bare "y" as unsigned-ack for AHCP-unsigned packages.
+/// Spec §9.4: bare 确认 is NOT enough for unsigned — only y / 我已知晓 sets ack_unsigned.
 fn human_session_ack_from_text(text: &str) -> bool {
     let t = text.trim().to_ascii_lowercase();
     if t.is_empty() {
@@ -1031,8 +1092,22 @@ fn human_session_ack_from_text(text: &str) -> bool {
         || t.contains("我已知晓")
 }
 
+fn human_unsigned_ack_from_text(text: &str) -> bool {
+    let t = text.trim().to_ascii_lowercase();
+    matches!(t.as_str(), "y" | "yes") || t == "我已知晓" || t.contains("我已知晓")
+}
+
 /// Inject AGPK session approval fields into tool args (session channel preferred).
 fn inject_agpk_session_approval(args: &mut serde_json::Value, session_human_ack: bool) {
+    inject_agpk_session_approval_full(args, session_human_ack, human_unsigned_ack_from_text(""), None);
+}
+
+fn inject_agpk_session_approval_full(
+    args: &mut serde_json::Value,
+    session_human_ack: bool,
+    ack_unsigned: bool,
+    gate: Option<&crate::agpk::AgpkGate>,
+) {
     let obj = match args.as_object_mut() {
         Some(o) => o,
         None => {
@@ -1040,16 +1115,100 @@ fn inject_agpk_session_approval(args: &mut serde_json::Value, session_human_ack:
             args.as_object_mut().expect("object")
         }
     };
-    obj.insert("confirmed".into(), serde_json::Value::Bool(true));
-    obj.insert("session_approved".into(), serde_json::Value::Bool(true));
-    obj.insert(
-        "approval_channel".into(),
-        serde_json::Value::String("session".into()),
-    );
-    // Explicit y / 确认 also covers unsigned AHCP ack (Spec D7).
     if session_human_ack {
+        obj.insert("confirmed".into(), serde_json::Value::Bool(true));
+        obj.insert("session_approved".into(), serde_json::Value::Bool(true));
+        obj.insert(
+            "approval_channel".into(),
+            serde_json::Value::String("session".into()),
+        );
+    }
+    if ack_unsigned {
         obj.insert("ack_unsigned".into(), serde_json::Value::Bool(true));
         obj.insert("y".into(), serde_json::Value::Bool(true));
+    }
+    if let Some(g) = gate {
+        obj.insert(
+            "gate_id".into(),
+            serde_json::Value::String(g.gate_id.clone()),
+        );
+        obj.insert(
+            "options_fingerprint".into(),
+            serde_json::Value::String(g.message.options_fingerprint.clone()),
+        );
+        if let Ok(opt) = crate::agpk::gate::selected_option(g) {
+            if !obj.contains_key("source_ref") && !obj.contains_key("path") {
+                obj.insert(
+                    "source_ref".into(),
+                    serde_json::Value::String(opt.source_ref.clone()),
+                );
+            }
+            if g.ack_unsigned || !opt.ahcp_signed && ack_unsigned {
+                obj.insert("ack_unsigned".into(), serde_json::Value::Bool(true));
+            }
+            if g.state == crate::agpk::GateState::Approved {
+                obj.insert("confirmed".into(), serde_json::Value::Bool(true));
+                obj.insert("session_approved".into(), serde_json::Value::Bool(true));
+            }
+        }
+    }
+}
+
+/// Try advance active conversation gate from free-text; returns human-visible reply if handled.
+fn try_handle_agpk_gate_text(conversation_id: &str, text: &str) -> Option<String> {
+    let store = crate::agpk::AgpkStore::from_env();
+    let gs = crate::agpk::GateStore::from_agpk_root(store.root());
+    let gate_id = gs.active_for_conversation(conversation_id)?;
+    let gate = gs.load(&gate_id).ok()?;
+    // y while awaiting unsigned
+    if gate.state == crate::agpk::GateState::AwaitingUnsignedAck && human_unsigned_ack_from_text(text)
+    {
+        match crate::agpk::ack_unsigned(&gs, &gate_id) {
+            Ok(g) => {
+                return Some(format!(
+                    "已记录无签确认（gate={}）。请让我继续执行安装，或回复「确认安装」。",
+                    g.gate_id
+                ));
+            }
+            Err(e) => return Some(format!("无法确认：{e}")),
+        }
+    }
+    match crate::agpk::parse_choice_text(&gate, text) {
+        Ok(choice) => match crate::agpk::apply_choice(&gs, &choice) {
+            Ok(g) if g.state == crate::agpk::GateState::Cancelled => {
+                Some("已取消本次 AGPK 选择。".into())
+            }
+            Ok(g) if g.state == crate::agpk::GateState::AwaitingUnsignedAck => {
+                let opt = crate::agpk::gate::selected_option(&g).ok();
+                let prompt = opt
+                    .map(crate::agpk::render_unsigned_prompt)
+                    .unwrap_or_else(|| "请回复 y 确认无签风险。".into());
+                Some(prompt)
+            }
+            Ok(g) if g.state == crate::agpk::GateState::Approved => {
+                let opt = crate::agpk::gate::selected_option(&g).ok();
+                let title = opt.map(|o| o.title.as_str()).unwrap_or("软件包");
+                let signed = opt.map(|o| o.ahcp_signed).unwrap_or(false);
+                if signed {
+                    Some(format!(
+                        "将安装：{title}（AHCP 已签名）。回复「确认」继续，或「取消」。gate={}",
+                        g.gate_id
+                    ))
+                } else {
+                    Some(format!(
+                        "无签确认已完成。将安装：{title}。回复「确认」继续执行。gate={}",
+                        g.gate_id
+                    ))
+                }
+            }
+            Ok(g) => Some(format!("选项已更新，状态={:?}", g.state)),
+            Err(e) => Some(format!("选择无效：{e}")),
+        },
+        Err(e) => {
+            // not a choice parse — let agentic loop continue
+            let _ = e;
+            None
+        }
     }
 }
 

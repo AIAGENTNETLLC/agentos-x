@@ -1,0 +1,37 @@
+{
+  "schema": "agpk.catalog.v1",
+  "catalog_id": "official",
+  "updated_at": "2026-07-12T00:00:00Z",
+  "packages": [
+    {
+      "package_id": "demo.unsigned",
+      "name": "Demo unsigned",
+      "version": "1.0.0",
+      "summary": "Official unsigned sample for security-prompt UX",
+      "ahcp_signed": false,
+      "ahcp_badge": "none",
+      "os": ["agentos-x-desktop", "agentos-x-server"],
+      "arch": ["x86_64", "aarch64"],
+      "artifact": {
+        "kind": "local_path",
+        "uri": "/opt/agentx/agpk/samples/demo.unsigned"
+      },
+      "vendor": { "name": "AgentNet Sample" }
+    },
+    {
+      "package_id": "demo.signed",
+      "name": "Demo signed",
+      "version": "1.0.0",
+      "summary": "Official signed sample with AHCP surface",
+      "ahcp_signed": true,
+      "ahcp_badge": "partial",
+      "os": ["agentos-x-desktop", "agentos-x-server"],
+      "arch": ["x86_64", "aarch64"],
+      "artifact": {
+        "kind": "local_path",
+        "uri": "/opt/agentx/agpk/samples/demo.signed"
+      },
+      "vendor": { "name": "AgentNet Sample" }
+    }
+  ]
+}

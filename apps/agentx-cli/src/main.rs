@@ -585,7 +585,7 @@ enum RolloutAction {
     },
 }
 
-/// AGPK apt-style subcommands (Spec §4.1 / §6).
+/// AGPK apt-style subcommands (Spec v2.1).
 #[derive(Subcommand)]
 enum AgpkAction {
     /// List installed + preinstall packages.
@@ -594,17 +594,26 @@ enum AgpkAction {
     Show {
         id: String,
     },
-    /// Search installed/preinstall by keyword.
+    /// Search / list_options (catalog + preinstall + installed).
     Search {
         query: String,
     },
-    /// Dry-run plan for a package directory.
-    Plan {
-        path: String,
+    /// Structured options for human choice (creates session gate).
+    ListOptions {
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long, default_value = "zh-CN")]
+        locale: String,
+        #[arg(long)]
+        conversation_id: Option<String>,
     },
-    /// Install agent package from directory path.
+    /// Dry-run plan for path or source_ref / package_id@version.
+    Plan {
+        target: String,
+    },
+    /// Install from path, source_ref, or package_id[@version].
     Install {
-        path: String,
+        target: String,
         /// Human approved (session or UI).
         #[arg(long)]
         approve: bool,
@@ -620,10 +629,14 @@ enum AgpkAction {
         /// Allow interactive local TTY prompt if not pre-approved.
         #[arg(long)]
         local_prompt: bool,
+        #[arg(long)]
+        gate_id: Option<String>,
+        #[arg(long)]
+        fingerprint: Option<String>,
     },
-    /// Upgrade = reinstall from package path.
+    /// Upgrade = reinstall from path or source_ref.
     Upgrade {
-        path: String,
+        target: String,
         #[arg(long)]
         approve: bool,
         #[arg(long, short = 'y')]
@@ -634,6 +647,10 @@ enum AgpkAction {
         actor: Option<String>,
         #[arg(long)]
         local_prompt: bool,
+        #[arg(long)]
+        gate_id: Option<String>,
+        #[arg(long)]
+        fingerprint: Option<String>,
     },
     /// Remove installed agent package by id.
     Remove {
@@ -3506,8 +3523,8 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
         }
         Commands::Agpk { action } => {
             use product_agentx::agpk::{
-                pack::{pack_dir, scaffold_sample, validate_package_dir},
-                AgpkService, ApprovalInput,
+                list_options, pack_dir, render_options_markdown, scaffold_sample,
+                validate_package_dir, AgpkService, AgpkStore, ApprovalInput,
             };
             use product_agentx::agpk::host::sdk::write_surface_scaffold;
             let mut svc = AgpkService::from_env();
@@ -3521,20 +3538,45 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                     println!("{}", serde_json::to_string_pretty(&pkg)?);
                 }
                 AgpkAction::Search { query } => {
-                    let pkgs = svc.search(&query)?;
-                    println!("{}", serde_json::to_string_pretty(&pkgs)?);
+                    let store = AgpkStore::from_env();
+                    let gate =
+                        list_options(&store, Some(&query), None, "zh-CN", true)?;
+                    println!("{}", render_options_markdown(&gate));
+                    println!("{}", serde_json::to_string_pretty(&gate)?);
                 }
-                AgpkAction::Plan { path } => {
-                    let plan = svc.plan(std::path::Path::new(&path))?;
+                AgpkAction::ListOptions {
+                    query,
+                    locale,
+                    conversation_id,
+                } => {
+                    let store = AgpkStore::from_env();
+                    let gate = list_options(
+                        &store,
+                        query.as_deref(),
+                        conversation_id,
+                        &locale,
+                        true,
+                    )?;
+                    println!("{}", render_options_markdown(&gate));
+                    println!("{}", serde_json::to_string_pretty(&gate)?);
+                }
+                AgpkAction::Plan { target } => {
+                    let plan = if std::path::Path::new(&target).is_dir() {
+                        svc.plan(std::path::Path::new(&target))?
+                    } else {
+                        svc.plan_ref(&target)?
+                    };
                     println!("{}", serde_json::to_string_pretty(&plan)?);
                 }
                 AgpkAction::Install {
-                    path,
+                    target,
                     approve,
                     ack_unsigned,
                     channel,
                     actor,
                     local_prompt,
+                    gate_id,
+                    fingerprint,
                 } => {
                     if local_prompt {
                         svc.approver.allow_interactive_local = true;
@@ -3546,20 +3588,28 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                         actor,
                         allow_local_prompt: local_prompt,
                         session_approved: approve,
+                        gate_id,
+                        options_fingerprint: fingerprint,
                     };
-                    let result = svc.install(std::path::Path::new(&path), &approval)?;
+                    let result = if std::path::Path::new(&target).is_dir() {
+                        svc.install(std::path::Path::new(&target), &approval)?
+                    } else {
+                        svc.install_ref(&target, &approval)?
+                    };
                     println!("{}", serde_json::to_string_pretty(&result)?);
                     if !result.ok {
                         std::process::exit(1);
                     }
                 }
                 AgpkAction::Upgrade {
-                    path,
+                    target,
                     approve,
                     ack_unsigned,
                     channel,
                     actor,
                     local_prompt,
+                    gate_id,
+                    fingerprint,
                 } => {
                     if local_prompt {
                         svc.approver.allow_interactive_local = true;
@@ -3571,8 +3621,16 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                         actor,
                         allow_local_prompt: local_prompt,
                         session_approved: approve,
+                        gate_id,
+                        options_fingerprint: fingerprint,
                     };
-                    let result = svc.upgrade(std::path::Path::new(&path), &approval)?;
+                    let result = if std::path::Path::new(&target).is_dir() {
+                        svc.upgrade(std::path::Path::new(&target), &approval)?
+                    } else {
+                        let mut r = svc.install_ref(&target, &approval)?;
+                        r.receipt.op = "upgrade".into();
+                        r
+                    };
                     println!("{}", serde_json::to_string_pretty(&result)?);
                     if !result.ok {
                         std::process::exit(1);
@@ -3596,6 +3654,8 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                         actor,
                         allow_local_prompt: local_prompt,
                         session_approved: approve,
+                        gate_id: None,
+                        options_fingerprint: None,
                     };
                     let result = svc.remove(&id, &approval)?;
                     println!("{}", serde_json::to_string_pretty(&result)?);

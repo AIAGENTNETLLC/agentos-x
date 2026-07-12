@@ -38,6 +38,12 @@ pub enum AgpkErrorCode {
     InvalidPackage,
     Io,
     CommandFailed,
+    /// Spec v2.1: options gate expired.
+    GateExpired,
+    /// Spec v2.1: options fingerprint mismatch (option swap).
+    GateFingerprintMismatch,
+    /// Spec v2.1: catalog artifact download failed.
+    DownloadFailed,
 }
 
 impl AgpkErrorCode {
@@ -54,6 +60,9 @@ impl AgpkErrorCode {
             Self::InvalidPackage => "invalid_package",
             Self::Io => "io",
             Self::CommandFailed => "command_failed",
+            Self::GateExpired => "gate_expired",
+            Self::GateFingerprintMismatch => "gate_fingerprint_mismatch",
+            Self::DownloadFailed => "download_failed",
         }
     }
 }
@@ -212,6 +221,10 @@ pub struct ApprovalRecord {
     pub actor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,4 +295,152 @@ pub struct ApprovalInput {
     /// Pre-supplied session approval token / flag from IM session.
     #[serde(default)]
     pub session_approved: bool,
+    /// Session options gate id (Spec v2.1).
+    #[serde(default)]
+    pub gate_id: Option<String>,
+    /// Fingerprint of options snapshot at gate create.
+    #[serde(default)]
+    pub options_fingerprint: Option<String>,
+}
+
+// ── Spec v2.1 product contracts ─────────────────────────────────────────────
+
+/// One option shown to the human (Spec §6.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgpkOption {
+    pub option_id: String,
+    pub ordinal: u32,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub package_id: String,
+    pub version: String,
+    pub source: String,
+    pub source_ref: String,
+    pub ahcp_signed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahcp_badge: Option<String>,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    #[serde(default)]
+    pub replaceable: bool,
+    #[serde(default)]
+    pub immutable: bool,
+    #[serde(default)]
+    pub actions_allowed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_name: Option<String>,
+    #[serde(default)]
+    pub os: Vec<String>,
+    #[serde(default)]
+    pub arch: Vec<String>,
+}
+
+/// Options message / gate payload (Spec §6.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgpkOptionsMessage {
+    pub schema: String,
+    pub gate_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    pub created_at: String,
+    pub expires_at: String,
+    pub prompt_text: String,
+    pub options: Vec<AgpkOption>,
+    pub options_fingerprint: String,
+    #[serde(default)]
+    pub locale: String,
+}
+
+/// Human choice (Spec §6.3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgpkChoice {
+    pub schema: String,
+    pub gate_id: String,
+    /// select | reject | ack_unsigned_and_select
+    pub decision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<u32>,
+    #[serde(default)]
+    pub ack_unsigned: bool,
+    #[serde(default)]
+    pub raw_user_text: String,
+    pub chosen_at: String,
+}
+
+/// Gate runtime state (Spec §7.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateState {
+    OptionsPresented,
+    AwaitingUnsignedAck,
+    Approved,
+    Executing,
+    Completed,
+    Failed,
+    Cancelled,
+    Expired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgpkGate {
+    pub gate_id: String,
+    pub state: GateState,
+    pub message: AgpkOptionsMessage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_option_id: Option<String>,
+    #[serde(default)]
+    pub ack_unsigned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+}
+
+/// Catalog document (Spec §6.7).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgpkCatalog {
+    pub schema: String,
+    pub catalog_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub packages: Vec<CatalogPackage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogPackage {
+    pub package_id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub ahcp_signed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahcp_badge: Option<String>,
+    #[serde(default)]
+    pub os: Vec<String>,
+    #[serde(default)]
+    pub arch: Vec<String>,
+    pub artifact: CatalogArtifact,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<AgpkVendor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogArtifact {
+    /// dir_tarball | local_path | inline_dir
+    pub kind: String,
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
 }

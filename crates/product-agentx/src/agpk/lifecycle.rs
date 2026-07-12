@@ -1,6 +1,8 @@
 //! AGPK lifecycle engine: plan / install / upgrade / remove / list / show / verify.
 
 use super::approval::{unsigned_security_prompt, ApprovalRequest, Approver};
+use super::catalog::{load_catalogs, materialize_package_dir, parse_source_ref, SourceRef};
+use super::gate::{verify_fingerprint, GateStore};
 use super::host::AhcpHostRegistry;
 use super::pack::{load_manifest, validate_package_dir};
 use super::preinstall::discover_preinstalls;
@@ -113,10 +115,86 @@ impl AgpkService {
         })
     }
 
+    /// Resolve path / catalog / package_id@ver to a local package directory.
+    pub fn resolve_to_path(&self, source: &str) -> Result<PathBuf, AgpkError> {
+        self.store.ensure_layout()?;
+        let catalogs = load_catalogs(self.store.root());
+        let refer = parse_source_ref(source);
+        // preinstall: not installable as agent_package path
+        if let SourceRef::Catalog {
+            package_id,
+            ..
+        } = &refer
+        {
+            if package_id.starts_with("org.agentnet.agentos-x")
+                || source.starts_with("preinstall:")
+            {
+                return Err(AgpkError::new(
+                    AgpkErrorCode::SourceUnsupported,
+                    "preinstall entries are not installed via agent_package path; use replace flow",
+                ));
+            }
+        }
+        if source.starts_with("preinstall:") {
+            return Err(AgpkError::new(
+                AgpkErrorCode::SourceUnsupported,
+                "cannot install preinstall: ref via package path",
+            ));
+        }
+        materialize_package_dir(self.store.root(), &catalogs, &refer)
+    }
+
+    pub fn plan_ref(&self, source: &str) -> Result<PlanItem, AgpkError> {
+        let path = self.resolve_to_path(source)?;
+        self.plan(&path)
+    }
+
     pub fn install(
         &self,
         path: &Path,
         approval: &ApprovalInput,
+    ) -> Result<LifecycleResult, AgpkError> {
+        self.install_inner(path, approval, None)
+    }
+
+    /// Install from source_ref / path string (Spec §10.2).
+    pub fn install_ref(
+        &self,
+        source: &str,
+        approval: &ApprovalInput,
+    ) -> Result<LifecycleResult, AgpkError> {
+        if let Some(gate_id) = &approval.gate_id {
+            let gs = GateStore::from_agpk_root(self.store.root());
+            let gate = gs.load(gate_id)?;
+            verify_fingerprint(&gate, approval.options_fingerprint.as_deref())?;
+            if gate.state != super::types::GateState::Approved
+                && !(approval.session_approved && approval.confirmed)
+            {
+                // allow session_approved path to proceed after apply_choice marked Approved
+                if gate.state != super::types::GateState::Approved {
+                    return Ok(self.fail_receipt_msg(
+                        "install",
+                        "pending",
+                        "0",
+                        false,
+                        approval,
+                        &AgpkError::new(
+                            AgpkErrorCode::ApprovalRequired,
+                            format!("gate not approved: {:?}", gate.state),
+                        ),
+                    ));
+                }
+            }
+        }
+        let path = self.resolve_to_path(source)?;
+        self.install_inner(&path, approval, Some(source))
+    }
+
+    fn install_inner(
+        &self,
+        path: &Path,
+        approval: &ApprovalInput,
+        source_ref: Option<&str>,
     ) -> Result<LifecycleResult, AgpkError> {
         let plan = self.plan(path)?;
         let m = load_manifest(path)?;
@@ -134,6 +212,7 @@ impl AgpkService {
                 return Ok(self.fail_receipt("install", &m, approval, &e));
             }
         };
+        let _ = source_ref;
 
         let install_root = self.store.packages_dir().join(&m.id);
         if install_root.exists() {
@@ -179,6 +258,9 @@ impl AgpkService {
         self.store.upsert(installed.clone())?;
         let _ = fs::remove_dir_all(&staging);
 
+        let mut approval_rec = approved.to_record();
+        approval_rec.gate_id = approval.gate_id.clone();
+        approval_rec.options_fingerprint = approval.options_fingerprint.clone();
         let receipt = AgpkReceipt {
             receipt_id: new_receipt_id(),
             op: "install".into(),
@@ -186,7 +268,7 @@ impl AgpkService {
             version: m.version.clone(),
             source: m.source().as_str().to_string(),
             ahcp_signed: m.ahcp.signed,
-            approval: approved.to_record(),
+            approval: approval_rec,
             at: chrono::Utc::now().to_rfc3339(),
             actor: approval.actor.clone(),
             ok: true,
@@ -245,6 +327,8 @@ impl AgpkService {
                             ack_unsigned: false,
                             actor: approval.actor.clone(),
                             note: None,
+                            gate_id: approval.gate_id.clone(),
+                            options_fingerprint: approval.options_fingerprint.clone(),
                         },
                         at: chrono::Utc::now().to_rfc3339(),
                         actor: approval.actor.clone(),
@@ -288,6 +372,8 @@ impl AgpkService {
                             ack_unsigned: false,
                             actor: approval.actor.clone(),
                             note: None,
+                            gate_id: approval.gate_id.clone(),
+                            options_fingerprint: approval.options_fingerprint.clone(),
                         },
                         at: chrono::Utc::now().to_rfc3339(),
                         actor: approval.actor.clone(),
@@ -385,19 +471,40 @@ impl AgpkService {
         approval: &ApprovalInput,
         err: &AgpkError,
     ) -> LifecycleResult {
+        self.fail_receipt_msg(
+            op,
+            &m.id,
+            &m.version,
+            m.ahcp.signed,
+            approval,
+            err,
+        )
+    }
+
+    fn fail_receipt_msg(
+        &self,
+        op: &str,
+        package_id: &str,
+        version: &str,
+        ahcp_signed: bool,
+        approval: &ApprovalInput,
+        err: &AgpkError,
+    ) -> LifecycleResult {
         let receipt = AgpkReceipt {
             receipt_id: new_receipt_id(),
             op: op.into(),
-            package_id: m.id.clone(),
-            version: m.version.clone(),
-            source: m.source().as_str().to_string(),
-            ahcp_signed: m.ahcp.signed,
+            package_id: package_id.into(),
+            version: version.into(),
+            source: "agent_package".into(),
+            ahcp_signed,
             approval: super::types::ApprovalRecord {
                 channel: "none".into(),
                 confirmed: false,
                 ack_unsigned: approval.ack_unsigned,
                 actor: approval.actor.clone(),
                 note: None,
+                gate_id: approval.gate_id.clone(),
+                options_fingerprint: approval.options_fingerprint.clone(),
             },
             at: chrono::Utc::now().to_rfc3339(),
             actor: approval.actor.clone(),

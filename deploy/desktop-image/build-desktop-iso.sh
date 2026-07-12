@@ -297,6 +297,23 @@ else
     "$WORK_DIR/rootfs$ROOTFS_AGENTX_HOME" "$PG_MAJOR"
 fi
 
+# AGPK mature-OS: official sample packages + catalog + preinstall catalog (Spec v2.1 P6)
+echo "=== [4b] AGPK samples + catalog + preinstall-catalog → $ROOTFS_AGENTX_HOME/agpk ==="
+AGPK_SAMPLES_SRC="${AGPK_SAMPLES_SRC:-$SELF_DIR/../agpk-samples}"
+AGPK_CATALOG_SRC="${AGPK_CATALOG_SRC:-$SELF_DIR/../agpk-catalog}"
+AGPK_PREINSTALL_SRC="${AGPK_PREINSTALL_SRC:-$SELF_DIR/../preinstall-catalog.json}"
+sudo mkdir -p "$WORK_DIR/rootfs$ROOTFS_AGENTX_HOME/agpk/samples" \
+  "$WORK_DIR/rootfs$ROOTFS_AGENTX_HOME/agpk/catalog.d"
+if [ -d "$AGPK_SAMPLES_SRC" ]; then
+  sudo cp -a "$AGPK_SAMPLES_SRC/." "$WORK_DIR/rootfs$ROOTFS_AGENTX_HOME/agpk/samples/"
+fi
+if [ -d "$AGPK_CATALOG_SRC" ]; then
+  sudo cp -a "$AGPK_CATALOG_SRC/." "$WORK_DIR/rootfs$ROOTFS_AGENTX_HOME/agpk/catalog.d/"
+fi
+if [ -f "$AGPK_PREINSTALL_SRC" ]; then
+  sudo cp -a "$AGPK_PREINSTALL_SRC" "$WORK_DIR/rootfs$ROOTFS_AGENTX_HOME/agpk/preinstall-catalog.json"
+fi
+
 echo "=== [5/9] COSMIC 会话启动脚本 + panel config ==="
 sudo mkdir -p "$WORK_DIR/rootfs/usr/local/lib/agentx"
 # panel config writer（加载 AgentX applet 到 top bar·plugins_center 必须 Some([...])）
