@@ -196,22 +196,38 @@ fn agentx_router(state: AppState) -> Router {
     }
 
 async fn settings_summary(State(state): State<AppState>) -> impl IntoResponse {
-    match product_agentx::os_settings::settings_summary(&state.storage_path) {
-        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s).unwrap_or_default())).into_response(),
+    let path = state.storage_path.clone();
+    match tokio::task::spawn_blocking(move || product_agentx::os_settings::settings_summary(&path))
+        .await
+    {
+        Ok(Ok(s)) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(s).unwrap_or_default()),
+        )
+            .into_response(),
+        Ok(Err(e)) => settings_err(e),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
+            Json(serde_json::json!({"error": format!("join: {e}")})),
         )
             .into_response(),
     }
 }
 
 async fn settings_network(State(state): State<AppState>) -> impl IntoResponse {
-    match product_agentx::os_settings::settings_summary(&state.storage_path) {
-        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s.network).unwrap_or_default())).into_response(),
+    let path = state.storage_path.clone();
+    match tokio::task::spawn_blocking(move || product_agentx::os_settings::settings_summary(&path))
+        .await
+    {
+        Ok(Ok(s)) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(s.network).unwrap_or_default()),
+        )
+            .into_response(),
+        Ok(Err(e)) => settings_err(e),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
+            Json(serde_json::json!({"error": format!("join: {e}")})),
         )
             .into_response(),
     }
@@ -252,11 +268,19 @@ async fn settings_users() -> impl IntoResponse {
 }
 
 async fn settings_office(State(state): State<AppState>) -> impl IntoResponse {
-    match product_agentx::os_settings::settings_summary(&state.storage_path) {
-        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s.office).unwrap_or_default())).into_response(),
+    let path = state.storage_path.clone();
+    match tokio::task::spawn_blocking(move || product_agentx::os_settings::settings_summary(&path))
+        .await
+    {
+        Ok(Ok(s)) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(s.office).unwrap_or_default()),
+        )
+            .into_response(),
+        Ok(Err(e)) => settings_err(e),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": e.to_string()})),
+            Json(serde_json::json!({"error": format!("join: {e}")})),
         )
             .into_response(),
     }
@@ -297,15 +321,13 @@ async fn settings_set_timezone(
     }
 }
 
-async fn settings_locale_get(State(state): State<AppState>) -> impl IntoResponse {
-    match product_agentx::os_settings::settings_summary(&state.storage_path) {
-        Ok(s) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(s.locale).unwrap_or_default()),
-        )
-            .into_response(),
-        Err(e) => settings_err(e),
-    }
+async fn settings_locale_get() -> impl IntoResponse {
+    let loc = product_agentx::os_settings::locale_status();
+    (
+        StatusCode::OK,
+        Json(serde_json::to_value(loc).unwrap_or_default()),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]

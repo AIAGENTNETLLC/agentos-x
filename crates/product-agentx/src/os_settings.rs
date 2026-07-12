@@ -264,11 +264,30 @@ fn policy_view(home: &Path) -> Result<SettingsPolicyView, OsSettingsError> {
     })
 }
 
+/// 网络探测（`reqwest::blocking`）。
+/// 调用约定：从 async 上下文必须经 `tokio::task::spawn_blocking` 再进本函数（CLI/API 已包）。
+fn network_settings_view() -> NetworkSettingsView {
+    let net = NetworkHealthChecker::new().run_checks_sync();
+    NetworkSettingsView {
+        overall: format!("{:?}", net.overall_status),
+        dns_ok: net.dns_resolution_ok,
+        internet_ok: net.internet_reachable,
+        platform_ok: net.platform_reachable,
+        avg_latency_ms: net.avg_latency_ms,
+        recommendations: net.recommendations,
+    }
+}
+
+/// 仅区域/键盘（不触网）。
+pub fn locale_status() -> LocaleSettingsView {
+    current_locale()
+}
+
 /// 汇总设置快照（只读，访客可用）。
 pub fn settings_summary(home: &Path) -> Result<OsSettingsSummary, OsSettingsError> {
     let session = load_session(home).map_err(|e| OsSettingsError::Msg(e.to_string()))?;
     let vis = session.visibility();
-    let net = NetworkHealthChecker::new().run_checks_sync();
+    let network = network_settings_view();
     let fw_preview = agentx_mechanism::firewall::FirewallPolicy::new().render_nft_ruleset();
     let users_count = crate::user_management::list_users()
         .map(|u| u.len())
@@ -278,7 +297,7 @@ pub fn settings_summary(home: &Path) -> Result<OsSettingsSummary, OsSettingsErro
         .unwrap_or(0);
     let unlocked_flag = home.join("office/unlocked.flag").is_file();
     let mut notes = vec![
-        "guest may configure network/system/ssh/hostname/timezone; IM/Office hidden for guest"
+        "guest may configure network/system/ssh/hostname/timezone/locale; IM/Office hidden for guest"
             .into(),
         "main: office visible-locked until paid/unlock flag".into(),
         "password login only via IM account-login".into(),
@@ -299,14 +318,7 @@ pub fn settings_summary(home: &Path) -> Result<OsSettingsSummary, OsSettingsErro
         locale: current_locale(),
         ssh: ssh_status(),
         session: SessionPublicView::from(&session),
-        network: NetworkSettingsView {
-            overall: format!("{:?}", net.overall_status),
-            dns_ok: net.dns_resolution_ok,
-            internet_ok: net.internet_reachable,
-            platform_ok: net.platform_reachable,
-            avg_latency_ms: net.avg_latency_ms,
-            recommendations: net.recommendations,
-        },
+        network,
         firewall: FirewallSettingsView {
             table_name: "inet agentx_fw".into(),
             applied_hint: "use agentx firewall apply / settings firewall-apply".into(),

@@ -4907,13 +4907,23 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
         },
         Commands::Settings { action } => match action {
             SettingsAction::Show => {
-                let s = product_agentx::os_settings::settings_summary(&home)
-                    .map_err(|e| format!("{e}"))?;
+                let home2 = home.clone();
+                let s = tokio::task::spawn_blocking(move || {
+                    product_agentx::os_settings::settings_summary(&home2)
+                })
+                .await
+                .map_err(|e| format!("settings join: {e}"))?
+                .map_err(|e| format!("{e}"))?;
                 println!("{}", serde_json::to_string_pretty(&s)?);
             }
             SettingsAction::Network => {
-                let s = product_agentx::os_settings::settings_summary(&home)
-                    .map_err(|e| format!("{e}"))?;
+                let home2 = home.clone();
+                let s = tokio::task::spawn_blocking(move || {
+                    product_agentx::os_settings::settings_summary(&home2)
+                })
+                .await
+                .map_err(|e| format!("settings join: {e}"))?
+                .map_err(|e| format!("{e}"))?;
                 println!("{}", serde_json::to_string_pretty(&s.network)?);
             }
             SettingsAction::Session => {
@@ -4933,8 +4943,13 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 println!("{}", serde_json::to_string_pretty(&u)?);
             }
             SettingsAction::Office => {
-                let s = product_agentx::os_settings::settings_summary(&home)
-                    .map_err(|e| format!("{e}"))?;
+                let home2 = home.clone();
+                let s = tokio::task::spawn_blocking(move || {
+                    product_agentx::os_settings::settings_summary(&home2)
+                })
+                .await
+                .map_err(|e| format!("settings join: {e}"))?
+                .map_err(|e| format!("{e}"))?;
                 println!("{}", serde_json::to_string_pretty(&s.office)?);
             }
             SettingsAction::SetHostname { name } => {
@@ -4987,8 +5002,13 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 println!("{}", serde_json::to_string_pretty(&s)?);
             }
             SettingsAction::Doctor => {
-                let s = product_agentx::os_settings::settings_summary(&home)
-                    .map_err(|e| format!("{e}"))?;
+                let home2 = home.clone();
+                let s = tokio::task::spawn_blocking(move || {
+                    product_agentx::os_settings::settings_summary(&home2)
+                })
+                .await
+                .map_err(|e| format!("settings join: {e}"))?
+                .map_err(|e| format!("{e}"))?;
                 println!("=== AgentOS X settings doctor (server/headless) ===");
                 println!("hostname: {}", s.hostname);
                 println!("kernel:   {}", s.kernel);
@@ -5027,9 +5047,8 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 println!("{}", serde_json::to_string_pretty(&s)?);
             }
             SettingsAction::LocaleShow => {
-                let s = product_agentx::os_settings::settings_summary(&home)
-                    .map_err(|e| format!("{e}"))?;
-                println!("{}", serde_json::to_string_pretty(&s.locale)?);
+                let loc = product_agentx::os_settings::locale_status();
+                println!("{}", serde_json::to_string_pretty(&loc)?);
             }
             SettingsAction::SetLocale { locale, keymap } => {
                 product_agentx::os_settings::set_locale(&home, &locale, &keymap)
