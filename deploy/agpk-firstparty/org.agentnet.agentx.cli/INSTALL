@@ -1,5 +1,0 @@
-#!/bin/sh
-set -e
-mkdir -p "$AGPK_INSTALL_ROOT"
-cp -R payload/* "$AGPK_INSTALL_ROOT/"
-chmod +x "$AGPK_INSTALL_ROOT/bin/agentx" 2>/dev/null || true

@@ -1,3 +1,0 @@
-#!/bin/sh
-set -e
-rm -rf "$AGPK_INSTALL_ROOT"

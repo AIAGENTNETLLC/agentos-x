@@ -1,7 +1,0 @@
-[Desktop Entry]
-Name=AgentX
-Comment=AgentNet AgentX on AgentOS X
-Type=Application
-Exec=agentx
-Terminal=false
-Categories=Utility;

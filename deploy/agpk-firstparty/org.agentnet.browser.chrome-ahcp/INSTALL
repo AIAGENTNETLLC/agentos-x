@@ -1,6 +1,0 @@
-#!/bin/sh
-set -e
-mkdir -p "$AGPK_INSTALL_ROOT"
-cp -R payload/* "$AGPK_INSTALL_ROOT/"
-# also place surface at package root for host.register (relative surface.json)
-cp -f surface.json "$AGPK_INSTALL_ROOT/surface.json" 2>/dev/null || true
