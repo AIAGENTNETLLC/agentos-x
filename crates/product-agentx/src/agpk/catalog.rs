@@ -1120,6 +1120,16 @@ mod tests {
             }
             _ => panic!(),
         }
+        match parse_source_ref("share:agpk/agpk_src_abc@1.2.3") {
+            SourceRef::Share {
+                registration_id,
+                version,
+            } => {
+                assert_eq!(registration_id, "agpk_src_abc");
+                assert_eq!(version.as_deref(), Some("1.2.3"));
+            }
+            _ => panic!("expected Share ref"),
+        }
     }
 
     #[test]
