@@ -1141,6 +1141,21 @@ async function osApplyDhcp() {
     setOsMsg(r.ok ? ('网络 DHCP 已写: ' + (j.path||'ok')) : (j.error||'失败'), r.ok);
   } catch (e) { setOsMsg(String(e), false); }
 }
+async function osApplyStatic() {
+  const ip = document.getElementById('net-ip')?.value?.trim();
+  const prefix = parseInt(document.getElementById('net-prefix')?.value || '24', 10);
+  const gateway = document.getElementById('net-gw')?.value?.trim();
+  const dns = (document.getElementById('net-dns')?.value || '').split(',').map(s=>s.trim()).filter(Boolean);
+  if (!ip || !gateway) return setOsMsg('静态网需 IP 与网关', false);
+  try {
+    const r = await fetch('/api/v1/ax/settings/network/apply', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ mode: 'static', ip, prefix_len: prefix, gateway, dns })
+    });
+    const j = await r.json();
+    setOsMsg(r.ok ? ('静态网络已写: ' + (j.path||'ok')) : (j.error||'失败'), r.ok);
+  } catch (e) { setOsMsg(String(e), false); }
+}
 async function osSshEnable() {
   try {
     const r = await fetch('/api/v1/ax/settings/ssh/enable', { method: 'POST' });
@@ -1289,6 +1304,14 @@ document.addEventListener('DOMContentLoaded', () => {
       <button class="btn-secondary" type="button" onclick="osSetHostname()">设主机名</button>
       <input id="set-tz-input" type="text" placeholder="Asia/Shanghai" style="width:140px">
       <button class="btn-secondary" type="button" onclick="osSetTimezone()">设时区</button>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;font-size:12px">
+      <span class="dim">静态网</span>
+      <input id="net-ip" type="text" placeholder="IP" style="width:110px">
+      <input id="net-prefix" type="number" placeholder="24" style="width:48px" value="24">
+      <input id="net-gw" type="text" placeholder="网关" style="width:110px">
+      <input id="net-dns" type="text" placeholder="DNS,逗号分隔" style="width:140px">
+      <button class="btn-secondary" type="button" onclick="osApplyStatic()">应用静态</button>
     </div>
     <div class="modal-actions" style="flex-wrap:wrap;gap:8px">
       <button class="btn-secondary" type="button" onclick="loadOsSettings()">刷新</button>

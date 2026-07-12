@@ -318,6 +318,8 @@ enum SettingsAction {
     SshEnable,
     /// 禁用 SSH
     SshDisable,
+    /// 服务器运维一览：会话+网络+SSH+防火墙+Office 门禁（无头）
+    Doctor,
 }
 
 #[derive(Subcommand)]
@@ -4968,6 +4970,42 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             }
             SettingsAction::SshDisable => {
                 let s = product_agentx::os_settings::ssh_disable().map_err(|e| format!("{e}"))?;
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            }
+            SettingsAction::Doctor => {
+                let s = product_agentx::os_settings::settings_summary(&home)
+                    .map_err(|e| format!("{e}"))?;
+                println!("=== AgentOS X settings doctor (server/headless) ===");
+                println!("hostname: {}", s.hostname);
+                println!("kernel:   {}", s.kernel);
+                println!("timezone: {} | local={}", s.timezone, s.time_local);
+                println!(
+                    "session:  role={:?} email={:?} office_unlocked={}",
+                    s.session.role, s.session.email, s.session.office_unlocked
+                );
+                println!(
+                    "ssh:      unit={} active={} enabled={:?}",
+                    s.ssh.unit, s.ssh.active, s.ssh.enabled
+                );
+                println!(
+                    "network:  {} dns={} internet={}",
+                    s.network.overall, s.network.dns_ok, s.network.internet_ok
+                );
+                println!(
+                    "office:   visible={} usable={} reason={:?}",
+                    s.office.visible, s.office.usable, s.office.lock_reason
+                );
+                println!(
+                    "policy:   system_write={} office_write={} role={}",
+                    s.policy.system_write_allowed,
+                    s.policy.office_write_allowed,
+                    s.policy.role
+                );
+                println!("users={} drivers_loaded={}", s.users_count, s.drivers_loaded);
+                for n in &s.notes {
+                    println!("note: {n}");
+                }
+                println!("=== full JSON ===");
                 println!("{}", serde_json::to_string_pretty(&s)?);
             }
         },

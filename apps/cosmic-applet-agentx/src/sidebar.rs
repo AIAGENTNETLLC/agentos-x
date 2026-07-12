@@ -16,7 +16,8 @@
 
 use cosmic_applet_agentx::chat_core::{
     ChatMessage, HumanSessionInfo, PendingCheckpoint, build_history, fetch_human_session,
-    fetch_pending_projections, parse_push_event, push_stream, send_chat, submit_projection_feedback,
+    fetch_pending_projections, main_login, office_refresh, parse_push_event, push_stream, send_chat,
+    submit_projection_feedback, switch_guest,
 };
 use cosmic_applet_agentx::{fl, i18n};
 use cosmic::{
@@ -75,6 +76,10 @@ struct AgentXSidebar {
     reviewed_checkpoint_ids: std::collections::HashSet<String>,
     /// 主账号 / 访客会话（来自 agentx-api human_session）。
     human_session: Option<HumanSessionInfo>,
+    login_email: String,
+    login_password: String,
+    login_busy: bool,
+    login_feedback: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -103,6 +108,12 @@ enum Message {
     SessionLoaded(Option<HumanSessionInfo>),
     /// 手动刷新会话。
     RefreshSession,
+    LoginEmailChanged(String),
+    LoginPasswordChanged(String),
+    DoMainLogin,
+    DoGuest,
+    DoOfficeRefresh,
+    AuthActionDone(Result<HumanSessionInfo, String>),
 }
 
 // ─── Application impl ────────────────────────────────────────────────────────
@@ -127,6 +138,10 @@ impl cosmic::Application for AgentXSidebar {
             pending_checkpoints: Vec::new(),
             reviewed_checkpoint_ids: std::collections::HashSet::new(),
             human_session: None,
+            login_email: String::new(),
+            login_password: String::new(),
+            login_busy: false,
+            login_feedback: None,
         };
 
         // 开机即建右侧常驻 layer surface（照 cosmic-notifications 范式）。
@@ -211,7 +226,7 @@ impl cosmic::Application for AgentXSidebar {
                     cosmic_applet_agentx::chat_core::PushEvent::Text(s) => {
                         self.messages.push(ChatMessage::agent(s));
                     }
-                    cosmic_applet_agentx::chat_core::PushEvent::Checkpoint { checkpoint_id, summary, .. } => {
+                    cosmic_applet_agentx::chat_core::PushEvent::Checkpoint { checkpoint_id: _, summary, .. } => {
                         // 收到检查点推送 → 立即拉取最新 pending 列表刷新 UI。
                         let load_task = Task::perform(
                             fetch_pending_projections(),
@@ -301,6 +316,50 @@ impl cosmic::Application for AgentXSidebar {
             Message::RefreshSession => Task::perform(fetch_human_session(), |s| {
                 Action::App(Message::SessionLoaded(s))
             }),
+            Message::LoginEmailChanged(s) => {
+                self.login_email = s;
+                Task::none()
+            }
+            Message::LoginPasswordChanged(s) => {
+                self.login_password = s;
+                Task::none()
+            }
+            Message::DoMainLogin => {
+                if self.login_busy {
+                    return Task::none();
+                }
+                let email = self.login_email.trim().to_string();
+                let password = self.login_password.clone();
+                if email.is_empty() || password.is_empty() {
+                    self.login_feedback = Some("邮箱与密码必填".into());
+                    return Task::none();
+                }
+                self.login_busy = true;
+                self.login_feedback = Some("登录中…".into());
+                Task::perform(main_login(email, password), |r| {
+                    Action::App(Message::AuthActionDone(r))
+                })
+            }
+            Message::DoGuest => {
+                self.login_busy = true;
+                Task::perform(switch_guest(), |r| Action::App(Message::AuthActionDone(r)))
+            }
+            Message::DoOfficeRefresh => {
+                self.login_busy = true;
+                Task::perform(office_refresh(), |r| Action::App(Message::AuthActionDone(r)))
+            }
+            Message::AuthActionDone(result) => {
+                self.login_busy = false;
+                match result {
+                    Ok(info) => {
+                        self.human_session = Some(info);
+                        self.login_password.clear();
+                        self.login_feedback = Some("会话已更新".into());
+                    }
+                    Err(e) => self.login_feedback = Some(e),
+                }
+                Task::none()
+            }
         }
     }
 
@@ -349,11 +408,48 @@ impl AgentXSidebar {
         };
         let session_bar = row![
             text(session_label).size(12).width(Length::Fill),
-            button::text("会话").on_press(Message::RefreshSession),
+            button::text("刷新").on_press(Message::RefreshSession),
+            button::text("访客").on_press(Message::DoGuest),
+            button::text("Office").on_press(Message::DoOfficeRefresh),
         ]
-        .spacing(6)
+        .spacing(4)
         .align_y(Alignment::Center)
-        .padding([6, 12]);
+        .padding([6, 8]);
+
+        let is_main = self
+            .human_session
+            .as_ref()
+            .map(|s| s.role == "main")
+            .unwrap_or(false);
+        let login_row: Element<'_, Message> = if is_main {
+            column![].into()
+        } else {
+            column![
+                text_input("邮箱", &self.login_email)
+                    .on_input(Message::LoginEmailChanged)
+                    .padding(6),
+                text_input("密码", &self.login_password)
+                    .on_input(Message::LoginPasswordChanged)
+                    .password()
+                    .padding(6),
+                if self.login_busy {
+                    button::standard("登录中…").width(Length::Fill)
+                } else {
+                    button::standard("主账号登录")
+                        .on_press(Message::DoMainLogin)
+                        .width(Length::Fill)
+                },
+                text(
+                    self.login_feedback
+                        .as_deref()
+                        .unwrap_or("网站账号 · IM account-login")
+                )
+                .size(11),
+            ]
+            .spacing(4)
+            .padding([4, 8])
+            .into()
+        };
 
         // ── 标题栏：标题 + 刷新待审 + 语言切换 ──
         let header = row![
@@ -366,9 +462,10 @@ impl AgentXSidebar {
         .padding([10, 12]);
 
         // ── T-PROJ-2：待审阅检查点卡片列表（在消息区上方）──
-        let mut content_column = column![session_bar, Self::divider(), header, Self::divider()]
-            .spacing(0)
-            .width(Length::Fill);
+        let mut content_column =
+            column![session_bar, login_row, Self::divider(), header, Self::divider()]
+                .spacing(0)
+                .width(Length::Fill);
 
         // 渲染每张检查点卡片（含 Approve/Reject/Modify 三个按钮）。
         for cp in &self.pending_checkpoints {

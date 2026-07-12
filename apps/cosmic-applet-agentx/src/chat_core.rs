@@ -138,6 +138,249 @@ pub async fn fetch_human_session() -> Option<HumanSessionInfo> {
     })
 }
 
+/// POST 主账号登录（IM account-login via agentx-api）。
+pub async fn main_login(email: String, password: String) -> Result<HumanSessionInfo, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/auth/main-login"))
+        .json(&serde_json::json!({ "email": email, "password": password }))
+        .send()
+        .await
+        .map_err(|e| format!("login network: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("login HTTP {status}: {}", body.chars().take(200).collect::<String>()));
+    }
+    // 重新 GET session 统一解析
+    fetch_human_session()
+        .await
+        .ok_or_else(|| "login ok but session fetch failed".into())
+}
+
+/// POST 切访客。
+pub async fn switch_guest() -> Result<HumanSessionInfo, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/auth/guest"))
+        .send()
+        .await
+        .map_err(|e| format!("guest: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("guest HTTP {}", resp.status()));
+    }
+    fetch_human_session()
+        .await
+        .ok_or_else(|| "guest ok but session fetch failed".into())
+}
+
+/// POST Office 权益刷新（license / entitlement URL）。
+pub async fn office_refresh() -> Result<HumanSessionInfo, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/auth/office-refresh"))
+        .send()
+        .await
+        .map_err(|e| format!("office-refresh: {e}"))?;
+    if !resp.status().is_success() {
+        let t = resp.text().await.unwrap_or_default();
+        return Err(format!("office-refresh failed: {}", t.chars().take(200).collect::<String>()));
+    }
+    fetch_human_session()
+        .await
+        .ok_or_else(|| "office-refresh ok but session fetch failed".into())
+}
+
+/// 成熟 OS 设置摘要（桌面设置页用）。
+#[derive(Debug, Clone, Default)]
+pub struct OsSettingsInfo {
+    pub hostname: String,
+    pub timezone: String,
+    pub time_local: String,
+    pub kernel: String,
+    pub ssh_line: String,
+    pub network_line: String,
+    pub office_line: String,
+    pub policy_line: String,
+    pub role: String,
+}
+
+/// GET /api/v1/ax/settings/summary
+pub async fn fetch_os_settings() -> Option<OsSettingsInfo> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .ok()?;
+    let resp = client
+        .get(format!("{API_BASE}/api/v1/ax/settings/summary"))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let j: serde_json::Value = resp.json().await.ok()?;
+    let ssh = j.get("ssh").cloned().unwrap_or_default();
+    let net = j.get("network").cloned().unwrap_or_default();
+    let office = j.get("office").cloned().unwrap_or_default();
+    let policy = j.get("policy").cloned().unwrap_or_default();
+    let session = j.get("session").cloned().unwrap_or_default();
+    Some(OsSettingsInfo {
+        hostname: j.get("hostname").and_then(|x| x.as_str()).unwrap_or("—").into(),
+        timezone: j.get("timezone").and_then(|x| x.as_str()).unwrap_or("—").into(),
+        time_local: j.get("time_local").and_then(|x| x.as_str()).unwrap_or("—").into(),
+        kernel: j.get("kernel").and_then(|x| x.as_str()).unwrap_or("—").into(),
+        ssh_line: format!(
+            "{}: {}",
+            ssh.get("unit").and_then(|x| x.as_str()).unwrap_or("ssh"),
+            if ssh.get("active").and_then(|x| x.as_bool()).unwrap_or(false) {
+                "active"
+            } else {
+                "inactive"
+            }
+        ),
+        network_line: format!(
+            "{} · DNS {}",
+            net.get("overall").and_then(|x| x.as_str()).unwrap_or("—"),
+            if net.get("dns_ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                "ok"
+            } else {
+                "fail"
+            }
+        ),
+        office_line: {
+            let vis = office.get("visible").and_then(|x| x.as_bool()).unwrap_or(false);
+            let usable = office.get("usable").and_then(|x| x.as_bool()).unwrap_or(false);
+            if !vis {
+                "不可见（访客）".into()
+            } else if usable {
+                "已开权".into()
+            } else {
+                format!(
+                    "可见·锁 {}",
+                    office
+                        .get("lock_reason")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                )
+            }
+        },
+        policy_line: format!(
+            "系统写={} Office写={}",
+            policy
+                .get("system_write_allowed")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+            policy
+                .get("office_write_allowed")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false)
+        ),
+        role: session
+            .get("role")
+            .and_then(|x| x.as_str())
+            .unwrap_or("guest")
+            .into(),
+    })
+}
+
+pub async fn settings_set_hostname(name: String) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/settings/hostname"))
+        .json(&serde_json::json!({ "name": name }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(resp.text().await.unwrap_or_else(|_| "hostname failed".into()))
+    }
+}
+
+pub async fn settings_set_timezone(tz: String) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/settings/timezone"))
+        .json(&serde_json::json!({ "tz": tz }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(resp.text().await.unwrap_or_else(|_| "timezone failed".into()))
+    }
+}
+
+pub async fn settings_ssh_enable() -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/settings/ssh/enable"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(resp.text().await.unwrap_or_else(|_| "ssh enable failed".into()))
+    }
+}
+
+pub async fn settings_apply_dhcp() -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/settings/network/apply"))
+        .json(&serde_json::json!({ "mode": "dhcp" }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(resp.text().await.unwrap_or_else(|_| "dhcp failed".into()))
+    }
+}
+
+pub async fn settings_firewall_apply() -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/settings/firewall/apply"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(resp.text().await.unwrap_or_else(|_| "firewall failed".into()))
+    }
+}
+
 // ─── HTTP：对话 ───────────────────────────────────────────────────────────────
 
 pub async fn send_chat(message: String, history: Vec<(bool, String)>) -> Result<String, String> {

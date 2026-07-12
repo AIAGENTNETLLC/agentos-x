@@ -8,8 +8,11 @@
 // agentx-api 未启动时显示连接失败提示，不崩溃。
 
 use cosmic_applet_agentx::chat_core::{
-    CapacityInfo, ChatMessage, PROTOCOL_IDS, PROTOCOL_LABELS, build_history, fetch_capacity,
-    fetch_llm_config, push_stream, save_llm_config, send_chat,
+    CapacityInfo, ChatMessage, HumanSessionInfo, OsSettingsInfo, PROTOCOL_IDS, PROTOCOL_LABELS,
+    build_history, fetch_capacity, fetch_human_session, fetch_llm_config, fetch_os_settings,
+    main_login, office_refresh, push_stream, save_llm_config, send_chat, settings_apply_dhcp,
+    settings_firewall_apply, settings_set_hostname, settings_set_timezone, settings_ssh_enable,
+    switch_guest,
 };
 use cosmic_applet_agentx::{fl, i18n};
 use cosmic::{
@@ -76,7 +79,18 @@ struct AgentXApplet {
     capacity: Option<CapacityInfo>,
     capacity_loading: bool,
     /// 主/访客会话
-    human_session: Option<cosmic_applet_agentx::chat_core::HumanSessionInfo>,
+    human_session: Option<HumanSessionInfo>,
+    /// 主账号登录表单（访客可见）
+    login_email: String,
+    login_password: String,
+    login_busy: bool,
+    login_feedback: Option<String>,
+    /// 系统设置摘要（设置页）
+    os_settings: Option<OsSettingsInfo>,
+    os_hostname_input: String,
+    os_tz_input: String,
+    os_settings_feedback: Option<String>,
+    os_settings_busy: bool,
 }
 
 // ─── 消息类型 ─────────────────────────────────────────────────────────────────
@@ -106,8 +120,24 @@ enum Message {
     LlmConfigLoaded(Option<(usize, String, String, bool)>),
     SaveLlm,
     LlmSaved(Result<(), String>),
-    SessionLoaded(Option<cosmic_applet_agentx::chat_core::HumanSessionInfo>),
+    SessionLoaded(Option<HumanSessionInfo>),
     RefreshSession,
+    LoginEmailChanged(String),
+    LoginPasswordChanged(String),
+    DoMainLogin,
+    DoGuest,
+    DoOfficeRefresh,
+    AuthActionDone(Result<HumanSessionInfo, String>),
+    OsSettingsLoaded(Option<OsSettingsInfo>),
+    OsHostnameInput(String),
+    OsTzInput(String),
+    OsRefresh,
+    OsSetHostname,
+    OsSetTimezone,
+    OsSshEnable,
+    OsApplyDhcp,
+    OsFirewallApply,
+    OsActionDone(Result<String, String>),
 }
 
 // ─── Application impl ────────────────────────────────────────────────────────
@@ -139,11 +169,19 @@ impl cosmic::Application for AgentXApplet {
             capacity: None,
             capacity_loading: false,
             human_session: None,
+            login_email: String::new(),
+            login_password: String::new(),
+            login_busy: false,
+            login_feedback: None,
+            os_settings: None,
+            os_hostname_input: String::new(),
+            os_tz_input: String::new(),
+            os_settings_feedback: None,
+            os_settings_busy: false,
         };
-        let load_sess = Task::perform(
-            cosmic_applet_agentx::chat_core::fetch_human_session(),
-            |s| Action::App(Message::SessionLoaded(s)),
-        );
+        let load_sess = Task::perform(fetch_human_session(), |s| {
+            Action::App(Message::SessionLoaded(s))
+        });
         (app, load_sess)
     }
 
@@ -271,10 +309,15 @@ impl cosmic::Application for AgentXApplet {
             Message::OpenSettings => {
                 self.view = View::Settings;
                 self.llm_feedback = None;
-                // 拉当前配置预填表单。
-                Task::perform(fetch_llm_config(), |r| {
-                    Action::App(Message::LlmConfigLoaded(r))
-                })
+                self.os_settings_feedback = None;
+                Task::batch([
+                    Task::perform(fetch_llm_config(), |r| {
+                        Action::App(Message::LlmConfigLoaded(r))
+                    }),
+                    Task::perform(fetch_os_settings(), |r| {
+                        Action::App(Message::OsSettingsLoaded(r))
+                    }),
+                ])
             }
             Message::CloseSettings => {
                 self.view = View::Chat;
@@ -351,10 +394,148 @@ impl cosmic::Application for AgentXApplet {
                 self.human_session = info;
                 Task::none()
             }
-            Message::RefreshSession => Task::perform(
-                cosmic_applet_agentx::chat_core::fetch_human_session(),
-                |s| Action::App(Message::SessionLoaded(s)),
-            ),
+            Message::RefreshSession => Task::perform(fetch_human_session(), |s| {
+                Action::App(Message::SessionLoaded(s))
+            }),
+            Message::LoginEmailChanged(s) => {
+                self.login_email = s;
+                Task::none()
+            }
+            Message::LoginPasswordChanged(s) => {
+                self.login_password = s;
+                Task::none()
+            }
+            Message::DoMainLogin => {
+                if self.login_busy {
+                    return Task::none();
+                }
+                let email = self.login_email.trim().to_string();
+                let password = self.login_password.clone();
+                if email.is_empty() || password.is_empty() {
+                    self.login_feedback = Some("邮箱与密码必填".into());
+                    return Task::none();
+                }
+                self.login_busy = true;
+                self.login_feedback = Some("登录中…".into());
+                Task::perform(main_login(email, password), |r| {
+                    Action::App(Message::AuthActionDone(r))
+                })
+            }
+            Message::DoGuest => {
+                self.login_busy = true;
+                Task::perform(switch_guest(), |r| Action::App(Message::AuthActionDone(r)))
+            }
+            Message::DoOfficeRefresh => {
+                self.login_busy = true;
+                Task::perform(office_refresh(), |r| Action::App(Message::AuthActionDone(r)))
+            }
+            Message::AuthActionDone(result) => {
+                self.login_busy = false;
+                match result {
+                    Ok(info) => {
+                        self.human_session = Some(info);
+                        self.login_password.clear();
+                        self.login_feedback = Some("会话已更新".into());
+                    }
+                    Err(e) => {
+                        self.login_feedback = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::OsSettingsLoaded(info) => {
+                if let Some(ref s) = info {
+                    if self.os_hostname_input.is_empty() {
+                        self.os_hostname_input = s.hostname.clone();
+                    }
+                    if self.os_tz_input.is_empty() {
+                        self.os_tz_input = s.timezone.clone();
+                    }
+                }
+                self.os_settings = info;
+                Task::none()
+            }
+            Message::OsHostnameInput(s) => {
+                self.os_hostname_input = s;
+                Task::none()
+            }
+            Message::OsTzInput(s) => {
+                self.os_tz_input = s;
+                Task::none()
+            }
+            Message::OsRefresh => Task::perform(fetch_os_settings(), |r| {
+                Action::App(Message::OsSettingsLoaded(r))
+            }),
+            Message::OsSetHostname => {
+                if self.os_settings_busy {
+                    return Task::none();
+                }
+                let name = self.os_hostname_input.trim().to_string();
+                if name.is_empty() {
+                    self.os_settings_feedback = Some("主机名不能为空".into());
+                    return Task::none();
+                }
+                self.os_settings_busy = true;
+                Task::perform(settings_set_hostname(name), |r| {
+                    Action::App(Message::OsActionDone(r.map(|_| "主机名已设置".into())))
+                })
+            }
+            Message::OsSetTimezone => {
+                if self.os_settings_busy {
+                    return Task::none();
+                }
+                let tz = self.os_tz_input.trim().to_string();
+                if tz.is_empty() {
+                    self.os_settings_feedback = Some("时区不能为空".into());
+                    return Task::none();
+                }
+                self.os_settings_busy = true;
+                Task::perform(settings_set_timezone(tz), |r| {
+                    Action::App(Message::OsActionDone(r.map(|_| "时区已设置".into())))
+                })
+            }
+            Message::OsSshEnable => {
+                if self.os_settings_busy {
+                    return Task::none();
+                }
+                self.os_settings_busy = true;
+                Task::perform(settings_ssh_enable(), |r| {
+                    Action::App(Message::OsActionDone(r.map(|_| "SSH 已启用".into())))
+                })
+            }
+            Message::OsApplyDhcp => {
+                if self.os_settings_busy {
+                    return Task::none();
+                }
+                self.os_settings_busy = true;
+                Task::perform(settings_apply_dhcp(), |r| {
+                    Action::App(Message::OsActionDone(r.map(|_| "DHCP 已应用".into())))
+                })
+            }
+            Message::OsFirewallApply => {
+                if self.os_settings_busy {
+                    return Task::none();
+                }
+                self.os_settings_busy = true;
+                Task::perform(settings_firewall_apply(), |r| {
+                    Action::App(Message::OsActionDone(r.map(|_| "防火墙已应用".into())))
+                })
+            }
+            Message::OsActionDone(result) => {
+                self.os_settings_busy = false;
+                match result {
+                    Ok(msg) => {
+                        self.os_settings_feedback = Some(msg);
+                        Task::perform(fetch_os_settings(), |r| {
+                            Action::App(Message::OsSettingsLoaded(r))
+                        })
+                    }
+                    Err(e) => {
+                        self.os_settings_feedback = Some(e);
+                        Task::none()
+                    }
+                }
+            }
             Message::LlmSaved(result) => {
                 self.llm_saving = false;
                 match result {
@@ -405,21 +586,69 @@ impl AgentXApplet {
             Some(s) if s.role == "main" => {
                 let o = if s.office_usable {
                     "Office✓"
-                } else {
+                } else if s.office_visible {
                     "Office🔒"
+                } else {
+                    "Office?"
                 };
-                format!("主账号 · {o}")
+                let who = if s.email.is_empty() {
+                    "主账号"
+                } else {
+                    s.email.as_str()
+                };
+                format!("主 · {who} · {o}")
             }
-            Some(_) => "访客".to_string(),
+            Some(_) => "访客 · 可配系统".to_string(),
             None => "…".to_string(),
         };
         let session_bar = row![
             text(session_label).size(12).width(Length::Fill),
-            button::text("会话").on_press(Message::RefreshSession),
+            button::text("刷新").on_press(Message::RefreshSession),
+            button::text("访客").on_press(Message::DoGuest),
+            button::text("Office").on_press(Message::DoOfficeRefresh),
         ]
-        .spacing(6)
+        .spacing(4)
         .align_y(Alignment::Center)
-        .padding([4, 12]);
+        .padding([4, 8]);
+
+        // 主账号登录条（访客/未登录时展示）
+        let is_main = self
+            .human_session
+            .as_ref()
+            .map(|s| s.role == "main")
+            .unwrap_or(false);
+        let login_row: Element<'_, Message> = if is_main {
+            column![].into()
+        } else {
+            column![
+                text_input("邮箱", &self.login_email)
+                    .on_input(Message::LoginEmailChanged)
+                    .padding(6),
+                text_input("密码", &self.login_password)
+                    .on_input(Message::LoginPasswordChanged)
+                    .password()
+                    .padding(6),
+                row![
+                    if self.login_busy {
+                        button::standard("登录中…").width(Length::Fill)
+                    } else {
+                        button::standard("主账号登录")
+                            .on_press(Message::DoMainLogin)
+                            .width(Length::Fill)
+                    },
+                ]
+                .spacing(4),
+                text(
+                    self.login_feedback
+                        .as_deref()
+                        .unwrap_or("网站账号经 IM account-login")
+                )
+                .size(11),
+            ]
+            .spacing(4)
+            .padding([4, 8])
+            .into()
+        };
 
         // ── 标题栏：标题 + 语言切换 + 产能 + 设置 ──
         let header = row![
@@ -493,10 +722,18 @@ impl AgentXApplet {
         .align_y(Alignment::Center)
         .padding([8, 12]);
 
-        column![session_bar, Self::divider(), header, Self::divider(), msg_list, input_row]
-            .width(Length::Fixed(POPUP_WIDTH))
-            .height(Length::Fixed(POPUP_HEIGHT))
-            .into()
+        column![
+            session_bar,
+            login_row,
+            Self::divider(),
+            header,
+            Self::divider(),
+            msg_list,
+            input_row
+        ]
+        .width(Length::Fixed(POPUP_WIDTH))
+        .height(Length::Fixed(POPUP_HEIGHT))
+        .into()
     }
 
     fn settings_view(&self) -> Element<'_, Message> {
@@ -504,10 +741,90 @@ impl AgentXApplet {
         let header = row![
             button::text(fl!("back")).on_press(Message::CloseSettings),
             text(fl!("settings-title")).size(16).width(Length::Fill),
+            button::text("刷新OS").on_press(Message::OsRefresh),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
         .padding([10, 12]);
+
+        // ── 系统设置（访客可改网络/主机名/时区/SSH）──
+        let os = self.os_settings.as_ref();
+        let os_summary = column![
+            text("系统（访客可配）").size(14),
+            text(format!(
+                "主机: {}",
+                os.map(|o| o.hostname.as_str()).unwrap_or("…")
+            ))
+            .size(12),
+            text(format!(
+                "时区: {} · {}",
+                os.map(|o| o.timezone.as_str()).unwrap_or("…"),
+                os.map(|o| o.time_local.as_str()).unwrap_or("")
+            ))
+            .size(12),
+            text(format!(
+                "内核: {}",
+                os.map(|o| o.kernel.as_str()).unwrap_or("…")
+            ))
+            .size(12),
+            text(format!(
+                "SSH: {}",
+                os.map(|o| o.ssh_line.as_str()).unwrap_or("…")
+            ))
+            .size(12),
+            text(format!(
+                "网络: {}",
+                os.map(|o| o.network_line.as_str()).unwrap_or("…")
+            ))
+            .size(12),
+            text(format!(
+                "Office: {}",
+                os.map(|o| o.office_line.as_str()).unwrap_or("…")
+            ))
+            .size(12),
+            text(format!(
+                "门禁: {}",
+                os.map(|o| o.policy_line.as_str()).unwrap_or("…")
+            ))
+            .size(12),
+            text_input("hostname", &self.os_hostname_input)
+                .on_input(Message::OsHostnameInput)
+                .width(Length::Fill)
+                .size(13),
+            row![
+                button::standard("设主机名").on_press(Message::OsSetHostname),
+            ]
+            .spacing(4),
+            text_input("Asia/Shanghai", &self.os_tz_input)
+                .on_input(Message::OsTzInput)
+                .width(Length::Fill)
+                .size(13),
+            row![
+                button::standard("设时区").on_press(Message::OsSetTimezone),
+                button::standard("DHCP").on_press(Message::OsApplyDhcp),
+            ]
+            .spacing(4),
+            row![
+                button::standard("启用SSH").on_press(Message::OsSshEnable),
+                button::standard("防火墙").on_press(Message::OsFirewallApply),
+                button::standard("Office刷新").on_press(Message::DoOfficeRefresh),
+            ]
+            .spacing(4),
+            text(
+                self.os_settings_feedback
+                    .as_deref()
+                    .unwrap_or(if self.os_settings_busy {
+                        "执行中…"
+                    } else {
+                        "系统写访客可用；Office 仅主账号"
+                    })
+            )
+            .size(11),
+            Self::divider(),
+            text("LLM").size(14),
+        ]
+        .spacing(6)
+        .padding([8, 12]);
 
         // ── 协议选择（3 个互斥按钮）──
         let mut protocol_row = row![].spacing(6);
@@ -535,6 +852,7 @@ impl AgentXApplet {
         };
 
         let mut form = column![
+            os_summary,
             text(fl!("field-protocol")).size(13),
             protocol_row,
             text(fl!("field-base-url")).size(13),
@@ -556,7 +874,7 @@ impl AgentXApplet {
             save_btn,
         ]
         .spacing(8)
-        .padding([8, 12]);
+        .padding([0, 0]);
 
         if let Some(fb) = &self.llm_feedback {
             form = form.push(text(fb.clone()).size(12));
