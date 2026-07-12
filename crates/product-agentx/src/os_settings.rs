@@ -1,11 +1,17 @@
-//! 成熟 OS 设置门面：汇总会话 / 网络 / 防火墙 / 时间 / 用户 / 驱动 / Office 状态。
+//! 成熟 OS 设置门面：汇总会话 / 网络 / 防火墙 / 时间 / 主机名 / SSH / 用户 / 驱动 / Office。
 //!
-//! 访客可读系统设置、可改网络类（由调用方策略）；IM/Office 仍走 human_session 可见性。
+//! 产品真源（kent 2026-07-12）：
+//! - **访客**可读系统设置、可改网络/主机名/时区/防火墙/SSH（系统运维能力）。
+//! - **IM/Office** 仍走 `human_session` 可见性；Office 写操作仅 Main 且需 unlocked 才可用业务。
+//! - 密码登录只经 IM account-login；本模块不碰密码表。
 
-use crate::human_session::{load_session, SessionPublicView};
+use crate::firstboot_apply::{FirstbootApplier, NetworkInput, TimezoneInput};
+use crate::human_session::{
+    load_session, product_id_allowed, product_id_usable, SessionPublicView, SessionRole,
+};
 use crate::runtime::NetworkHealthChecker;
-use serde::Serialize;
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Serialize)]
@@ -15,12 +21,15 @@ pub struct OsSettingsSummary {
     pub uptime_seconds: Option<u64>,
     pub time_utc: String,
     pub time_local: String,
+    pub timezone: String,
+    pub ssh: SshSettingsView,
     pub session: SessionPublicView,
     pub network: NetworkSettingsView,
     pub firewall: FirewallSettingsView,
     pub users_count: usize,
     pub drivers_loaded: usize,
     pub office: OfficeSettingsView,
+    pub policy: SettingsPolicyView,
     pub notes: Vec<String>,
 }
 
@@ -49,10 +58,30 @@ pub struct OfficeSettingsView {
     pub unlocked_flag: bool,
 }
 
+#[derive(Debug, Serialize)]
+pub struct SshSettingsView {
+    pub unit: String,
+    pub active: bool,
+    pub enabled: Option<bool>,
+    pub listen_hint: String,
+}
+
+/// 设置写操作门禁说明（给 UI/CLI 展示）。
+#[derive(Debug, Serialize)]
+pub struct SettingsPolicyView {
+    pub system_write_allowed: bool,
+    pub office_visible: bool,
+    pub office_write_allowed: bool,
+    pub im_visible: bool,
+    pub role: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum OsSettingsError {
     #[error("{0}")]
     Msg(String),
+    #[error("forbidden: {0}")]
+    Forbidden(String),
 }
 
 fn hostname() -> String {
@@ -95,6 +124,113 @@ fn local_time() -> String {
         .unwrap_or_else(|| chrono::Local::now().to_rfc3339())
 }
 
+fn current_timezone() -> String {
+    if let Ok(tz) = std::fs::read_to_string("/etc/timezone") {
+        let t = tz.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    Command::new("timedatectl")
+        .arg("show")
+        .arg("-p")
+        .arg("Timezone")
+        .arg("--value")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "UTC".into())
+}
+
+fn systemctl_is_active(unit: &str) -> bool {
+    Command::new("systemctl")
+        .args(["is-active", "--quiet", unit])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn systemctl_is_enabled(unit: &str) -> Option<bool> {
+    let out = Command::new("systemctl")
+        .args(["is-enabled", unit])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let t = text.trim();
+    if t == "enabled" || t == "enabled-runtime" {
+        Some(true)
+    } else if t == "disabled" || t == "masked" {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// 探测 sshd 单元名（Debian `ssh` / RHEL `sshd`）。
+fn detect_ssh_unit() -> String {
+    for u in ["ssh", "sshd"] {
+        if systemctl_is_active(u)
+            || Command::new("systemctl")
+                .args(["cat", u])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        {
+            return u.to_string();
+        }
+    }
+    "ssh".into()
+}
+
+pub fn ssh_status() -> SshSettingsView {
+    let unit = detect_ssh_unit();
+    let active = systemctl_is_active(&unit);
+    let enabled = systemctl_is_enabled(&unit);
+    SshSettingsView {
+        unit: unit.clone(),
+        active,
+        enabled,
+        listen_hint: if active {
+            format!("{unit} active (typically :22)")
+        } else {
+            format!("{unit} inactive — enable via settings ssh-enable")
+        },
+    }
+}
+
+/// 系统类写操作：访客与主账号均允许（对标「机房先配网再切主账号」）。
+pub fn system_write_allowed(_role: SessionRole) -> bool {
+    true
+}
+
+/// Office 相关设置写：仅 Main 且产品可见（解锁另走 office_usable）。
+pub fn office_settings_write_allowed(home: &Path) -> Result<(), OsSettingsError> {
+    let session = load_session(home).map_err(|e| OsSettingsError::Msg(e.to_string()))?;
+    if session.role != SessionRole::Main {
+        return Err(OsSettingsError::Forbidden(
+            "office settings require main session".into(),
+        ));
+    }
+    if !product_id_allowed(&session, "office") {
+        return Err(OsSettingsError::Forbidden("office not visible".into()));
+    }
+    Ok(())
+}
+
+fn policy_view(home: &Path) -> Result<SettingsPolicyView, OsSettingsError> {
+    let session = load_session(home).map_err(|e| OsSettingsError::Msg(e.to_string()))?;
+    let v = session.visibility();
+    Ok(SettingsPolicyView {
+        system_write_allowed: system_write_allowed(session.role),
+        office_visible: v.office_visible,
+        office_write_allowed: session.role == SessionRole::Main && v.office_visible,
+        im_visible: v.im_visible,
+        role: session.role.as_str().to_string(),
+    })
+}
+
 /// 汇总设置快照（只读，访客可用）。
 pub fn settings_summary(home: &Path) -> Result<OsSettingsSummary, OsSettingsError> {
     let session = load_session(home).map_err(|e| OsSettingsError::Msg(e.to_string()))?;
@@ -109,13 +245,16 @@ pub fn settings_summary(home: &Path) -> Result<OsSettingsSummary, OsSettingsErro
         .unwrap_or(0);
     let unlocked_flag = home.join("office/unlocked.flag").is_file();
     let mut notes = vec![
-        "guest may configure network/system; IM/Office hidden for guest".into(),
+        "guest may configure network/system/ssh/hostname/timezone; IM/Office hidden for guest"
+            .into(),
         "main: office visible-locked until paid/unlock flag".into(),
         "password login only via IM account-login".into(),
         "NO ISO bake without kent approval".into(),
     ];
     if vis.office_visible && !vis.office_usable {
-        notes.push("office locked: use agentx office-refresh or office-unlock --set after purchase".into());
+        notes.push(
+            "office locked: use agentx office-refresh or office-unlock --set after purchase".into(),
+        );
     }
     Ok(OsSettingsSummary {
         hostname: hostname(),
@@ -123,6 +262,8 @@ pub fn settings_summary(home: &Path) -> Result<OsSettingsSummary, OsSettingsErro
         uptime_seconds: uptime_seconds(),
         time_utc: chrono::Utc::now().to_rfc3339(),
         time_local: local_time(),
+        timezone: current_timezone(),
+        ssh: ssh_status(),
         session: SessionPublicView::from(&session),
         network: NetworkSettingsView {
             overall: format!("{:?}", net.overall_status),
@@ -145,6 +286,7 @@ pub fn settings_summary(home: &Path) -> Result<OsSettingsSummary, OsSettingsErro
             lock_reason: vis.office_lock_reason,
             unlocked_flag,
         },
+        policy: policy_view(home)?,
         notes,
     })
 }
@@ -154,11 +296,79 @@ pub fn firewall_preview() -> String {
     agentx_mechanism::firewall::FirewallPolicy::new().render_nft_ruleset()
 }
 
-/// 应用防火墙策略（系统能力：访客也允许，真源允许系统配置）。
+/// 应用防火墙策略（系统能力：访客也允许）。
 pub fn firewall_apply() -> Result<(), OsSettingsError> {
     let policy = agentx_mechanism::firewall::FirewallPolicy::new();
     agentx_mechanism::firewall::apply_firewall_policy(&policy)
         .map_err(|e| OsSettingsError::Msg(e.to_string()))
+}
+
+/// 设置主机名（访客可）：`hostnamectl` + 写 `/etc/hostname` best-effort。
+pub fn set_hostname(name: &str) -> Result<(), OsSettingsError> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.len() > 63
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        || name.starts_with('-')
+        || name.ends_with('-')
+    {
+        return Err(OsSettingsError::Msg(
+            "invalid hostname (1-63 chars, alnum/.-, no leading/trailing -)".into(),
+        ));
+    }
+    let status = Command::new("hostnamectl")
+        .args(["set-hostname", name])
+        .status()
+        .map_err(|e| OsSettingsError::Msg(format!("hostnamectl: {e}")))?;
+    if !status.success() {
+        // fallback: write /etc/hostname + hostname command
+        std::fs::write("/etc/hostname", format!("{name}\n"))
+            .map_err(|e| OsSettingsError::Msg(format!("write /etc/hostname: {e}")))?;
+        let _ = Command::new("hostname").arg(name).status();
+    }
+    Ok(())
+}
+
+/// 设置时区（访客可）：复用 firstboot `write_timezone`。
+pub fn set_timezone(home: &Path, tz: &str) -> Result<(), OsSettingsError> {
+    let mut applier = FirstbootApplier::new(Some(home.to_path_buf()));
+    applier
+        .write_timezone(&TimezoneInput {
+            tz: tz.trim().to_string(),
+        })
+        .map_err(|e| OsSettingsError::Msg(e.to_string()))?;
+    Ok(())
+}
+
+/// 应用网络配置（访客可）：DHCP / Static / Wi-Fi → firstboot applier。
+pub fn apply_network(home: &Path, net: NetworkInput) -> Result<PathBuf, OsSettingsError> {
+    let mut applier = FirstbootApplier::new(Some(home.to_path_buf()));
+    applier
+        .write_network_config(&net)
+        .map_err(|e| OsSettingsError::Msg(e.to_string()))
+}
+
+/// 启用并启动 SSH（访客可 — Server 机房首启主路径）。
+pub fn ssh_enable() -> Result<SshSettingsView, OsSettingsError> {
+    let unit = detect_ssh_unit();
+    for args in [
+        vec!["enable", "--now", unit.as_str()],
+        vec!["start", unit.as_str()],
+    ] {
+        let _ = Command::new("systemctl").args(&args).status();
+    }
+    Ok(ssh_status())
+}
+
+/// 停止 SSH（访客可；生产慎用）。
+pub fn ssh_disable() -> Result<SshSettingsView, OsSettingsError> {
+    let unit = detect_ssh_unit();
+    let _ = Command::new("systemctl")
+        .args(["disable", "--now", unit.as_str()])
+        .status();
+    Ok(ssh_status())
 }
 
 /// 用户列表摘要（不含密码）。
@@ -185,6 +395,67 @@ pub fn list_users_safe() -> Result<Vec<UserListItem>, OsSettingsError> {
         .collect())
 }
 
+/// API/CLI 网络写 body。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum NetworkApplyRequest {
+    Dhcp,
+    Static {
+        ip: String,
+        prefix_len: u8,
+        gateway: String,
+        #[serde(default)]
+        dns: Vec<String>,
+    },
+    Wifi {
+        ssid: String,
+        #[serde(default)]
+        password: String,
+    },
+}
+
+impl From<NetworkApplyRequest> for NetworkInput {
+    fn from(r: NetworkApplyRequest) -> Self {
+        match r {
+            NetworkApplyRequest::Dhcp => NetworkInput::Dhcp,
+            NetworkApplyRequest::Static {
+                ip,
+                prefix_len,
+                gateway,
+                dns,
+            } => NetworkInput::Static {
+                ip,
+                prefix_len,
+                gateway,
+                dns,
+            },
+            NetworkApplyRequest::Wifi { ssid, password } => NetworkInput::Wifi { ssid, password },
+        }
+    }
+}
+
+/// Office 锁态摘要（访客会得到 visible=false）。
+pub fn office_status(home: &Path) -> Result<OfficeSettingsView, OsSettingsError> {
+    let s = settings_summary(home)?;
+    Ok(s.office)
+}
+
+/// 确认 Office 业务可用（写/dispatch 前）；否则 Forbidden。
+pub fn require_office_usable(home: &Path) -> Result<(), OsSettingsError> {
+    let session = load_session(home).map_err(|e| OsSettingsError::Msg(e.to_string()))?;
+    if !product_id_usable(&session, "office") {
+        if session.role != SessionRole::Main {
+            return Err(OsSettingsError::Forbidden(
+                "office requires main session".into(),
+            ));
+        }
+        return Err(OsSettingsError::Forbidden(
+            "office_locked_purchase_required".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +472,36 @@ mod tests {
         let s = settings_summary(&home).unwrap();
         assert_eq!(s.session.role, crate::human_session::SessionRole::Guest);
         assert!(!s.office.visible);
+        assert!(s.policy.system_write_allowed);
+        assert!(!s.policy.office_write_allowed);
+        assert!(!s.timezone.is_empty());
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn hostname_validation_rejects_empty() {
+        assert!(set_hostname("").is_err());
+        assert!(set_hostname("../etc").is_err());
+        assert!(set_hostname("bad host").is_err());
+    }
+
+    #[test]
+    fn office_settings_forbidden_for_guest() {
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("ax-settings-off-{n}"));
+        let _ = std::fs::create_dir_all(&home);
+        let err = office_settings_write_allowed(&home).unwrap_err();
+        assert!(matches!(err, OsSettingsError::Forbidden(_)));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn network_request_maps() {
+        let r = NetworkApplyRequest::Dhcp;
+        let n: NetworkInput = r.into();
+        assert!(matches!(n, NetworkInput::Dhcp));
     }
 }

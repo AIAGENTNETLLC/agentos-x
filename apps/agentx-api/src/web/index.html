@@ -1030,14 +1030,53 @@ async function openOsSettings() {
 function closeOsSettings() {
   document.getElementById('os-settings-modal').style.display = 'none';
 }
+function setOsMsg(t, ok) {
+  const msg = document.getElementById('os-settings-msg');
+  if (!msg) return;
+  msg.textContent = t || '';
+  msg.style.color = ok === false ? 'var(--danger,#c44)' : 'var(--text-dim)';
+}
 async function loadOsSettings() {
   const pre = document.getElementById('os-settings-json');
-  const msg = document.getElementById('os-settings-msg');
-  msg.textContent = '';
+  setOsMsg('');
   try {
     const r = await fetch('/api/v1/ax/settings/summary');
     const j = await r.json();
-    pre.textContent = JSON.stringify(j, null, 2);
+    if (!r.ok) throw new Error(j.error || 'load failed');
+    // structured panels
+    const el = (id) => document.getElementById(id);
+    if (el('os-host')) el('os-host').textContent = j.hostname || '—';
+    if (el('os-kernel')) el('os-kernel').textContent = j.kernel || '—';
+    if (el('os-tz')) el('os-tz').textContent = j.timezone || '—';
+    if (el('os-time')) el('os-time').textContent = j.time_local || j.time_utc || '—';
+    if (el('os-ssh')) {
+      const ssh = j.ssh || {};
+      el('os-ssh').textContent = (ssh.unit || 'ssh') + ': ' + (ssh.active ? 'active' : 'inactive')
+        + (ssh.enabled === true ? ' (enabled)' : ssh.enabled === false ? ' (disabled)' : '');
+    }
+    if (el('os-net')) {
+      const n = j.network || {};
+      el('os-net').textContent = (n.overall || '—')
+        + ' · DNS ' + (n.dns_ok ? 'ok' : 'fail')
+        + ' · net ' + (n.internet_ok ? 'ok' : 'fail');
+    }
+    if (el('os-users')) el('os-users').textContent = String(j.users_count ?? '—');
+    if (el('os-drivers')) el('os-drivers').textContent = String(j.drivers_loaded ?? '—');
+    if (el('os-office')) {
+      const o = j.office || {};
+      if (!o.visible) el('os-office').textContent = '不可见（访客）';
+      else if (o.usable) el('os-office').textContent = '已解锁';
+      else el('os-office').textContent = '可见·未付费锁 · ' + (o.lock_reason || '');
+    }
+    if (el('os-policy')) {
+      const p = j.policy || {};
+      el('os-policy').textContent = 'role=' + (p.role || '?')
+        + ' · 系统写=' + (p.system_write_allowed ? '允许' : '否')
+        + ' · Office写=' + (p.office_write_allowed ? '允许' : '否');
+    }
+    if (el('set-hostname-input') && j.hostname) el('set-hostname-input').placeholder = j.hostname;
+    if (el('set-tz-input') && j.timezone) el('set-tz-input').placeholder = j.timezone;
+    if (pre) pre.textContent = JSON.stringify(j, null, 2);
     if (j.session) {
       const badge = document.getElementById('session-badge');
       if (badge) {
@@ -1047,25 +1086,76 @@ async function loadOsSettings() {
       }
     }
   } catch (e) {
-    pre.textContent = String(e);
+    if (pre) pre.textContent = String(e);
+    setOsMsg(String(e), false);
   }
 }
 async function osSettingsFirewallApply() {
-  const msg = document.getElementById('os-settings-msg');
   try {
     const r = await fetch('/api/v1/ax/settings/firewall/apply', { method: 'POST' });
     const j = await r.json();
-    msg.textContent = r.ok ? '防火墙已应用' : (j.error||'失败');
-  } catch (e) { msg.textContent = String(e); }
+    setOsMsg(r.ok ? '防火墙已应用' : (j.error||'失败'), r.ok);
+  } catch (e) { setOsMsg(String(e), false); }
 }
 async function osSettingsOfficeRefresh() {
-  const msg = document.getElementById('os-settings-msg');
   try {
     const r = await fetch('/api/v1/ax/auth/office-refresh', { method: 'POST' });
     const j = await r.json();
-    msg.textContent = r.ok ? ('Office: ' + JSON.stringify(j.visibility||j)) : (j.error||'失败');
+    setOsMsg(r.ok ? ('Office: ' + JSON.stringify(j.visibility||j)) : (j.error||'失败'), r.ok);
     await loadOsSettings();
-  } catch (e) { msg.textContent = String(e); }
+  } catch (e) { setOsMsg(String(e), false); }
+}
+async function osSetHostname() {
+  const name = document.getElementById('set-hostname-input').value.trim();
+  if (!name) return setOsMsg('请输入主机名', false);
+  try {
+    const r = await fetch('/api/v1/ax/settings/hostname', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ name })
+    });
+    const j = await r.json();
+    setOsMsg(r.ok ? ('主机名 → ' + name) : (j.error||'失败'), r.ok);
+    if (r.ok) await loadOsSettings();
+  } catch (e) { setOsMsg(String(e), false); }
+}
+async function osSetTimezone() {
+  const tz = document.getElementById('set-tz-input').value.trim();
+  if (!tz) return setOsMsg('请输入时区，如 Asia/Shanghai', false);
+  try {
+    const r = await fetch('/api/v1/ax/settings/timezone', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ tz })
+    });
+    const j = await r.json();
+    setOsMsg(r.ok ? ('时区 → ' + tz) : (j.error||'失败'), r.ok);
+    if (r.ok) await loadOsSettings();
+  } catch (e) { setOsMsg(String(e), false); }
+}
+async function osApplyDhcp() {
+  try {
+    const r = await fetch('/api/v1/ax/settings/network/apply', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ mode: 'dhcp' })
+    });
+    const j = await r.json();
+    setOsMsg(r.ok ? ('网络 DHCP 已写: ' + (j.path||'ok')) : (j.error||'失败'), r.ok);
+  } catch (e) { setOsMsg(String(e), false); }
+}
+async function osSshEnable() {
+  try {
+    const r = await fetch('/api/v1/ax/settings/ssh/enable', { method: 'POST' });
+    const j = await r.json();
+    setOsMsg(r.ok ? ('SSH: ' + JSON.stringify(j)) : (j.error||'失败'), r.ok);
+    if (r.ok) await loadOsSettings();
+  } catch (e) { setOsMsg(String(e), false); }
+}
+async function osSshDisable() {
+  try {
+    const r = await fetch('/api/v1/ax/settings/ssh/disable', { method: 'POST' });
+    const j = await r.json();
+    setOsMsg(r.ok ? ('SSH: ' + JSON.stringify(j)) : (j.error||'失败'), r.ok);
+    if (r.ok) await loadOsSettings();
+  } catch (e) { setOsMsg(String(e), false); }
 }
 
 // ── Session gate (main / guest) ─────────────────
@@ -1176,19 +1266,44 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
 <div class="modal-overlay" id="os-settings-modal" style="display:none">
-  <div class="modal" style="max-width:640px;max-height:85vh;overflow:auto">
+  <div class="modal" style="max-width:720px;max-height:90vh;overflow:auto">
     <div class="modal-header">
       <h2>系统设置</h2>
       <button class="btn-icon" onclick="closeOsSettings()">✕</button>
     </div>
-    <pre id="os-settings-json" style="white-space:pre-wrap;font-size:12px;background:var(--bg);padding:12px;border-radius:8px;border:1px solid var(--border);max-height:50vh;overflow:auto">加载中…</pre>
-    <div class="modal-actions" style="flex-wrap:wrap;gap:8px">
-      <button class="btn-secondary" onclick="loadOsSettings()">刷新</button>
-      <button class="btn-secondary" onclick="osSettingsFirewallApply()">应用防火墙</button>
-      <button class="btn-secondary" onclick="osSettingsOfficeRefresh()">Office 刷新</button>
-      <button class="btn-secondary" onclick="doGuest()">切访客</button>
-      <button class="btn-primary" onclick="closeOsSettings()">关闭</button>
+    <p class="dim" style="font-size:12px;margin:0 0 12px">访客可改网络/主机名/时区/防火墙/SSH。IM/Office 仅主账号；Office 未付费为可见锁态。</p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;font-size:13px;margin-bottom:12px">
+      <div><span class="dim">主机名</span><div id="os-host">—</div></div>
+      <div><span class="dim">内核</span><div id="os-kernel">—</div></div>
+      <div><span class="dim">时区</span><div id="os-tz">—</div></div>
+      <div><span class="dim">本地时间</span><div id="os-time">—</div></div>
+      <div><span class="dim">SSH</span><div id="os-ssh">—</div></div>
+      <div><span class="dim">网络</span><div id="os-net">—</div></div>
+      <div><span class="dim">用户数</span><div id="os-users">—</div></div>
+      <div><span class="dim">已载驱动</span><div id="os-drivers">—</div></div>
+      <div><span class="dim">Office</span><div id="os-office">—</div></div>
+      <div><span class="dim">门禁策略</span><div id="os-policy">—</div></div>
     </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px">
+      <input id="set-hostname-input" type="text" placeholder="hostname" style="width:140px">
+      <button class="btn-secondary" type="button" onclick="osSetHostname()">设主机名</button>
+      <input id="set-tz-input" type="text" placeholder="Asia/Shanghai" style="width:140px">
+      <button class="btn-secondary" type="button" onclick="osSetTimezone()">设时区</button>
+    </div>
+    <div class="modal-actions" style="flex-wrap:wrap;gap:8px">
+      <button class="btn-secondary" type="button" onclick="loadOsSettings()">刷新</button>
+      <button class="btn-secondary" type="button" onclick="osApplyDhcp()">网络 DHCP</button>
+      <button class="btn-secondary" type="button" onclick="osSshEnable()">启用 SSH</button>
+      <button class="btn-secondary" type="button" onclick="osSshDisable()">停用 SSH</button>
+      <button class="btn-secondary" type="button" onclick="osSettingsFirewallApply()">应用防火墙</button>
+      <button class="btn-secondary" type="button" onclick="osSettingsOfficeRefresh()">Office 刷新</button>
+      <button class="btn-secondary" type="button" onclick="doGuest()">切访客</button>
+      <button class="btn-primary" type="button" onclick="closeOsSettings()">关闭</button>
+    </div>
+    <details style="margin-top:12px">
+      <summary class="dim" style="cursor:pointer;font-size:12px">原始 JSON</summary>
+      <pre id="os-settings-json" style="white-space:pre-wrap;font-size:11px;background:var(--bg);padding:12px;border-radius:8px;border:1px solid var(--border);max-height:30vh;overflow:auto">加载中…</pre>
+    </details>
     <p id="os-settings-msg" style="color:var(--text-dim);font-size:12px;margin-top:8px"></p>
   </div>
 </div>

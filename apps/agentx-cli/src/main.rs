@@ -285,6 +285,39 @@ enum SettingsAction {
     Users,
     /// Office 锁态
     Office,
+    /// 设置主机名（访客可）
+    SetHostname {
+        #[arg(long)]
+        name: String,
+    },
+    /// 设置时区 IANA（访客可，如 Asia/Shanghai）
+    SetTimezone {
+        #[arg(long)]
+        tz: String,
+    },
+    /// 应用网络：dhcp | static | wifi（访客可）
+    ApplyNetwork {
+        #[arg(long, value_parser = ["dhcp", "static", "wifi"])]
+        mode: String,
+        #[arg(long)]
+        ip: Option<String>,
+        #[arg(long)]
+        prefix_len: Option<u8>,
+        #[arg(long)]
+        gateway: Option<String>,
+        #[arg(long)]
+        dns: Vec<String>,
+        #[arg(long)]
+        ssid: Option<String>,
+        #[arg(long)]
+        password: Option<String>,
+    },
+    /// SSH 状态
+    SshStatus,
+    /// 启用并启动 SSH（访客可 · Server 首启）
+    SshEnable,
+    /// 禁用 SSH
+    SshDisable,
 }
 
 #[derive(Subcommand)]
@@ -4887,6 +4920,55 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 let s = product_agentx::os_settings::settings_summary(&home)
                     .map_err(|e| format!("{e}"))?;
                 println!("{}", serde_json::to_string_pretty(&s.office)?);
+            }
+            SettingsAction::SetHostname { name } => {
+                product_agentx::os_settings::set_hostname(&name).map_err(|e| format!("{e}"))?;
+                println!("hostname set to {name}");
+            }
+            SettingsAction::SetTimezone { tz } => {
+                product_agentx::os_settings::set_timezone(&home, &tz)
+                    .map_err(|e| format!("{e}"))?;
+                println!("timezone set to {tz}");
+            }
+            SettingsAction::ApplyNetwork {
+                mode,
+                ip,
+                prefix_len,
+                gateway,
+                dns,
+                ssid,
+                password,
+            } => {
+                use product_agentx::os_settings::NetworkApplyRequest;
+                let req = match mode.as_str() {
+                    "dhcp" => NetworkApplyRequest::Dhcp,
+                    "static" => NetworkApplyRequest::Static {
+                        ip: ip.ok_or("static requires --ip")?,
+                        prefix_len: prefix_len.ok_or("static requires --prefix-len")?,
+                        gateway: gateway.ok_or("static requires --gateway")?,
+                        dns,
+                    },
+                    "wifi" => NetworkApplyRequest::Wifi {
+                        ssid: ssid.ok_or("wifi requires --ssid")?,
+                        password: password.unwrap_or_default(),
+                    },
+                    other => return Err(format!("unknown network mode: {other}").into()),
+                };
+                let path = product_agentx::os_settings::apply_network(&home, req.into())
+                    .map_err(|e| format!("{e}"))?;
+                println!("network applied → {}", path.display());
+            }
+            SettingsAction::SshStatus => {
+                let s = product_agentx::os_settings::ssh_status();
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            }
+            SettingsAction::SshEnable => {
+                let s = product_agentx::os_settings::ssh_enable().map_err(|e| format!("{e}"))?;
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            }
+            SettingsAction::SshDisable => {
+                let s = product_agentx::os_settings::ssh_disable().map_err(|e| format!("{e}"))?;
+                println!("{}", serde_json::to_string_pretty(&s)?);
             }
         },
     }

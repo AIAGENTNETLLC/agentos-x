@@ -177,13 +177,19 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/driver/lsmod", get(driver_lsmod))
         .route("/api/v1/ax/driver/available", get(driver_available))
         .route("/api/v1/ax/driver/download-install", post(driver_download_install))
-        // 成熟 OS 设置门面
+        // 成熟 OS 设置门面（系统写：访客可；Office 读：可见性过滤）
         .route("/api/v1/ax/settings/summary", get(settings_summary))
         .route("/api/v1/ax/settings/network", get(settings_network))
+        .route("/api/v1/ax/settings/network/apply", post(settings_network_apply))
         .route("/api/v1/ax/settings/firewall", get(settings_firewall))
         .route("/api/v1/ax/settings/firewall/apply", post(settings_firewall_apply))
         .route("/api/v1/ax/settings/users", get(settings_users))
         .route("/api/v1/ax/settings/office", get(settings_office))
+        .route("/api/v1/ax/settings/hostname", post(settings_set_hostname))
+        .route("/api/v1/ax/settings/timezone", post(settings_set_timezone))
+        .route("/api/v1/ax/settings/ssh", get(settings_ssh_status))
+        .route("/api/v1/ax/settings/ssh/enable", post(settings_ssh_enable))
+        .route("/api/v1/ax/settings/ssh/disable", post(settings_ssh_disable))
         .with_state(state)
     }
 
@@ -252,6 +258,83 @@ async fn settings_office(State(state): State<AppState>) -> impl IntoResponse {
         )
             .into_response(),
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct HostnameBody {
+    name: String,
+}
+
+async fn settings_set_hostname(Json(body): Json<HostnameBody>) -> impl IntoResponse {
+    match product_agentx::os_settings::set_hostname(&body.name) {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "hostname": body.name})),
+        )
+            .into_response(),
+        Err(e) => settings_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct TimezoneBody {
+    tz: String,
+}
+
+async fn settings_set_timezone(
+    State(state): State<AppState>,
+    Json(body): Json<TimezoneBody>,
+) -> impl IntoResponse {
+    match product_agentx::os_settings::set_timezone(&state.storage_path, &body.tz) {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "timezone": body.tz})),
+        )
+            .into_response(),
+        Err(e) => settings_err(e),
+    }
+}
+
+async fn settings_network_apply(
+    State(state): State<AppState>,
+    Json(body): Json<product_agentx::os_settings::NetworkApplyRequest>,
+) -> impl IntoResponse {
+    match product_agentx::os_settings::apply_network(&state.storage_path, body.into()) {
+        Ok(path) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "path": path.display().to_string()})),
+        )
+            .into_response(),
+        Err(e) => settings_err(e),
+    }
+}
+
+async fn settings_ssh_status() -> impl IntoResponse {
+    let s = product_agentx::os_settings::ssh_status();
+    (StatusCode::OK, Json(serde_json::to_value(s).unwrap_or_default())).into_response()
+}
+
+async fn settings_ssh_enable() -> impl IntoResponse {
+    match product_agentx::os_settings::ssh_enable() {
+        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s).unwrap_or_default())).into_response(),
+        Err(e) => settings_err(e),
+    }
+}
+
+async fn settings_ssh_disable() -> impl IntoResponse {
+    match product_agentx::os_settings::ssh_disable() {
+        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s).unwrap_or_default())).into_response(),
+        Err(e) => settings_err(e),
+    }
+}
+
+fn settings_err(e: product_agentx::os_settings::OsSettingsError) -> axum::response::Response {
+    use product_agentx::os_settings::OsSettingsError;
+    let code = match &e {
+        OsSettingsError::Forbidden(_) => StatusCode::FORBIDDEN,
+        OsSettingsError::Msg(_) => StatusCode::BAD_REQUEST,
+    };
+    (code, Json(serde_json::json!({"error": e.to_string()}))).into_response()
 }
 
 #[derive(Debug, Deserialize)]
