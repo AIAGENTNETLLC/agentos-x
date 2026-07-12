@@ -262,6 +262,29 @@ enum Commands {
         #[command(subcommand)]
         action: DriverAction,
     },
+    /// 成熟 OS 设置门面（网络/会话/防火墙/用户/Office/驱动摘要）
+    Settings {
+        #[command(subcommand)]
+        action: SettingsAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum SettingsAction {
+    /// 全量摘要 JSON
+    Show,
+    /// 仅网络健康
+    Network,
+    /// 仅会话/可见性
+    Session,
+    /// 防火墙规则预览
+    FirewallShow,
+    /// 应用基础防火墙
+    FirewallApply,
+    /// 本机用户列表（无密码）
+    Users,
+    /// Office 锁态
+    Office,
 }
 
 #[derive(Subcommand)]
@@ -4831,6 +4854,39 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                     modprobe.as_deref(),
                 )?;
                 println!("{}", serde_json::to_string_pretty(&r)?);
+            }
+        },
+        Commands::Settings { action } => match action {
+            SettingsAction::Show => {
+                let s = product_agentx::os_settings::settings_summary(&home)
+                    .map_err(|e| format!("{e}"))?;
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            }
+            SettingsAction::Network => {
+                let s = product_agentx::os_settings::settings_summary(&home)
+                    .map_err(|e| format!("{e}"))?;
+                println!("{}", serde_json::to_string_pretty(&s.network)?);
+            }
+            SettingsAction::Session => {
+                let s = product_agentx::human_session::load_session(&home)?;
+                let v = product_agentx::human_session::SessionPublicView::from(&s);
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            }
+            SettingsAction::FirewallShow => {
+                print!("{}", product_agentx::os_settings::firewall_preview());
+            }
+            SettingsAction::FirewallApply => {
+                product_agentx::os_settings::firewall_apply().map_err(|e| format!("{e}"))?;
+                println!("firewall applied");
+            }
+            SettingsAction::Users => {
+                let u = product_agentx::os_settings::list_users_safe().map_err(|e| format!("{e}"))?;
+                println!("{}", serde_json::to_string_pretty(&u)?);
+            }
+            SettingsAction::Office => {
+                let s = product_agentx::os_settings::settings_summary(&home)
+                    .map_err(|e| format!("{e}"))?;
+                println!("{}", serde_json::to_string_pretty(&s.office)?);
             }
         },
     }

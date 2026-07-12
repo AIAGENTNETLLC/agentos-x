@@ -177,8 +177,82 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/driver/lsmod", get(driver_lsmod))
         .route("/api/v1/ax/driver/available", get(driver_available))
         .route("/api/v1/ax/driver/download-install", post(driver_download_install))
+        // 成熟 OS 设置门面
+        .route("/api/v1/ax/settings/summary", get(settings_summary))
+        .route("/api/v1/ax/settings/network", get(settings_network))
+        .route("/api/v1/ax/settings/firewall", get(settings_firewall))
+        .route("/api/v1/ax/settings/firewall/apply", post(settings_firewall_apply))
+        .route("/api/v1/ax/settings/users", get(settings_users))
+        .route("/api/v1/ax/settings/office", get(settings_office))
         .with_state(state)
     }
+
+async fn settings_summary(State(state): State<AppState>) -> impl IntoResponse {
+    match product_agentx::os_settings::settings_summary(&state.storage_path) {
+        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s).unwrap_or_default())).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn settings_network(State(state): State<AppState>) -> impl IntoResponse {
+    match product_agentx::os_settings::settings_summary(&state.storage_path) {
+        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s.network).unwrap_or_default())).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn settings_firewall() -> impl IntoResponse {
+    let text = product_agentx::os_settings::firewall_preview();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "table": "inet agentx_fw",
+            "ruleset": text,
+        })),
+    )
+        .into_response()
+}
+
+async fn settings_firewall_apply() -> impl IntoResponse {
+    match product_agentx::os_settings::firewall_apply() {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn settings_users() -> impl IntoResponse {
+    match product_agentx::os_settings::list_users_safe() {
+        Ok(u) => (StatusCode::OK, Json(serde_json::to_value(u).unwrap_or_default())).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+async fn settings_office(State(state): State<AppState>) -> impl IntoResponse {
+    match product_agentx::os_settings::settings_summary(&state.storage_path) {
+        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s.office).unwrap_or_default())).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct DriverDownloadInstallRequest {

@@ -529,6 +529,7 @@ main {
     <span class="conn-dot" id="conn-dot"></span>
     <span id="conn-text">未连接</span>
   </div>
+  <button class="btn-icon" onclick="openOsSettings()">⚙ 系统设置</button>
   <button class="btn-icon" onclick="openLlmConfig()">⚙ LLM 配置</button>
 </header>
 
@@ -1021,6 +1022,52 @@ function statusLabel(status) {
 }
 
 
+
+async function openOsSettings() {
+  document.getElementById('os-settings-modal').style.display = 'flex';
+  await loadOsSettings();
+}
+function closeOsSettings() {
+  document.getElementById('os-settings-modal').style.display = 'none';
+}
+async function loadOsSettings() {
+  const pre = document.getElementById('os-settings-json');
+  const msg = document.getElementById('os-settings-msg');
+  msg.textContent = '';
+  try {
+    const r = await fetch('/api/v1/ax/settings/summary');
+    const j = await r.json();
+    pre.textContent = JSON.stringify(j, null, 2);
+    if (j.session) {
+      const badge = document.getElementById('session-badge');
+      if (badge) {
+        const role = j.session.role;
+        badge.textContent = role === 'main' ? ('主账号 ' + (j.session.email||'')) : '访客';
+        badge.className = role === 'main' ? 'main' : '';
+      }
+    }
+  } catch (e) {
+    pre.textContent = String(e);
+  }
+}
+async function osSettingsFirewallApply() {
+  const msg = document.getElementById('os-settings-msg');
+  try {
+    const r = await fetch('/api/v1/ax/settings/firewall/apply', { method: 'POST' });
+    const j = await r.json();
+    msg.textContent = r.ok ? '防火墙已应用' : (j.error||'失败');
+  } catch (e) { msg.textContent = String(e); }
+}
+async function osSettingsOfficeRefresh() {
+  const msg = document.getElementById('os-settings-msg');
+  try {
+    const r = await fetch('/api/v1/ax/auth/office-refresh', { method: 'POST' });
+    const j = await r.json();
+    msg.textContent = r.ok ? ('Office: ' + JSON.stringify(j.visibility||j)) : (j.error||'失败');
+    await loadOsSettings();
+  } catch (e) { msg.textContent = String(e); }
+}
+
 // ── Session gate (main / guest) ─────────────────
 async function refreshSessionUI() {
   try {
@@ -1126,6 +1173,25 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 });
 </script>
+
+
+<div class="modal-overlay" id="os-settings-modal" style="display:none">
+  <div class="modal" style="max-width:640px;max-height:85vh;overflow:auto">
+    <div class="modal-header">
+      <h2>系统设置</h2>
+      <button class="btn-icon" onclick="closeOsSettings()">✕</button>
+    </div>
+    <pre id="os-settings-json" style="white-space:pre-wrap;font-size:12px;background:var(--bg);padding:12px;border-radius:8px;border:1px solid var(--border);max-height:50vh;overflow:auto">加载中…</pre>
+    <div class="modal-actions" style="flex-wrap:wrap;gap:8px">
+      <button class="btn-secondary" onclick="loadOsSettings()">刷新</button>
+      <button class="btn-secondary" onclick="osSettingsFirewallApply()">应用防火墙</button>
+      <button class="btn-secondary" onclick="osSettingsOfficeRefresh()">Office 刷新</button>
+      <button class="btn-secondary" onclick="doGuest()">切访客</button>
+      <button class="btn-primary" onclick="closeOsSettings()">关闭</button>
+    </div>
+    <p id="os-settings-msg" style="color:var(--text-dim);font-size:12px;margin-top:8px"></p>
+  </div>
+</div>
 
 </body>
 </html>
