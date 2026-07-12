@@ -213,6 +213,11 @@ pub fn assess_action_risk(tool_name: &str, args: &Value) -> ActionRisk {
         // ── Worktree: always High (repo mutation) ────────────────────────────
         "worktree.create" | "worktree.remove" => ActionRisk::High,
 
+        // ── AGPK lifecycle mutations: always High (human choose; no sensitivity tiers).
+        // Read-only agpk.list/show/search/plan/verify stay Low via default arm.
+        // Session-first approval: im_conversation injects session_approved after human y/确认.
+        "agpk.install" | "agpk.upgrade" | "agpk.remove" => ActionRisk::High,
+
         // ── Team mutation: local registry, treat Low ─────────────────────────
         "team.create" | "team.delete" => ActionRisk::Low,
 

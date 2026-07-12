@@ -443,23 +443,45 @@ impl MessageHandlerCtx {
 
             // per-action 风险模型（§3.3）：按 (tool_name, args) 判本次动作效果，
             // 不按工具名预分类。High 且无 operator 放行 → L5 门挂起，停本轮循环。
+            // AGPK 会话优先：若本轮人消息已显式确认（y/确认），视为 session 已批，放行并注入入参。
+            let session_human_ack = human_session_ack_from_text(&input.text);
             let high_risk_calls: Vec<&agentx_soul::capability::ToolCall> = comp
                 .tool_calls
                 .iter()
                 .filter(|call| {
-                    crate::conversation::assess_action_risk(&call.name, &call.arguments)
-                        == crate::conversation::ActionRisk::High
-                        && !crate::conversation::operator_direct_execution_allowed()
+                    let risk = crate::conversation::assess_action_risk(&call.name, &call.arguments);
+                    if risk != crate::conversation::ActionRisk::High {
+                        return false;
+                    }
+                    if crate::conversation::operator_direct_execution_allowed() {
+                        return false;
+                    }
+                    // Session-first AGPK: human y/确认 clears the gate for this turn.
+                    if session_human_ack && is_agpk_lifecycle_mutation(&call.name) {
+                        return false;
+                    }
+                    true
                 })
                 .collect();
 
             if !high_risk_calls.is_empty() {
                 let tool_names: Vec<&str> =
                     high_risk_calls.iter().map(|c| c.name.as_str()).collect();
-                let reply = format!(
-                    "以下操作风险评估为 High，需要人工确认才能执行：{}。请确认后继续。",
-                    tool_names.join("、")
-                );
+                let has_agpk = tool_names.iter().any(|n| is_agpk_lifecycle_mutation(n));
+                let reply = if has_agpk {
+                    format!(
+                        "以下操作需要人确认（会话优先；无敏感级）：{}。\n\
+                         · 同意安装/升级/卸载：回复「确认」或 y\n\
+                         · 若包无 AHCP 签名：须显式 y 表示已知晓风险（安全提示）\n\
+                         · 本机 TTY 兜底：agentx agpk install … --local-prompt",
+                        tool_names.join("、")
+                    )
+                } else {
+                    format!(
+                        "以下操作风险评估为 High，需要人工确认才能执行：{}。请确认后继续。",
+                        tool_names.join("、")
+                    )
+                };
                 tracing::info!(
                     conversation_id = %conversation_id,
                     turn = turn,
@@ -477,7 +499,14 @@ impl MessageHandlerCtx {
             // Low-risk calls（或 operator 已放行的 High）：execute_tool_pub 已迁 async，直接 await。
             for call in &comp.tool_calls {
                 let call_name = call.name.clone();
-                let call_args = call.arguments.clone();
+                let mut call_args = call.arguments.clone();
+                // AGPK session channel: inject human approval into tool args.
+                if is_agpk_lifecycle_mutation(&call_name)
+                    && (session_human_ack
+                        || crate::conversation::operator_direct_execution_allowed())
+                {
+                    inject_agpk_session_approval(&mut call_args, session_human_ack);
+                }
                 let call_id = call.id.clone();
                 let result = executor.execute_tool_pub(&call_name, &call_args).await;
                 let result_json = serde_json::to_string(&result.output)
@@ -973,6 +1002,57 @@ fn urlencode(s: &str) -> String {
         .collect()
 }
 
+/// AGPK lifecycle mutations that require human approval (Spec D1/D6).
+fn is_agpk_lifecycle_mutation(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "agpk.install" | "agpk.upgrade" | "agpk.remove"
+    )
+}
+
+/// Session-first human ack: explicit y / yes / 确认 / 同意 / 批准.
+/// Also treats bare "y" as unsigned-ack for AHCP-unsigned packages.
+fn human_session_ack_from_text(text: &str) -> bool {
+    let t = text.trim().to_ascii_lowercase();
+    if t.is_empty() {
+        return false;
+    }
+    matches!(
+        t.as_str(),
+        "y" | "yes" | "ok" | "okay" | "confirm" | "approved" | "approve"
+    ) || t == "确认"
+        || t == "同意"
+        || t == "批准"
+        || t == "好"
+        || t == "可以"
+        || t.contains("确认安装")
+        || t.contains("确认升级")
+        || t.contains("确认卸载")
+        || t.contains("我已知晓")
+}
+
+/// Inject AGPK session approval fields into tool args (session channel preferred).
+fn inject_agpk_session_approval(args: &mut serde_json::Value, session_human_ack: bool) {
+    let obj = match args.as_object_mut() {
+        Some(o) => o,
+        None => {
+            *args = serde_json::json!({});
+            args.as_object_mut().expect("object")
+        }
+    };
+    obj.insert("confirmed".into(), serde_json::Value::Bool(true));
+    obj.insert("session_approved".into(), serde_json::Value::Bool(true));
+    obj.insert(
+        "approval_channel".into(),
+        serde_json::Value::String("session".into()),
+    );
+    // Explicit y / 确认 also covers unsigned AHCP ack (Spec D7).
+    if session_human_ack {
+        obj.insert("ack_unsigned".into(), serde_json::Value::Bool(true));
+        obj.insert("y".into(), serde_json::Value::Bool(true));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1019,6 +1099,26 @@ mod tests {
         assert_eq!(n.len(), 32);
         assert!(n.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(n, ImConversationClient::random_nonce());
+    }
+
+    #[test]
+    fn human_session_ack_detects_y_and_confirm() {
+        assert!(human_session_ack_from_text("y"));
+        assert!(human_session_ack_from_text("确认"));
+        assert!(human_session_ack_from_text("YES"));
+        assert!(!human_session_ack_from_text("later"));
+        assert!(is_agpk_lifecycle_mutation("agpk.install"));
+        assert!(!is_agpk_lifecycle_mutation("agpk.list"));
+    }
+
+    #[test]
+    fn inject_agpk_session_approval_sets_fields() {
+        let mut v = serde_json::json!({"path": "/tmp/pkg"});
+        inject_agpk_session_approval(&mut v, true);
+        assert_eq!(v["confirmed"], true);
+        assert_eq!(v["session_approved"], true);
+        assert_eq!(v["ack_unsigned"], true);
+        assert_eq!(v["approval_channel"], "session");
     }
 
     fn test_client(secret: &str) -> ImConversationClient {
