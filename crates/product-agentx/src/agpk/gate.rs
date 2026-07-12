@@ -560,6 +560,10 @@ mod tests {
                 vendor_name: None,
                 os: vec![],
                 arch: vec![],
+                provider_trust: None,
+                risk_flag: None,
+                scan_summary: None,
+                registration_channel: None,
             },
             AgpkOption {
                 option_id: "opt_02".into(),
@@ -582,6 +586,10 @@ mod tests {
                 vendor_name: None,
                 os: vec![],
                 arch: vec![],
+                provider_trust: None,
+                risk_flag: None,
+                scan_summary: None,
+                registration_channel: None,
             },
         ]
     }

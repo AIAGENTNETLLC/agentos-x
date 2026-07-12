@@ -340,6 +340,18 @@ pub struct AgpkOption {
     pub os: Vec<String>,
     #[serde(default)]
     pub arch: Vec<String>,
+    /// share 软件源信任标：unknown | site_account
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_trust: Option<String>,
+    /// elevated | standard | high
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_flag: Option<String>,
+    /// 扫描摘要（若有）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_summary: Option<String>,
+    /// web_anonymous | tool_authenticated
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_channel: Option<String>,
 }
 
 /// Options message / gate payload (Spec §6.2).

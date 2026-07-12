@@ -469,6 +469,7 @@ pub fn find_in_catalogs<'a>(
 /// Parse source_ref forms:
 /// - path:/abs/or/rel
 /// - catalog:<catalog_id>/<package_id>@<version>
+/// - share:agpk/<registration_id>@<version>
 /// - package_id@version  (implicit catalog search)
 /// - bare package_id
 /// - plain filesystem path (existing dir)
@@ -480,12 +481,26 @@ pub enum SourceRef {
         package_id: String,
         version: Option<String>,
     },
+    /// share software-source registration (metadata discovery; download still local HTTPS)
+    Share {
+        registration_id: String,
+        version: Option<String>,
+    },
 }
 
 pub fn parse_source_ref(input: &str) -> SourceRef {
     let s = input.trim();
     if let Some(rest) = s.strip_prefix("path:") {
         return SourceRef::Path(PathBuf::from(rest));
+    }
+    if let Some(rest) = s.strip_prefix("share:") {
+        // agpk/<registration_id>@<version>  or  <registration_id>@<version>
+        let rest = rest.strip_prefix("agpk/").unwrap_or(rest);
+        let (registration_id, version) = split_id_ver(rest);
+        return SourceRef::Share {
+            registration_id,
+            version,
+        };
     }
     if let Some(rest) = s.strip_prefix("catalog:") {
         // official/demo.signed@1.0.0  or  demo.signed@1.0.0
@@ -578,7 +593,171 @@ pub fn materialize_package_dir(
             })?;
             materialize_catalog_artifact(agpk_root, pkg)
         }
+        SourceRef::Share {
+            registration_id,
+            version: _,
+        } => {
+            let src = fetch_share_source(registration_id)?;
+            // Map share metadata to a synthetic CatalogPackage for existing tarball path
+            let pkg = CatalogPackage {
+                package_id: src.package_id.clone(),
+                name: src.name.clone(),
+                version: src.version.clone(),
+                summary: Some(src.summary.clone()),
+                ahcp_signed: src.ahcp_signed,
+                ahcp_badge: None,
+                os: src.os.clone(),
+                arch: src.arch.clone(),
+                artifact: super::types::CatalogArtifact {
+                    kind: "dir_tarball".into(),
+                    uri: src.download_uri.clone(),
+                    sha256: Some(src.sha256.clone()),
+                    size_bytes: None,
+                },
+                vendor: Some(super::types::AgpkVendor {
+                    name: src.vendor_name.clone(),
+                    url: None,
+                }),
+            };
+            materialize_catalog_artifact(agpk_root, &pkg)
+        }
     }
+}
+
+/// Share software-source row (public GET fields).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ShareAgpkSource {
+    pub registration_id: String,
+    pub package_id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub summary: String,
+    pub vendor_name: String,
+    pub download_uri: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub os: Vec<String>,
+    #[serde(default)]
+    pub arch: Vec<String>,
+    #[serde(default)]
+    pub ahcp_signed: bool,
+    #[serde(default)]
+    pub provider_trust: Option<String>,
+    #[serde(default)]
+    pub risk_flag: Option<String>,
+    #[serde(default)]
+    pub scan_summary: Option<String>,
+    #[serde(default)]
+    pub registration_channel: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+/// List discoverable share sources. Env `AGPK_SHARE_SOURCES_URL` = full GET URL.
+/// Failures return empty (caller continues with local catalogs).
+pub fn fetch_share_sources_list() -> Vec<ShareAgpkSource> {
+    let Ok(url) = std::env::var("AGPK_SHARE_SOURCES_URL") else {
+        return Vec::new();
+    };
+    let url = url.trim();
+    if url.is_empty() || !url.starts_with("https://") {
+        tracing::warn!("AGPK_SHARE_SOURCES_URL must be https://; ignoring");
+        return Vec::new();
+    }
+    match fetch_share_sources_url(url) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "share AGPK sources list failed");
+            Vec::new()
+        }
+    }
+}
+
+fn fetch_share_sources_url(url: &str) -> Result<Vec<ShareAgpkSource>, AgpkError> {
+    let client = http_client()?;
+    let resp = client.get(url).send().map_err(|e| {
+        AgpkError::new(
+            AgpkErrorCode::DownloadFailed,
+            format!("share sources GET {url}: {e}"),
+        )
+    })?;
+    if !resp.status().is_success() {
+        return Err(AgpkError::new(
+            AgpkErrorCode::DownloadFailed,
+            format!("share sources GET {url}: HTTP {}", resp.status()),
+        ));
+    }
+    let body: serde_json::Value = resp.json().map_err(|e| {
+        AgpkError::new(
+            AgpkErrorCode::DownloadFailed,
+            format!("share sources parse: {e}"),
+        )
+    })?;
+    let arr = body
+        .get("sources")
+        .cloned()
+        .unwrap_or_else(|| body.clone());
+    let list: Vec<ShareAgpkSource> = serde_json::from_value(arr).map_err(|e| {
+        AgpkError::new(
+            AgpkErrorCode::InvalidPackage,
+            format!("share sources schema: {e}"),
+        )
+    })?;
+    Ok(list)
+}
+
+/// GET one source by id. Uses `AGPK_SHARE_SOURCE_GET_URL` template with `{id}` or
+/// derives from `AGPK_SHARE_SOURCES_URL` by appending `/{id}`.
+pub fn fetch_share_source(registration_id: &str) -> Result<ShareAgpkSource, AgpkError> {
+    let url = if let Ok(tmpl) = std::env::var("AGPK_SHARE_SOURCE_GET_URL") {
+        tmpl.replace("{id}", registration_id)
+    } else if let Ok(list_url) = std::env::var("AGPK_SHARE_SOURCES_URL") {
+        let base = list_url.trim_end_matches('/');
+        // list URL ends with /sources → /sources/:id
+        format!("{base}/{registration_id}")
+    } else {
+        return Err(AgpkError::new(
+            AgpkErrorCode::SourceUnsupported,
+            "AGPK_SHARE_SOURCES_URL not set for share: install",
+        ));
+    };
+    if !url.starts_with("https://") {
+        return Err(AgpkError::new(
+            AgpkErrorCode::SourceUnsupported,
+            "share source GET must be https://",
+        ));
+    }
+    let client = http_client()?;
+    let resp = client.get(&url).send().map_err(|e| {
+        AgpkError::new(
+            AgpkErrorCode::DownloadFailed,
+            format!("share source GET {url}: {e}"),
+        )
+    })?;
+    if !resp.status().is_success() {
+        return Err(AgpkError::new(
+            AgpkErrorCode::NotFound,
+            format!("share source {registration_id}: HTTP {}", resp.status()),
+        ));
+    }
+    let body: serde_json::Value = resp.json().map_err(|e| {
+        AgpkError::new(
+            AgpkErrorCode::DownloadFailed,
+            format!("share source parse: {e}"),
+        )
+    })?;
+    let src_val = body.get("source").cloned().unwrap_or(body);
+    serde_json::from_value(src_val).map_err(|e| {
+        AgpkError::new(
+            AgpkErrorCode::InvalidPackage,
+            format!("share source schema: {e}"),
+        )
+    })
+}
+
+pub fn share_source_ref(registration_id: &str, version: &str) -> String {
+    format!("share:agpk/{registration_id}@{version}")
 }
 
 fn materialize_catalog_artifact(

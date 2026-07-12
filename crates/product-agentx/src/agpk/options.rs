@@ -1,7 +1,7 @@
 //! list_options aggregation (Spec v2.1 §12).
 
 use super::approval::unsigned_security_prompt;
-use super::catalog::{load_catalogs, source_ref_string};
+use super::catalog::{fetch_share_sources_list, load_catalogs, share_source_ref, source_ref_string};
 use super::gate::{create_options_gate, GateStore};
 use super::preinstall::discover_preinstalls;
 use super::store::AgpkStore;
@@ -49,6 +49,10 @@ pub fn list_options(
             vendor_name: Some("AgentNet".into()),
             os: vec!["agentos-x-desktop".into(), "agentos-x-server".into()],
             arch: vec![],
+            provider_trust: None,
+            risk_flag: None,
+            scan_summary: None,
+            registration_channel: None,
         });
     }
 
@@ -83,6 +87,10 @@ pub fn list_options(
                 vendor_name: None,
                 os: vec![],
                 arch: vec![],
+                provider_trust: None,
+                risk_flag: None,
+                scan_summary: None,
+                registration_channel: None,
             });
         }
     }
@@ -130,8 +138,72 @@ pub fn list_options(
                 vendor_name: pkg.vendor.as_ref().map(|v| v.name.clone()),
                 os: pkg.os.clone(),
                 arch: pkg.arch.clone(),
+                provider_trust: None,
+                risk_flag: None,
+                scan_summary: None,
+                registration_channel: None,
             });
         }
+    }
+
+    // Share software sources (healthy|degraded public list)
+    for src in fetch_share_sources_list() {
+        let already = options.iter().any(|o| {
+            o.package_id == src.package_id && o.installed_version.as_deref() == Some(&src.version)
+        });
+        let risk = src.risk_flag.clone().unwrap_or_else(|| "elevated".into());
+        let trust = src
+            .provider_trust
+            .clone()
+            .unwrap_or_else(|| "unknown".into());
+        let mut summary = src.summary.clone();
+        if summary.is_empty() {
+            summary = format!("share · trust={trust} · risk={risk}");
+        } else {
+            summary = format!("{summary} · trust={trust} · risk={risk}");
+        }
+        if let Some(scan) = &src.scan_summary {
+            summary = format!("{summary} · scan: {scan}");
+        }
+        let unsigned = !src.ahcp_signed;
+        options.push(AgpkOption {
+            option_id: String::new(),
+            ordinal: 0,
+            title: src.name.clone(),
+            summary: Some(summary),
+            package_id: src.package_id.clone(),
+            version: src.version.clone(),
+            source: "agent_package".into(),
+            source_ref: share_source_ref(&src.registration_id, &src.version),
+            ahcp_signed: src.ahcp_signed,
+            ahcp_badge: None,
+            installed: already,
+            installed_version: if already {
+                Some(src.version.clone())
+            } else {
+                None
+            },
+            replaceable: true,
+            immutable: false,
+            actions_allowed: if already {
+                vec!["upgrade".into(), "remove".into()]
+            } else {
+                vec!["install".into()]
+            },
+            security_prompt: if unsigned {
+                Some(unsigned_security_prompt(&src.package_id, &src.name))
+            } else {
+                None
+            },
+            size_bytes: None,
+            vendor_name: Some(src.vendor_name.clone()),
+            os: src.os.clone(),
+            arch: src.arch.clone(),
+            provider_trust: src.provider_trust.clone(),
+            risk_flag: src.risk_flag.clone(),
+            scan_summary: src.scan_summary.clone(),
+            registration_channel: src.registration_channel.clone(),
+        });
     }
 
     // Query filter
