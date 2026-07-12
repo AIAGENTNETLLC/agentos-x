@@ -612,11 +612,22 @@ fn run_install_script(
 mod tests {
     use super::*;
     use crate::agpk::pack::scaffold_sample;
+    use crate::human_session::{save_session, HumanSession, SessionRole};
     use tempfile::tempdir;
+
+    fn with_main_home(home: &std::path::Path) {
+        std::env::set_var("AGENTX_HOME", home);
+        let mut s = HumanSession::guest();
+        s.role = SessionRole::Main;
+        s.principal_id = Some("human:agpk-test".into());
+        s.office_unlocked = false;
+        save_session(home, &s).unwrap();
+    }
 
     #[test]
     fn install_requires_approval() {
         let dir = tempdir().unwrap();
+        with_main_home(dir.path());
         let store = AgpkStore::new(dir.path().join("agpk"));
         let svc = AgpkService::with_store(store);
         let pkg = dir.path().join("pkg");
@@ -629,11 +640,13 @@ mod tests {
             r.error.as_ref().unwrap()["error"],
             "approval_unavailable"
         );
+        std::env::remove_var("AGENTX_HOME");
     }
 
     #[test]
     fn install_unsigned_with_ack() {
         let dir = tempdir().unwrap();
+        with_main_home(dir.path());
         let store = AgpkStore::new(dir.path().join("agpk"));
         let svc = AgpkService::with_store(store);
         let pkg = dir.path().join("pkg");
@@ -664,11 +677,13 @@ mod tests {
             )
             .unwrap();
         assert!(rm.ok);
+        std::env::remove_var("AGENTX_HOME");
     }
 
     #[test]
     fn install_unsigned_without_ack_fails() {
         let dir = tempdir().unwrap();
+        with_main_home(dir.path());
         let store = AgpkStore::new(dir.path().join("agpk"));
         let svc = AgpkService::with_store(store);
         let pkg = dir.path().join("pkg");
@@ -686,5 +701,35 @@ mod tests {
             .unwrap();
         assert!(!r.ok);
         assert_eq!(r.error.as_ref().unwrap()["error"], "unsigned_ack_required");
+        std::env::remove_var("AGENTX_HOME");
+    }
+
+    #[test]
+    fn install_rejected_for_guest_session() {
+        let dir = tempdir().unwrap();
+        std::env::set_var("AGENTX_HOME", dir.path());
+        // 显式 guest 会话
+        save_session(dir.path(), &HumanSession::guest()).unwrap();
+        let store = AgpkStore::new(dir.path().join("agpk"));
+        let svc = AgpkService::with_store(store);
+        let pkg = dir.path().join("pkg");
+        scaffold_sample(&pkg, "demo.guest", "G", "1.0.0", false).unwrap();
+        let err = svc
+            .install(
+                &pkg,
+                &ApprovalInput {
+                    confirmed: true,
+                    session_approved: true,
+                    ack_unsigned: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("main account") || msg.contains("guest"),
+            "unexpected: {msg}"
+        );
+        std::env::remove_var("AGENTX_HOME");
     }
 }

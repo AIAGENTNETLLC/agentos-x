@@ -11,8 +11,8 @@ use cosmic_applet_agentx::chat_core::{
     CapacityInfo, ChatMessage, HumanSessionInfo, OsSettingsInfo, PROTOCOL_IDS, PROTOCOL_LABELS,
     build_history, fetch_capacity, fetch_human_session, fetch_llm_config, fetch_os_settings,
     main_login, office_refresh, push_stream, save_llm_config, send_chat, session_renew,
-    settings_apply_dhcp, settings_firewall_apply, settings_set_hostname, settings_set_timezone,
-    settings_ssh_enable, switch_guest,
+    settings_apply_dhcp, settings_firewall_apply, settings_set_hostname, settings_set_locale_lang,
+    settings_set_timezone, settings_ssh_enable, switch_guest,
 };
 use cosmic_applet_agentx::{fl, i18n};
 use cosmic::{
@@ -138,6 +138,8 @@ enum Message {
     OsSshEnable,
     OsApplyDhcp,
     OsFirewallApply,
+    OsLocaleZh,
+    OsLocaleEn,
     OsActionDone(Result<String, String>),
 }
 
@@ -526,6 +528,24 @@ impl cosmic::Application for AgentXApplet {
                     Action::App(Message::OsActionDone(r.map(|_| "防火墙已应用".into())))
                 })
             }
+            Message::OsLocaleZh => {
+                if self.os_settings_busy {
+                    return Task::none();
+                }
+                self.os_settings_busy = true;
+                Task::perform(settings_set_locale_lang("zh-CN".into()), |r| {
+                    Action::App(Message::OsActionDone(r.map(|_| "区域 → 中文".into())))
+                })
+            }
+            Message::OsLocaleEn => {
+                if self.os_settings_busy {
+                    return Task::none();
+                }
+                self.os_settings_busy = true;
+                Task::perform(settings_set_locale_lang("en".into()), |r| {
+                    Action::App(Message::OsActionDone(r.map(|_| "区域 → English".into())))
+                })
+            }
             Message::OsActionDone(result) => {
                 self.os_settings_busy = false;
                 match result {
@@ -814,6 +834,11 @@ impl AgentXApplet {
                 button::standard("启用SSH").on_press(Message::OsSshEnable),
                 button::standard("防火墙").on_press(Message::OsFirewallApply),
                 button::standard("Office刷新").on_press(Message::DoOfficeRefresh),
+            ]
+            .spacing(4),
+            row![
+                button::standard("中文").on_press(Message::OsLocaleZh),
+                button::standard("English").on_press(Message::OsLocaleEn),
             ]
             .spacing(4),
             text(

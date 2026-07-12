@@ -522,7 +522,11 @@ pub fn product_id_usable(session: &HumanSession, product_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// 串行化改 env 的集成测，避免并行互踩 IM/entitlement URL。
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn tmp_home() -> PathBuf {
         let n = SystemTime::now()
@@ -622,5 +626,147 @@ mod tests {
         assert!(product_id_allowed(&s, "office.hr"));
         assert!(!product_id_usable(&s, "office.hr"));
         assert!(product_id_usable(&s, "im"));
+    }
+
+    #[test]
+    fn office_unlock_flag_roundtrip() {
+        let home = tmp_home();
+        let mut s = HumanSession::guest();
+        s.role = SessionRole::Main;
+        s.principal_id = Some("human:u".into());
+        save_session(&home, &s).unwrap();
+        set_office_unlocked(&home, true).unwrap();
+        assert!(home.join("office/unlocked.flag").is_file());
+        assert!(load_session(&home).unwrap().office_unlocked);
+        set_office_unlocked(&home, false).unwrap();
+        assert!(!home.join("office/unlocked.flag").is_file());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// 付费权益 URL 探测：JSON office_unlocked=true → 写 flag 并返回 true。
+    #[tokio::test]
+    async fn entitlement_url_unlocks_and_persists_flag() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = ENV_LOCK.lock().unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/entitlement/office"))
+            .and(header("authorization", "Bearer tok-main"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "office_unlocked": true,
+                "entitled": true
+            })))
+            .mount(&server)
+            .await;
+
+        let home = tmp_home();
+        let mut s = HumanSession::guest();
+        s.role = SessionRole::Main;
+        s.principal_id = Some("human:pay".into());
+        s.access_token = Some("tok-main".into());
+        s.office_unlocked = false;
+        save_session(&home, &s).unwrap();
+
+        let url = format!("{}/entitlement/office", server.uri());
+        std::env::set_var("AGENTX_OFFICE_ENTITLEMENT_URL", &url);
+        // 清除 env unlock 干扰
+        std::env::remove_var("AGENTX_OFFICE_UNLOCKED");
+
+        let home2 = home.clone();
+        let ok = tokio::task::spawn_blocking(move || probe_office_unlocked_in_home(Some(&home2)))
+            .await
+            .unwrap();
+        assert!(ok, "entitlement should unlock office");
+        assert!(
+            home.join("office/unlocked.flag").is_file(),
+            "flag should be written after paid entitlement"
+        );
+        std::env::remove_var("AGENTX_OFFICE_ENTITLEMENT_URL");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// IM account-login 成功路径（wiremock 假 IM）。
+    #[tokio::test]
+    async fn main_login_via_mock_im_account_login() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = ENV_LOCK.lock().unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/im/auth/account-login"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "principal_id": "human:mock-user",
+                "session_id": "sess-1",
+                "refresh_token": "rt-1",
+                "access_token": "at-1",
+                "operator_session_token": "op-1"
+            })))
+            .mount(&server)
+            .await;
+
+        let home = tmp_home();
+        std::env::set_var("AGENTX_IM_API_BASE", server.uri());
+        // 避免树根 SESSION_DEVICE 外呼拖死（best-effort 失败仍应登录成功）
+        std::env::remove_var("AGENTX_ROOT_SESSION_BASE");
+        std::env::remove_var("AGENTX_OFFICE_UNLOCKED");
+
+        let home2 = home.clone();
+        let session = tokio::task::spawn_blocking(move || {
+            login_main_with_im(&home2, "user@example.com", "secret-pass")
+        })
+        .await
+        .unwrap()
+        .expect("login should succeed against mock IM");
+
+        assert_eq!(session.role, SessionRole::Main);
+        assert_eq!(session.principal_id.as_deref(), Some("human:mock-user"));
+        assert_eq!(session.email.as_deref(), Some("user@example.com"));
+        assert!(session.visibility().im_usable);
+        assert!(session.visibility().office_visible);
+        assert!(!session.visibility().office_usable); // 未付费锁
+
+        let loaded = load_session(&home).unwrap();
+        assert_eq!(loaded.role, SessionRole::Main);
+
+        std::env::remove_var("AGENTX_IM_API_BASE");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// 错误密码 → IM HTTP 非 2xx。
+    #[tokio::test]
+    async fn main_login_rejects_bad_credentials() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = ENV_LOCK.lock().unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/im/auth/account-login"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+                "error": "invalid_credentials"
+            })))
+            .mount(&server)
+            .await;
+
+        let home = tmp_home();
+        std::env::set_var("AGENTX_IM_API_BASE", server.uri());
+        let home2 = home.clone();
+        let err = tokio::task::spawn_blocking(move || {
+            login_main_with_im(&home2, "bad@example.com", "wrong")
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+        match err {
+            HumanSessionError::ImHttp { status, .. } => assert_eq!(status, 401),
+            other => panic!("expected ImHttp, got {other:?}"),
+        }
+        // 失败不得写成 Main
+        assert_eq!(load_session(&home).unwrap().role, SessionRole::Guest);
+        std::env::remove_var("AGENTX_IM_API_BASE");
+        let _ = fs::remove_dir_all(&home);
     }
 }

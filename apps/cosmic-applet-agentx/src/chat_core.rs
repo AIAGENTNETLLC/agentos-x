@@ -404,6 +404,25 @@ pub async fn settings_firewall_apply() -> Result<(), String> {
     }
 }
 
+/// 按语言代码联动 locale/keymap（zh-CN / en）。
+pub async fn settings_set_locale_lang(language: String) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/settings/locale"))
+        .json(&serde_json::json!({ "language": language }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(resp.text().await.unwrap_or_else(|_| "locale failed".into()))
+    }
+}
+
 // ─── HTTP：对话 ───────────────────────────────────────────────────────────────
 
 pub async fn send_chat(message: String, history: Vec<(bool, String)>) -> Result<String, String> {
