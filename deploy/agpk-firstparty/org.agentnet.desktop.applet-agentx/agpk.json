@@ -1,0 +1,22 @@
+{
+  "agpk_version": "1.0",
+  "id": "org.agentnet.desktop.applet-agentx",
+  "name": "AgentX COSMIC Applet",
+  "version": "1.0.0",
+  "os": ["agentos-x-desktop"],
+  "arch": ["x86_64", "aarch64"],
+  "vendor": {"name": "AIAGENTNET LLC", "url": "https://www.aiagentnet.cloud"},
+  "source_class": "agent_package",
+  "ahcp": {
+    "signed": true,
+    "surface": "surface.json",
+    "badge": "partial",
+    "signature": "agentnet-firstparty-dev"
+  },
+  "lifecycle": {
+    "install": {"method": "cli", "entry": ["sh", "INSTALL"]},
+    "uninstall": {"method": "cli", "entry": ["sh", "UNINSTALL"]}
+  },
+  "cli": {"apt_style": true, "provides": ["cosmic-applet-agentx"]},
+  "description": "First-party COSMIC panel applet entry package for AgentX on desktop"
+}

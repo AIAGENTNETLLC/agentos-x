@@ -1,0 +1,17 @@
+#!/bin/sh
+# AGPK-installed agentx launcher
+if [ -n "$AGPK_AGENTX_BIN" ] && [ -x "$AGPK_AGENTX_BIN" ]; then
+  exec "$AGPK_AGENTX_BIN" "$@"
+fi
+if command -v agentx >/dev/null 2>&1; then
+  # avoid recursion if this wrapper is first on PATH
+  REAL=$(command -v -a agentx 2>/dev/null | tail -n +2 | head -1)
+  if [ -n "$REAL" ] && [ -x "$REAL" ]; then
+    exec "$REAL" "$@"
+  fi
+fi
+if [ -x /opt/agentx/bin/agentx ]; then
+  exec /opt/agentx/bin/agentx "$@"
+fi
+echo "agentx binary not found; set AGPK_AGENTX_BIN or install AgentOS X" >&2
+exit 127

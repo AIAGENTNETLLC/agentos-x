@@ -1,0 +1,4 @@
+#!/bin/sh
+set -e
+mkdir -p "$AGPK_INSTALL_ROOT"
+cp -R payload/* "$AGPK_INSTALL_ROOT/"

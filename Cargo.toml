@@ -6,6 +6,7 @@ members = [
   "apps/cosmic-applet-agentx",
   "crates/ffi-agentx-core",
   "crates/product-agentx",
+  "crates/agpk-sdk",
   "crates/agentx-mechanism",
   "crates/agentx-soul",
   "crates/office-suite-core",
