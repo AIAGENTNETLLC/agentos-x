@@ -307,18 +307,68 @@ pub fn office_entitled_from_json(v: &serde_json::Value) -> bool {
     false
 }
 
-/// 向树根查询 Office/AgentOS 权益（主路径）。
-///
-/// 配置：
-/// - `AGENTX_TREE_ROOT_BASE`（或 `AGENTX_ROOT_IDENTITY_BASE`）
-/// - Bearer：`AGENTX_ROOT_FACTS_TOKEN` 优先，否则会话 operator/access 票
-///
-/// 查询顺序：
-/// 1. `GET {base}/api/v1/root-commercial/facts?account_id=`（有 account_id）
-/// 2. `GET {base}/api/v1/office/entitlement?email=` 或 `?account_id=`（AgentOS 客户端契约）
-/// 3. 兼容完整 URL `AGENTX_OFFICE_ENTITLEMENT_URL`
-///
-/// 返回：`Some(true/false)` 查询成功；`None` 未配置或网络失败（不伪造已购）。
+/// 从 operator JWT 载荷解析树根 `account_id`（不验签，只读 claims）。
+/// 约定：`sub` = `human:{account_id}` 或 `account_id` 字段。
+pub fn account_id_from_operator_jwt(token: &str) -> Option<String> {
+    let mut parts = token.split('.');
+    let _hdr = parts.next()?;
+    let payload_b64 = parts.next()?;
+    let payload = base64url_decode(payload_b64)?;
+    let v: serde_json::Value = serde_json::from_slice(&payload).ok()?;
+    if let Some(aid) = v
+        .get("account_id")
+        .or_else(|| v.get("accountId"))
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(aid.to_string());
+    }
+    let sub = v.get("sub").and_then(|x| x.as_str()).map(str::trim)?;
+    if let Some(rest) = sub.strip_prefix("human:") {
+        let rest = rest.trim();
+        if !rest.is_empty() {
+            return Some(rest.to_string());
+        }
+    }
+    if !sub.is_empty() && !sub.contains(':') {
+        return Some(sub.to_string());
+    }
+    None
+}
+
+fn base64url_decode(input: &str) -> Option<Vec<u8>> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    URL_SAFE_NO_PAD.decode(input).ok().or_else(|| {
+        let mut s = input.replace('-', "+").replace('_', "/");
+        while s.len() % 4 != 0 {
+            s.push('=');
+        }
+        base64::engine::general_purpose::STANDARD.decode(s).ok()
+    })
+}
+
+/// 解析会话上的树根 account_id（字段或 operator JWT）。
+pub fn resolve_account_id(session: &HumanSession) -> Option<String> {
+    if let Some(a) = session
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(a.to_string());
+    }
+    session
+        .operator_session_token
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .and_then(account_id_from_operator_jwt)
+}
+
+/// 向树根查询 Office 权益。**主路径 = ROOT_ENTITLEMENT**  
+/// `GET {base}/api/v1/root-commercial/facts?account_id=`  
+/// Bearer 优先 `AGENTX_ROOT_FACTS_TOKEN`。  
+/// 可选：`AGENTX_OFFICE_ENTITLEMENT_URL` 完整 URL（非契约）。
 pub fn query_tree_root_office_entitlement(session: &HumanSession) -> Option<bool> {
     if session.role != SessionRole::Main {
         return Some(false);
@@ -329,50 +379,32 @@ pub fn query_tree_root_office_entitlement(session: &HumanSession) -> Option<bool
         .build()
         .ok()?;
 
-    let mut urls: Vec<String> = Vec::new();
-    if let Some(base) = tree_root_base() {
-        if let Some(acct) = session
-            .account_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            urls.push(format!(
-                "{base}/api/v1/root-commercial/facts?account_id={}",
-                urlencoding_loose(acct)
-            ));
-            urls.push(format!(
-                "{base}/api/v1/office/entitlement?account_id={}",
-                urlencoding_loose(acct)
-            ));
-        }
-        if let Some(email) = session
-            .email
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            urls.push(format!(
-                "{base}/api/v1/office/entitlement?email={}",
-                urlencoding_loose(email)
-            ));
-        }
-    }
-    if let Ok(full) = std::env::var("AGENTX_OFFICE_ENTITLEMENT_URL") {
-        let full = full.trim();
-        if !full.is_empty() {
-            urls.push(full.to_string());
-        }
-    }
-    if urls.is_empty() {
-        return None;
-    }
+    let account_id = resolve_account_id(session);
 
-    for url in urls {
+    // ① 契约主路径（必须 account_id）
+    if let (Some(base), Some(acct)) = (tree_root_base(), account_id.as_deref()) {
+        let url = format!(
+            "{base}/api/v1/root-commercial/facts?account_id={}",
+            urlencoding_loose(acct)
+        );
         if let Ok(resp) = client.get(&url).bearer_auth(&bearer).send() {
             if resp.status().is_success() {
                 if let Ok(v) = resp.json::<serde_json::Value>() {
                     return Some(office_entitled_from_json(&v));
+                }
+            }
+        }
+    }
+
+    // ② 可选完整 URL（测试/过渡）
+    if let Ok(full) = std::env::var("AGENTX_OFFICE_ENTITLEMENT_URL") {
+        let full = full.trim();
+        if !full.is_empty() {
+            if let Ok(resp) = client.get(full).bearer_auth(&bearer).send() {
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<serde_json::Value>() {
+                        return Some(office_entitled_from_json(&v));
+                    }
                 }
             }
         }
@@ -536,13 +568,17 @@ pub fn login_main_with_im(
         .or(parsed.access_token.clone())
         .or(parsed.token.clone())
         .filter(|s| !s.is_empty());
-    let account_id = parsed
+    let mut account_id = parsed
         .account_id
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            // 部分响应嵌套 shared_principal / account
-            None
-        });
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    if account_id.is_none() {
+        if let Some(ref op) = operator {
+            account_id = account_id_from_operator_jwt(op);
+        }
+    }
     let session = HumanSession {
         role: SessionRole::Main,
         principal_id: Some(parsed.principal_id),
@@ -553,10 +589,10 @@ pub fn login_main_with_im(
         operator_session_token: operator,
         access_token: access,
         updated_at: Utc::now(),
-        office_unlocked: false, // 先落会话再探测树根，避免未登录态误判
+        office_unlocked: false,
     };
     save_session(home, &session)?;
-    // 登录后立即按树根权益刷新 Office 开权
+    // 登录后：resolve account_id + GET root-commercial/facts
     let session = refresh_office_unlock(home).unwrap_or(session);
     Ok(session)
 }
@@ -599,13 +635,17 @@ pub fn renew_session_access(home: &Path) -> Result<HumanSession, HumanSessionErr
     }
 }
 
-/// 刷新本机 office_unlocked：优先树根 entitlement，再叠加本地次要信号。
+/// 刷新本机 office_unlocked：优先树根 commercial facts，再叠加本地次要信号。
 pub fn refresh_office_unlock(home: &Path) -> Result<HumanSession, HumanSessionError> {
     let mut s = load_session(home)?;
     if s.role != SessionRole::Main {
         return Err(HumanSessionError::NotMain);
     }
-    // 显式先打树根（写入 flag 若已购）
+    if s.account_id.as_deref().unwrap_or("").is_empty() {
+        if let Some(aid) = resolve_account_id(&s) {
+            s.account_id = Some(aid);
+        }
+    }
     if let Some(true) = query_tree_root_office_entitlement(&s) {
         let _ = write_office_unlocked_flag(home, true);
         s.office_unlocked = true;
@@ -846,19 +886,36 @@ mod tests {
         })));
     }
 
-    /// 树根 commercial facts 形态：已购 agentos_x → refresh 开权。
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    #[test]
+    fn account_id_from_operator_jwt_sub_human_prefix() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let payload =
+            URL_SAFE_NO_PAD.encode(br#"{"sub":"human:acct_from_jwt","account_id":"acct_from_jwt"}"#);
+        let token = format!("eyJhbGciOiJub25lIn0.{payload}.x");
+        assert_eq!(
+            account_id_from_operator_jwt(&token).as_deref(),
+            Some("acct_from_jwt")
+        );
+    }
+
+    /// 树根 commercial facts：已购 agentos_x → refresh 开权。
     #[tokio::test]
     async fn tree_root_facts_unlocks_office_for_main() {
         use wiremock::matchers::{method, path, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/api/v1/root-commercial/facts"))
             .and(query_param("account_id", "acct_paid_1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "account": { "account_id": "acct_paid_1", "email": "p@example.com" },
                 "entitlements": [{
                     "product_line": "agentos_x",
                     "status": "paid_active",
@@ -879,6 +936,7 @@ mod tests {
         save_session(&home, &s).unwrap();
 
         std::env::set_var("AGENTX_TREE_ROOT_BASE", server.uri());
+        std::env::set_var("AGENTX_ROOT_FACTS_TOKEN", "facts-tok");
         std::env::remove_var("AGENTX_OFFICE_UNLOCKED");
         std::env::remove_var("AGENTX_OFFICE_ENTITLEMENT_URL");
 
@@ -891,23 +949,27 @@ mod tests {
         assert!(home.join("office/unlocked.flag").is_file());
 
         std::env::remove_var("AGENTX_TREE_ROOT_BASE");
+        std::env::remove_var("AGENTX_ROOT_FACTS_TOKEN");
         let _ = fs::remove_dir_all(&home);
     }
 
-    /// 树根明确未购 → Main 仍锁。
+    /// 树根 facts 未购 → Main 仍锁。
     #[tokio::test]
     async fn tree_root_not_entitled_keeps_office_locked() {
-        use wiremock::matchers::{method, path};
+        use wiremock::matchers::{method, path, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/api/v1/office/entitlement"))
+            .and(path("/api/v1/root-commercial/facts"))
+            .and(query_param("account_id", "acct_free_1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "entitlementStatus": "free_active",
-                "planId": "personal_free",
-                "office_unlocked": false
+                "entitlements": [{
+                    "product_line": "website",
+                    "status": "active",
+                    "plan_id": "personal_free"
+                }]
             })))
             .mount(&server)
             .await;
@@ -916,12 +978,14 @@ mod tests {
         let mut s = HumanSession::guest();
         s.role = SessionRole::Main;
         s.principal_id = Some("human:free".into());
+        s.account_id = Some("acct_free_1".into());
         s.email = Some("free@example.com".into());
         s.access_token = Some("tok".into());
         s.office_unlocked = false;
         save_session(&home, &s).unwrap();
 
         std::env::set_var("AGENTX_TREE_ROOT_BASE", server.uri());
+        std::env::set_var("AGENTX_ROOT_FACTS_TOKEN", "facts-tok");
         std::env::remove_var("AGENTX_OFFICE_UNLOCKED");
         std::env::remove_var("AGENTX_OFFICE_ENTITLEMENT_URL");
 
@@ -935,16 +999,17 @@ mod tests {
         assert!(refreshed.visibility().office_visible);
 
         std::env::remove_var("AGENTX_TREE_ROOT_BASE");
+        std::env::remove_var("AGENTX_ROOT_FACTS_TOKEN");
         let _ = fs::remove_dir_all(&home);
     }
 
-    /// 兼容完整 URL 钩子（非主语义，仍可工作）。
+    /// 可选完整 URL 钩子（无 account_id 时仍可用）。
     #[tokio::test]
     async fn entitlement_url_unlocks_and_persists_flag() {
         use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/entitlement/office"))
@@ -974,11 +1039,77 @@ mod tests {
             .await
             .unwrap();
         assert!(ok, "entitlement should unlock office");
-        assert!(
-            home.join("office/unlocked.flag").is_file(),
-            "flag should be written after paid entitlement"
-        );
+        assert!(home.join("office/unlocked.flag").is_file());
         std::env::remove_var("AGENTX_OFFICE_ENTITLEMENT_URL");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// 诚实 E2E：IM 无 account_id，operator JWT 提供 sub → facts 已购 → login 后 office_unlocked。
+    #[tokio::test]
+    async fn main_login_then_tree_root_facts_unlocks_without_seeded_account_id() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = env_lock();
+        let server = MockServer::start().await;
+        let op_payload =
+            URL_SAFE_NO_PAD.encode(br#"{"sub":"human:acct_e2e_paid","account_id":"acct_e2e_paid"}"#);
+        let operator_jwt = format!("eyJhbGciOiJub25lIn0.{op_payload}.sig");
+
+        Mock::given(method("POST"))
+            .and(path("/api/v1/im/auth/account-login"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "principal_id": "human:e2e-user",
+                "session_id": "sess-e2e",
+                "refresh_token": "rt-e2e",
+                "access_token": "",
+                "token": "",
+                "operator_session_token": operator_jwt
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/root-commercial/facts"))
+            .and(query_param("account_id", "acct_e2e_paid"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "entitlements": [{
+                    "product_line": "agentos_x",
+                    "status": "paid_active",
+                    "plan_id": "agentos_pro_monthly"
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let home = tmp_home();
+        std::env::set_var("AGENTX_IM_API_BASE", server.uri());
+        std::env::set_var("AGENTX_TREE_ROOT_BASE", server.uri());
+        std::env::set_var("AGENTX_ROOT_FACTS_TOKEN", "facts-service-tok");
+        std::env::remove_var("AGENTX_OFFICE_UNLOCKED");
+        std::env::remove_var("AGENTX_OFFICE_ENTITLEMENT_URL");
+        std::env::remove_var("AGENTX_ROOT_SESSION_BASE");
+
+        let home2 = home.clone();
+        let session = tokio::task::spawn_blocking(move || {
+            login_main_with_im(&home2, "paid@example.com", "secret-pass")
+        })
+        .await
+        .unwrap()
+        .expect("login");
+
+        assert_eq!(session.account_id.as_deref(), Some("acct_e2e_paid"));
+        assert!(
+            session.office_unlocked,
+            "login must unlock via operator-JWT account_id + root-commercial/facts"
+        );
+        assert!(session.visibility().office_usable);
+        assert!(home.join("office/unlocked.flag").is_file());
+
+        std::env::remove_var("AGENTX_IM_API_BASE");
+        std::env::remove_var("AGENTX_TREE_ROOT_BASE");
+        std::env::remove_var("AGENTX_ROOT_FACTS_TOKEN");
         let _ = fs::remove_dir_all(&home);
     }
 
@@ -988,7 +1119,7 @@ mod tests {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/api/v1/im/auth/account-login"))
@@ -1036,7 +1167,7 @@ mod tests {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/api/v1/im/auth/account-login"))
@@ -1081,7 +1212,7 @@ mod tests {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = env_lock();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/api/v1/session"))
