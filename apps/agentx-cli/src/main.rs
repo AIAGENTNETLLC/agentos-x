@@ -727,6 +727,14 @@ enum AgpkAction {
         #[arg(long)]
         package_id: Option<String>,
     },
+    /// Invoke a registered command by id (A0 C4 first-class use).
+    Invoke {
+        /// Command id from list-commands (e.g. demo.cli.run).
+        command_id: String,
+        /// Optional JSON object string of extra args (default {}).
+        #[arg(long, default_value = "{}")]
+        args: String,
+    },
     /// Show one package by id/name.
     Show {
         id: String,
@@ -3726,6 +3734,12 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                             "package_id": package_id,
                         }))?
                     );
+                }
+                AgpkAction::Invoke { command_id, args } => {
+                    let args_v: serde_json::Value = serde_json::from_str(&args)
+                        .unwrap_or_else(|_| serde_json::json!({}));
+                    let out = svc.invoke(&command_id, &args_v)?;
+                    println!("{}", serde_json::to_string_pretty(&out)?);
                 }
                 AgpkAction::Show { id } => {
                     let pkg = svc.show(&id)?;

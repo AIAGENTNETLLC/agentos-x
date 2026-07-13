@@ -268,7 +268,7 @@ pub struct InstalledPackage {
     pub immutable: bool,
 }
 
-/// One invokable command after install (A0 C3).
+/// One invokable command after install (A0 C3–C4).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgpkCommandEntry {
     pub id: String,
@@ -280,6 +280,9 @@ pub struct AgpkCommandEntry {
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk: Option<String>,
+    /// Optional argv for `process` / `script` drivers (relative paths resolve under install root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Vec<String>>,
     pub package_id: String,
 }
 

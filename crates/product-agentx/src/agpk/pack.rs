@@ -347,15 +347,46 @@ pub fn scaffold_sample(dir: &Path, id: &str, name: &str, version: &str, signed: 
         "#!/bin/sh\nset -e\nrm -rf \"$AGPK_INSTALL_ROOT\"\n",
     )
     .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
-    // A0 C1: command face + usage guidance on every scaffolded sample
+    // payload agent scripts for process driver invoke (C4)
+    fs::write(
+        dir.join("payload").join("run.sh"),
+        "#!/bin/sh\necho \"agpk_run_ok package_id_placeholder\"\n",
+    )
+    .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+    fs::write(
+        dir.join("payload").join("status.sh"),
+        "#!/bin/sh\necho \"agpk_status_ok\"\n",
+    )
+    .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+    // rewrite placeholder after we know id — written again below with real id
+    let run_body = format!("#!/bin/sh\necho \"agpk_run_ok {id}\"\n");
+    let status_body = format!("#!/bin/sh\necho \"agpk_status_ok {id}\"\n");
+    fs::write(dir.join("payload").join("run.sh"), run_body.as_bytes())
+        .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+    fs::write(dir.join("payload").join("status.sh"), status_body.as_bytes())
+        .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+
+    // A0 C1+C4: command face with entry argv for process driver
     let cmds = serde_json::json!({
         "schema": "agpk.agent-commands.v1",
         "package_id": id,
         "version": version,
-        "driver": { "kind": "process", "description": "sample package command face" },
+        "driver": { "kind": "process", "description": "sample package command face — invoke via agpk.invoke" },
         "commands": [
-            { "id": format!("{id}.run"), "title": "Primary sample action", "group": "core", "risk": "low" },
-            { "id": format!("{id}.status"), "title": "Status probe", "group": "core", "risk": "low" }
+            {
+                "id": format!("{id}.run"),
+                "title": "Primary sample action",
+                "group": "core",
+                "risk": "low",
+                "entry": ["sh", "run.sh"]
+            },
+            {
+                "id": format!("{id}.status"),
+                "title": "Status probe",
+                "group": "core",
+                "risk": "low",
+                "entry": ["sh", "status.sh"]
+            }
         ]
     });
     fs::write(
@@ -366,7 +397,7 @@ pub fn scaffold_sample(dir: &Path, id: &str, name: &str, version: &str, signed: 
     fs::write(
         dir.join("AGENT_CAPABILITIES.md"),
         format!(
-            "# Agent capabilities — {name}\n\nAfter install, agents invoke `{id}.run` / `{id}.status` (see agent-commands.json).\nHuman review via projection.* if needed.\n"
+            "# Agent capabilities — {name}\n\nAfter install:\n1. `agpk.list_commands` / tool `agpk.list_commands`\n2. `agpk.invoke` with `{id}.run` or `{id}.status`\n\nHuman review via projection.* if needed.\n"
         ),
     )
     .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;

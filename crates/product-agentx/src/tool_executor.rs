@@ -2818,6 +2818,29 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    /// First-class agent invoke of a registered package command (A0 C4).
+    fn agpk_invoke(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let Some(command_id) =
+            required_string_arg(args, &["command_id", "command", "id", "cmd"])
+        else {
+            return failed_tool(
+                "agpk.invoke",
+                "command_id is required (from agpk.list_commands)",
+            );
+        };
+        let svc = crate::agpk::AgpkService::from_env();
+        match svc.invoke(&command_id, args) {
+            Ok(output) => AgentXConversationToolResult {
+                tool_name: "agpk.invoke".to_string(),
+                status: "completed".to_string(),
+                output,
+                evidence_refs: vec!["agpk_invoke".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("agpk.invoke", &e.to_string()),
+        }
+    }
+
     fn agpk_show(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(id) = required_string_arg(args, &["id", "name", "package_id", "package"]) else {
             return failed_tool("agpk.show", "id is required");
@@ -5282,6 +5305,7 @@ impl SystemAgentXToolExecutor {
             // AGPK first-class
             "agpk.list",
             "agpk.list_commands",
+            "agpk.invoke",
             "agpk.show",
             "agpk.search",
             "agpk.list_options",
@@ -7614,9 +7638,10 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "app.show" => self.app_show(args),
             "app.launch" => self.app_launch(args),
             "app.desktop_paths" => self.app_desktop_paths(),
-            // AGPK first-class lifecycle (Spec v2.1) + command face discovery (A0 C3)
+            // AGPK first-class lifecycle (Spec v2.1) + command face discovery/invoke (A0 C3–C4)
             "agpk.list" => self.agpk_list(),
             "agpk.list_commands" => self.agpk_list_commands(args),
+            "agpk.invoke" => self.agpk_invoke(args),
             "agpk.show" => self.agpk_show(args),
             "agpk.search" => self.agpk_search(args),
             "agpk.list_options" => self.agpk_list_options(args),
@@ -12703,6 +12728,65 @@ mod persona_tool_tests {
             !err.contains("allowlist"),
             "agpk.list_commands must be registered, got: {err}"
         );
+        let inv = exec.execute_tool("agpk.invoke", &json!({})).await;
+        let err2 = inv.error.unwrap_or_default();
+        assert!(
+            !err2.contains("allowlist"),
+            "agpk.invoke must be registered, got: {err2}"
+        );
+    }
+
+    #[tokio::test]
+    async fn agpk_invoke_tool_after_install() {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::env::set_var("AGENTX_HOME", home);
+        let mut sess = crate::human_session::HumanSession::guest();
+        sess.role = crate::human_session::SessionRole::Main;
+        sess.principal_id = Some("human:agpk-invoke-test".into());
+        crate::human_session::save_session(home, &sess).unwrap();
+
+        let store = crate::agpk::AgpkStore::new(home.join("agpk"));
+        let svc = crate::agpk::AgpkService::with_store(store);
+        let pkg = home.join("pkg");
+        crate::agpk::scaffold_sample(&pkg, "demo.inv", "Inv", "1.0.0", false).unwrap();
+        let installed = svc
+            .install(
+                &pkg,
+                &crate::agpk::ApprovalInput {
+                    confirmed: true,
+                    session_approved: true,
+                    ack_unsigned: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(installed.ok, "{:?}", installed.error);
+
+        let exec = SystemAgentXToolExecutor::new("agin-test", home.to_path_buf());
+        let result = exec
+            .execute_tool(
+                "agpk.invoke",
+                &json!({ "command_id": "demo.inv.run" }),
+            )
+            .await;
+        assert_eq!(
+            result.status, "completed",
+            "error={:?} output={:?}",
+            result.error, result.output
+        );
+        assert!(
+            result.output["stdout"]
+                .as_str()
+                .unwrap_or("")
+                .contains("agpk_run_ok"),
+            "unexpected: {:?}",
+            result.output
+        );
+        std::env::remove_var("AGENTX_HOME");
     }
 }
 

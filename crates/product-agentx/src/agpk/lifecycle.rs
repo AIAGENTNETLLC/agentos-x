@@ -555,6 +555,196 @@ impl AgpkService {
         self.host.list_command_faces()
     }
 
+    /// First-class agent invoke of a registered command (A0 C4).
+    ///
+    /// Routes by `driver.kind` in the package's agent-commands.json:
+    /// - `process` / `script` / `cli_scripts`: run command `entry` argv under install root
+    /// - `agentx_chrome_tools` / `agentx_builtin_family`: resolve engine + return builtin dispatch
+    ///   (chrome.* tools are enabled when this package is installed; optional headless probe)
+    pub fn invoke(
+        &self,
+        command_id: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, AgpkError> {
+        let commands = self.list_commands(None)?;
+        let cmd = commands
+            .iter()
+            .find(|c| {
+                c.id == command_id || c.alias.as_deref() == Some(command_id)
+            })
+            .ok_or_else(|| {
+                AgpkError::new(
+                    AgpkErrorCode::NotFound,
+                    format!("command not registered (install package first): {command_id}"),
+                )
+            })?
+            .clone();
+
+        let pkg = self.show(&cmd.package_id)?;
+        let install_root = pkg.install_path.clone().ok_or_else(|| {
+            AgpkError::new(
+                AgpkErrorCode::NotFound,
+                format!("package {} has no install_path", cmd.package_id),
+            )
+        })?;
+        if !install_root.exists() {
+            return Err(AgpkError::new(
+                AgpkErrorCode::NotFound,
+                format!("install path missing: {}", install_root.display()),
+            ));
+        }
+
+        let doc = self.host.load_commands_doc(&cmd.package_id)?;
+        let driver_kind = doc
+            .get("driver")
+            .and_then(|d| d.get("kind"))
+            .and_then(|k| k.as_str())
+            .unwrap_or("process")
+            .to_string();
+
+        // Per-command entry, else args.entry, else empty
+        let mut entry = cmd.entry.clone().unwrap_or_default();
+        if entry.is_empty() {
+            if let Some(arr) = args.get("entry").and_then(|e| e.as_array()) {
+                entry = arr
+                    .iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect();
+            }
+        }
+
+        match driver_kind.as_str() {
+            "process" | "script" | "cli_scripts" | "package_declared" => {
+                if entry.is_empty() {
+                    return Err(AgpkError::new(
+                        AgpkErrorCode::CommandFailed,
+                        format!(
+                            "command {command_id} has no entry argv (driver={driver_kind}); declare entry in agent-commands.json"
+                        ),
+                    ));
+                }
+                // Resolve first token relative to install root when not absolute
+                let mut argv = entry;
+                if let Some(bin) = argv.first_mut() {
+                    let p = std::path::Path::new(bin.as_str());
+                    if p.is_relative() {
+                        let cand = install_root.join(&*bin);
+                        if cand.exists() {
+                            *bin = cand.to_string_lossy().into_owned();
+                        }
+                    }
+                }
+                let program = argv[0].clone();
+                let rest = &argv[1..];
+                let mut cmd_proc = std::process::Command::new(&program);
+                cmd_proc.args(rest);
+                cmd_proc.current_dir(&install_root);
+                // optional env from args.env object
+                if let Some(env_map) = args.get("env").and_then(|e| e.as_object()) {
+                    for (k, v) in env_map {
+                        if let Some(s) = v.as_str() {
+                            cmd_proc.env(k, s);
+                        }
+                    }
+                }
+                let output = cmd_proc.output().map_err(|e| {
+                    AgpkError::new(
+                        AgpkErrorCode::CommandFailed,
+                        format!("spawn {program}: {e}"),
+                    )
+                })?;
+                let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+                let code = output.status.code();
+                if !output.status.success() {
+                    return Err(AgpkError::new(
+                        AgpkErrorCode::CommandFailed,
+                        format!(
+                            "command {command_id} exit={code:?}: {}",
+                            stderr.chars().take(500).collect::<String>()
+                        ),
+                    ));
+                }
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "command_id": command_id,
+                    "package_id": cmd.package_id,
+                    "driver": driver_kind,
+                    "exit_code": code,
+                    "stdout": stdout,
+                    "stderr": stderr,
+                    "presentation": "projection.* for human view if needed",
+                }))
+            }
+            "agentx_chrome_tools" | "agentx_builtin_family" => {
+                // Engine enablement: package install registered this face; resolve binary.
+                let engine = std::env::var("AGENTX_BROWSER_BINARY").ok().or_else(|| {
+                    // env.d drop-in
+                    let envd = self
+                        .store
+                        .root()
+                        .join("env.d")
+                        .join(format!("{}.env", cmd.package_id));
+                    if let Ok(raw) = std::fs::read_to_string(envd) {
+                        for line in raw.lines() {
+                            if let Some(rest) = line.strip_prefix("export AGENTX_BROWSER_BINARY=") {
+                                return Some(rest.trim().to_string());
+                            }
+                            if let Some(rest) = line.strip_prefix("AGENTX_BROWSER_BINARY=") {
+                                return Some(rest.trim().to_string());
+                            }
+                        }
+                    }
+                    // common install layout
+                    let probe = install_root.join("agentnet.browser.env");
+                    if let Ok(raw) = std::fs::read_to_string(probe) {
+                        for line in raw.lines() {
+                            if let Some(rest) = line
+                                .strip_prefix("export AGENTX_BROWSER_BINARY=")
+                                .or_else(|| line.strip_prefix("AGENTX_BROWSER_BINARY="))
+                            {
+                                return Some(rest.trim().to_string());
+                            }
+                        }
+                    }
+                    None
+                });
+                // Optional: run headless version probe as smoke when command is status-like
+                let mut probe_out = None;
+                if let Some(ref eng) = engine {
+                    if std::path::Path::new(eng).is_file()
+                        && (command_id.ends_with(".status")
+                            || command_id.contains("version")
+                            || args.get("probe").and_then(|v| v.as_bool()).unwrap_or(false))
+                    {
+                        if let Ok(o) = std::process::Command::new(eng)
+                            .arg("--version")
+                            .output()
+                        {
+                            probe_out = Some(String::from_utf8_lossy(&o.stdout).trim().to_string());
+                        }
+                    }
+                }
+                Ok(serde_json::json!({
+                    "ok": true,
+                    "command_id": command_id,
+                    "package_id": cmd.package_id,
+                    "driver": driver_kind,
+                    "builtin_family": ["chrome.", "browser."],
+                    "engine": engine,
+                    "probe": probe_out,
+                    "dispatch": "agentx_builtin",
+                    "note": "Command face registered; chrome.*/browser.* tools use this engine via AGENTX_BROWSER_BINARY / AGPK paths. Human view via projection.*.",
+                    "args": args,
+                }))
+            }
+            other => Err(AgpkError::new(
+                AgpkErrorCode::CommandFailed,
+                format!("unsupported driver.kind={other} for {command_id}"),
+            )),
+        }
+    }
+
     fn fail_receipt(
         &self,
         op: &str,
@@ -761,6 +951,15 @@ mod tests {
         assert!(faces.iter().any(|f| f.package_id == "demo.hello" && f.command_count >= 1));
         let pkg = svc.show("demo.hello").unwrap();
         assert!(pkg.commands_path.as_ref().map(|p| p.exists()).unwrap_or(false));
+        // A0 C4: invoke process driver
+        let inv = svc
+            .invoke("demo.hello.run", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(inv["ok"], true);
+        assert!(
+            inv["stdout"].as_str().unwrap_or("").contains("agpk_run_ok"),
+            "unexpected invoke output: {inv}"
+        );
         let rm = svc
             .remove(
                 "demo.hello",

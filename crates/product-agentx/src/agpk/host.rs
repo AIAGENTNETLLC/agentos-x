@@ -283,6 +283,14 @@ impl AhcpHostRegistry {
                 if id.is_empty() {
                     continue;
                 }
+                let entry = c.get("entry").and_then(|e| {
+                    e.as_array().map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect::<Vec<_>>()
+                    })
+                });
+                let entry = entry.filter(|v| !v.is_empty());
                 out.push(AgpkCommandEntry {
                     id,
                     title: c
@@ -301,11 +309,37 @@ impl AhcpHostRegistry {
                         .get("risk")
                         .and_then(|x| x.as_str())
                         .map(|s| s.to_string()),
+                    entry,
                     package_id: face.package_id.clone(),
                 });
             }
         }
         Ok(out)
+    }
+
+    /// Load full agent-commands.json value for a registered package.
+    pub fn load_commands_doc(
+        &self,
+        package_id: &str,
+    ) -> Result<serde_json::Value, AgpkError> {
+        let face = self
+            .list_command_faces()?
+            .into_iter()
+            .find(|f| f.package_id == package_id && f.active)
+            .ok_or_else(|| {
+                AgpkError::new(
+                    AgpkErrorCode::NotFound,
+                    format!("no command face registered for {package_id}"),
+                )
+            })?;
+        let raw = fs::read_to_string(&face.commands_path).map_err(|e| {
+            AgpkError::new(
+                AgpkErrorCode::Io,
+                format!("read {}: {e}", face.commands_path.display()),
+            )
+        })?;
+        serde_json::from_str(&raw)
+            .map_err(|e| AgpkError::new(AgpkErrorCode::Io, format!("parse commands: {e}")))
     }
 }
 
