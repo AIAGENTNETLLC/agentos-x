@@ -721,6 +721,12 @@ enum RolloutAction {
 enum AgpkAction {
     /// List installed + preinstall packages.
     List,
+    /// List registered agent command faces after install (A0 C3 first-class discovery).
+    ListCommands {
+        /// Optional package_id filter.
+        #[arg(long)]
+        package_id: Option<String>,
+    },
     /// Show one package by id/name.
     Show {
         id: String,
@@ -3702,6 +3708,24 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 AgpkAction::List => {
                     let pkgs = svc.list()?;
                     println!("{}", serde_json::to_string_pretty(&pkgs)?);
+                }
+                AgpkAction::ListCommands { package_id } => {
+                    let commands = svc.list_commands(package_id.as_deref())?;
+                    let faces = svc.list_command_faces()?;
+                    let faces: Vec<_> = if let Some(ref pid) = package_id {
+                        faces.into_iter().filter(|f| f.package_id == *pid).collect()
+                    } else {
+                        faces
+                    };
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "commands": commands,
+                            "faces": faces,
+                            "count": commands.len(),
+                            "package_id": package_id,
+                        }))?
+                    );
                 }
                 AgpkAction::Show { id } => {
                     let pkg = svc.show(&id)?;

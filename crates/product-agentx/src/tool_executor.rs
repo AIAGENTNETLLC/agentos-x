@@ -2788,6 +2788,36 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    /// First-class agent discovery of installed package command faces (A0 C3).
+    fn agpk_list_commands(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let package_id = optional_string_arg(args, &["package_id", "package", "id", "name"]);
+        let svc = crate::agpk::AgpkService::from_env();
+        match svc.list_commands(package_id.as_deref()) {
+            Ok(commands) => {
+                let faces = svc.list_command_faces().unwrap_or_default();
+                let faces: Vec<_> = if let Some(ref pid) = package_id {
+                    faces.into_iter().filter(|f| f.package_id == *pid).collect()
+                } else {
+                    faces
+                };
+                let count = commands.len();
+                AgentXConversationToolResult {
+                    tool_name: "agpk.list_commands".to_string(),
+                    status: "completed".to_string(),
+                    output: json!({
+                        "commands": commands,
+                        "faces": faces,
+                        "count": count,
+                        "package_id": package_id,
+                    }),
+                    evidence_refs: vec!["agpk_commands_registry".to_string()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("agpk.list_commands", &e.to_string()),
+        }
+    }
+
     fn agpk_show(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(id) = required_string_arg(args, &["id", "name", "package_id", "package"]) else {
             return failed_tool("agpk.show", "id is required");
@@ -5251,6 +5281,7 @@ impl SystemAgentXToolExecutor {
             "app.desktop_paths",
             // AGPK first-class
             "agpk.list",
+            "agpk.list_commands",
             "agpk.show",
             "agpk.search",
             "agpk.list_options",
@@ -7583,8 +7614,9 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "app.show" => self.app_show(args),
             "app.launch" => self.app_launch(args),
             "app.desktop_paths" => self.app_desktop_paths(),
-            // AGPK first-class lifecycle (Spec v2.1)
+            // AGPK first-class lifecycle (Spec v2.1) + command face discovery (A0 C3)
             "agpk.list" => self.agpk_list(),
+            "agpk.list_commands" => self.agpk_list_commands(args),
             "agpk.show" => self.agpk_show(args),
             "agpk.search" => self.agpk_search(args),
             "agpk.list_options" => self.agpk_list_options(args),
@@ -12594,6 +12626,83 @@ mod persona_tool_tests {
         ] {
             assert!(screen_matches.contains(name), "missing tool: {name}");
         }
+    }
+
+    /// Agent-facing path: install package → execute_tool("agpk.list_commands") returns ids.
+    #[tokio::test]
+    async fn agpk_list_commands_tool_after_install() {
+        // Serialize env mutation (AGENTX_HOME is process-global).
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::env::set_var("AGENTX_HOME", home);
+        // main session required for install
+        let mut sess = crate::human_session::HumanSession::guest();
+        sess.role = crate::human_session::SessionRole::Main;
+        sess.principal_id = Some("human:agpk-tool-test".into());
+        crate::human_session::save_session(home, &sess).unwrap();
+
+        let store = crate::agpk::AgpkStore::new(home.join("agpk"));
+        let svc = crate::agpk::AgpkService::with_store(store);
+        let pkg = home.join("pkg");
+        crate::agpk::scaffold_sample(&pkg, "demo.toolface", "ToolFace", "1.0.0", false).unwrap();
+        let installed = svc
+            .install(
+                &pkg,
+                &crate::agpk::ApprovalInput {
+                    confirmed: true,
+                    session_approved: true,
+                    ack_unsigned: true,
+                    actor: Some("human:agpk-tool-test".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(installed.ok, "{:?}", installed.error);
+
+        let exec = SystemAgentXToolExecutor::new("agin-test", home.to_path_buf());
+        // agent tool path (not library-only)
+        let result = exec
+            .execute_tool("agpk.list_commands", &json!({}))
+            .await;
+        assert_eq!(
+            result.status, "completed",
+            "error={:?} output={:?}",
+            result.error, result.output
+        );
+        assert!(!result.error.as_deref().unwrap_or("").contains("allowlist"));
+        let count = result.output["count"].as_u64().unwrap_or(0);
+        assert!(count >= 1, "expected commands after install, got {:?}", result.output);
+        let cmds = result.output["commands"].as_array().expect("commands array");
+        assert!(
+            cmds.iter().any(|c| c["id"].as_str().unwrap_or("").contains("demo.toolface")),
+            "missing demo.toolface command ids: {:?}",
+            cmds
+        );
+        // filtered
+        let filtered = exec
+            .execute_tool(
+                "agpk.list_commands",
+                &json!({ "package_id": "demo.toolface" }),
+            )
+            .await;
+        assert_eq!(filtered.status, "completed");
+        assert!(filtered.output["count"].as_u64().unwrap_or(0) >= 1);
+
+        std::env::remove_var("AGENTX_HOME");
+    }
+
+    #[tokio::test]
+    async fn agpk_list_commands_registered_in_dispatch() {
+        let exec = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = exec.execute_tool("agpk.list_commands", &json!({})).await;
+        let err = result.error.unwrap_or_default();
+        assert!(
+            !err.contains("allowlist"),
+            "agpk.list_commands must be registered, got: {err}"
+        );
     }
 }
 
