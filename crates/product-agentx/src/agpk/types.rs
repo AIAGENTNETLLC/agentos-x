@@ -258,11 +258,43 @@ pub struct InstalledPackage {
     pub install_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_path: Option<PathBuf>,
+    /// Path to registered agent-commands.json under `$AGENTX_HOME/agpk/commands/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands_path: Option<PathBuf>,
     pub installed_at: String,
     #[serde(default)]
     pub replaceable: bool,
     #[serde(default)]
     pub immutable: bool,
+}
+
+/// One invokable command after install (A0 C3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgpkCommandEntry {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    pub package_id: String,
+}
+
+/// Package-level command face registration in system registry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandFaceRegistration {
+    pub package_id: String,
+    pub version: String,
+    pub commands_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_path: Option<PathBuf>,
+    pub command_ids: Vec<String>,
+    pub command_count: usize,
+    pub registered_at: String,
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

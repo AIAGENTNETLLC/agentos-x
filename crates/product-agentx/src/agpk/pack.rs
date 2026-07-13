@@ -86,6 +86,61 @@ pub fn validate_package_dir(dir: &Path) -> Result<ValidateReport, AgpkError> {
         }
     }
 
+    // A0 C1: agent command face + usage guidance required for agent_package
+    if manifest
+        .as_ref()
+        .map(|m| m.source_class == "agent_package")
+        .unwrap_or(true)
+    {
+        let ac = dir.join("agent-commands.json");
+        if !ac.is_file() {
+            errors.push("missing required file: agent-commands.json (agent command face)".into());
+        } else {
+            match fs::read_to_string(&ac) {
+                Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+                    Ok(v) => {
+                        let cmds = v
+                            .get("commands")
+                            .and_then(|c| c.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        let n = cmds
+                            .iter()
+                            .filter(|c| {
+                                c.get("id")
+                                    .and_then(|x| x.as_str())
+                                    .map(|s| !s.is_empty())
+                                    .unwrap_or(false)
+                                    || c.as_str().map(|s| !s.is_empty()).unwrap_or(false)
+                            })
+                            .count();
+                        if n == 0 {
+                            errors.push(
+                                "agent-commands.json has no commands with non-empty id".into(),
+                            );
+                        }
+                    }
+                    Err(e) => errors.push(format!("agent-commands.json invalid JSON: {e}")),
+                },
+                Err(e) => errors.push(format!("agent-commands.json unreadable: {e}")),
+            }
+        }
+        let has_usage = [
+            "AGENT_CAPABILITIES.md",
+            "USAGE.md",
+            "USAGE.txt",
+            "docs/USAGE.md",
+            "docs/AGENT_CAPABILITIES.md",
+        ]
+        .iter()
+        .any(|n| dir.join(n).is_file());
+        if !has_usage {
+            errors.push(
+                "missing usage guidance (AGENT_CAPABILITIES.md or USAGE.md required)".into(),
+            );
+        }
+    }
+
     let ahcp_signed = manifest.as_ref().map(|m| m.ahcp.signed).unwrap_or(false);
     Ok(ValidateReport {
         ok: errors.is_empty(),
@@ -292,10 +347,35 @@ pub fn scaffold_sample(dir: &Path, id: &str, name: &str, version: &str, signed: 
         "#!/bin/sh\nset -e\nrm -rf \"$AGPK_INSTALL_ROOT\"\n",
     )
     .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+    // A0 C1: command face + usage guidance on every scaffolded sample
+    let cmds = serde_json::json!({
+        "schema": "agpk.agent-commands.v1",
+        "package_id": id,
+        "version": version,
+        "driver": { "kind": "process", "description": "sample package command face" },
+        "commands": [
+            { "id": format!("{id}.run"), "title": "Primary sample action", "group": "core", "risk": "low" },
+            { "id": format!("{id}.status"), "title": "Status probe", "group": "core", "risk": "low" }
+        ]
+    });
+    fs::write(
+        dir.join("agent-commands.json"),
+        serde_json::to_string_pretty(&cmds).unwrap(),
+    )
+    .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+    fs::write(
+        dir.join("AGENT_CAPABILITIES.md"),
+        format!(
+            "# Agent capabilities — {name}\n\nAfter install, agents invoke `{id}.run` / `{id}.status` (see agent-commands.json).\nHuman review via projection.* if needed.\n"
+        ),
+    )
+    .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
     if signed {
         fs::write(
             dir.join("surface.json"),
-            r#"{"ahcp_version":"1.0.0","badge":"partial","software":{"name":"sample","title":"Sample"},"vendor":{"name":"Sample"},"features":[],"uncovered_features":["all"],"commands":[],"parity_tasks":[],"conformance":{"schema_validated":true,"dispatch_aligned":false}}"#,
+            format!(
+                r#"{{"ahcp_version":"1.0.0","badge":"partial","software":{{"name":"{id}","title":"{name}"}},"vendor":{{"name":"Sample"}},"features":[],"uncovered_features":[],"commands":[{{"id":"{id}.run","title":"Primary sample action","risk":"low"}}],"parity_tasks":[],"conformance":{{"schema_validated":true,"dispatch_aligned":false}}}}"#
+            ),
         )
         .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
     }

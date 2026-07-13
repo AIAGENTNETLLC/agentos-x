@@ -148,6 +148,7 @@ impl From<PreinstallEntry> for InstalledPackage {
             ahcp_signed: true, // first-party image content treated as platform-signed
             install_path: e.path,
             surface_path: None,
+            commands_path: None,
             installed_at: "image".into(),
             replaceable: e.replaceable,
             immutable: e.immutable,

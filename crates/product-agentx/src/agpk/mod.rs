@@ -30,6 +30,7 @@ pub use gate::{
     render_options_markdown, render_unsigned_prompt, selected_option, GateStore,
 };
 pub use host::{AhcpHostRegistry, SurfaceRegistration};
+pub use types::{AgpkCommandEntry, CommandFaceRegistration};
 pub use lifecycle::{AgpkService, LifecycleResult};
 pub use options::list_options;
 pub use pack::{pack_dir, scaffold_sample, validate_package_dir, validate_package_path};

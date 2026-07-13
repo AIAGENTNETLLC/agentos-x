@@ -1,7 +1,11 @@
-//! AHCP host load / register — surfaces discovered after AGPK install (Spec §9).
+//! AHCP host load / register — surfaces + **agent command faces** after AGPK install.
+//!
+//! A0: install writes system registry so agents can list_commands without re-baking ISO.
 
 use super::store::AgpkStore;
-use super::types::{AgpkError, AgpkErrorCode};
+use super::types::{
+    AgpkCommandEntry, AgpkError, AgpkErrorCode, CommandFaceRegistration,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -107,6 +111,201 @@ impl AhcpHostRegistry {
             .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
         fs::write(self.index_path(), body)
             .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))
+    }
+
+    // ── Command face registry (A0 C2–C3) ─────────────────────────────────
+
+    fn commands_index_path(&self) -> PathBuf {
+        self.store.commands_dir().join("registry.json")
+    }
+
+    pub fn list_command_faces(&self) -> Result<Vec<CommandFaceRegistration>, AgpkError> {
+        self.store.ensure_layout()?;
+        let path = self.commands_index_path();
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let raw = fs::read_to_string(&path)
+            .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+        serde_json::from_str(&raw).map_err(|e| {
+            AgpkError::new(AgpkErrorCode::Io, format!("parse commands registry: {e}"))
+        })
+    }
+
+    /// Register agent-commands.json from package into system registry.
+    /// Requires non-empty command ids (C1).
+    pub fn register_commands(
+        &self,
+        package_id: &str,
+        version: &str,
+        commands_src: &Path,
+        usage_src: Option<&Path>,
+    ) -> Result<CommandFaceRegistration, AgpkError> {
+        self.store.ensure_layout()?;
+        if !commands_src.is_file() {
+            return Err(AgpkError::new(
+                AgpkErrorCode::InvalidPackage,
+                format!(
+                    "agent-commands.json required for install registration: {}",
+                    commands_src.display()
+                ),
+            ));
+        }
+        let raw = fs::read_to_string(commands_src)
+            .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+        let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            AgpkError::new(
+                AgpkErrorCode::InvalidPackage,
+                format!("agent-commands.json: {e}"),
+            )
+        })?;
+        let cmds = v
+            .get("commands")
+            .and_then(|c| c.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut command_ids = Vec::new();
+        for c in &cmds {
+            if let Some(id) = c.get("id").and_then(|x| x.as_str()) {
+                if !id.is_empty() {
+                    command_ids.push(id.to_string());
+                }
+            } else if let Some(id) = c.as_str() {
+                if !id.is_empty() {
+                    command_ids.push(id.to_string());
+                }
+            }
+        }
+        if command_ids.is_empty() {
+            return Err(AgpkError::new(
+                AgpkErrorCode::InvalidPackage,
+                "agent-commands.json has no commands with id — package rejected at install",
+            ));
+        }
+        let dest = self
+            .store
+            .commands_dir()
+            .join(format!("{package_id}.commands.json"));
+        fs::write(&dest, raw).map_err(|e| {
+            AgpkError::new(AgpkErrorCode::Io, format!("write commands registry file: {e}"))
+        })?;
+
+        let mut usage_path = None;
+        if let Some(u) = usage_src {
+            if u.is_file() {
+                let udest = self
+                    .store
+                    .commands_dir()
+                    .join(format!("{package_id}.USAGE.md"));
+                let body = fs::read(u).map_err(|e| {
+                    AgpkError::new(AgpkErrorCode::Io, format!("read usage guidance: {e}"))
+                })?;
+                fs::write(&udest, body).map_err(|e| {
+                    AgpkError::new(AgpkErrorCode::Io, format!("write usage guidance: {e}"))
+                })?;
+                usage_path = Some(udest);
+            }
+        }
+
+        let reg = CommandFaceRegistration {
+            package_id: package_id.to_string(),
+            version: version.to_string(),
+            commands_path: dest,
+            usage_path,
+            command_count: command_ids.len(),
+            command_ids,
+            registered_at: chrono::Utc::now().to_rfc3339(),
+            active: true,
+        };
+        let mut all = self.list_command_faces()?;
+        all.retain(|r| r.package_id != package_id);
+        all.push(reg.clone());
+        self.write_command_faces(&all)?;
+        Ok(reg)
+    }
+
+    pub fn unregister_commands(&self, package_id: &str) -> Result<(), AgpkError> {
+        let mut all = self.list_command_faces()?;
+        if let Some(r) = all.iter().find(|r| r.package_id == package_id) {
+            let _ = fs::remove_file(&r.commands_path);
+            if let Some(u) = &r.usage_path {
+                let _ = fs::remove_file(u);
+            }
+        }
+        all.retain(|r| r.package_id != package_id);
+        self.write_command_faces(&all)
+    }
+
+    fn write_command_faces(&self, regs: &[CommandFaceRegistration]) -> Result<(), AgpkError> {
+        self.store.ensure_layout()?;
+        let body = serde_json::to_string_pretty(regs)
+            .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+        fs::write(self.commands_index_path(), body)
+            .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))
+    }
+
+    /// First-class agent discovery: all registered command ids (optionally filter by package).
+    pub fn list_commands(
+        &self,
+        package_id: Option<&str>,
+    ) -> Result<Vec<AgpkCommandEntry>, AgpkError> {
+        let mut out = Vec::new();
+        for face in self.list_command_faces()? {
+            if !face.active {
+                continue;
+            }
+            if let Some(pid) = package_id {
+                if face.package_id != pid {
+                    continue;
+                }
+            }
+            let raw = fs::read_to_string(&face.commands_path).map_err(|e| {
+                AgpkError::new(
+                    AgpkErrorCode::Io,
+                    format!("read {}: {e}", face.commands_path.display()),
+                )
+            })?;
+            let v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+                AgpkError::new(AgpkErrorCode::Io, format!("parse commands: {e}"))
+            })?;
+            let cmds = v
+                .get("commands")
+                .and_then(|c| c.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for c in cmds {
+                let id = c
+                    .get("id")
+                    .and_then(|x| x.as_str())
+                    .or_else(|| c.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if id.is_empty() {
+                    continue;
+                }
+                out.push(AgpkCommandEntry {
+                    id,
+                    title: c
+                        .get("title")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                    alias: c
+                        .get("alias")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                    group: c
+                        .get("group")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                    risk: c
+                        .get("risk")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                    package_id: face.package_id.clone(),
+                });
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -227,5 +426,46 @@ mod tests {
         assert_eq!(host.list().unwrap().len(), 1);
         host.unregister("demo.hello").unwrap();
         assert!(host.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn register_commands_and_list_commands() {
+        let dir = tempdir().unwrap();
+        let store = AgpkStore::new(dir.path().join("agpk"));
+        let host = AhcpHostRegistry::new(store);
+        let cmds = dir.path().join("agent-commands.json");
+        fs::write(
+            &cmds,
+            r#"{"schema":"agpk.agent-commands.v1","commands":[{"id":"demo.run","title":"Run"},{"id":"demo.stop"}]}"#,
+        )
+        .unwrap();
+        let usage = dir.path().join("USAGE.md");
+        fs::write(&usage, "# use demo.run\n").unwrap();
+        let reg = host
+            .register_commands("demo.pkg", "1.0.0", &cmds, Some(&usage))
+            .unwrap();
+        assert_eq!(reg.command_count, 2);
+        assert!(reg.commands_path.exists());
+        let listed = host.list_commands(None).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|c| c.id == "demo.run"));
+        assert!(listed.iter().all(|c| c.package_id == "demo.pkg"));
+        let filtered = host.list_commands(Some("demo.pkg")).unwrap();
+        assert_eq!(filtered.len(), 2);
+        host.unregister_commands("demo.pkg").unwrap();
+        assert!(host.list_commands(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn empty_command_face_rejected_at_register() {
+        let dir = tempdir().unwrap();
+        let store = AgpkStore::new(dir.path().join("agpk"));
+        let host = AhcpHostRegistry::new(store);
+        let cmds = dir.path().join("agent-commands.json");
+        fs::write(&cmds, r#"{"commands":[]}"#).unwrap();
+        let err = host
+            .register_commands("bad.pkg", "0.1.0", &cmds, None)
+            .unwrap_err();
+        assert!(err.to_string().contains("no commands"));
     }
 }

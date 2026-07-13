@@ -41,12 +41,18 @@ impl AgpkStore {
         self.root.join("surfaces")
     }
 
+    /// Agent command-face registry directory (A0 C2).
+    pub fn commands_dir(&self) -> PathBuf {
+        self.root.join("commands")
+    }
+
     pub fn ensure_layout(&self) -> Result<(), AgpkError> {
         for d in [
             self.root.clone(),
             self.packages_dir(),
             self.receipts_dir(),
             self.surfaces_dir(),
+            self.commands_dir(),
         ] {
             fs::create_dir_all(&d).map_err(|e| {
                 AgpkError::new(AgpkErrorCode::Io, format!("mkdir {}: {e}", d.display()))
@@ -134,6 +140,7 @@ impl AgpkStore {
             self.packages_dir(),
             self.receipts_dir(),
             self.surfaces_dir(),
+            self.commands_dir(),
         ] {
             fs::create_dir_all(&d).map_err(|e| {
                 AgpkError::new(AgpkErrorCode::Io, format!("mkdir {}: {e}", d.display()))
@@ -168,6 +175,7 @@ mod tests {
                 ahcp_signed: false,
                 install_path: None,
                 surface_path: None,
+                commands_path: None,
                 installed_at: "t".into(),
                 replaceable: true,
                 immutable: false,

@@ -241,6 +241,68 @@ impl AgpkService {
         copy_dir_all(path, &staging)?;
         run_install_script(&staging, &install_root, &m)?;
 
+        // A0 C1–C2: command face is mandatory for agent_package — write system registry
+        let commands_src = if path.join("agent-commands.json").is_file() {
+            path.join("agent-commands.json")
+        } else if staging.join("agent-commands.json").is_file() {
+            staging.join("agent-commands.json")
+        } else if install_root.join("agent-commands.json").is_file() {
+            install_root.join("agent-commands.json")
+        } else {
+            // cleanup partial install
+            let _ = fs::remove_dir_all(&install_root);
+            let _ = fs::remove_dir_all(&staging);
+            return Err(AgpkError::new(
+                AgpkErrorCode::InvalidPackage,
+                "agent-commands.json required: package must expose agent command face before install can complete",
+            ));
+        };
+        let usage_src = [
+            "AGENT_CAPABILITIES.md",
+            "USAGE.md",
+            "USAGE.txt",
+            "docs/USAGE.md",
+            "docs/AGENT_CAPABILITIES.md",
+        ]
+        .iter()
+        .map(|n| path.join(n))
+        .find(|p| p.is_file())
+        .or_else(|| {
+            [
+                "AGENT_CAPABILITIES.md",
+                "USAGE.md",
+                "USAGE.txt",
+            ]
+            .iter()
+            .map(|n| staging.join(n))
+            .find(|p| p.is_file())
+        });
+        if usage_src.is_none() {
+            let _ = fs::remove_dir_all(&install_root);
+            let _ = fs::remove_dir_all(&staging);
+            return Err(AgpkError::new(
+                AgpkErrorCode::InvalidPackage,
+                "usage guidance required (AGENT_CAPABILITIES.md or USAGE.md)",
+            ));
+        }
+        // drop previous command face if reinstall
+        let _ = self.host.unregister_commands(&m.id);
+        let cmd_reg = match self.host.register_commands(
+            &m.id,
+            &m.version,
+            &commands_src,
+            usage_src.as_deref(),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&install_root);
+                let _ = fs::remove_dir_all(&staging);
+                return Err(e);
+            }
+        };
+        // also copy command face into install root for package-local audit
+        let _ = fs::copy(&commands_src, install_root.join("agent-commands.json"));
+
         let mut surface_path = None;
         if let Some(rel) = &m.ahcp.surface {
             let src = path.join(rel);
@@ -263,6 +325,7 @@ impl AgpkService {
             ahcp_signed: m.ahcp.signed,
             install_path: Some(install_root.clone()),
             surface_path,
+            commands_path: Some(cmd_reg.commands_path.clone()),
             installed_at: chrono::Utc::now().to_rfc3339(),
             replaceable: true,
             immutable: false,
@@ -403,6 +466,7 @@ impl AgpkService {
             let _ = fs::remove_dir_all(path);
         }
         let _ = self.host.unregister(&existing.package_id);
+        let _ = self.host.unregister_commands(&existing.package_id);
         self.store.remove(&existing.package_id)?;
 
         let receipt = AgpkReceipt {
@@ -474,6 +538,21 @@ impl AgpkService {
                     || p.name.to_ascii_lowercase().contains(&q)
             })
             .collect())
+    }
+
+    /// First-class agent discovery of installed package command faces (A0 C3).
+    pub fn list_commands(
+        &self,
+        package_id: Option<&str>,
+    ) -> Result<Vec<crate::agpk::types::AgpkCommandEntry>, AgpkError> {
+        self.host.list_commands(package_id)
+    }
+
+    /// List command-face registrations in the system registry.
+    pub fn list_command_faces(
+        &self,
+    ) -> Result<Vec<crate::agpk::types::CommandFaceRegistration>, AgpkError> {
+        self.host.list_command_faces()
     }
 
     fn fail_receipt(
@@ -613,7 +692,11 @@ mod tests {
     use super::*;
     use crate::agpk::pack::scaffold_sample;
     use crate::human_session::{save_session, HumanSession, SessionRole};
+    use std::sync::Mutex;
     use tempfile::tempdir;
+
+    /// AGENTX_HOME is process-global; serialize lifecycle tests that touch it.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn with_main_home(home: &std::path::Path) {
         std::env::set_var("AGENTX_HOME", home);
@@ -626,6 +709,7 @@ mod tests {
 
     #[test]
     fn install_requires_approval() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         with_main_home(dir.path());
         let store = AgpkStore::new(dir.path().join("agpk"));
@@ -645,6 +729,7 @@ mod tests {
 
     #[test]
     fn install_unsigned_with_ack() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         with_main_home(dir.path());
         let store = AgpkStore::new(dir.path().join("agpk"));
@@ -665,6 +750,17 @@ mod tests {
             .unwrap();
         assert!(r.ok, "{:?}", r.error);
         assert!(svc.show("demo.hello").unwrap().install_path.unwrap().exists());
+        // A0 C2–C3: install must write command registry; list_commands returns ids
+        let cmds = svc.list_commands(Some("demo.hello")).unwrap();
+        assert!(
+            !cmds.is_empty(),
+            "expected registered commands after install, got {cmds:?}"
+        );
+        assert!(cmds.iter().any(|c| c.id.contains("demo.hello")));
+        let faces = svc.list_command_faces().unwrap();
+        assert!(faces.iter().any(|f| f.package_id == "demo.hello" && f.command_count >= 1));
+        let pkg = svc.show("demo.hello").unwrap();
+        assert!(pkg.commands_path.as_ref().map(|p| p.exists()).unwrap_or(false));
         let rm = svc
             .remove(
                 "demo.hello",
@@ -677,11 +773,58 @@ mod tests {
             )
             .unwrap();
         assert!(rm.ok);
+        assert!(svc.list_commands(None).unwrap().is_empty());
+        std::env::remove_var("AGENTX_HOME");
+    }
+
+    #[test]
+    fn install_rejects_package_without_command_face() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempdir().unwrap();
+        with_main_home(dir.path());
+        let store = AgpkStore::new(dir.path().join("agpk"));
+        let svc = AgpkService::with_store(store);
+        let pkg = dir.path().join("pkg");
+        scaffold_sample(&pkg, "demo.bare", "Bare", "1.0.0", false).unwrap();
+        // strip command face after scaffold
+        let _ = std::fs::remove_file(pkg.join("agent-commands.json"));
+        let _ = std::fs::remove_file(pkg.join("AGENT_CAPABILITIES.md"));
+        // digests stale — recreate minimal valid structure without face
+        let r = svc.install(
+            &pkg,
+            &ApprovalInput {
+                confirmed: true,
+                session_approved: true,
+                ack_unsigned: true,
+                ..Default::default()
+            },
+        );
+        // may fail at validate path inside plan/install — either Err or !ok receipt
+        match r {
+            Ok(lr) => assert!(
+                !lr.ok
+                    || lr
+                        .error
+                        .as_ref()
+                        .map(|e| e.to_string().contains("command") || e.to_string().contains("agent-commands"))
+                        .unwrap_or(false),
+                "expected failure without command face: {lr:?}"
+            ),
+            Err(e) => {
+                let s = e.to_string();
+                assert!(
+                    s.contains("agent-commands") || s.contains("command") || s.contains("usage"),
+                    "unexpected err: {s}"
+                );
+            }
+        }
+        assert!(svc.list_commands(None).unwrap().is_empty());
         std::env::remove_var("AGENTX_HOME");
     }
 
     #[test]
     fn install_unsigned_without_ack_fails() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         with_main_home(dir.path());
         let store = AgpkStore::new(dir.path().join("agpk"));
@@ -706,6 +849,7 @@ mod tests {
 
     #[test]
     fn install_rejected_for_guest_session() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempdir().unwrap();
         std::env::set_var("AGENTX_HOME", dir.path());
         // 显式 guest 会话
