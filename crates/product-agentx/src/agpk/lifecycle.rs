@@ -677,66 +677,21 @@ impl AgpkService {
                 }))
             }
             "agentx_chrome_tools" | "agentx_builtin_family" => {
-                // Engine enablement: package install registered this face; resolve binary.
-                let engine = std::env::var("AGENTX_BROWSER_BINARY").ok().or_else(|| {
-                    // env.d drop-in
-                    let envd = self
-                        .store
-                        .root()
-                        .join("env.d")
-                        .join(format!("{}.env", cmd.package_id));
-                    if let Ok(raw) = std::fs::read_to_string(envd) {
-                        for line in raw.lines() {
-                            if let Some(rest) = line.strip_prefix("export AGENTX_BROWSER_BINARY=") {
-                                return Some(rest.trim().to_string());
-                            }
-                            if let Some(rest) = line.strip_prefix("AGENTX_BROWSER_BINARY=") {
-                                return Some(rest.trim().to_string());
-                            }
-                        }
-                    }
-                    // common install layout
-                    let probe = install_root.join("agentnet.browser.env");
-                    if let Ok(raw) = std::fs::read_to_string(probe) {
-                        for line in raw.lines() {
-                            if let Some(rest) = line
-                                .strip_prefix("export AGENTX_BROWSER_BINARY=")
-                                .or_else(|| line.strip_prefix("AGENTX_BROWSER_BINARY="))
-                            {
-                                return Some(rest.trim().to_string());
-                            }
-                        }
-                    }
-                    None
-                });
-                // Optional: run headless version probe as smoke when command is status-like
-                let mut probe_out = None;
-                if let Some(ref eng) = engine {
-                    if std::path::Path::new(eng).is_file()
-                        && (command_id.ends_with(".status")
-                            || command_id.contains("version")
-                            || args.get("probe").and_then(|v| v.as_bool()).unwrap_or(false))
-                    {
-                        if let Ok(o) = std::process::Command::new(eng)
-                            .arg("--version")
-                            .output()
-                        {
-                            probe_out = Some(String::from_utf8_lossy(&o.stdout).trim().to_string());
-                        }
-                    }
-                }
-                Ok(serde_json::json!({
-                    "ok": true,
-                    "command_id": command_id,
-                    "package_id": cmd.package_id,
-                    "driver": driver_kind,
-                    "builtin_family": ["chrome.", "browser."],
-                    "engine": engine,
-                    "probe": probe_out,
-                    "dispatch": "agentx_builtin",
-                    "note": "Command face registered; chrome.*/browser.* tools use this engine via AGENTX_BROWSER_BINARY / AGPK paths. Human view via projection.*.",
-                    "args": args,
-                }))
+                let engine = resolve_browser_engine(&self.store, &cmd.package_id, &install_root)
+                    .ok_or_else(|| {
+                        AgpkError::new(
+                            AgpkErrorCode::CommandFailed,
+                            format!(
+                                "no headless engine found for {} (AGENTX_BROWSER_BINARY / install tree)",
+                                cmd.package_id
+                            ),
+                        )
+                    })?;
+                invoke_chrome_engine(&engine, command_id, args, &install_root).map(|mut v| {
+                    v["package_id"] = serde_json::json!(cmd.package_id);
+                    v["driver"] = serde_json::json!(driver_kind);
+                    v
+                })
             }
             other => Err(AgpkError::new(
                 AgpkErrorCode::CommandFailed,
@@ -814,6 +769,299 @@ fn uuid_like() -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("{t:x}")
+}
+
+/// Resolve headless Chromium binary from env, env.d, or install tree.
+fn resolve_browser_engine(
+    store: &AgpkStore,
+    package_id: &str,
+    install_root: &Path,
+) -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("AGENTX_BROWSER_BINARY") {
+        let pb = PathBuf::from(&p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let envd = store
+        .root()
+        .join("env.d")
+        .join(format!("{package_id}.env"));
+    if let Ok(raw) = fs::read_to_string(envd) {
+        for line in raw.lines() {
+            if let Some(rest) = line
+                .strip_prefix("export AGENTX_BROWSER_BINARY=")
+                .or_else(|| line.strip_prefix("AGENTX_BROWSER_BINARY="))
+            {
+                let pb = PathBuf::from(rest.trim());
+                if pb.is_file() {
+                    return Some(pb);
+                }
+            }
+        }
+    }
+    let probe = install_root.join("agentnet.browser.env");
+    if let Ok(raw) = fs::read_to_string(probe) {
+        for line in raw.lines() {
+            if let Some(rest) = line
+                .strip_prefix("export AGENTX_BROWSER_BINARY=")
+                .or_else(|| line.strip_prefix("AGENTX_BROWSER_BINARY="))
+            {
+                let pb = PathBuf::from(rest.trim());
+                if pb.is_file() {
+                    return Some(pb);
+                }
+            }
+        }
+    }
+    // Walk install tree for headless_shell / chrome-headless-shell
+    fn walk(dir: &Path, depth: u8) -> Option<PathBuf> {
+        if depth > 6 {
+            return None;
+        }
+        let rd = fs::read_dir(dir).ok()?;
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_file() {
+                let name = p.file_name()?.to_str()?;
+                if name == "headless_shell" || name == "chrome-headless-shell" {
+                    return Some(p);
+                }
+            } else if p.is_dir() {
+                if let Some(f) = walk(&p, depth + 1) {
+                    return Some(f);
+                }
+            }
+        }
+        None
+    }
+    walk(install_root, 0)
+}
+
+/// Classify chrome.*/browser.* command into engine action.
+fn chrome_action(command_id: &str) -> &'static str {
+    let id = command_id.to_ascii_lowercase();
+    if id.contains("screenshot") {
+        return "screenshot";
+    }
+    if id.contains("extract")
+        || id.contains("read_structure")
+        || id.contains("snapshot")
+        || id.ends_with(".find")
+    {
+        return "extract";
+    }
+    if id.contains("open_url")
+        || id.contains("navigate")
+        || id.contains("reload")
+        || id.contains("nav.")
+    {
+        return "navigate";
+    }
+    if id.contains("version") || id.ends_with(".status") {
+        return "version";
+    }
+    // default: treat as navigate when url present, else version
+    "navigate"
+}
+
+/// Run representative chrome commands against installed headless engine (A0 C4).
+fn invoke_chrome_engine(
+    engine: &Path,
+    command_id: &str,
+    args: &serde_json::Value,
+    install_root: &Path,
+) -> Result<serde_json::Value, AgpkError> {
+    let action = chrome_action(command_id);
+    let url = args
+        .get("url")
+        .or_else(|| args.get("uri"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://example.com")
+        .to_string();
+    let work = install_root.join(".agpk_invoke_work");
+    let _ = fs::create_dir_all(&work);
+    let ud = work.join("ud");
+    let _ = fs::create_dir_all(&ud);
+
+    match action {
+        "version" => {
+            let output = Command::new(engine)
+                .arg("--version")
+                .output()
+                .map_err(|e| {
+                    AgpkError::new(AgpkErrorCode::CommandFailed, format!("engine version: {e}"))
+                })?;
+            if !output.status.success() {
+                return Err(AgpkError::new(
+                    AgpkErrorCode::CommandFailed,
+                    format!(
+                        "engine --version failed: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    ),
+                ));
+            }
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            Ok(serde_json::json!({
+                "ok": true,
+                "command_id": command_id,
+                "action": "version",
+                "engine": engine,
+                "version": version,
+                "presentation": "projection.* for human view if needed",
+            }))
+        }
+        "navigate" | "extract" => {
+            let dom_path = work.join("page.dom.html");
+            let output = Command::new(engine)
+                .args([
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--virtual-time-budget=15000",
+                ])
+                .arg(format!("--user-data-dir={}", ud.display()))
+                .arg("--dump-dom")
+                .arg(&url)
+                .output()
+                .map_err(|e| {
+                    AgpkError::new(AgpkErrorCode::CommandFailed, format!("engine dump-dom: {e}"))
+                })?;
+            let dom = String::from_utf8_lossy(&output.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            if dom.trim().is_empty() && !output.status.success() {
+                return Err(AgpkError::new(
+                    AgpkErrorCode::CommandFailed,
+                    format!(
+                        "dump-dom empty/failed for {url}: {}",
+                        stderr.chars().take(400).collect::<String>()
+                    ),
+                ));
+            }
+            let _ = fs::write(&dom_path, &dom);
+            // crude title / text extract without full HTML parser
+            let title = dom
+                .split_once("<title>")
+                .and_then(|(_, rest)| rest.split_once("</title>"))
+                .map(|(t, _)| t.trim().to_string())
+                .unwrap_or_default();
+            let text_snip: String = {
+                // strip tags roughly for a readable snippet
+                let mut out = String::new();
+                let mut in_tag = false;
+                for ch in dom.chars() {
+                    match ch {
+                        '<' => in_tag = true,
+                        '>' => in_tag = false,
+                        _ if !in_tag => out.push(ch),
+                        _ => {}
+                    }
+                    if out.len() > 400 {
+                        break;
+                    }
+                }
+                out.split_whitespace().collect::<Vec<_>>().join(" ")
+            };
+            if action == "navigate" && title.is_empty() && text_snip.is_empty() {
+                return Err(AgpkError::new(
+                    AgpkErrorCode::CommandFailed,
+                    format!("navigate produced empty document for {url}"),
+                ));
+            }
+            Ok(serde_json::json!({
+                "ok": true,
+                "command_id": command_id,
+                "action": action,
+                "engine": engine,
+                "url": url,
+                "title": title,
+                "text_snip": text_snip,
+                "dom_bytes": dom.len(),
+                "dom_path": dom_path,
+                "exit_code": output.status.code(),
+                "presentation": "projection.* for human view if needed",
+            }))
+        }
+        "screenshot" => {
+            let shot = work.join("page.png");
+            let _ = fs::remove_file(&shot);
+            // Chromium writes screenshot relative to cwd when given --screenshot=path
+            let output = Command::new(engine)
+                .args([
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--virtual-time-budget=15000",
+                ])
+                .arg(format!("--user-data-dir={}", ud.display()))
+                .arg(format!("--screenshot={}", shot.display()))
+                .arg(&url)
+                .current_dir(&work)
+                .output()
+                .map_err(|e| {
+                    AgpkError::new(
+                        AgpkErrorCode::CommandFailed,
+                        format!("engine screenshot: {e}"),
+                    )
+                })?;
+            // Some builds write "screenshot.png" in cwd
+            let shot_path = if shot.is_file() {
+                shot.clone()
+            } else if work.join("screenshot.png").is_file() {
+                work.join("screenshot.png")
+            } else {
+                // search work
+                fs::read_dir(&work)
+                    .ok()
+                    .and_then(|rd| {
+                        rd.flatten()
+                            .map(|e| e.path())
+                            .find(|p| {
+                                p.extension()
+                                    .and_then(|x| x.to_str())
+                                    .map(|x| x.eq_ignore_ascii_case("png"))
+                                    .unwrap_or(false)
+                            })
+                    })
+                    .ok_or_else(|| {
+                        AgpkError::new(
+                            AgpkErrorCode::CommandFailed,
+                            format!(
+                                "screenshot file missing after engine run (stderr={})",
+                                String::from_utf8_lossy(&output.stderr)
+                                    .chars()
+                                    .take(300)
+                                    .collect::<String>()
+                            ),
+                        )
+                    })?
+            };
+            let bytes = fs::metadata(&shot_path)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            if bytes < 100 {
+                return Err(AgpkError::new(
+                    AgpkErrorCode::CommandFailed,
+                    format!("screenshot too small ({bytes} bytes)"),
+                ));
+            }
+            Ok(serde_json::json!({
+                "ok": true,
+                "command_id": command_id,
+                "action": "screenshot",
+                "engine": engine,
+                "url": url,
+                "screenshot_path": shot_path,
+                "screenshot_bytes": bytes,
+                "exit_code": output.status.code(),
+                "presentation": "projection.* for human view if needed",
+            }))
+        }
+        other => Err(AgpkError::new(
+            AgpkErrorCode::CommandFailed,
+            format!("unsupported chrome action mapping: {other}"),
+        )),
+    }
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), AgpkError> {
@@ -973,6 +1221,127 @@ mod tests {
             .unwrap();
         assert!(rm.ok);
         assert!(svc.list_commands(None).unwrap().is_empty());
+        std::env::remove_var("AGENTX_HOME");
+    }
+
+    #[test]
+    fn invoke_chrome_engine_navigate_extract_screenshot() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempdir().unwrap();
+        with_main_home(dir.path());
+        let store = AgpkStore::new(dir.path().join("agpk"));
+        let svc = AgpkService::with_store(store);
+        let pkg = dir.path().join("pkg");
+        // minimal chrome-like package with fake headless engine
+        std::fs::create_dir_all(pkg.join("payload/chrome-linux")).unwrap();
+        let eng = pkg.join("payload/chrome-linux/headless_shell");
+        std::fs::write(
+            &eng,
+            r#"#!/bin/sh
+# fake headless_shell for unit tests
+for a in "$@"; do
+  case "$a" in
+    --version) echo "Chromium Fake 99.0"; exit 0 ;;
+    --dump-dom) DUMP=1 ;;
+    --screenshot=*) touch "${a#--screenshot=}" ; printf '\x89PNG\r\n\x1a\n' > "${a#--screenshot=}"; dd if=/dev/zero bs=1 count=200 2>/dev/null >> "${a#--screenshot=}" ;;
+    http*|https*) URL=$a ;;
+  esac
+done
+if [ -n "$DUMP" ]; then
+  printf '%s\n' "<html><head><title>Example Domain</title></head><body><p>Example Domain</p></body></html>"
+fi
+exit 0
+"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&eng).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&eng, perms).unwrap();
+        }
+        std::fs::write(
+            pkg.join("agpk.json"),
+            r#"{"agpk_version":"1.0","id":"org.chromium.fake","name":"Fake Chromium","version":"1.0.0","source_class":"agent_package","os":["linux"],"arch":["x86_64"],"ahcp":{"signed":false,"surface":"surface.json","badge":"full"},"lifecycle":{"install":{"method":"cli","entry":["sh","INSTALL"]},"uninstall":{"method":"cli","entry":["sh","UNINSTALL"]}},"cli":{"apt_style":true,"provides":["org.chromium.fake"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("agent-commands.json"),
+            r#"{"schema":"agpk.agent-commands.v1","package_id":"org.chromium.fake","version":"1.0.0","driver":{"kind":"agentx_chrome_tools"},"commands":[{"id":"chrome.nav.open_url","alias":"browser.navigate"},{"id":"chrome.page.extract_text","alias":"browser.extract_text"},{"id":"chrome.page.screenshot","alias":"browser.screenshot"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(pkg.join("AGENT_CAPABILITIES.md"), "# fake chrome\n").unwrap();
+        std::fs::write(pkg.join("surface.json"), r#"{"ahcp_version":"1.0.0","badge":"full","commands":[]}"#).unwrap();
+        std::fs::write(
+            pkg.join("INSTALL"),
+            r#"#!/bin/sh
+set -e
+ROOT="${AGPK_INSTALL_ROOT:?}"
+PKG_DIR="$(cd "$(dirname "$0")" && pwd)"
+mkdir -p "$ROOT"
+cp -a "$PKG_DIR/payload/." "$ROOT/"
+cp -a "$PKG_DIR/agent-commands.json" "$ROOT/" 2>/dev/null || true
+BIN="$ROOT/chrome-linux/headless_shell"
+chmod +x "$BIN" 2>/dev/null || true
+cat > "$ROOT/agentnet.browser.env" <<EOF
+export AGENTX_BROWSER_BINARY=$BIN
+EOF
+"#,
+        )
+        .unwrap();
+        std::fs::write(pkg.join("UNINSTALL"), "#!/bin/sh\nrm -rf \"$AGPK_INSTALL_ROOT\"\n").unwrap();
+        // digests optional for install path
+        std::fs::write(pkg.join("DIGESTS"), "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for f in ["INSTALL", "UNINSTALL"] {
+                let p = pkg.join(f);
+                let mut perms = std::fs::metadata(&p).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&p, perms).unwrap();
+            }
+        }
+        let r = svc
+            .install(
+                &pkg,
+                &ApprovalInput {
+                    confirmed: true,
+                    session_approved: true,
+                    ack_unsigned: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(r.ok, "{:?}", r.error);
+        let nav = svc
+            .invoke(
+                "chrome.nav.open_url",
+                &serde_json::json!({ "url": "https://example.com" }),
+            )
+            .unwrap();
+        assert_eq!(nav["ok"], true, "{nav}");
+        assert!(
+            nav["title"].as_str().unwrap_or("").contains("Example"),
+            "{nav}"
+        );
+        let ext = svc
+            .invoke(
+                "chrome.page.extract_text",
+                &serde_json::json!({ "url": "https://example.com" }),
+            )
+            .unwrap();
+        assert_eq!(ext["ok"], true, "{ext}");
+        assert!(ext["dom_bytes"].as_u64().unwrap_or(0) > 10, "{ext}");
+        let shot = svc
+            .invoke(
+                "chrome.page.screenshot",
+                &serde_json::json!({ "url": "https://example.com" }),
+            )
+            .unwrap();
+        assert_eq!(shot["ok"], true, "{shot}");
+        assert!(shot["screenshot_bytes"].as_u64().unwrap_or(0) >= 100, "{shot}");
         std::env::remove_var("AGENTX_HOME");
     }
 
