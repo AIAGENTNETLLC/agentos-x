@@ -375,16 +375,43 @@ printf "%s" "0.9"            > "$D/opacity"
 PANELEOF
 sudo chmod 755 "$WORK_DIR/rootfs/usr/local/lib/agentx/setup-cosmic-panel.sh"
 
-# ── 壁纸：build 时用 ImageMagick 生成渐变 PNG（替死黑桌面）──────────────────────
+# ── 品牌资源（Brand Pack v1.0 · monorepo delivery/agentnet-brand-pack 投影）────────
+BRAND_DIR="$SELF_DIR/../brand"
+BRAND_ROOTFS="$WORK_DIR/rootfs/usr/share/agentos-x/brand"
+sudo mkdir -p "$BRAND_ROOTFS/desktop" "$BRAND_ROOTFS/server"
+if [[ -d "$BRAND_DIR/desktop" ]]; then
+  sudo cp -a "$BRAND_DIR/desktop/." "$BRAND_ROOTFS/desktop/"
+  echo "  桌面品牌资源 → /usr/share/agentos-x/brand/desktop/"
+fi
+if [[ -d "$BRAND_DIR/server" ]]; then
+  sudo cp -a "$BRAND_DIR/server/." "$BRAND_ROOTFS/server/"
+  echo "  服务器线条稿品牌资源 → /usr/share/agentos-x/brand/server/"
+fi
+
+# ── 壁纸：优先 Brand Pack 桌面壁纸；否则 ImageMagick 渐变兜底 ──────────────────
 WALLPAPER_DIR="$WORK_DIR/rootfs/usr/share/backgrounds/agentos-x"
 sudo mkdir -p "$WALLPAPER_DIR"
-if command -v convert >/dev/null 2>&1; then
-  sudo convert -size 2560x1440 gradient:'#1B7A8C-#0d1b2a' "$WALLPAPER_DIR/wallpaper.png"
+if [[ -f "$BRAND_DIR/desktop/wallpaper.png" ]]; then
+  sudo cp "$BRAND_DIR/desktop/wallpaper.png" "$WALLPAPER_DIR/wallpaper.png"
+  echo "  壁纸 Brand Pack → /usr/share/backgrounds/agentos-x/wallpaper.png"
+elif command -v convert >/dev/null 2>&1; then
+  sudo convert -size 2560x1440 gradient:'#1D1D1F-#0071E3' "$WALLPAPER_DIR/wallpaper.png"
   echo "  壁纸渐变 PNG 生成 → /usr/share/backgrounds/agentos-x/wallpaper.png"
 else
-  echo "  [FAIL] ImageMagick(convert) 未安装·无法生成壁纸（apt install imagemagick）" >&2
+  echo "  [FAIL] 无 Brand Pack 壁纸且 ImageMagick(convert) 未安装" >&2
   exit 1
 fi
+# install banner for live session / firstboot
+if [[ -f "$BRAND_DIR/desktop/install-banner.png" ]]; then
+  sudo cp "$BRAND_DIR/desktop/install-banner.png" "$WORK_DIR/rootfs/usr/share/agentos-x/install-banner.png"
+fi
+# MOTD / issue branding (Apple-like quiet product name)
+sudo tee "$WORK_DIR/rootfs/etc/motd" >/dev/null <<'MOTD'
+AgentOS X Desktop
+AgentNet · Enterprise AI Agent Communication OS
+Brand mark: /usr/share/agentos-x/brand/desktop/mark-flat-512.png
+MOTD
+
 
 # bg config writer（写 ~/.config/cosmic/com.system76.CosmicBackground·指向上面那张壁纸）
 sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentx/setup-cosmic-bg.sh" >/dev/null <<'BGEOF'
@@ -531,17 +558,21 @@ User=agentx
 Group=agentx
 Environment=AGENTX_HOME=/opt/agentx
 Environment=AGENTX_NETWORK_BACKEND=network_manager
-Environment=ROOT_IDENTITY_URL=https://www.aiagentnet.cloud
+# AGIN / 树根身份：公网走 api.agentnet.ink/identity（www 营销站无 jwks）
+Environment=ROOT_IDENTITY_URL=https://api.agentnet.ink/identity
+# Office 权益 facts 基址（ROOT_ENTITLEMENT）；与 IM/API 同出口
+Environment=AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink
+# 主账号登录 IM account-login（im.aiagentnet.cloud DNS 已废）
+Environment=AGENTX_IM_API_BASE=https://api.agentnet.ink
 Environment=AGENTX_PERMISSION_PROFILE=operator_full
 Environment=AGENTX_OPERATOR_ALLOWED_TOOLS=*
-Environment=ROOT_EOS_URL=https://eos-gating.aiagentnet.cloud
-Environment=OFFICE_EOS_THIN_HMAC_KEY_ID=office-eos-thin-v1
+# EOS 产品已退役：不再烤入死域 eos-gating.aiagentnet.cloud
 Environment=AX_ORG_ID=
 Environment=OFFICE_INSTANCE_FINGERPRINT_HASH=
-Environment=OFFICE_EOS_THIN_TIMEOUT_MS=5000
 Environment=AGPK_SHARE_SOURCES_URL=https://api.agentnet.ink/share/v1/agpk/sources
 EnvironmentFile=-/etc/agentx/eos.env
 EnvironmentFile=-/etc/agentx/market.env
+EnvironmentFile=-/etc/agentx/root.env
 ExecStart=/usr/local/bin/agentx run --foreground --restart-policy on_failure
 Restart=always
 RestartSec=3
@@ -559,10 +590,16 @@ Type=simple
 User=agentx
 Group=agentx
 Environment=AGENTX_HOME=/opt/agentx
+# 代码读 AGENTX_API_BIND_ADDR；兼容旧名一并写
+Environment=AGENTX_API_BIND_ADDR=127.0.0.1:18086
 Environment=AGENTX_API_BIND=127.0.0.1:18086
+Environment=AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink
+Environment=AGENTX_IM_API_BASE=https://api.agentnet.ink
+Environment=ROOT_IDENTITY_URL=https://api.agentnet.ink/identity
 Environment=AGPK_SHARE_SOURCES_URL=https://api.agentnet.ink/share/v1/agpk/sources
 EnvironmentFile=-/etc/agentx/eos.env
 EnvironmentFile=-/etc/agentx/market.env
+EnvironmentFile=-/etc/agentx/root.env
 ExecStart=/usr/local/bin/agentx-api
 Restart=on-failure
 RestartSec=3
@@ -581,8 +618,12 @@ User=agentx
 Group=agentx
 Environment=AGENTX_HOME=/opt/agentx
 Environment=OFFICE_SUITE_API_BIND=127.0.0.1:18200
+Environment=OFFICE_SUITE_API_BIND_ADDR=127.0.0.1:18200
 Environment=DATABASE_URL=postgresql://postgres@/agentx_office?host=/opt/agentx/pg/sock
+Environment=AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink
+Environment=AGENTX_IM_API_BASE=https://api.agentnet.ink
 EnvironmentFile=-/etc/agentx/eos.env
+EnvironmentFile=-/etc/agentx/root.env
 ExecStart=/usr/local/bin/office-suite-api
 Restart=on-failure
 RestartSec=5
@@ -788,6 +829,19 @@ AGPK_SHARE_SOURCES_URL=https://api.agentnet.ink/share/v1/agpk/sources
 EOF
 sudo chmod 644 "$WORK_DIR/rootfs/etc/agentx/market.env"
 
+# 树根 Office facts + IM + AGIN 出厂默认（与 human_session / ROOT_ENTITLEMENT 对齐）
+# 禁止烤入 FACTS 服务 token：登录后用 operator JWT 查 facts（kent 定）。
+sudo tee "$WORK_DIR/rootfs/etc/agentx/root.env" >/dev/null <<'EOF'
+# 公网后端出口（IM account-login / root-commercial/facts / device+session）
+AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink
+AGENTX_IM_API_BASE=https://api.agentnet.ink
+# AGIN 身份（nginx /identity → agent-identity :18130）
+ROOT_IDENTITY_URL=https://api.agentnet.ink/identity
+# 不烤入 AGENTX_ROOT_FACTS_TOKEN：facts Bearer = 主账号 operator JWT
+EOF
+sudo chmod 644 "$WORK_DIR/rootfs/etc/agentx/root.env"
+echo "  /etc/agentx/root.env 已烤入（无 FACTS 服务 token）"
+
 # H-5/H-3/H-4：集群网络方案配置占位目录
 # wireguard/<iface>.conf + hotspot/<ssid>.conf + storage/<name>.conf
 # 均按需创建·未配置时 agent 工具返回 NotConfigured·不阻塞启动
@@ -819,11 +873,30 @@ KERNEL=$(sudo ls "$WORK_DIR/rootfs/boot/vmlinuz-"* | head -1)
 INITRD=$(sudo ls "$WORK_DIR/rootfs/boot/initrd.img-"* | head -1)
 sudo cp "$KERNEL" "$WORK_DIR/iso/boot/vmlinuz"
 sudo cp "$INITRD" "$WORK_DIR/iso/boot/initrd.img"
+# GRUB splash (Brand Pack desktop mark · Apple-like boot image)
+if [[ -f "$BRAND_DIR/desktop/grub-splash.png" ]]; then
+  sudo cp "$BRAND_DIR/desktop/grub-splash.png" "$WORK_DIR/iso/boot/grub/splash.png"
+  echo "  GRUB splash → /boot/grub/splash.png"
+fi
 sudo tee "$WORK_DIR/iso/boot/grub/grub.cfg" >/dev/null <<'GRUB_EOF'
 set default=0
 set timeout=5
+# Brand splash (PNG · gfxterm); falls back to text if video/png missing
+if loadfont unicode ; then true ; fi
+insmod all_video
+insmod gfxterm
+insmod png
+set gfxmode=auto
+terminal_output gfxterm
+if background_image /boot/grub/splash.png ; then
+  set color_normal=white/black
+  set color_highlight=black/light-gray
+else
+  set color_normal=cyan/black
+  set color_highlight=black/cyan
+fi
 menuentry "AgentOS X Desktop (COSMIC)" {
-    linux /boot/vmlinuz boot=live quiet console=tty0
+    linux /boot/vmlinuz boot=live quiet splash console=tty0
     initrd /boot/initrd.img
 }
 menuentry "AgentOS X Desktop (安全图形·nomodeset)" {
@@ -855,6 +928,30 @@ echo "-- Forge / 市场（可选·二进制提供时启用）--"
 check_soft "forge-api"    "$ROOTFS/usr/local/bin/forge-api"
 check_soft "forgejo"      "$ROOTFS/usr/local/bin/forgejo"
 check_soft "market config" "$ROOTFS/etc/agentx/market.env"
+check "root.env (tree/im/identity)" "$ROOTFS/etc/agentx/root.env"
+if sudo grep -q 'AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink' "$ROOTFS/etc/agentx/root.env" \
+  && sudo grep -q 'AGENTX_IM_API_BASE=https://api.agentnet.ink' "$ROOTFS/etc/agentx/root.env" \
+  && sudo grep -q 'ROOT_IDENTITY_URL=https://api.agentnet.ink/identity' "$ROOTFS/etc/agentx/root.env"; then
+  printf '  [OK]   %-40s\n' "root.env api.agentnet.ink triad"
+else
+  printf '  [MISS] %-40s\n' "root.env api.agentnet.ink triad"
+  CHECK_OK=0
+fi
+# 只查 Environment= 赋值行，勿匹配注释（注释会写「im.aiagentnet.cloud 已废」）
+if sudo grep -E '^Environment=.*(eos-gating\.aiagentnet\.cloud|im\.aiagentnet\.cloud|ROOT_IDENTITY_URL=https://www\.aiagentnet\.cloud)' \
+  "$ROOTFS/etc/systemd/system/agentx-daemon.service" 2>/dev/null | grep -q .; then
+  printf '  [MISS] %-40s\n' "daemon Environment= has dead/wrong public URLs"
+  CHECK_OK=0
+else
+  printf '  [OK]   %-40s\n' "daemon Environment= public URLs"
+fi
+if sudo grep -q 'AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink' "$ROOTFS/etc/systemd/system/agentx-daemon.service" \
+  && sudo grep -q 'AGENTX_IM_API_BASE=https://api.agentnet.ink' "$ROOTFS/etc/systemd/system/agentx-daemon.service"; then
+  printf '  [OK]   %-40s\n' "daemon TREE_ROOT+IM unit env"
+else
+  printf '  [MISS] %-40s\n' "daemon TREE_ROOT+IM unit env"
+  CHECK_OK=0
+fi
 echo "-- COSMIC 底座 + applet --"
 check "cosmic-comp"       "$ROOTFS/usr/bin/cosmic-comp"
 check "cosmic-panel"      "$ROOTFS/usr/bin/cosmic-panel"
@@ -976,7 +1073,8 @@ echo "-- 驱动管理（driver.* 工具族依赖）--"
 # sysfs（/sys/bus/*/drivers/*/bind|unbind）：driver.bind/unbind·运行时由内核自动挂载，无需额外包。
 # firmware 加载（/sys/class/firmware/*）：由 kernel firmware_class 子系统提供，linux-image-generic 已含。
 check        "lsmod (kmod)"           "$ROOTFS/usr/bin/lsmod"
-check        "modprobe (kmod)"        "$ROOTFS/usr/bin/modprobe"
+# kmod 包装：modprobe 在 /usr/sbin（非 /usr/bin）·勿再假 MISS
+check        "modprobe (kmod)"        "$ROOTFS/usr/sbin/modprobe"
 check        "rmmod (kmod)"           "$ROOTFS/usr/sbin/rmmod"
 check        "modinfo (kmod)"         "$ROOTFS/usr/sbin/modinfo"
 check        "dmesg (util-linux)"     "$ROOTFS/usr/bin/dmesg"
