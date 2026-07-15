@@ -1,11 +1,39 @@
 #!/usr/bin/env bash
 # AgentNet IM · Desktop 预装启动器（方案③ · D4）
-# 完整 GUI 归 IM 产品线二进制（优先）；否则：
-#   - 深链 agentnet-im://…（xdg-open）
-#   - 人/机消息 API 走本机 agentx scheme3（不自建协议）
+# 完整 GUI 包优先；否则打开本机分身场人机面（avatar-field.html）或 scheme3 API。
 set -euo pipefail
 
 SCHEME_PREFIX="agentnet-im://"
+SURFACE_CANDIDATES=(
+  "/usr/share/agentnet-im/avatar-field.html"
+  "/opt/agentnet-im/share/avatar-field.html"
+)
+
+# Resolve surface next to this script when running from repo/evidence tree
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "${SCRIPT_DIR}/../share/agentnet-im/avatar-field.html" ]]; then
+  SURFACE_CANDIDATES+=("${SCRIPT_DIR}/../share/agentnet-im/avatar-field.html")
+fi
+# monorepo IM product path (dev)
+if [[ -f "${SCRIPT_DIR}/../../../../../产品线/IM产品/代码/clients/linux-desktop/avatar-field.html" ]]; then
+  SURFACE_CANDIDATES+=("${SCRIPT_DIR}/../../../../../产品线/IM产品/代码/clients/linux-desktop/avatar-field.html")
+fi
+
+find_surface() {
+  local c
+  for c in "${SURFACE_CANDIDATES[@]}"; do
+    if [[ -f "${c}" ]]; then
+      echo "${c}"
+      return 0
+    fi
+  done
+  # also check well-known monorepo relative from CWD
+  if [[ -f "产品线/IM产品/代码/clients/linux-desktop/avatar-field.html" ]]; then
+    echo "产品线/IM产品/代码/clients/linux-desktop/avatar-field.html"
+    return 0
+  fi
+  return 1
+}
 
 # 1) 完整 IM 桌面包优先
 for cand in \
@@ -19,7 +47,7 @@ done
 
 cmd="${1:-}"
 
-# 2) 人机面 API（与 Desktop scheme3 同一 shipped 路径）
+# 2) scheme3 API 代理
 if [[ "${cmd}" == "human-send" || "${cmd}" == "agent-send" || "${cmd}" == "enroll-bind" ]]; then
   if ! command -v agentx >/dev/null 2>&1; then
     echo "agentx not in PATH; cannot run scheme3 ${cmd}" >&2
@@ -33,17 +61,46 @@ if [[ "${cmd}" == "human-send" || "${cmd}" == "agent-send" || "${cmd}" == "enrol
   esac
 fi
 
-# 3) 深链 / 默认打开分身场
-TARGET="${cmd}"
-if [[ -z "${TARGET}" ]]; then
-  TARGET="${SCHEME_PREFIX}avatar-field"
-elif [[ "${TARGET}" != agentnet-im://* && "${TARGET}" != /* ]]; then
-  TARGET="${SCHEME_PREFIX}${TARGET#/}"
+# 3) 打开分身场人机面（HTML · IM 产品线交付）
+open_surface() {
+  local surface agent_q file_url
+  surface="$(find_surface)" || {
+    echo "avatar-field.html not installed; expected under /usr/share/agentnet-im/" >&2
+    return 1
+  }
+  agent_q=""
+  if [[ "${1:-}" == agentnet-im://* ]]; then
+    # parse ?agent=
+    if [[ "${1}" == *agent=* ]]; then
+      agent_q="?agent=$(printf '%s' "${1#*agent=}" | sed 's/[&].*//')"
+    fi
+  elif [[ -n "${1:-}" && "${1}" != avatar-field && "${1}" != "${SCHEME_PREFIX}avatar-field" ]]; then
+    agent_q="?agent=$(printf '%s' "$1" | sed 's#^agentnet-im://avatar-field?agent=##')"
+  fi
+  # canonicalize for stable file:// evidence
+  if command -v realpath >/dev/null 2>&1; then
+    surface="$(realpath "${surface}")"
+  fi
+  file_url="file://${surface}${agent_q}"
+  # CI / evidence: force print without GUI open
+  if [[ -n "${AGENTNET_IM_PRINT:-}" ]]; then
+    echo "${file_url}"
+    exit 0
+  fi
+  if command -v xdg-open >/dev/null 2>&1 && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+    exec xdg-open "${file_url}"
+  fi
+  if command -v open >/dev/null 2>&1 && [[ -z "${SSH_CONNECTION:-}" ]]; then
+    exec open "${file_url}"
+  fi
+  echo "${file_url}"
+  exit 0
+}
+
+# default / deep-link → human surface
+if [[ -z "${cmd}" || "${cmd}" == "avatar-field" || "${cmd}" == agentnet-im://avatar-field* || "${cmd}" == agentnet-im://* ]]; then
+  open_surface "${cmd:-}"
 fi
 
-if command -v xdg-open >/dev/null 2>&1 && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
-  exec xdg-open "${TARGET}"
-fi
-
-echo "${TARGET}"
-exit 0
+# unknown arg: still try surface with agent query
+open_surface "${cmd}"

@@ -296,6 +296,11 @@ pub fn desktop_preinstall_manifest() -> Vec<DesktopPreinstallEntry> {
             kind: "desktop".into(),
         },
         DesktopPreinstallEntry {
+            id: "im-avatar-field-ui".into(),
+            path: "/usr/share/agentnet-im/avatar-field.html".into(),
+            kind: "ui".into(),
+        },
+        DesktopPreinstallEntry {
             id: "cosmic-applet-agentx".into(),
             path: "/usr/bin/cosmic-applet-agentx".into(),
             kind: "bin".into(),
@@ -445,7 +450,8 @@ pub fn agent_hmac_send_text_http(
     parse_send_message_id(&body).ok_or_else(|| format!("no message_id in {body}"))
 }
 
-/// 人票在会话内发文本（D3/D4 人机面 API 路径 · POST …/conversations/{id}/messages）。
+/// 人票在会话内发文本（D3/D4 · POST …/conversations/{id}/messages）。
+/// 契约对齐 im-api `SendTextReq`：`content: String` + `client_message_id`（非 content 对象 / client_msg_id）。
 pub fn human_send_text_http(
     im_base: &str,
     human_access_token: &str,
@@ -462,8 +468,8 @@ pub fn human_send_text_http(
         .post(&url)
         .bearer_auth(human_access_token)
         .json(&serde_json::json!({
-            "content": { "type": "text", "text": text },
-            "client_msg_id": format!("hmsg-{}", uuid_lite()),
+            "content": text,
+            "client_message_id": format!("hmsg-{}", uuid_lite()),
         }))
         .send()
         .map_err(|e| e.to_string())?;
@@ -621,6 +627,9 @@ mod tests {
     fn d1_hmac_headers_include_required_fields() {
         let signer = hmac_signer_from_secret("agent:x", "s");
         let h = sign_headers_map(&signer, "GET", "/api/v1/im/agent/inbox");
+        // IM middleware routing trigger (must be present for agent HMAC path)
+        assert!(h.contains_key("x-agentnet-api-key"));
+        assert!(!h.get("x-agentnet-api-key").unwrap().is_empty());
         assert!(h.contains_key("x-agent-principal-id"));
         assert!(h.contains_key("x-agent-timestamp"));
         assert!(h.contains_key("x-agent-nonce"));
@@ -632,9 +641,10 @@ mod tests {
     }
 
     /// Gating D1: wiremock 假 IM · 走 **已发布** enroll→bind→HMAC send · 捕获 message_id。
+    /// body/headers 与 im-api 真 schema 对齐（SendTextReq / agent HMAC 路由头）。
     #[tokio::test]
     async fn d1_wiremock_enroll_bind_hmac_send_captures_message_id() {
-        use wiremock::matchers::{header_exists, method, path, path_regex};
+        use wiremock::matchers::{body_partial_json, header_exists, method, path, path_regex};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let server = MockServer::start().await;
@@ -644,6 +654,10 @@ mod tests {
 
         Mock::given(method("POST"))
             .and(path("/api/v1/im/agent/enroll"))
+            .and(body_partial_json(serde_json::json!({
+                "agin": "agin-test-local",
+                "display_name": "desktop-main"
+            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "agin": "agin-test-local",
                 "principal_id": agent_pid,
@@ -672,10 +686,16 @@ mod tests {
             .mount(&server)
             .await;
 
+        // Agent HMAC: require routing key + signature (im-api auth_middleware)
         Mock::given(method("POST"))
             .and(path("/api/v1/im/agent/messages"))
+            .and(header_exists("x-agentnet-api-key"))
             .and(header_exists("x-agent-signature"))
             .and(header_exists("x-agent-principal-id"))
+            .and(body_partial_json(serde_json::json!({
+                "conversation_id": "conv-desktop-d1-1",
+                "content": { "type": "text", "text": "hello from agent HMAC" }
+            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "message_id": "msg-agent-hmac-d1-ok",
                 "seq": 1,
@@ -684,9 +704,14 @@ mod tests {
             .mount(&server)
             .await;
 
+        // Human send: SendTextReq content:String + client_message_id
         Mock::given(method("POST"))
             .and(path_regex(r"^/api/v1/im/conversations/.+/messages$"))
+            .and(body_partial_json(serde_json::json!({
+                "content": "hello from human"
+            })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "msg-human-d1-ok",
                 "message_id": "msg-human-d1-ok",
                 "seq": 2
             })))

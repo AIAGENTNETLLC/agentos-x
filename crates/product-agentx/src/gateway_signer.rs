@@ -88,13 +88,15 @@ impl AgentHmacSigner for GatewayHmacSigner {
             base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
 
         let mut headers = vec![
+            // IM auth_middleware 路由触发：非空 x-agentnet-api-key 才进 agent HMAC 支路（非认证因子）。
+            ("x-agentnet-api-key".to_string(), "agent-hmac".to_string()),
             ("x-agent-principal-id".to_string(), self.principal_id.clone()),
             ("x-agent-timestamp".to_string(), ts.to_string()),
             ("x-agent-nonce".to_string(), nonce),
             ("x-agent-signature".to_string(), signature),
         ];
 
-        // core_anchors Some → 追加第五个头（本次置 None·此分支不执行）。
+        // core_anchors Some → 追加锚点头（本次置 None·此分支不执行）。
         if let Some(anchors) = &self.core_anchors {
             headers.push(("x-agent-core-anchors".to_string(), anchors.clone()));
         }
@@ -108,7 +110,7 @@ mod tests {
     use super::*;
 
     /// 验证签名可被独立重现（杜绝拼错 canonical/signed_payload）。
-    /// 同时验证：4 个头、signature 为 base64::STANDARD（树根验签端要求）。
+    /// 同时验证：路由触发头 + HMAC 四头、signature 为 base64::STANDARD。
     #[test]
     fn gateway_hmac_signer_sign_headers_verifiable() {
         let signer = GatewayHmacSigner::new(
@@ -118,8 +120,8 @@ mod tests {
 
         let headers = signer.sign_headers("POST", "/v1/chat/completions");
 
-        // core_anchors=None → 返回 4 个头（无 x-agent-core-anchors）。
-        assert_eq!(headers.len(), 4, "expected 4 headers, got {:?}", headers);
+        // core_anchors=None → 5 头：x-agentnet-api-key + principal/ts/nonce/signature。
+        assert_eq!(headers.len(), 5, "expected 5 headers, got {:?}", headers);
 
         // 提取各头。
         let get = |name: &str| -> String {
@@ -130,6 +132,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("header {name} missing"))
         };
 
+        let api_key_route = get("x-agentnet-api-key");
+        assert!(!api_key_route.is_empty(), "IM auth routing trigger must be non-empty");
         let principal_id = get("x-agent-principal-id");
         let ts_str = get("x-agent-timestamp");
         let nonce = get("x-agent-nonce");

@@ -4,12 +4,45 @@
   "updated": "2026-07-15",
   "note": "Generated companion to product_agentx::desktop_scheme3::desktop_preinstall_manifest(); bake must install these paths.",
   "entries": [
-    {"id": "agentx-cli", "path": "/usr/bin/agentx", "kind": "bin"},
-    {"id": "agentx-api", "path": "/usr/bin/agentx-api", "kind": "bin"},
-    {"id": "im-client", "path": "/usr/bin/agentnet-im", "kind": "bin"},
-    {"id": "im-desktop-entry", "path": "/usr/share/applications/agentnet-im.desktop", "kind": "desktop"},
-    {"id": "im-deep-link", "path": "/usr/share/applications/agentnet-im-url.desktop", "kind": "desktop"},
-    {"id": "cosmic-applet-agentx", "path": "/usr/bin/cosmic-applet-agentx", "kind": "bin"},
-    {"id": "llm-day0-path", "path": "/opt/agentx/llm.json", "kind": "config_path"}
+    {
+      "id": "agentx-cli",
+      "path": "/usr/bin/agentx",
+      "kind": "bin"
+    },
+    {
+      "id": "agentx-api",
+      "path": "/usr/bin/agentx-api",
+      "kind": "bin"
+    },
+    {
+      "id": "im-client",
+      "path": "/usr/bin/agentnet-im",
+      "kind": "bin"
+    },
+    {
+      "id": "im-desktop-entry",
+      "path": "/usr/share/applications/agentnet-im.desktop",
+      "kind": "desktop"
+    },
+    {
+      "id": "im-deep-link",
+      "path": "/usr/share/applications/agentnet-im-url.desktop",
+      "kind": "desktop"
+    },
+    {
+      "id": "cosmic-applet-agentx",
+      "path": "/usr/bin/cosmic-applet-agentx",
+      "kind": "bin"
+    },
+    {
+      "id": "llm-day0-path",
+      "path": "/opt/agentx/llm.json",
+      "kind": "config_path"
+    },
+    {
+      "id": "im-avatar-field-ui",
+      "path": "/usr/share/agentnet-im/avatar-field.html",
+      "kind": "ui"
+    }
   ]
 }

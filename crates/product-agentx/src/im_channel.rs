@@ -377,9 +377,11 @@ impl SignedRequest {
         .to_string()
     }
 
-    /// 套到 reqwest 请求上的四个 HMAC 头。
+    /// 套到 reqwest：路由触发头 + HMAC 四头（与 im-api auth_middleware 一致）。
     fn apply_headers(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         builder
+            // 非空才进 agent HMAC 支路（非认证因子；认证靠 signature）。
+            .header("x-agentnet-api-key", "agent-hmac")
             .header("x-agent-principal-id", &self.principal_id)
             .header("x-agent-timestamp", self.timestamp.to_string())
             .header("x-agent-nonce", &self.nonce)

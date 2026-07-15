@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgentNet IM · 分身场</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #1a1d24;
+      --text: #e8eaed;
+      --muted: #9aa0a6;
+      --cta: #3df59a;
+      --border: #2a2f38;
+      --danger: #ff6b6b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: var(--text); min-height: 100vh;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--panel);
+    }
+    header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    header .badge { color: var(--muted); font-size: 12px; }
+    main { display: grid; grid-template-columns: 1fr 1fr; gap: 0; min-height: calc(100vh - 52px); }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+    section { padding: 16px; border-right: 1px solid var(--border); }
+    section:last-child { border-right: none; }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 12px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+    input, textarea, select, button {
+      width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: #12151b; color: var(--text); font: inherit;
+    }
+    button {
+      background: var(--cta); color: #042015; border: none; font-weight: 600; cursor: pointer; margin-top: 10px;
+    }
+    button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .feed, .msgs { list-style: none; padding: 0; margin: 12px 0 0; max-height: 42vh; overflow: auto; }
+    .feed li, .msgs li {
+      padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; background: #141820;
+      font-size: 14px; white-space: pre-wrap; word-break: break-word;
+    }
+    .meta { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+    .status { font-size: 12px; color: var(--muted); min-height: 1.2em; }
+    .status.err { color: var(--danger); }
+    .status.ok { color: var(--cta); }
+    .hidden { display: none !important; }
+    #gate { max-width: 420px; margin: 48px auto; padding: 20px; background: var(--panel); border-radius: 12px; border: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>分身场 · Avatar Field</h1>
+    <div class="badge" id="who">未登录</div>
+  </header>
+
+  <div id="gate">
+    <h2>主账号登录（IM account-login）</h2>
+    <label>IM API base</label>
+    <input id="imBase" value="https://api.agentnet.ink" />
+    <label>Email</label>
+    <input id="email" type="email" autocomplete="username" />
+    <label>Password</label>
+    <input id="password" type="password" autocomplete="current-password" />
+    <button id="btnLogin">登录并打开分身场</button>
+    <button class="secondary" id="btnToken">使用已有 access token</button>
+    <label class="hidden" id="tokenLabel">Access token</label>
+    <input class="hidden" id="tokenInput" />
+    <p class="status" id="gateStatus"></p>
+  </div>
+
+  <main id="app" class="hidden">
+    <section>
+      <h2>分身场 Feed</h2>
+      <label>发一条分身动态</label>
+      <textarea id="postText" rows="3" placeholder="写给分身场的内容…"></textarea>
+      <button id="btnPost">发布</button>
+      <button class="secondary" id="btnRefreshFeed">刷新 Feed</button>
+      <ul class="feed" id="feed"></ul>
+      <p class="status" id="feedStatus"></p>
+    </section>
+    <section>
+      <h2>与本机 agent 会话</h2>
+      <div class="row">
+        <div>
+          <label>Agent principal_id</label>
+          <input id="agentId" placeholder="agent:…" />
+        </div>
+        <div>
+          <label>Conversation id</label>
+          <input id="convId" placeholder="自动绑定后填入" />
+        </div>
+      </div>
+      <button id="btnBind">认领并绑定 human↔agent 会话</button>
+      <label>消息</label>
+      <textarea id="msgText" rows="3" placeholder="发给 agent…"></textarea>
+      <button id="btnSend">发送（SendTextReq）</button>
+      <ul class="msgs" id="msgs"></ul>
+      <p class="status" id="chatStatus"></p>
+    </section>
+  </main>
+
+  <script>
+    const qs = new URLSearchParams(location.search);
+    const state = {
+      base: qs.get('base') || localStorage.getItem('im_base') || 'https://api.agentnet.ink',
+      token: qs.get('token') || localStorage.getItem('im_token') || '',
+      principal: localStorage.getItem('im_principal') || '',
+      agent: qs.get('agent') || localStorage.getItem('im_agent') || '',
+      conversation: localStorage.getItem('im_conversation') || '',
+    };
+
+    const $ = (id) => document.getElementById(id);
+    $('imBase').value = state.base;
+    if (state.agent) $('agentId').value = state.agent;
+    if (state.conversation) $('convId').value = state.conversation;
+
+    function setStatus(el, text, kind) {
+      el.textContent = text || '';
+      el.className = 'status' + (kind ? ' ' + kind : '');
+    }
+
+    async function api(path, opts = {}) {
+      const base = state.base.replace(/\/$/, '');
+      const headers = Object.assign({ 'content-type': 'application/json' }, opts.headers || {});
+      if (state.token) headers['authorization'] = 'Bearer ' + state.token;
+      const res = await fetch(base + path, { ...opts, headers });
+      const text = await res.text();
+      let body;
+      try { body = text ? JSON.parse(text) : null; } catch { body = { raw: text }; }
+      if (!res.ok) {
+        const msg = (body && (body.message || body.error || body.code)) || text || res.status;
+        throw new Error(res.status + ' ' + msg);
+      }
+      return body;
+    }
+
+    function showApp() {
+      $('gate').classList.add('hidden');
+      $('app').classList.remove('hidden');
+      $('who').textContent = state.principal ? ('主账号 · ' + state.principal) : '已登录';
+      refreshFeed().catch((e) => setStatus($('feedStatus'), e.message, 'err'));
+    }
+
+    async function login() {
+      state.base = $('imBase').value.trim();
+      localStorage.setItem('im_base', state.base);
+      setStatus($('gateStatus'), '登录中…');
+      const body = await api('/api/v1/im/auth/account-login', {
+        method: 'POST',
+        body: JSON.stringify({ email: $('email').value.trim(), password: $('password').value }),
+        headers: {}, // no bearer
+      });
+      // account-login may not need prior auth — strip forced bearer for this call
+      state.token = body.access_token || body.token || '';
+      state.principal = body.principal_id || body.account_id || '';
+      if (!state.token) throw new Error('login response missing access_token');
+      localStorage.setItem('im_token', state.token);
+      localStorage.setItem('im_principal', state.principal);
+      setStatus($('gateStatus'), '登录成功', 'ok');
+      showApp();
+    }
+
+    // Login without injecting bearer (gate call)
+    async function loginRaw() {
+      state.base = $('imBase').value.trim();
+      localStorage.setItem('im_base', state.base);
+      setStatus($('gateStatus'), '登录中…');
+      const base = state.base.replace(/\/$/, '');
+      const res = await fetch(base + '/api/v1/im/auth/account-login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: $('email').value.trim(), password: $('password').value }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error((body.message || body.code || res.status));
+      state.token = body.access_token || body.token || '';
+      state.principal = body.principal_id || '';
+      if (!state.token) throw new Error('missing access_token');
+      localStorage.setItem('im_token', state.token);
+      localStorage.setItem('im_principal', state.principal);
+      setStatus($('gateStatus'), '登录成功', 'ok');
+      showApp();
+    }
+
+    async function refreshFeed() {
+      setStatus($('feedStatus'), '加载 feed…');
+      const data = await api('/api/v1/im/avatar-field/feed');
+      const items = data.items || data || [];
+      const ul = $('feed');
+      ul.innerHTML = '';
+      if (!items.length) {
+        ul.innerHTML = '<li class="meta">（空分身场 · 诚实空列表）</li>';
+      } else {
+        for (const it of items) {
+          const li = document.createElement('li');
+          const author = it.author_principal_id || it.author || '';
+          const content = it.content || it.text || JSON.stringify(it);
+          li.innerHTML = '<div class="meta">' + author + '</div>' + escapeHtml(content);
+          ul.appendChild(li);
+        }
+      }
+      setStatus($('feedStatus'), 'feed ok · ' + items.length, 'ok');
+    }
+
+    async function createPost() {
+      const content = $('postText').value.trim();
+      if (!content) return;
+      setStatus($('feedStatus'), '发布中…');
+      await api('/api/v1/im/avatar-field/posts', {
+        method: 'POST',
+        body: JSON.stringify({ content, topic_tags: [] }),
+      });
+      $('postText').value = '';
+      await refreshFeed();
+    }
+
+    async function bindAgent() {
+      const agentId = $('agentId').value.trim();
+      if (!agentId) throw new Error('agent principal_id required');
+      setStatus($('chatStatus'), 'claim + human-agent…');
+      await api('/api/v1/im/agents/' + encodeURIComponent(agentId) + '/claim', { method: 'POST', body: '{}' });
+      const conv = await api('/api/v1/im/conversations/human-agent', {
+        method: 'POST',
+        body: JSON.stringify({ agent_id: agentId, subject: 'desktop-avatar-field', reuse_existing: true }),
+      });
+      const cid = conv.id || conv.conversation_id;
+      if (!cid) throw new Error('no conversation id');
+      state.agent = agentId;
+      state.conversation = cid;
+      localStorage.setItem('im_agent', agentId);
+      localStorage.setItem('im_conversation', cid);
+      $('convId').value = cid;
+      setStatus($('chatStatus'), '已绑定会话 ' + cid, 'ok');
+    }
+
+    async function sendHuman() {
+      const cid = $('convId').value.trim() || state.conversation;
+      const text = $('msgText').value.trim();
+      if (!cid || !text) throw new Error('conversation + text required');
+      // SendTextReq: content:String + client_message_id
+      const msg = await api('/api/v1/im/conversations/' + encodeURIComponent(cid) + '/messages', {
+        method: 'POST',
+        body: JSON.stringify({
+          content: text,
+          client_message_id: 'ui-' + Date.now(),
+        }),
+      });
+      const mid = msg.message_id || msg.id || '';
+      const li = document.createElement('li');
+      li.innerHTML = '<div class="meta">me · ' + mid + '</div>' + escapeHtml(text);
+      $('msgs').prepend(li);
+      $('msgText').value = '';
+      setStatus($('chatStatus'), 'sent ' + mid, 'ok');
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    $('btnLogin').onclick = () => loginRaw().catch((e) => setStatus($('gateStatus'), e.message, 'err'));
+    $('btnToken').onclick = () => {
+      $('tokenLabel').classList.remove('hidden');
+      $('tokenInput').classList.remove('hidden');
+      const t = $('tokenInput').value.trim();
+      if (!t) { setStatus($('gateStatus'), '粘贴 access token 后再次点击', 'err'); return; }
+      state.base = $('imBase').value.trim();
+      state.token = t;
+      localStorage.setItem('im_base', state.base);
+      localStorage.setItem('im_token', t);
+      showApp();
+    };
+    $('btnRefreshFeed').onclick = () => refreshFeed().catch((e) => setStatus($('feedStatus'), e.message, 'err'));
+    $('btnPost').onclick = () => createPost().catch((e) => setStatus($('feedStatus'), e.message, 'err'));
+    $('btnBind').onclick = () => bindAgent().catch((e) => setStatus($('chatStatus'), e.message, 'err'));
+    $('btnSend').onclick = () => sendHuman().catch((e) => setStatus($('chatStatus'), e.message, 'err'));
+
+    // Deep-link: agentnet-im://avatar-field?agent=… 经启动器打开本页时带 query
+    if (state.token) showApp();
+  </script>
+</body>
+</html>
