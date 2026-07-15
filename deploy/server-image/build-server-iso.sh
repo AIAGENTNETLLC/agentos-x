@@ -114,7 +114,8 @@ echo "=== [2b/8] chroot apt 装 server 包（nodejs/npm + headless Chromium·无
 # 注入），不再依赖 apt 落系统标准路径 → 真自包含，不靠 host/ISO 兜底。
 # 不装：librime / fcitx5 / upower / fprintd / v4l-utils / cups / sane / flatpak /
 #       hostapd / iw / nfs-common / sshfs / cifs-utils / gocryptfs / fuse3 / eject
-SERVER_PKGS="nodejs npm"
+# 驱动闭环（与 Desktop 同 agent 工具）：探测 CLI + firmware + ubuntu-drivers
+SERVER_PKGS="nodejs npm pciutils usbutils lshw dmidecode ethtool kmod alsa-utils linux-firmware ubuntu-drivers-common"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101

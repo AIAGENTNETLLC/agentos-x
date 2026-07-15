@@ -17,7 +17,8 @@
 //! - `lsmod`/`modinfo` 输出纯解析函数（可单测），CLI 调用函数 spawn；
 //! - 单测通过样本解析实现，不真调 CLI（CI 无 root/无真实硬件）。
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // ─── 错误 ────────────────────────────────────────────────────────────────────
@@ -985,6 +986,319 @@ pub fn download_and_install_driver(
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
+// 驱动闭环：diagnose / apt package / ensure
+// ══════════════════════════════════════════════════════════════════════════════
+
+/// 单条诊断问题。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DriverIssue {
+    /// 类别：pci_no_driver / firmware_missing / dmesg_hint
+    pub kind: String,
+    pub device: String,
+    pub summary: String,
+    /// 建议的内核模块名（可空）。
+    pub suggested_module: Option<String>,
+    /// 建议的 apt 包名（可空）。
+    pub suggested_apt_package: Option<String>,
+    /// agent 下一步可读动作。
+    pub next_steps: Vec<String>,
+}
+
+/// 诊断汇总。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DriverDiagnoseReport {
+    pub issues: Vec<DriverIssue>,
+    pub pci_total: usize,
+    pub pci_without_driver: usize,
+    pub firmware_missing: usize,
+}
+
+/// 解析 `lspci -k`：BDF → (in_use driver, modules 列表)。
+pub fn parse_lspci_k_detail(text: &str) -> HashMap<String, (Option<String>, Vec<String>)> {
+    let mut map: HashMap<String, (Option<String>, Vec<String>)> = HashMap::new();
+    let mut current_bdf: Option<String> = None;
+    let mut in_use: Option<String> = None;
+    let mut modules: Vec<String> = Vec::new();
+    let flush = |map: &mut HashMap<String, (Option<String>, Vec<String>)>,
+                 bdf: &Option<String>,
+                 in_use: &Option<String>,
+                 modules: &Vec<String>| {
+        if let Some(b) = bdf {
+            map.insert(b.clone(), (in_use.clone(), modules.clone()));
+        }
+    };
+    for line in text.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if !line.starts_with('\t') && !line.starts_with(' ') {
+            flush(&mut map, &current_bdf, &in_use, &modules);
+            let bdf = line.split_whitespace().next().unwrap_or("").to_string();
+            current_bdf = if bdf.is_empty() { None } else { Some(bdf) };
+            in_use = None;
+            modules = Vec::new();
+            continue;
+        }
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Kernel driver in use:") {
+            in_use = Some(rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("Kernel modules:") {
+            modules = rest
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+    }
+    flush(&mut map, &current_bdf, &in_use, &modules);
+    map
+}
+
+fn validate_apt_package_name(name: &str) -> bool {
+    let n = name.trim();
+    if n.is_empty() || n.len() > 128 {
+        return false;
+    }
+    n.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '+')
+        && !n.starts_with('-')
+}
+
+/// apt-get install -y（需 root；包名严格校验）。
+pub fn apt_install_packages(packages: &[String]) -> Result<serde_json::Value, DriverManagerError> {
+    if packages.is_empty() {
+        return Err(DriverManagerError::Parse("packages list empty".into()));
+    }
+    for p in packages {
+        if !validate_apt_package_name(p) {
+            return Err(DriverManagerError::Parse(format!(
+                "invalid apt package name: {p}"
+            )));
+        }
+    }
+    if !which_in_path("apt-get") {
+        return Err(DriverManagerError::CommandFailed(
+            "apt-get not in PATH".into(),
+        ));
+    }
+    let mut cmd = Command::new("apt-get");
+    cmd.args(["install", "-y", "--no-install-recommends"]);
+    for p in packages {
+        cmd.arg(p);
+    }
+    cmd.env("DEBIAN_FRONTEND", "noninteractive");
+    let output = cmd
+        .output()
+        .map_err(|e| DriverManagerError::CommandFailed(format!("apt-get spawn: {e}")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !output.status.success() {
+        let code = output.status.code().unwrap_or(-1);
+        if stderr.contains("Permission denied") || stderr.contains("are you root") {
+            return Err(DriverManagerError::PermissionDenied("apt-get".into()));
+        }
+        return Err(DriverManagerError::CommandFailed(format!(
+            "apt-get exit {code}: {stderr}"
+        )));
+    }
+    let tail: String = stdout.chars().rev().take(800).collect::<String>().chars().rev().collect();
+    Ok(serde_json::json!({
+        "packages": packages,
+        "success": true,
+        "stdout_tail": tail,
+    }))
+}
+
+/// `ubuntu-drivers devices` 原始文本。
+pub fn ubuntu_drivers_devices() -> Result<String, DriverManagerError> {
+    if !which_in_path("ubuntu-drivers") {
+        return Err(DriverManagerError::CommandFailed(
+            "ubuntu-drivers not installed (apt install ubuntu-drivers-common)".into(),
+        ));
+    }
+    let output = Command::new("ubuntu-drivers")
+        .arg("devices")
+        .output()
+        .map_err(|e| DriverManagerError::CommandFailed(format!("ubuntu-drivers spawn: {e}")))?;
+    if !output.status.success() {
+        return Err(DriverManagerError::CommandFailed(format!(
+            "ubuntu-drivers devices exit {}: {}",
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// `ubuntu-drivers autoinstall`（需 root + 网络）。
+pub fn ubuntu_drivers_autoinstall() -> Result<serde_json::Value, DriverManagerError> {
+    if !which_in_path("ubuntu-drivers") {
+        return Err(DriverManagerError::CommandFailed(
+            "ubuntu-drivers not installed (apt install ubuntu-drivers-common)".into(),
+        ));
+    }
+    let output = Command::new("ubuntu-drivers")
+        .arg("autoinstall")
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .output()
+        .map_err(|e| DriverManagerError::CommandFailed(format!("ubuntu-drivers spawn: {e}")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !output.status.success() {
+        let code = output.status.code().unwrap_or(-1);
+        if stderr.to_lowercase().contains("permission") {
+            return Err(DriverManagerError::PermissionDenied(
+                "ubuntu-drivers autoinstall".into(),
+            ));
+        }
+        return Err(DriverManagerError::CommandFailed(format!(
+            "ubuntu-drivers autoinstall exit {code}: {stderr}"
+        )));
+    }
+    Ok(serde_json::json!({
+        "success": true,
+        "stdout": stdout,
+        "stderr": stderr,
+        "note": "reboot may be required for proprietary drivers",
+    }))
+}
+
+/// 诊断：PCI 无驱动、firmware 缺失、dmesg 线索。
+pub fn diagnose_drivers() -> Result<DriverDiagnoseReport, DriverManagerError> {
+    let mut issues: Vec<DriverIssue> = Vec::new();
+    let mut pci_total = 0usize;
+    let mut pci_without = 0usize;
+    let mut lspci_k_text = String::new();
+
+    if which_in_path("lspci") {
+        if let Ok(out) = Command::new("lspci").arg("-k").output() {
+            if out.status.success() {
+                lspci_k_text = String::from_utf8_lossy(&out.stdout).to_string();
+                let detail = parse_lspci_k_detail(&lspci_k_text);
+                pci_total = detail.len();
+                for (bdf, (in_use, modules)) in detail {
+                    if in_use.is_some() {
+                        continue;
+                    }
+                    if modules.is_empty() {
+                        let is_bridge = lspci_k_text.lines().any(|l| {
+                            l.starts_with(&bdf)
+                                && (l.contains("Host bridge")
+                                    || l.contains("PCI bridge")
+                                    || l.contains("ISA bridge"))
+                        });
+                        if is_bridge {
+                            continue;
+                        }
+                    }
+                    pci_without += 1;
+                    let suggested = modules.first().cloned();
+                    let mut next = vec![
+                        "try driver.load with suggested_module if present".into(),
+                        "or driver.install mode=apt packages=[\"linux-firmware\"]".into(),
+                        "or driver.install mode=ubuntu-drivers".into(),
+                    ];
+                    if let Some(ref m) = suggested {
+                        next.insert(0, format!("driver.load module={m}"));
+                    }
+                    issues.push(DriverIssue {
+                        kind: "pci_no_driver".into(),
+                        device: bdf.clone(),
+                        summary: format!(
+                            "PCI {bdf} has no Kernel driver in use; modules={modules:?}"
+                        ),
+                        suggested_module: suggested,
+                        suggested_apt_package: Some("linux-firmware".into()),
+                        next_steps: next,
+                    });
+                }
+            }
+        }
+    }
+
+    let mut firmware_missing = 0usize;
+    if let Ok(fw) = firmware_status() {
+        for f in fw {
+            if f.missing {
+                firmware_missing += 1;
+                issues.push(DriverIssue {
+                    kind: "firmware_missing".into(),
+                    device: f.device.clone(),
+                    summary: format!("firmware missing for {}", f.device),
+                    suggested_module: None,
+                    suggested_apt_package: Some("linux-firmware".into()),
+                    next_steps: vec![
+                        "driver.install mode=apt packages=[\"linux-firmware\"]".into(),
+                        "reboot or rebind device after firmware install".into(),
+                    ],
+                });
+            }
+        }
+    }
+
+    if let Ok(entries) = dmesg_filtered("firmware") {
+        for e in entries.into_iter().take(12) {
+            let msg = e.message.to_lowercase();
+            if msg.contains("failed")
+                || msg.contains("unable")
+                || msg.contains("not found")
+                || msg.contains("error")
+            {
+                issues.push(DriverIssue {
+                    kind: "dmesg_hint".into(),
+                    device: "kernel".into(),
+                    summary: e.message.chars().take(200).collect(),
+                    suggested_module: None,
+                    suggested_apt_package: Some("linux-firmware".into()),
+                    next_steps: vec![
+                        "review driver.dmesg filter=firmware".into(),
+                        "driver.install mode=apt packages=[\"linux-firmware\"]".into(),
+                    ],
+                });
+            }
+        }
+    }
+
+    Ok(DriverDiagnoseReport {
+        issues,
+        pci_total,
+        pci_without_driver: pci_without,
+        firmware_missing,
+    })
+}
+
+/// ensure：对 diagnose 建议的模块尝试 modprobe。
+pub fn ensure_drivers() -> Result<serde_json::Value, DriverManagerError> {
+    let report = diagnose_drivers()?;
+    let mut actions: Vec<serde_json::Value> = Vec::new();
+    let mut tried: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for issue in &report.issues {
+        if let Some(ref m) = issue.suggested_module {
+            if !tried.insert(m.clone()) {
+                continue;
+            }
+            match modprobe_load(m, &[]) {
+                Ok(r) => actions.push(serde_json::json!({
+                    "action": "modprobe",
+                    "module": m,
+                    "result": r,
+                })),
+                Err(e) => actions.push(serde_json::json!({
+                    "action": "modprobe",
+                    "module": m,
+                    "error": e.to_string(),
+                })),
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "diagnose": report,
+        "actions": actions,
+        "remaining_hint": "If still broken: driver.install mode=apt packages=[\"linux-firmware\"] | mode=ubuntu-drivers | mode=download url=... sha256=...",
+    }))
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
 // 单元测试
 // ══════════════════════════════════════════════════════════════════════════════
 
@@ -1262,6 +1576,29 @@ parm:           enable_ppgtt:Enable PPGTT (int)\n";
     fn validate_modprobe_arg_allows_slash() {
         // 路径型参数允许 /
         assert!(validate_modprobe_arg("firmware_path=/lib/firmware/foo"));
+    }
+
+    #[test]
+    fn parse_lspci_k_detail_no_driver() {
+        let sample = "01:00.0 Network controller: Example WiFi\n\
+\tSubsystem: Example\n\
+\tKernel modules: iwlwifi\n\
+00:02.0 VGA compatible controller: Intel\n\
+\tKernel driver in use: i915\n\
+\tKernel modules: i915\n";
+        let map = parse_lspci_k_detail(sample);
+        assert_eq!(map.get("01:00.0").unwrap().0, None);
+        assert_eq!(map.get("01:00.0").unwrap().1, vec!["iwlwifi".to_string()]);
+        assert_eq!(map.get("00:02.0").unwrap().0.as_deref(), Some("i915"));
+    }
+
+    #[test]
+    fn validate_apt_package_name_ok() {
+        assert!(validate_apt_package_name("linux-firmware"));
+        assert!(validate_apt_package_name("nvidia-driver-535"));
+        assert!(!validate_apt_package_name("foo;rm"));
+        assert!(!validate_apt_package_name("../etc"));
+        assert!(!validate_apt_package_name(""));
     }
 
     // ─── parse_dmesg ──────────────────────────────────────────────────────────

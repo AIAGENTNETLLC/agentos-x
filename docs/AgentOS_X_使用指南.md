@@ -72,6 +72,41 @@ AgentOS X 不是传统操作系统。它没有满屏的图标和菜单等你去�
 
 ---
 
+## 三·附、桌面：中文输入与语音
+
+### 中文输入法
+
+桌面版预装 **Fcitx5**（含中文附加组件）。登录 COSMIC 后一般会自启；托盘里也可切换输入法。
+
+- 常见切换：看 Fcitx5 托盘 / 系统输入源 applet  
+- 环境：`GTK_IM_MODULE=fcitx` 等已写入系统配置  
+
+服务器版只用键盘/SSH，不装图形输入法。
+
+### 语音输入
+
+可以说「开始听我说」一类意图，底层走 `voice.*`：
+
+1. 先确认：`voice.status`（或让我查）  
+2. 若缺模型：`voice.model.ensure model=base`（会下载 ggml 模型到 `/opt/agentx/models/whisper/`）  
+3. 若缺 whisper 程序：需要本机有 `whisper-cli`/`whisper` 二进制（可后续装包或放到 `/opt/agentx/bin/`）  
+
+ISO **不预装** 大体积语音模型，避免镜像膨胀。
+
+### 硬件驱动
+
+机器插了网卡/Wi‑Fi/显卡等，你可以直接让我处理：
+
+1. **检测**：`hw.*` 看设备；`driver.diagnose` 看缺驱动/firmware  
+2. **自动试装模块**：`driver.ensure`  
+3. **装固件包**：`driver.install mode=apt packages=["linux-firmware"]`  
+4. **Ubuntu 专有驱动列表/自动装**：`driver.install mode=ubuntu-drivers`（可再 `action=autoinstall`）  
+5. **厂商文件**：`driver.install mode=download url=https://… sha256=… modprobe=模块名`  
+
+服务器版与桌面版同一套 `driver.*` 闭环。
+
+---
+
 ## 四、我能帮你做什么
 
 ### 联网搜索 + 浏览器

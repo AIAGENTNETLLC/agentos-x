@@ -123,11 +123,164 @@ pub fn validate_audio_path(path: &str) -> Result<(), VoiceError> {
     Ok(())
 }
 
+/// 默认模型目录（Desktop；Server 可不装）。
+pub fn default_model_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("AGENTX_HOME") {
+        return PathBuf::from(home).join("models/whisper");
+    }
+    PathBuf::from("/opt/agentx/models/whisper")
+}
+
 /// 检查 whisper.cpp 是否安装。
 pub fn has_whisper() -> bool {
-    Path::new("/usr/local/bin/whisper").exists()
-        || Path::new("/usr/bin/whisper").exists()
-        || std::env::var("WHISPER_PATH").is_ok()
+    if let Ok(p) = std::env::var("WHISPER_PATH") {
+        if Path::new(&p).exists() {
+            return true;
+        }
+    }
+    [
+        "/usr/local/bin/whisper-cli",
+        "/usr/local/bin/whisper",
+        "/usr/bin/whisper-cli",
+        "/usr/bin/whisper",
+        "/opt/agentx/bin/whisper-cli",
+        "/opt/agentx/bin/whisper",
+    ]
+    .iter()
+    .any(|p| Path::new(p).exists())
+}
+
+/// 模型是否已在默认目录（ggml-*.bin）。
+pub fn has_model(model: &str) -> bool {
+    let dir = default_model_dir();
+    let name = if model.ends_with(".bin") {
+        model.to_string()
+    } else {
+        format!("ggml-{model}.bin")
+    };
+    dir.join(&name).is_file()
+}
+
+/// 语音运行时状态（agent 可查询）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceRuntimeStatus {
+    pub whisper_binary: bool,
+    pub model_dir: String,
+    pub models_present: Vec<String>,
+    pub ready: bool,
+    pub hint: String,
+}
+
+pub fn voice_runtime_status() -> VoiceRuntimeStatus {
+    let dir = default_model_dir();
+    let mut models = Vec::new();
+    if dir.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if n.ends_with(".bin") {
+                    models.push(n);
+                }
+            }
+        }
+    }
+    let bin = has_whisper();
+    let ready = bin && !models.is_empty();
+    let hint = if ready {
+        "voice.listen / voice.transcribe ready".into()
+    } else if !bin {
+        "install whisper.cpp CLI (whisper-cli) then voice.model.ensure model=base".into()
+    } else {
+        "run voice.model.ensure model=base (downloads ggml model into model_dir)".into()
+    };
+    VoiceRuntimeStatus {
+        whisper_binary: bin,
+        model_dir: dir.display().to_string(),
+        models_present: models,
+        ready,
+        hint,
+    }
+}
+
+/// 确保 whisper 模型文件存在（HTTPS 下载 ggml 模型到 model_dir）。
+///
+/// 默认使用 Hugging Face ggml-org 公开 base 模型 URL（可被 url 覆盖）。
+pub fn ensure_whisper_model(
+    model: &str,
+    url_override: Option<&str>,
+) -> Result<serde_json::Value, VoiceError> {
+    let model = model.trim();
+    if model.is_empty() || model.len() > 64 {
+        return Err(VoiceError::ModelNotFound("invalid model name".into()));
+    }
+    if !model
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        return Err(VoiceError::ModelNotFound("invalid model name chars".into()));
+    }
+    let file_name = if model.ends_with(".bin") {
+        model.to_string()
+    } else {
+        format!("ggml-{model}.bin")
+    };
+    let dir = default_model_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| VoiceError::TranscriptionFailed(e.to_string()))?;
+    let dest = dir.join(&file_name);
+    if dest.is_file() {
+        return Ok(serde_json::json!({
+            "status": "already_present",
+            "path": dest.display().to_string(),
+            "whisper_binary": has_whisper(),
+            "hint": voice_runtime_status().hint,
+        }));
+    }
+    let url = url_override.map(|s| s.to_string()).unwrap_or_else(|| {
+        // public ggml model; agent/operator may override via url=
+        format!(
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{file_name}"
+        )
+    });
+    if !(url.starts_with("https://")
+        || url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost"))
+    {
+        return Err(VoiceError::TranscriptionFailed(
+            "model url must be https or loopback".into(),
+        ));
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(600))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .map_err(|e| VoiceError::TranscriptionFailed(e.to_string()))?;
+    let resp = client
+        .get(&url)
+        .send()
+        .map_err(|e| VoiceError::TranscriptionFailed(format!("download: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(VoiceError::TranscriptionFailed(format!(
+            "download HTTP {} for {url}",
+            resp.status()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .map_err(|e| VoiceError::TranscriptionFailed(e.to_string()))?;
+    if bytes.len() < 1024 {
+        return Err(VoiceError::TranscriptionFailed(
+            "downloaded model too small".into(),
+        ));
+    }
+    std::fs::write(&dest, &bytes).map_err(|e| VoiceError::TranscriptionFailed(e.to_string()))?;
+    Ok(serde_json::json!({
+        "status": "downloaded",
+        "path": dest.display().to_string(),
+        "bytes": bytes.len(),
+        "url": url,
+        "whisper_binary": has_whisper(),
+        "hint": voice_runtime_status().hint,
+    }))
 }
 
 fn unix_now() -> u64 {
@@ -207,16 +360,12 @@ impl VoiceInput {
         }
 
         if !has_whisper() {
-            // 测试/无 whisper 环境：返回空结果（调用方应检查 has_whisper）
-            let result = TranscriptionResult {
-                text: String::new(),
-                language: None,
-                confidence: 0.0,
-                duration_secs: None,
-                segments: vec![],
-            };
-            tracing::info!(text_len = result.text.len(), "transcribe: transcription complete");
-            return Ok(result);
+            return Err(VoiceError::WhisperNotInstalled);
+        }
+        if !has_model("base") && !default_model_dir().read_dir().ok().map(|d| d.count() > 0).unwrap_or(false) {
+            return Err(VoiceError::ModelNotFound(
+                "no ggml model; run voice.model.ensure model=base".into(),
+            ));
         }
 
         // 实际调用 whisper.cpp（生产路径）

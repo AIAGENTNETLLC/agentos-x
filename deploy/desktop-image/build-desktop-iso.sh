@@ -122,7 +122,9 @@ echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs /
 # + rclone / curl：H-4 大文件/网盘（rclone 远端挂载 + curl 直传）。
 # + pamtester：F-2 PAM 凭据验证（agent 调 `pamtester <service> <user> authenticate`
 #   密码经 stdin 传入·loginctl 由 systemd-sysv 已提供·用于 list-sessions/show-session）。
-DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils snapd flatpak pciutils usbutils lshw dmidecode alsa-utils ethtool kmod cups cups-client sane-utils v4l-utils ffmpeg fprintd libfprint-2-2"
+# fcitx5 + chinese-addons：中文输入法（Desktop 产品面）
+# linux-firmware + ubuntu-drivers-common：驱动闭环（与 Server 同）
+DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils snapd flatpak pciutils usbutils lshw dmidecode alsa-utils ethtool kmod cups cups-client sane-utils v4l-utils ffmpeg fprintd libfprint-2-2 linux-firmware ubuntu-drivers-common fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk4 fcitx5-frontend-gtk3 fcitx5-frontend-qt5 im-config"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -803,6 +805,40 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
 '
 for m in dev sys proc; do sudo umount -lf "$WORK_DIR/rootfs/$m" 2>/dev/null || true; done
 
+echo "=== [6b2/9] 中文输入法 fcitx5 环境 + 自启 + whisper 模型目录 ==="
+# 输入法（Desktop only）：Wayland/X11 IM 模块 + fcitx5 用户自启
+sudo mkdir -p "$WORK_DIR/rootfs/etc/environment.d" \
+  "$WORK_DIR/rootfs/etc/xdg/autostart" \
+  "$WORK_DIR/rootfs/opt/agentx/models/whisper" \
+  "$WORK_DIR/rootfs/opt/agentx/bin"
+sudo tee "$WORK_DIR/rootfs/etc/environment.d/99-agentos-fcitx5.conf" >/dev/null <<'EOF'
+GTK_IM_MODULE=fcitx
+QT_IM_MODULE=fcitx
+XMODIFIERS=@im=fcitx
+SDL_IM_MODULE=fcitx
+EOF
+sudo tee "$WORK_DIR/rootfs/etc/xdg/autostart/fcitx5.desktop" >/dev/null <<'EOF'
+[Desktop Entry]
+Name=Fcitx 5
+Comment=AgentOS X Chinese input method
+Exec=fcitx5 -d
+Icon=fcitx
+Terminal=false
+Type=Application
+Categories=System;Utility;
+X-GNOME-AutoRestart=true
+X-GNOME-Autostart-Notify=false
+EOF
+# 默认输入法配置提示（用户可再在托盘切换）
+sudo tee "$WORK_DIR/rootfs/etc/profile.d/agentos-ime.sh" >/dev/null <<'EOF'
+# AgentOS X Desktop IME
+export GTK_IM_MODULE="${GTK_IM_MODULE:-fcitx}"
+export QT_IM_MODULE="${QT_IM_MODULE:-fcitx}"
+export XMODIFIERS="${XMODIFIERS:-@im=fcitx}"
+EOF
+sudo chmod 644 "$WORK_DIR/rootfs/etc/profile.d/agentos-ime.sh"
+sudo chmod 755 "$WORK_DIR/rootfs/opt/agentx/models/whisper"
+
 echo "=== [6c/9] 默认 DHCP 网络（NetworkManager 接管）+ NTP + 横幅 ==="
 # 网络已由 NetworkManager 全面接管（[6b/9] 启用 NM·禁用 systemd-networkd）：
 #   NM 自带 DHCP·有线插上即连·WiFi 经 cosmic-applet-network 选网。
@@ -1218,6 +1254,10 @@ echo "-- 语音输入通道（voice.* 工具族·T-NL-2）--"
 # 2 工具：voice.listen / voice.stop。Rust + whisper.cpp 集成框架（运行时按需加载模型）。
 # ISO 不预装 whisper 模型（首用下载·避免 ISO 膨胀）·agent 工具未配置时返回 NotConfigured。
 echo "  [INFO] voice.* = pure Rust + whisper.cpp (runtime optional) — skip file check"
+check_soft "whisper model dir" "$ROOTFS/opt/agentx/models/whisper"
+check_soft "fcitx5" "$ROOTFS/usr/bin/fcitx5"
+check_soft "linux-firmware dir" "$ROOTFS/lib/firmware"
+check_soft "ubuntu-drivers" "$ROOTFS/usr/bin/ubuntu-drivers"
 echo "-- 手势输入通道（gesture.* 工具族·T-NL-3）--"
 # gesture.*：让 agent 能识别手势并映射到意图（Wave 7 T-NL-3）。
 # 3 工具：gesture.recognize / gesture.to_intent / gesture.list_mappings。

@@ -3241,6 +3241,9 @@ impl SystemAgentXToolExecutor {
     // - driver.unbind     — 解绑设备（sysfs unbind·需 root）
     // - driver.firmware.status — 读取 firmware 加载状态（/sys/class/firmware/）
     // - driver.dmesg      — 读取并过滤内核日志（dmesg --time-format=iso）
+    // - driver.diagnose   — PCI 无驱动 / firmware 缺失 / dmesg 线索 + 建议
+    // - driver.install    — mode=module|download|apt|ubuntu-drivers 闭环安装
+    // - driver.ensure     — diagnose 后自动 modprobe 建议模块
 
     fn driver_list(&self) -> AgentXConversationToolResult {
         match crate::driver_manager::lsmod() {
@@ -3426,6 +3429,196 @@ impl SystemAgentXToolExecutor {
                 }
             }
             Err(e) => failed_tool("driver.dmesg", &e.to_string()),
+        }
+    }
+
+    fn driver_diagnose(&self) -> AgentXConversationToolResult {
+        match crate::driver_manager::diagnose_drivers() {
+            Ok(report) => AgentXConversationToolResult {
+                tool_name: "driver.diagnose".to_string(),
+                status: "completed".to_string(),
+                output: json!(report),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("driver.diagnose", &e.to_string()),
+        }
+    }
+
+    fn driver_ensure(&self) -> AgentXConversationToolResult {
+        match crate::driver_manager::ensure_drivers() {
+            Ok(v) => AgentXConversationToolResult {
+                tool_name: "driver.ensure".to_string(),
+                status: "completed".to_string(),
+                output: v,
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("driver.ensure", &e.to_string()),
+        }
+    }
+
+    /// `driver.install` — 闭环安装。
+    ///
+    /// mode:
+    /// - `module`（默认若仅 module）：modprobe
+    /// - `download`：HTTPS 文件 + 可选 sha256 + 可选 modprobe_name
+    /// - `apt`：packages=["linux-firmware", ...]
+    /// - `ubuntu-drivers`：action=devices|autoinstall
+    fn driver_install(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let mut mode = args
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if mode.is_empty() {
+            mode = if args.get("url").and_then(|v| v.as_str()).is_some() {
+                "download".to_string()
+            } else if args.get("packages").is_some() {
+                "apt".to_string()
+            } else if args.get("module").is_some() || args.get("name").is_some() {
+                "module".to_string()
+            } else {
+                "ensure".to_string()
+            };
+        }
+
+        match mode.as_str() {
+            "module" | "modprobe" | "load" => {
+                let Some(module) = required_string_arg(args, &["module", "name", "module_name"])
+                else {
+                    return failed_tool(
+                        "driver.install",
+                        "mode=module requires module (or use mode=ensure)",
+                    );
+                };
+                let mod_args: Vec<String> = args
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match crate::driver_manager::modprobe_load(&module, &mod_args) {
+                    Ok(result) => AgentXConversationToolResult {
+                        tool_name: "driver.install".to_string(),
+                        status: if result.success {
+                            "completed"
+                        } else {
+                            "failed"
+                        }
+                        .to_string(),
+                        output: json!({ "mode": "module", "result": result }),
+                        evidence_refs: vec!["runtime_receipt".to_string()],
+                        error: result.error.clone(),
+                    },
+                    Err(e) => failed_tool("driver.install", &e.to_string()),
+                }
+            }
+            "download" => {
+                let Some(url) = required_string_arg(args, &["url", "download_uri"]) else {
+                    return failed_tool("driver.install", "mode=download requires url");
+                };
+                let dest = args
+                    .get("dest_dir")
+                    .or_else(|| args.get("dest"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("/var/lib/agentx/drivers");
+                let sha = args
+                    .get("sha256")
+                    .or_else(|| args.get("expected_sha256"))
+                    .and_then(|v| v.as_str());
+                let modprobe_name = args
+                    .get("modprobe")
+                    .or_else(|| args.get("modprobe_name"))
+                    .or_else(|| args.get("module"))
+                    .and_then(|v| v.as_str());
+                match crate::driver_manager::download_and_install_driver(
+                    &url,
+                    std::path::Path::new(dest),
+                    sha,
+                    modprobe_name,
+                ) {
+                    Ok(result) => AgentXConversationToolResult {
+                        tool_name: "driver.install".to_string(),
+                        status: "completed".to_string(),
+                        output: json!({ "mode": "download", "result": result }),
+                        evidence_refs: vec!["runtime_receipt".to_string()],
+                        error: None,
+                    },
+                    Err(e) => failed_tool("driver.install", &e.to_string()),
+                }
+            }
+            "apt" | "package" => {
+                let packages: Vec<String> = if let Some(arr) = args.get("packages").and_then(|v| v.as_array())
+                {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                } else if let Some(p) = required_string_arg(args, &["package", "name"]) {
+                    vec![p]
+                } else {
+                    return failed_tool(
+                        "driver.install",
+                        "mode=apt requires packages=[...] or package=",
+                    );
+                };
+                match crate::driver_manager::apt_install_packages(&packages) {
+                    Ok(result) => AgentXConversationToolResult {
+                        tool_name: "driver.install".to_string(),
+                        status: "completed".to_string(),
+                        output: json!({ "mode": "apt", "result": result }),
+                        evidence_refs: vec!["runtime_receipt".to_string()],
+                        error: None,
+                    },
+                    Err(e) => failed_tool("driver.install", &e.to_string()),
+                }
+            }
+            "ubuntu-drivers" | "ubuntu_drivers" => {
+                let action = args
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("devices")
+                    .to_ascii_lowercase();
+                if action == "autoinstall" || action == "install" {
+                    match crate::driver_manager::ubuntu_drivers_autoinstall() {
+                        Ok(result) => AgentXConversationToolResult {
+                            tool_name: "driver.install".to_string(),
+                            status: "completed".to_string(),
+                            output: json!({ "mode": "ubuntu-drivers", "action": "autoinstall", "result": result }),
+                            evidence_refs: vec!["runtime_receipt".to_string()],
+                            error: None,
+                        },
+                        Err(e) => failed_tool("driver.install", &e.to_string()),
+                    }
+                } else {
+                    match crate::driver_manager::ubuntu_drivers_devices() {
+                        Ok(text) => AgentXConversationToolResult {
+                            tool_name: "driver.install".to_string(),
+                            status: "completed".to_string(),
+                            output: json!({
+                                "mode": "ubuntu-drivers",
+                                "action": "devices",
+                                "devices_text": text,
+                                "next": "driver.install mode=ubuntu-drivers action=autoinstall (needs root+network; reboot may be required)",
+                            }),
+                            evidence_refs: vec!["runtime_receipt".to_string()],
+                            error: None,
+                        },
+                        Err(e) => failed_tool("driver.install", &e.to_string()),
+                    }
+                }
+            }
+            "ensure" => self.driver_ensure(),
+            other => failed_tool(
+                "driver.install",
+                &format!(
+                    "unknown mode `{other}` (use module|download|apt|ubuntu-drivers|ensure)"
+                ),
+            ),
         }
     }
 
@@ -4997,6 +5190,35 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    fn voice_status_tool(&self) -> AgentXConversationToolResult {
+        let st = crate::voice_input::voice_runtime_status();
+        AgentXConversationToolResult {
+            tool_name: "voice.status".to_string(),
+            status: "completed".to_string(),
+            output: json!(st),
+            evidence_refs: vec!["runtime_receipt".to_string()],
+            error: None,
+        }
+    }
+
+    fn voice_model_ensure_tool(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let model = args
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("base");
+        let url = args.get("url").and_then(|v| v.as_str());
+        match crate::voice_input::ensure_whisper_model(model, url) {
+            Ok(v) => AgentXConversationToolResult {
+                tool_name: "voice.model.ensure".to_string(),
+                status: "completed".to_string(),
+                output: v,
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("voice.model.ensure", &e.to_string()),
+        }
+    }
+
     fn voice_stop_tool(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
         tracing::info!("voice.stop: stopping voice listen session");
         let voice = crate::voice_input::VoiceInput::new();
@@ -5407,6 +5629,9 @@ impl SystemAgentXToolExecutor {
             "driver.unbind",
             "driver.firmware.status",
             "driver.dmesg",
+            "driver.diagnose",
+            "driver.install",
+            "driver.ensure",
             // screen.* 锁屏与自动登录工具族（loginctl lock/unlock + 自动登录 + 空闲超时）
             "screen.lock",
             "screen.unlock",
@@ -5482,10 +5707,12 @@ impl SystemAgentXToolExecutor {
             "capability.compose",
             // intent.* 意图解析
             "intent.parse",
-            // voice.* 语音输入
+            // voice.* 语音输入（Desktop；模型按需 ensure）
             "voice.transcribe",
             "voice.listen",
             "voice.stop",
+            "voice.status",
+            "voice.model.ensure",
             // gesture.* 手势输入
             "gesture.list",
             "gesture.recognize",
@@ -7745,6 +7972,9 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "driver.unbind" => self.driver_unbind(args),
             "driver.firmware.status" => self.driver_firmware_status(),
             "driver.dmesg" => self.driver_dmesg(args),
+            "driver.diagnose" => self.driver_diagnose(),
+            "driver.install" => self.driver_install(args),
+            "driver.ensure" => self.driver_ensure(),
             "screen.lock" => self.screen_lock(args),
             "screen.unlock" => self.screen_unlock(args),
             "screen.status" => self.screen_status(args),
@@ -7812,6 +8042,8 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "voice.transcribe" => self.voice_transcribe_tool(args),
             "voice.listen" => self.voice_listen_tool(args),
             "voice.stop" => self.voice_stop_tool(args),
+            "voice.status" => self.voice_status_tool(),
+            "voice.model.ensure" => self.voice_model_ensure_tool(args),
             "gesture.list" => self.gesture_list_tool(args),
             "gesture.recognize" => self.gesture_recognize_tool(args),
             "gesture.to_intent" => self.gesture_to_intent_tool(args),
@@ -11571,6 +11803,30 @@ mod persona_tool_tests {
     }
 
     #[test]
+    fn driver_diagnose_dispatch_ok() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_diagnose();
+        assert_eq!(result.tool_name, "driver.diagnose");
+        assert!(result.status == "completed" || result.status == "failed");
+    }
+
+    #[test]
+    fn driver_install_rejects_bad_apt_name() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_install(&json!({"mode": "apt", "package": "foo;rm"}));
+        assert_eq!(result.tool_name, "driver.install");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
+    fn driver_install_download_requires_url() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.driver_install(&json!({"mode": "download"}));
+        assert_eq!(result.tool_name, "driver.install");
+        assert_eq!(result.status, "failed");
+    }
+
+    #[test]
     fn driver_load_requires_module() {
         let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.driver_load(&json!({}));
@@ -11709,7 +11965,7 @@ mod persona_tool_tests {
 
     #[test]
     fn driver_tool_search_finds_driver_tools() {
-        // 验证 KNOWN_TOOLS 已注册 driver.* —— tool.search "driver" + limit 50 应返回 9 个匹配
+        // 验证 KNOWN_TOOLS 已注册 driver.* —— tool.search "driver" + limit 50（含 diagnose/install/ensure）
         let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
         let result = ex.tool_search(&json!({"query": "driver", "limit": 50}));
         assert_eq!(result.status, "completed");
@@ -11721,8 +11977,8 @@ mod persona_tool_tests {
             .collect();
         assert_eq!(
             driver_matches.len(),
-            9,
-            "expected 9 driver.* tools in KNOWN_TOOLS, got: {driver_matches:?}"
+            12,
+            "expected 12 driver.* tools in KNOWN_TOOLS, got: {driver_matches:?}"
         );
         // 确认关键工具名都注册
         for name in &[
@@ -11731,6 +11987,9 @@ mod persona_tool_tests {
             "driver.info",
             "driver.load",
             "driver.unload",
+            "driver.diagnose",
+            "driver.install",
+            "driver.ensure",
             "driver.bind",
             "driver.unbind",
             "driver.firmware.status",

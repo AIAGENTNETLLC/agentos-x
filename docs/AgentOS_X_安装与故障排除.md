@@ -102,7 +102,26 @@ curl -sS "$BASE_URL/chat/completions" \
 
 ---
 
-## 五、故障排除
+## 五、桌面输入 / 驱动（装完后）
+
+| 项 | Desktop | Server |
+|---|---|---|
+| 中文 IME | Fcitx5 预装 + 自启 | 不装（SSH/控制台足够） |
+| 语音 | `voice.model.ensure` 按需下模型 | 不做产品面 |
+| 驱动闭环 | `driver.diagnose` → `ensure` / `install` | 同左 |
+
+驱动常用：
+
+```text
+driver.diagnose
+driver.ensure
+driver.install mode=apt packages=["linux-firmware"]
+driver.install mode=ubuntu-drivers action=devices
+driver.install mode=ubuntu-drivers action=autoinstall
+driver.install mode=download url=https://… sha256=… modprobe=…
+```
+
+## 六、故障排除
 
 | 现象 | 处理 |
 |---|---|
