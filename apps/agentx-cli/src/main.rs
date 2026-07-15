@@ -422,12 +422,53 @@ enum Scheme3Action {
         #[arg(long)]
         im_base: Option<String>,
     },
+    /// 人票 enroll 本机 AGIN（D1 HTTP · POST /api/v1/im/agent/enroll）
+    Enroll {
+        #[arg(long)]
+        access_token: String,
+        #[arg(long)]
+        agin: String,
+        #[arg(long, default_value = "desktop-main")]
+        display_name: String,
+        #[arg(long)]
+        instance_id: String,
+        #[arg(long)]
+        principal_id: Option<String>,
+        #[arg(long)]
+        im_base: Option<String>,
+    },
+    /// enroll + claim + human-agent 会话一站式（D1）
+    EnrollBind {
+        #[arg(long)]
+        access_token: String,
+        #[arg(long)]
+        agent_principal_id: String,
+        #[arg(long)]
+        agin: String,
+        #[arg(long, default_value = "desktop-main")]
+        display_name: String,
+        #[arg(long)]
+        instance_id: String,
+        #[arg(long)]
+        im_base: Option<String>,
+    },
     /// Agent HMAC 发文本（D1 HTTP）
     Send {
         #[arg(long)]
         principal_id: String,
         #[arg(long)]
         secret: String,
+        #[arg(long)]
+        conversation_id: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        im_base: Option<String>,
+    },
+    /// 人票发文本到会话（D3/D4 人机面 API · 非完整 GUI）
+    HumanSend {
+        #[arg(long)]
+        access_token: String,
         #[arg(long)]
         conversation_id: String,
         #[arg(long)]
@@ -5242,6 +5283,53 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 .map_err(|e| e.to_string())?;
                 println!("{}", serde_json::to_string_pretty(&v)?);
             }
+            Scheme3Action::Enroll {
+                access_token,
+                agin,
+                display_name,
+                instance_id,
+                principal_id,
+                im_base,
+            } => {
+                let base = im_base.unwrap_or_else(product_agentx::human_session::im_api_base);
+                let req = product_agentx::desktop_scheme3::AgentImEnrollRequest {
+                    agin,
+                    display_name,
+                    instance_id,
+                    principal_id,
+                };
+                let v = product_agentx::desktop_scheme3::enroll_agent_http(
+                    &base,
+                    &access_token,
+                    &req,
+                )
+                .map_err(|e| e.to_string())?;
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            }
+            Scheme3Action::EnrollBind {
+                access_token,
+                agent_principal_id,
+                agin,
+                display_name,
+                instance_id,
+                im_base,
+            } => {
+                let base = im_base.unwrap_or_else(product_agentx::human_session::im_api_base);
+                let req = product_agentx::desktop_scheme3::AgentImEnrollRequest {
+                    agin,
+                    display_name,
+                    instance_id,
+                    principal_id: Some(agent_principal_id.clone()),
+                };
+                let v = product_agentx::desktop_scheme3::enroll_bind_main_agent_http(
+                    &base,
+                    &access_token,
+                    &req,
+                    &agent_principal_id,
+                )
+                .map_err(|e| e.to_string())?;
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            }
             Scheme3Action::Send {
                 principal_id,
                 secret,
@@ -5255,6 +5343,22 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 let mid = product_agentx::desktop_scheme3::agent_hmac_send_text_http(
                     &base,
                     &signer,
+                    &conversation_id,
+                    &text,
+                )
+                .map_err(|e| e.to_string())?;
+                println!("{}", serde_json::json!({ "message_id": mid }));
+            }
+            Scheme3Action::HumanSend {
+                access_token,
+                conversation_id,
+                text,
+                im_base,
+            } => {
+                let base = im_base.unwrap_or_else(product_agentx::human_session::im_api_base);
+                let mid = product_agentx::desktop_scheme3::human_send_text_http(
+                    &base,
+                    &access_token,
                     &conversation_id,
                     &text,
                 )

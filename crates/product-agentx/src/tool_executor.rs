@@ -7051,7 +7051,8 @@ impl SystemAgentXToolExecutor {
     ///
     /// 低风险（发消息非高危）：复用 `im_channel::send_message`（共享 HMAC canonical），
     /// principal_id + api_secret 从 0600 明文 runtime_credential sidecar 读（与 im_channel 同源）。
-    /// IM_BASE 从 env AGENTX_IM_BASE_URL（默认 https://www.aiagentnet.cloud）。
+    /// IM_BASE：`AGENTX_IM_BASE_URL` → `AGENTX_IM_API_BASE` / `IM_API_BASE_URL` →
+    /// `human_session::DEFAULT_IM_API_BASE`（`https://api.agentnet.ink`）。**禁止**默认 www 营销站。
     async fn im_send(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(conversation_id) =
             required_string_arg(args, &["conversation_id", "conversation"])
@@ -7069,10 +7070,7 @@ impl SystemAgentXToolExecutor {
             Err(reason) => return failed_tool("im.send", &reason),
         };
 
-        let im_base_url = std::env::var("AGENTX_IM_BASE_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "https://www.aiagentnet.cloud".to_string());
+        let im_base_url = resolve_im_send_base_url();
 
         let http = match reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
@@ -8216,6 +8214,14 @@ fn reqwest_error_brief(error: &reqwest::Error) -> String {
     } else {
         "request failed".to_string()
     }
+}
+
+/// im.send 与 Desktop scheme3 共用的 IM API 基址解析（禁止默认 www 营销站）。
+pub fn resolve_im_send_base_url() -> String {
+    std::env::var("AGENTX_IM_BASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(crate::human_session::im_api_base)
 }
 
 /// 从 0600 明文 runtime_credential sidecar 读 principal_id + api_secret，构造 IM rendezvous 身份。
@@ -13107,3 +13113,37 @@ mod persona_tool_tests {
 // ──────────────────────────────────────────────────────────────────────────────
 // Unit tests for assess_action_risk
 // ──────────────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod im_send_base_tests {
+    use super::resolve_im_send_base_url;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn default_im_send_base_is_api_agentnet_ink_not_www() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("AGENTX_IM_BASE_URL");
+        std::env::remove_var("AGENTX_IM_API_BASE");
+        std::env::remove_var("IM_API_BASE_URL");
+        let base = resolve_im_send_base_url();
+        assert!(
+            base.contains("api.agentnet.ink"),
+            "expected api.agentnet.ink default, got {base}"
+        );
+        assert!(
+            !base.contains("www.aiagentnet.cloud"),
+            "must not default to marketing www: {base}"
+        );
+    }
+
+    #[test]
+    fn agentx_im_base_url_env_overrides() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("AGENTX_IM_BASE_URL", "https://mock-im.example");
+        let base = resolve_im_send_base_url();
+        std::env::remove_var("AGENTX_IM_BASE_URL");
+        assert_eq!(base, "https://mock-im.example");
+    }
+}

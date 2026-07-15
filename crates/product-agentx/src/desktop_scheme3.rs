@@ -143,17 +143,37 @@ pub fn shell_source_is_thin(content: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// D1 出站消息 body（agent HMAC 路径）。
+/// D1 出站消息 body（agent HMAC 路径 · 与 `im_channel::send_message` 同契约）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentImSendRequest {
     pub conversation_id: String,
-    pub text: String,
+    pub content: AgentImTextContent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_msg_id: Option<String>,
 }
 
-/// D1 登记请求（人 session 认领 / 绑定用，或 agent 自报 AGIN）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentImTextContent {
+    #[serde(rename = "type")]
+    pub content_type: String,
+    pub text: String,
+}
+
+impl AgentImSendRequest {
+    pub fn text(conversation_id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            conversation_id: conversation_id.into(),
+            content: AgentImTextContent {
+                content_type: "text".into(),
+                text: text.into(),
+            },
+            client_msg_id: Some(format!("cmsg-{}", uuid_lite())),
+        }
+    }
+}
+
+/// D1 登记请求（人 session 在 IM 侧宣布本机 AGIN / agent 身份）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentImEnrollRequest {
     pub agin: String,
     pub display_name: String,
@@ -292,20 +312,48 @@ pub fn preinstall_manifest_json() -> String {
     serde_json::to_string_pretty(&desktop_preinstall_manifest()).unwrap_or_else(|_| "[]".into())
 }
 
-// ─── HTTP orchestration (optional live IM) ───────────────────────────────────
+// ─── HTTP orchestration (live IM 或 wiremock · 测试必走本路径) ────────────────
 
-/// 人票认领 agent 并确保 human↔agent 会话（调用 IM 既有 claim + conversation API）。
+fn blocking_http() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// D1 enroll：人票向 IM 宣布本机 AGIN（契约路径 POST …/agent/enroll）。
+/// 成功体应含 agent principal / agin 回显；与后续 claim/bind 衔接。
+pub fn enroll_agent_http(
+    im_base: &str,
+    human_access_token: &str,
+    req: &AgentImEnrollRequest,
+) -> Result<serde_json::Value, String> {
+    let base = im_base.trim_end_matches('/');
+    let url = format!("{base}/api/v1/im/agent/enroll");
+    let client = blocking_http()?;
+    let resp = client
+        .post(&url)
+        .bearer_auth(human_access_token)
+        .json(req)
+        .send()
+        .map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16();
+    let body = resp.text().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(format!("enroll http {status}: {body}"));
+    }
+    serde_json::from_str(&body).map_err(|e| format!("enroll json: {e}; body={body}"))
+}
+
+/// 人票认领 agent 并确保 human↔agent 会话（claim + human-agent conversation）。
+/// 成功时 **必须** 返回 `conversation_id`（解析自 conversation 体）。
 pub fn bind_agent_to_main_account_http(
     im_base: &str,
     human_access_token: &str,
     agent_principal_id: &str,
 ) -> Result<serde_json::Value, String> {
     let base = im_base.trim_end_matches('/');
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
-    // claim owner
+    let client = blocking_http()?;
     let claim_url = format!(
         "{base}/api/v1/im/agents/{}/claim",
         urlencoding_loose(agent_principal_id)
@@ -320,7 +368,6 @@ pub fn bind_agent_to_main_account_http(
     if !(200..300).contains(&claim_status) && claim_status != 409 {
         return Err(format!("claim http {claim_status}: {claim_body}"));
     }
-    // ensure conversation (IM 标准路径：POST conversations human-agent)
     let conv_url = format!("{base}/api/v1/im/conversations/human-agent");
     let conv_resp = client
         .post(&conv_url)
@@ -335,22 +382,43 @@ pub fn bind_agent_to_main_account_http(
     let cs = conv_resp.status().as_u16();
     let cb = conv_resp.text().map_err(|e| e.to_string())?;
     if !(200..300).contains(&cs) {
-        // 某些实现用不同 path — 仍返回 claim 结果
-        return Ok(serde_json::json!({
-            "claim": serde_json::from_str::<serde_json::Value>(&claim_body).unwrap_or(serde_json::json!({"raw": claim_body})),
-            "conversation_error": {"status": cs, "body": cb},
-            "agent_principal_id": agent_principal_id,
-        }));
+        return Err(format!("human-agent conversation http {cs}: {cb}"));
     }
+    let conversation: serde_json::Value =
+        serde_json::from_str(&cb).map_err(|e| format!("conversation json: {e}; body={cb}"))?;
+    let conversation_id = conversation
+        .get("id")
+        .or_else(|| conversation.get("conversation_id"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("no conversation id in {cb}"))?
+        .to_string();
     Ok(serde_json::json!({
         "claim": serde_json::from_str::<serde_json::Value>(&claim_body).unwrap_or(serde_json::json!({"raw": claim_body})),
-        "conversation": serde_json::from_str::<serde_json::Value>(&cb).unwrap_or(serde_json::json!({"raw": cb})),
+        "conversation": conversation,
+        "conversation_id": conversation_id,
         "agent_principal_id": agent_principal_id,
         "deep_link": deep_link_avatar_field(Some(agent_principal_id)),
     }))
 }
 
-/// Agent HMAC 发文本（D1 无 GUI）。
+/// D1 一站式：enroll → claim+bind → 返回 conversation_id（测试/CLI 主入口）。
+pub fn enroll_bind_main_agent_http(
+    im_base: &str,
+    human_access_token: &str,
+    enroll: &AgentImEnrollRequest,
+    agent_principal_id: &str,
+) -> Result<serde_json::Value, String> {
+    let enroll_res = enroll_agent_http(im_base, human_access_token, enroll)?;
+    let bind = bind_agent_to_main_account_http(im_base, human_access_token, agent_principal_id)?;
+    Ok(serde_json::json!({
+        "enroll": enroll_res,
+        "bind": bind,
+        "conversation_id": bind.get("conversation_id").cloned().unwrap_or(serde_json::Value::Null),
+        "agent_principal_id": agent_principal_id,
+    }))
+}
+
+/// Agent HMAC 发文本（D1 无 GUI · 与 im_channel body 对齐）。
 pub fn agent_hmac_send_text_http(
     im_base: &str,
     signer: &GatewayHmacSigner,
@@ -361,15 +429,10 @@ pub fn agent_hmac_send_text_http(
     let path = "/api/v1/im/agent/messages";
     let url = format!("{base}{path}");
     let headers = signer.sign_headers("POST", path);
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mut req = client.post(&url).json(&AgentImSendRequest {
-        conversation_id: conversation_id.to_string(),
-        text: text.to_string(),
-        client_msg_id: Some(format!("cmsg-{}", uuid_lite())),
-    });
+    let client = blocking_http()?;
+    let mut req = client
+        .post(&url)
+        .json(&AgentImSendRequest::text(conversation_id, text));
     for (k, v) in headers {
         req = req.header(k, v);
     }
@@ -380,6 +443,36 @@ pub fn agent_hmac_send_text_http(
         return Err(format!("send http {status}: {body}"));
     }
     parse_send_message_id(&body).ok_or_else(|| format!("no message_id in {body}"))
+}
+
+/// 人票在会话内发文本（D3/D4 人机面 API 路径 · POST …/conversations/{id}/messages）。
+pub fn human_send_text_http(
+    im_base: &str,
+    human_access_token: &str,
+    conversation_id: &str,
+    text: &str,
+) -> Result<String, String> {
+    let base = im_base.trim_end_matches('/');
+    let url = format!(
+        "{base}/api/v1/im/conversations/{}/messages",
+        urlencoding_loose(conversation_id)
+    );
+    let client = blocking_http()?;
+    let resp = client
+        .post(&url)
+        .bearer_auth(human_access_token)
+        .json(&serde_json::json!({
+            "content": { "type": "text", "text": text },
+            "client_msg_id": format!("hmsg-{}", uuid_lite()),
+        }))
+        .send()
+        .map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16();
+    let body = resp.text().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(format!("human send http {status}: {body}"));
+    }
+    parse_send_message_id(&body).ok_or_else(|| format!("no message_id in human send {body}"))
 }
 
 fn uuid_lite() -> String {
@@ -536,5 +629,146 @@ mod tests {
         let sig = h.get("x-agent-signature").unwrap();
         assert!(sig.len() >= 20);
         let _ = SystemTime::now().duration_since(UNIX_EPOCH);
+    }
+
+    /// Gating D1: wiremock 假 IM · 走 **已发布** enroll→bind→HMAC send · 捕获 message_id。
+    #[tokio::test]
+    async fn d1_wiremock_enroll_bind_hmac_send_captures_message_id() {
+        use wiremock::matchers::{header_exists, method, path, path_regex};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let agent_pid = "agent:11111111-2222-3333-4444-555555555555";
+        let secret = "desktop-scheme3-wiremock-secret";
+        let human_token = "human-access-token-test";
+
+        Mock::given(method("POST"))
+            .and(path("/api/v1/im/agent/enroll"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "agin": "agin-test-local",
+                "principal_id": agent_pid,
+                "status": "enrolled"
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/api/v1/im/agents/.+/claim$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "agent_principal_id": agent_pid,
+                "owner_principal_id": "human:owner-1",
+                "bound_at": "2026-07-15T00:00:00Z"
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/api/v1/im/conversations/human-agent"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "conv-desktop-d1-1",
+                "kind": "human_agent",
+                "subject": "desktop-scheme3-main-agent"
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/api/v1/im/agent/messages"))
+            .and(header_exists("x-agent-signature"))
+            .and(header_exists("x-agent-principal-id"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message_id": "msg-agent-hmac-d1-ok",
+                "seq": 1,
+                "conversation_id": "conv-desktop-d1-1"
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path_regex(r"^/api/v1/im/conversations/.+/messages$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message_id": "msg-human-d1-ok",
+                "seq": 2
+            })))
+            .mount(&server)
+            .await;
+
+        let base = server.uri();
+        let enroll = AgentImEnrollRequest {
+            agin: "agin-test-local".into(),
+            display_name: "desktop-main".into(),
+            instance_id: "inst-1".into(),
+            principal_id: Some(agent_pid.into()),
+        };
+
+        let chain = tokio::task::spawn_blocking({
+            let base = base.clone();
+            let human_token = human_token.to_string();
+            let enroll = enroll.clone();
+            let agent_pid = agent_pid.to_string();
+            move || enroll_bind_main_agent_http(&base, &human_token, &enroll, &agent_pid)
+        })
+        .await
+        .unwrap()
+        .expect("enroll+bind must succeed against wiremock");
+
+        let conversation_id = chain["conversation_id"]
+            .as_str()
+            .expect("conversation_id present");
+        assert_eq!(conversation_id, "conv-desktop-d1-1");
+
+        let agent_mid = tokio::task::spawn_blocking({
+            let base = base.clone();
+            let agent_pid = agent_pid.to_string();
+            let secret = secret.to_string();
+            let conversation_id = conversation_id.to_string();
+            move || {
+                let signer = hmac_signer_from_secret(&agent_pid, &secret);
+                agent_hmac_send_text_http(&base, &signer, &conversation_id, "hello from agent HMAC")
+            }
+        })
+        .await
+        .unwrap()
+        .expect("agent HMAC send must return message_id");
+        assert_eq!(agent_mid, "msg-agent-hmac-d1-ok");
+
+        let human_mid = tokio::task::spawn_blocking({
+            let base = base.clone();
+            let human_token = human_token.to_string();
+            let conversation_id = conversation_id.to_string();
+            move || {
+                human_send_text_http(&base, &human_token, &conversation_id, "hello from human")
+            }
+        })
+        .await
+        .unwrap()
+        .expect("human send must return message_id");
+        assert_eq!(human_mid, "msg-human-d1-ok");
+    }
+
+    #[tokio::test]
+    async fn d1_wiremock_rejects_hmac_send_without_signature_headers() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        // Server requires signature; client without real signer path uses empty secret → still
+        // signs but server only matches header_exists in success test. Here we return 401 always
+        // for unauthenticated body shape verification that shipped send surfaces errors.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/im/agent/messages"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("bad signature"))
+            .mount(&server)
+            .await;
+
+        let base = server.uri();
+        let err = tokio::task::spawn_blocking(move || {
+            let signer = hmac_signer_from_secret("agent:x", "wrong");
+            agent_hmac_send_text_http(&base, &signer, "conv-x", "nope")
+        })
+        .await
+        .unwrap()
+        .expect_err("401 must surface as Err");
+        assert!(err.contains("401") || err.contains("send http"), "{err}");
     }
 }
