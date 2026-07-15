@@ -405,6 +405,35 @@ sudo tee "$WORK_DIR/rootfs/etc/agentx/market.env" >/dev/null <<'MEOF'
 AGPK_SHARE_SOURCES_URL=https://api.agentnet.ink/share/v1/agpk/sources
 MEOF
 sudo chmod 644 "$WORK_DIR/rootfs/etc/agentx/market.env"
+# OS 维生出厂配置（auto_apply_safe=true · SPEC R2）
+sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx"
+sudo tee "$WORK_DIR/rootfs/opt/agentx/housekeep.json" >/dev/null <<'HKEOF'
+{
+  "interval_secs": 60,
+  "root_mount": "/",
+  "extra_mounts": [],
+  "disk_warn_pct": 85.0,
+  "disk_crit_pct": 95.0,
+  "mem_warn_pct": 85.0,
+  "mem_crit_pct": 95.0,
+  "cpu_warn_pct": 90.0,
+  "cpu_crit_pct": 98.0,
+  "auto_apply_safe": true,
+  "enabled": true,
+  "cache_max_age_days": 7,
+  "tmp_max_age_hours": 24,
+  "cpu_sample_ms": 200,
+  "notify": {
+    "enabled": true,
+    "min_level": "warn",
+    "cooldown_secs": 1800,
+    "im": { "enabled": true, "conversation_id": null },
+    "mail": { "enabled": true, "to": null }
+  }
+}
+HKEOF
+sudo chmod 644 "$WORK_DIR/rootfs/opt/agentx/housekeep.json"
+sudo chown agentx:agentx "$WORK_DIR/rootfs/opt/agentx/housekeep.json" 2>/dev/null || true
 
 echo "=== [4f/8] 开机横幅（/etc/issue + /etc/motd·headless server）==="
 sudo tee "$WORK_DIR/rootfs/etc/issue" >/dev/null <<'ISSUE_EOF'

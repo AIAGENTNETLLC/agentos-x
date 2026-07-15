@@ -454,6 +454,8 @@ enum FirewallAction {
     Apply,
     /// 只打印将下发的 nftables ruleset（不落内核·排错用·不需 root/不需 Linux）。
     Show,
+    /// 产品状态：unit 是否 active + ruleset 摘要 + 档位名（default）。
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -3642,6 +3644,7 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             // 首版基础策略：default-deny inbound + established/related + loopback + outbound accept。
             // 入站放行留空（最安全默认）；后续按声明叠加。WireGuard = phase2 不做。
             let policy = FirewallPolicy::new();
+            let profile = "default";
             match action {
                 FirewallAction::Show => {
                     print!("{}", policy.render_nft_ruleset());
@@ -3649,7 +3652,49 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 FirewallAction::Apply => {
                     agentx_mechanism::firewall::apply_firewall_policy(&policy)
                         .map_err(|e| format!("firewall apply failed: {e}"))?;
-                    println!("AgentOS X firewall applied (table inet agentx_fw).");
+                    // 运维回执（本地文件，非身份产品）
+                    let receipt_dir = home.join("firewall");
+                    let _ = std::fs::create_dir_all(&receipt_dir);
+                    let receipt = serde_json::json!({
+                        "action": "apply",
+                        "profile": profile,
+                        "table": FirewallPolicy::TABLE,
+                        "applied_at": chrono::Utc::now().to_rfc3339(),
+                        "idempotent": true,
+                    });
+                    let _ = std::fs::write(
+                        receipt_dir.join("last_apply.json"),
+                        serde_json::to_string_pretty(&receipt).unwrap_or_default(),
+                    );
+                    println!("AgentOS X firewall applied (table inet agentx_fw, profile={profile}).");
+                }
+                FirewallAction::Status => {
+                    let unit_active = std::process::Command::new("systemctl")
+                        .args(["is-active", "agentx-firewall.service"])
+                        .output()
+                        .ok()
+                        .and_then(|o| {
+                            if o.status.success() {
+                                Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+                            } else {
+                                Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+                            }
+                        })
+                        .unwrap_or_else(|| "unknown".into());
+                    let ruleset = policy.render_nft_ruleset();
+                    let summary_lines: Vec<&str> = ruleset.lines().take(12).collect();
+                    let status = serde_json::json!({
+                        "profile": profile,
+                        "table": FirewallPolicy::TABLE,
+                        "unit": "agentx-firewall.service",
+                        "unit_state": unit_active,
+                        "inbound_policy": "drop",
+                        "outbound_policy": "accept",
+                        "ruleset_summary": summary_lines,
+                        "ruleset_chars": ruleset.len(),
+                        "note": "OS built-in network firewall (not antivirus AGPK)",
+                    });
+                    println!("{}", serde_json::to_string_pretty(&status).unwrap_or_default());
                 }
             }
         }
