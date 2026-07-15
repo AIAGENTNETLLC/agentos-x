@@ -13,7 +13,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// 默认 IM API 基址（可被 `AGENTX_IM_API_BASE` / `IM_API_BASE_URL` 覆盖）。
-pub const DEFAULT_IM_API_BASE: &str = "https://im.aiagentnet.cloud";
+/// 公网唯一后端出口 = `api.agentnet.ink`（`im.aiagentnet.cloud` DNS 已废，禁止再写）。
+pub const DEFAULT_IM_API_BASE: &str = "https://api.agentnet.ink";
 
 /// 会话角色：一机两位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,13 +223,19 @@ pub struct ImAccountLoginResponse {
     pub message: Option<String>,
 }
 
+/// 默认树根基址（Office `root-commercial/facts`；与 api 出口同 host）。
+pub const DEFAULT_TREE_ROOT_BASE: &str = "https://api.agentnet.ink";
+
 /// 树根基址（Office 权益查询）。
+/// 顺序：`AGENTX_TREE_ROOT_BASE` → `AGENTX_ROOT_IDENTITY_BASE` → 出厂默认 `DEFAULT_TREE_ROOT_BASE`。
+/// **不读** `ROOT_IDENTITY_URL`（那是 AGIN 身份服务，路径常带 `/identity` 前缀，不能当 facts 基址混用）。
 pub fn tree_root_base() -> Option<String> {
     std::env::var("AGENTX_TREE_ROOT_BASE")
         .or_else(|_| std::env::var("AGENTX_ROOT_IDENTITY_BASE"))
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
+        .or_else(|| Some(DEFAULT_TREE_ROOT_BASE.trim_end_matches('/').to_string()))
 }
 
 fn entitlement_bearer(session: &HumanSession) -> Option<String> {

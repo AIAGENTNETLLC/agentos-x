@@ -128,6 +128,8 @@ enum Message {
     DoGuest,
     DoOfficeRefresh,
     DoSessionRenew,
+    /// 方案③：深链打开预装 IM（分身场），不在壳内建消息库
+    OpenIm,
     AuthActionDone(Result<HumanSessionInfo, String>),
     OsSettingsLoaded(Option<OsSettingsInfo>),
     OsHostnameInput(String),
@@ -436,6 +438,19 @@ impl cosmic::Application for AgentXApplet {
                 self.login_busy = true;
                 Task::perform(session_renew(), |r| Action::App(Message::AuthActionDone(r)))
             }
+            Message::OpenIm => {
+                // D5: deep-link only into preinstalled IM (`agentnet-im://`); no shell message store.
+                let url = cosmic_applet_agentx::deep_link::avatar_field_url(None);
+                match cosmic_applet_agentx::deep_link::open_im_deep_link(&url) {
+                    Ok(_) => {
+                        self.login_feedback = Some(format!("打开 IM: {url}"));
+                    }
+                    Err(e) => {
+                        self.login_feedback = Some(format!("打开 IM 失败: {e}"));
+                    }
+                }
+                Task::none()
+            }
             Message::AuthActionDone(result) => {
                 self.login_busy = false;
                 match result {
@@ -626,23 +641,37 @@ impl AgentXApplet {
             Some(_) => "访客 · 可配系统".to_string(),
             None => "…".to_string(),
         };
-        let session_bar = row![
-            text(session_label).size(11).width(Length::Fill),
-            button::text("刷新").on_press(Message::RefreshSession),
-            button::text("续期").on_press(Message::DoSessionRenew),
-            button::text("访客").on_press(Message::DoGuest),
-            button::text("Office").on_press(Message::DoOfficeRefresh),
-        ]
-        .spacing(3)
-        .align_y(Alignment::Center)
-        .padding([4, 6]);
-
         // 主账号登录条（访客/未登录时展示）
         let is_main = self
             .human_session
             .as_ref()
             .map(|s| s.role == "main")
             .unwrap_or(false);
+        // 访客不展示 IM 入口（方案③ · D5）；主账号深链打开预装 IM
+        let session_bar = if is_main {
+            row![
+                text(session_label).size(11).width(Length::Fill),
+                button::text("IM").on_press(Message::OpenIm),
+                button::text("刷新").on_press(Message::RefreshSession),
+                button::text("续期").on_press(Message::DoSessionRenew),
+                button::text("访客").on_press(Message::DoGuest),
+                button::text("Office").on_press(Message::DoOfficeRefresh),
+            ]
+            .spacing(3)
+            .align_y(Alignment::Center)
+            .padding([4, 6])
+        } else {
+            row![
+                text(session_label).size(11).width(Length::Fill),
+                button::text("刷新").on_press(Message::RefreshSession),
+                button::text("续期").on_press(Message::DoSessionRenew),
+                button::text("访客").on_press(Message::DoGuest),
+                button::text("Office").on_press(Message::DoOfficeRefresh),
+            ]
+            .spacing(3)
+            .align_y(Alignment::Center)
+            .padding([4, 6])
+        };
         let login_row: Element<'_, Message> = if is_main {
             column![].into()
         } else {

@@ -46,6 +46,8 @@ pub mod user_services;
 pub mod auth_login;
 /// 人会话：主账号（IM account-login）/ 访客（kent 2026-07-12 真源）
 pub mod human_session;
+/// Desktop 方案③：AGIN→IM 登记/绑定/HMAC 发信 + 深链 + 预装清单（D1–D7）
+pub mod desktop_scheme3;
 /// 树根 SESSION_DEVICE：device 注册 + session 静默续期
 pub mod root_session;
 pub mod app_launcher;

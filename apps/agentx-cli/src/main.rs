@@ -263,6 +263,11 @@ enum Commands {
     },
     /// 树根 SESSION_DEVICE 静默续期 session access
     SessionRenew,
+    /// Desktop 方案③：AGIN / HMAC 发信 / 深链 / 预装清单（D1–D7 本机入口）
+    Scheme3 {
+        #[command(subcommand)]
+        action: Scheme3Action,
+    },
     /// 驱动：列表 / 加载 / HTTPS 下载安装（主账号；访客可 list）
     Driver {
         #[command(subcommand)]
@@ -339,6 +344,96 @@ enum SettingsAction {
     SetLanguage {
         #[arg(long)]
         language: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum Scheme3Action {
+    /// 本机主 agent 获取/持久化 AGIN（D1）
+    Agin {
+        #[arg(long, default_value = "desktop-main")]
+        name: String,
+        #[arg(long, default_value = "1.0.0")]
+        version: String,
+    },
+    /// 打印 IM agent HMAC 头（D1；secret 来自 --secret 或 env AGENTX_IM_HMAC_SECRET）
+    HmacHeaders {
+        #[arg(long)]
+        principal_id: String,
+        #[arg(long, default_value = "POST")]
+        method: String,
+        #[arg(long, default_value = "/api/v1/im/agent/messages")]
+        path: String,
+        #[arg(long)]
+        secret: Option<String>,
+    },
+    /// 校验 HMAC 签名（好/坏 secret）（D1 门禁）
+    HmacVerify {
+        #[arg(long)]
+        principal_id: String,
+        #[arg(long)]
+        secret: String,
+        #[arg(long)]
+        timestamp: i64,
+        #[arg(long)]
+        nonce: String,
+        #[arg(long)]
+        signature: String,
+        #[arg(long, default_value = "POST")]
+        method: String,
+        #[arg(long, default_value = "/api/v1/im/agent/messages")]
+        path: String,
+    },
+    /// 主账号登录（同 `login`，方案③入口）（D3）
+    Login {
+        #[arg(long)]
+        email: String,
+        #[arg(long)]
+        password: String,
+        #[arg(long)]
+        im_base: Option<String>,
+    },
+    /// 访客（D3）
+    Guest,
+    /// 写 Day-0 llm.json（D6）
+    Llm {
+        #[arg(long)]
+        base_url: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        api_key: String,
+    },
+    /// 打印分身场/会话深链（D4/D5）
+    DeepLink {
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        conversation: Option<String>,
+    },
+    /// 打印 Desktop 预装清单 JSON（D7）
+    PreinstallManifest,
+    /// 人票认领 agent 并绑分身/会话（D1 HTTP）
+    BindAgent {
+        #[arg(long)]
+        agent_principal_id: String,
+        #[arg(long)]
+        access_token: String,
+        #[arg(long)]
+        im_base: Option<String>,
+    },
+    /// Agent HMAC 发文本（D1 HTTP）
+    Send {
+        #[arg(long)]
+        principal_id: String,
+        #[arg(long)]
+        secret: String,
+        #[arg(long)]
+        conversation_id: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        im_base: Option<String>,
     },
 }
 
@@ -5019,6 +5114,154 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 }
             }
         }
+        Commands::Scheme3 { action } => match action {
+            Scheme3Action::Agin { name, version } => {
+                let id = product_agentx::desktop_scheme3::obtain_local_agin(&home, &name, &version)
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "agin": id.agin,
+                        "instance_id": id.instance_id,
+                        "status": format!("{:?}", id.status),
+                        "fingerprint": id.fingerprint,
+                    })
+                );
+            }
+            Scheme3Action::HmacHeaders {
+                principal_id,
+                method,
+                path,
+                secret,
+            } => {
+                let secret = secret
+                    .or_else(|| std::env::var("AGENTX_IM_HMAC_SECRET").ok())
+                    .ok_or_else(|| "--secret or AGENTX_IM_HMAC_SECRET required".to_string())?;
+                let signer =
+                    product_agentx::desktop_scheme3::hmac_signer_from_secret(&principal_id, &secret);
+                let map =
+                    product_agentx::desktop_scheme3::sign_headers_map(&signer, &method, &path);
+                println!("{}", serde_json::to_string_pretty(&map)?);
+            }
+            Scheme3Action::HmacVerify {
+                principal_id,
+                secret,
+                timestamp,
+                nonce,
+                signature,
+                method,
+                path,
+            } => {
+                let ok = product_agentx::desktop_scheme3::verify_im_agent_hmac_local(
+                    &principal_id,
+                    &secret,
+                    &method,
+                    &path,
+                    timestamp,
+                    &nonce,
+                    &signature,
+                );
+                println!("{}", serde_json::json!({ "valid": ok }));
+                if !ok {
+                    std::process::exit(2);
+                }
+            }
+            Scheme3Action::Login {
+                email,
+                password,
+                im_base,
+            } => {
+                if let Some(base) = im_base {
+                    std::env::set_var("AGENTX_IM_API_BASE", base);
+                }
+                match product_agentx::desktop_scheme3::main_login(&home, &email, &password) {
+                    Ok(s) => {
+                        product_agentx::desktop_scheme3::assert_main_can_use_im(&s)
+                            .map_err(|e| e.to_string())?;
+                        let v = product_agentx::human_session::SessionPublicView::from(&s);
+                        println!("{}", serde_json::to_string_pretty(&v)?);
+                    }
+                    Err(e) => {
+                        eprintln!("scheme3 login failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            Scheme3Action::Guest => {
+                let s = product_agentx::desktop_scheme3::guest_session(&home)
+                    .map_err(|e| e.to_string())?;
+                product_agentx::desktop_scheme3::assert_guest_cannot_use_im(&s)
+                    .map_err(|e| e.to_string())?;
+                let v = product_agentx::human_session::SessionPublicView::from(&s);
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            }
+            Scheme3Action::Llm {
+                base_url,
+                model,
+                api_key,
+            } => {
+                let path = product_agentx::desktop_scheme3::write_day0_llm(
+                    &home, &base_url, &model, &api_key,
+                )
+                .map_err(|e| e.to_string())?;
+                println!("{}", serde_json::json!({ "path": path, "ok": true }));
+            }
+            Scheme3Action::DeepLink {
+                agent,
+                conversation,
+            } => {
+                if let Some(c) = conversation {
+                    println!(
+                        "{}",
+                        product_agentx::desktop_scheme3::deep_link_conversation(&c)
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        product_agentx::desktop_scheme3::deep_link_avatar_field(agent.as_deref())
+                    );
+                }
+            }
+            Scheme3Action::PreinstallManifest => {
+                print!(
+                    "{}",
+                    product_agentx::desktop_scheme3::preinstall_manifest_json()
+                );
+            }
+            Scheme3Action::BindAgent {
+                agent_principal_id,
+                access_token,
+                im_base,
+            } => {
+                let base = im_base.unwrap_or_else(product_agentx::human_session::im_api_base);
+                let v = product_agentx::desktop_scheme3::bind_agent_to_main_account_http(
+                    &base,
+                    &access_token,
+                    &agent_principal_id,
+                )
+                .map_err(|e| e.to_string())?;
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            }
+            Scheme3Action::Send {
+                principal_id,
+                secret,
+                conversation_id,
+                text,
+                im_base,
+            } => {
+                let base = im_base.unwrap_or_else(product_agentx::human_session::im_api_base);
+                let signer =
+                    product_agentx::desktop_scheme3::hmac_signer_from_secret(&principal_id, &secret);
+                let mid = product_agentx::desktop_scheme3::agent_hmac_send_text_http(
+                    &base,
+                    &signer,
+                    &conversation_id,
+                    &text,
+                )
+                .map_err(|e| e.to_string())?;
+                println!("{}", serde_json::json!({ "message_id": mid }));
+            }
+        },
         Commands::Driver { action } => match action {
             DriverAction::Lsmod => {
                 let rows = product_agentx::driver_manager::lsmod()?;

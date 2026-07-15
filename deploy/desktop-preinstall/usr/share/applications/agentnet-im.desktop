@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AgentNet IM
+Comment=Agent-native messaging and avatar field (preinstalled on AgentOS X Desktop)
+Exec=/usr/bin/agentnet-im %u
+Icon=agentnet-im
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupNotify=true
+MimeType=x-scheme-handler/agentnet-im;

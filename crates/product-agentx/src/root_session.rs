@@ -10,7 +10,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const DEFAULT_ROOT_IDENTITY_BASE: &str = "https://www.aiagentnet.cloud";
+/// 设备/会话根身份 API 基址（`/api/v1/device` `/api/v1/session` 挂在 api 出口，不经 www 营销站）。
+pub const DEFAULT_ROOT_IDENTITY_BASE: &str = "https://api.agentnet.ink";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RootSessionError {

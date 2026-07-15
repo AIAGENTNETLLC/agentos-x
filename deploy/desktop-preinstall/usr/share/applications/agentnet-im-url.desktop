@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=AgentNet IM URL Handler
+Exec=/usr/bin/agentnet-im %u
+NoDisplay=true
+MimeType=x-scheme-handler/agentnet-im;

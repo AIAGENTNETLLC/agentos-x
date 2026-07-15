@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# AgentNet IM · Desktop 预装启动器（方案③ · D4）
+# 完整人机面归 IM 产品线；本脚本只负责打开官方客户端入口 / 深链，不实现消息协议。
+set -euo pipefail
+
+SCHEME_PREFIX="agentnet-im://"
+TARGET="${1:-}"
+
+# 1) 若已安装完整 IM 桌面包（未来 deb/flatpak），优先 exec
+for cand in \
+  /usr/lib/agentnet-im/agentnet-im \
+  /opt/agentnet-im/bin/agentnet-im \
+  "$(command -v agentnet-im-app 2>/dev/null || true)"; do
+  if [[ -n "${cand}" && -x "${cand}" && "${cand}" != "$0" ]]; then
+    exec "${cand}" "$@"
+  fi
+done
+
+# 2) 深链 / 默认打开分身场（xdg-open 交给桌面处理；无 GUI 时打印 URL）
+if [[ -z "${TARGET}" ]]; then
+  TARGET="${SCHEME_PREFIX}avatar-field"
+elif [[ "${TARGET}" != agentnet-im://* && "${TARGET}" != /* ]]; then
+  TARGET="${SCHEME_PREFIX}${TARGET#/}"
+fi
+
+if command -v xdg-open >/dev/null 2>&1 && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+  exec xdg-open "${TARGET}"
+fi
+
+echo "${TARGET}"
+exit 0

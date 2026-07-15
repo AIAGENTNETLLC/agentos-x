@@ -7,4 +7,5 @@
 // 复用同一份 Fluent 资源。
 
 pub mod chat_core;
+pub mod deep_link;
 pub mod i18n;
