@@ -1,0 +1,19 @@
+# AgentOS X 无头服务器版 · 防火墙策略（nftables default-deny inbound）
+#
+# 与 os-image-iso 版完全等价（无 GUI 依赖）。
+# 幂等：只管 inet agentx_fw 表。
+[Unit]
+Description=AgentOS X firewall policy (nftables default-deny inbound)
+DefaultDependencies=no
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/agentx firewall apply
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

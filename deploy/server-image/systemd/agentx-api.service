@@ -1,0 +1,28 @@
+# AgentOS X 服务器版 · agentx-api（Web 控制台 / 无头 IPC · loopback）
+[Unit]
+Description=AgentOS X agentx-api (server headless IPC·loopback)
+After=agentx-daemon.service
+Wants=agentx-daemon.service
+
+[Service]
+Type=simple
+User=agentx
+Group=agentx
+Environment=AGENTX_HOME=/opt/agentx
+Environment=AGENTX_API_BIND_ADDR=127.0.0.1:18086
+Environment=AGENTX_API_BIND=127.0.0.1:18086
+Environment=AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink
+Environment=AGENTX_IM_API_BASE=https://api.agentnet.ink
+Environment=ROOT_IDENTITY_URL=https://api.agentnet.ink/identity
+Environment=AGPK_SHARE_SOURCES_URL=https://api.agentnet.ink/share/v1/agpk/sources
+EnvironmentFile=-/etc/agentx/eos.env
+EnvironmentFile=-/etc/agentx/market.env
+EnvironmentFile=-/etc/agentx/root.env
+ExecStart=/usr/local/bin/agentx-api
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

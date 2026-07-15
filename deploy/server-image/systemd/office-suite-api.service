@@ -1,0 +1,33 @@
+# AgentOS X 无头服务器版 · 办公套件本地 API（headless）
+#
+# office-suite-api 绑 127.0.0.1（不对外暴露）；agentx daemon 通过 Unix IPC / loopback 调用。
+# 服务器版依赖嵌入式 PG（由 daemon 管理子进程·或 agentx-localsvc-pg.service 独立实例）。
+# 本 service 在 agentx-daemon 起来之后拉起（daemon 会 spawn 子进程管理 office-suite-api，
+# 此 unit 作为备用独立启动路径）。
+[Unit]
+Description=AgentOS X office suite local API (headless server)
+After=agentx-daemon.service network-online.target
+Wants=agentx-daemon.service
+
+[Service]
+Type=simple
+User=agentx
+Group=agentx
+Environment=AGENTX_HOME=/opt/agentx
+Environment=OFFICE_SUITE_API_BIND=127.0.0.1:18200
+Environment=OFFICE_SUITE_API_BIND_ADDR=127.0.0.1:18200
+# DATABASE_URL 由 agentx-daemon 管理的嵌入式 PG unix socket 提供；
+# 若使用独立 localsvc-pg 实例则改为 postgresql://127.0.0.1:15432/office。
+Environment=DATABASE_URL=postgresql://agentx@/agentx_office?host=/opt/agentx/run/pg
+Environment=AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink
+Environment=AGENTX_IM_API_BASE=https://api.agentnet.ink
+EnvironmentFile=-/etc/agentx/eos.env
+EnvironmentFile=-/etc/agentx/root.env
+ExecStart=/usr/local/bin/office-suite-api
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

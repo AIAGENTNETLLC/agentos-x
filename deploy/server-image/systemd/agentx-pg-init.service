@@ -1,0 +1,23 @@
+# AgentOS X 无头服务器版 · 嵌入式 PG 首启初始化（一次性·marker 守卫）
+#
+# 首启 initdb 全新空 data dir（agentx_mem + agentx_office 两个 DB），落 marker 后退出。
+# 之后每次启动 marker 判定跳过（幂等·Type=oneshot + RemainAfterExit）。
+# daemon 自己管理嵌入式 PG 子进程；本 service 只做 initdb 初始化，不常驻。
+[Unit]
+Description=AgentOS X embedded PostgreSQL first-boot init
+DefaultDependencies=no
+After=local-fs.target
+Before=agentx-daemon.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=agentx
+Group=agentx
+# initdb 幂等脚本：marker 存在则 skip，否则 initdb + createdb。
+ExecStart=/usr/local/lib/agentx/pg-init.sh
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,46 @@
+# AgentOS X 无头服务器版 · agent 自驱 daemon（headless·无 GUI 依赖）
+#
+# 与 os-image-iso 版等价，但去掉所有图形依赖（seatd / DRM / GUI service）。
+# `agentx run --foreground` = systemd Type=simple 前台阻塞守护：
+#   读 AGENTX_HOME 下 llm.json / firstboot.json / 缓存凭据，跑 RuntimeShell
+#   自驱循环 + 嵌入式 PG 存活监控 + 心跳。
+#
+# 首配：在启动此 service 前先运行 `agentx server-setup`（或 install-server.sh 引导）
+# 以写入 llm.json + firstboot.json + 身份凭据。
+# 未首配时 daemon 以 unsigned_local 降级模式运行，不崩。
+[Unit]
+Description=AgentOS X agent self-driving daemon (headless server)
+After=network-online.target agentx-pg-init.service
+Wants=network-online.target
+# 嵌入式 PG init 需完成后才起 daemon（daemon 拉起自己的嵌入式 PG 子进程）。
+# pg-init 不存在时（未装嵌入式 PG）也可正常起，`-` 前缀让 Wants 软弱化。
+After=agentx-pg-init.service
+
+[Service]
+Type=simple
+User=agentx
+Group=agentx
+Environment=AGENTX_HOME=/opt/agentx
+# AGIN：公网 api.agentnet.ink/identity（www 无 jwks）
+Environment=ROOT_IDENTITY_URL=https://api.agentnet.ink/identity
+# Office facts + 主账号 IM 登录（与桌面一致）
+Environment=AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink
+Environment=AGENTX_IM_API_BASE=https://api.agentnet.ink
+# operator 信任直执（服务器版·operator 即机主·默认信任直执）。
+Environment=AGENTX_PERMISSION_PROFILE=operator_full
+Environment=AGENTX_OPERATOR_ALLOWED_TOOLS=*
+# EOS 产品已退役：不再烤入死域 eos-gating
+Environment=AX_ORG_ID=
+Environment=OFFICE_INSTANCE_FINGERPRINT_HASH=
+# 激活后由 server-setup 写入 eos.env；root.env 含 FACTS_TOKEN 可选
+EnvironmentFile=-/etc/agentx/eos.env
+EnvironmentFile=-/etc/agentx/root.env
+EnvironmentFile=-/etc/agentx/market.env
+ExecStart=/usr/local/bin/agentx run --foreground --restart-policy on_failure
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
