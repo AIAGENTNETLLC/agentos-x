@@ -168,6 +168,55 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    fn host_vitals(&self) -> AgentXConversationToolResult {
+        let cfg = crate::host_housekeep::load_or_init_config(&self.storage_path);
+        let raw = crate::dashboard_probe::collect_vitals(cfg.cpu_sample_ms, &cfg.root_mount);
+        let vitals = crate::host_housekeep::VitalsSnapshotSerde::from(&raw);
+        AgentXConversationToolResult {
+            tool_name: "host.vitals".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "vitals": vitals,
+                "root_mount": cfg.root_mount,
+                "observed_at": Utc::now(),
+            }),
+            evidence_refs: vec!["host_vitals".to_string()],
+            error: None,
+        }
+    }
+
+    fn host_housekeep_status(&self) -> AgentXConversationToolResult {
+        let status = crate::host_housekeep::load_status(&self.storage_path);
+        let cfg = crate::host_housekeep::load_or_init_config(&self.storage_path);
+        AgentXConversationToolResult {
+            tool_name: "host.housekeep.status".to_string(),
+            status: "completed".to_string(),
+            output: json!({
+                "status": status,
+                "config": cfg,
+            }),
+            evidence_refs: vec!["host_housekeep_status".to_string()],
+            error: None,
+        }
+    }
+
+    fn host_housekeep_run(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let force = args
+            .get("force_cleanup")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        match crate::host_housekeep::run_once(&self.storage_path, &self.instance_id, force) {
+            Ok(receipt) => AgentXConversationToolResult {
+                tool_name: "host.housekeep.run".to_string(),
+                status: "completed".to_string(),
+                output: json!({ "receipt": receipt }),
+                evidence_refs: vec!["host_housekeep_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("host.housekeep.run", &e),
+        }
+    }
+
     async fn service_health_http(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let Some(url) = args.get("url").and_then(|value| value.as_str()) else {
             return failed_tool("service.health.http", "url is required");
@@ -5218,6 +5267,9 @@ impl SystemAgentXToolExecutor {
     fn tool_search(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         const KNOWN_TOOLS: &[&str] = &[
             "server.status",
+            "host.vitals",
+            "host.housekeep.status",
+            "host.housekeep.run",
             "service.health.http",
             "file.read",
             "file.write",
@@ -7570,6 +7622,9 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
         tracing::debug!(tool = tool_name, "execute_tool: dispatching");
         match tool_name {
             "server.status" => self.server_status(),
+            "host.vitals" => self.host_vitals(),
+            "host.housekeep.status" => self.host_housekeep_status(),
+            "host.housekeep.run" => self.host_housekeep_run(args),
             "service.health.http" => self.service_health_http(args).await,
             "delivery.im_macos_dmg.check" => self.im_macos_dmg_check(args),
             "shell.exec" => self.shell_exec(args).await,

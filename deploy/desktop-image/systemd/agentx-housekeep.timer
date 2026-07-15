@@ -1,0 +1,13 @@
+[Unit]
+Description=Run AgentOS X host housekeep every minute
+Requires=agentx-housekeep.service
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=15s
+Unit=agentx-housekeep.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

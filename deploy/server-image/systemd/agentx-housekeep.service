@@ -1,0 +1,23 @@
+# AgentOS X · OS 系统维生闭环（oneshot · 由 timer 或手动触发）
+# 主路径：agentx-daemon 内周期 maybe_run_throttled
+# 备份路径：本 unit 保证 daemon 异常时仍有周期监测与策略清理
+[Unit]
+Description=AgentOS X host housekeep cycle (CPU/memory/disk vitals + safe reclaim)
+After=local-fs.target
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+User=agentx
+Group=agentx
+Environment=AGENTX_HOME=/opt/agentx
+EnvironmentFile=-/etc/agentx/root.env
+EnvironmentFile=-/etc/agentx/housekeep.env
+# 不带 --force-cleanup：遵循 housekeep.json 的 auto_apply_safe（默认 dry-run）
+ExecStart=/usr/local/bin/agentx housekeep run
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+[Install]
+WantedBy=multi-user.target

@@ -686,6 +686,14 @@ EOF
 sudo install -D -m 644 "$SELF_DIR/udev/99-agentx-usb-automount.rules" \
   "$WORK_DIR/rootfs/etc/udev/rules.d/99-agentx-usb-automount.rules"
 echo "  USB 自动挂载 udev rule + systemd unit 烤入"
+# OS 系统维生闭环（与 server 同语义 · timer 备份 + daemon 内周期）
+if [[ -f "$SELF_DIR/systemd/agentx-housekeep.service" ]]; then
+  sudo install -D -m 644 "$SELF_DIR/systemd/agentx-housekeep.service" \
+    "$UNIT_DST/agentx-housekeep.service"
+  sudo install -D -m 644 "$SELF_DIR/systemd/agentx-housekeep.timer" \
+    "$UNIT_DST/agentx-housekeep.timer"
+  echo "  agentx-housekeep.service + .timer 烤入"
+fi
 # agentx-cosmic（桌面会话·graphical.target·tty1）
 sudo tee "$UNIT_DST/agentx-cosmic.service" >/dev/null <<'EOF'
 [Unit]
@@ -781,6 +789,7 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   systemctl enable agentx-daemon.service
   systemctl enable agentx-api.service        || true
   systemctl enable office-suite-api.service  || true
+  systemctl enable agentx-housekeep.timer    || true
   # A-1/A-2：forge-api / forgejo 若二进制存在则启用（ConditionPathExists 兜底）
   systemctl enable forge-api.service         || true
   systemctl enable forgejo.service           || true

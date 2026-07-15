@@ -3281,6 +3281,9 @@ impl RuntimeShell {
         let sync_interval: u64 = 300;
         let mut snapshot_counter: u64 = 0;
         let snapshot_interval: u64 = 600;
+        // 系统维生闭环：与 poll 对齐节流（默认 5s tick → 每 12 拍 ≈ 60s 尝试一次）
+        let mut housekeep_counter: u64 = 0;
+        let housekeep_interval_ticks: u64 = 12;
         let mut task_counter: u64 = 0;
         let mut error_count: u64 = 0;
         let max_consecutive_errors: u64 = 10;
@@ -3561,6 +3564,23 @@ impl RuntimeShell {
                     let _ = std::fs::write(
                         &ev_path,
                         serde_json::to_string_pretty(&receipt).unwrap_or_default(),
+                    );
+                }
+            }
+
+            // ===== OS 系统维生闭环（CPU/内存/磁盘 · 监测→阈值→策略清理→回执）=====
+            // 产品定调：正常 OS 应有能力，随 daemon 常驻，不依赖用户先装监控套件。
+            housekeep_counter += 1;
+            if housekeep_counter >= housekeep_interval_ticks {
+                housekeep_counter = 0;
+                if let Some(hk) =
+                    crate::host_housekeep::maybe_run_throttled(&self.storage_path, &agin)
+                {
+                    tracing::info!(
+                        target: "host_housekeep",
+                        receipt_id = %hk.receipt_id,
+                        overall = ?hk.overall,
+                        "daemon tick housekeep complete"
                     );
                 }
             }

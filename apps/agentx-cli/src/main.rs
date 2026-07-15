@@ -100,6 +100,12 @@ enum Commands {
         #[command(subcommand)]
         action: SystemAction,
     },
+    /// OS 系统维生闭环（CPU/内存/磁盘监测 + 策略清理 + 回执）。
+    /// 由 daemon 常驻周期执行；也可手动 / systemd timer 调用。
+    Housekeep {
+        #[command(subcommand)]
+        action: HousekeepAction,
+    },
     Delivery {
         #[command(subcommand)]
         action: DeliveryAction,
@@ -426,6 +432,20 @@ enum SystemAction {
     EnableAutoStart,
     DisableAutoStart,
     ServiceStatus,
+}
+
+#[derive(Subcommand)]
+enum HousekeepAction {
+    /// 跑一轮监测→阈值→策略清理→回执（默认 dry-run 安全清理，除非 --force-cleanup 或配置 auto_apply_safe）。
+    Run {
+        /// 立即对安全路径真实删除（仍仅限 AGENTX_HOME 下 cache/tmp 等白名单）。
+        #[arg(long)]
+        force_cleanup: bool,
+    },
+    /// 打印最近一次维生状态与配置。
+    Status,
+    /// 仅采集并打印当前 vitals（不写清理）。
+    Vitals,
 }
 
 #[derive(Subcommand)]
@@ -3040,6 +3060,50 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 PlatformAction::Disconnect => {
                     client.disconnect()?;
                     println!("Platform disconnected");
+                }
+            }
+        }
+        Commands::Housekeep { action } => {
+            let agin = std::env::var("AGENTX_AGIN").unwrap_or_else(|_| "local".into());
+            match action {
+                HousekeepAction::Run { force_cleanup } => {
+                    match product_agentx::host_housekeep::run_once(&home, &agin, force_cleanup) {
+                        Ok(r) => {
+                            println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
+                        }
+                        Err(e) => {
+                            eprintln!("housekeep failed: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                HousekeepAction::Status => {
+                    let cfg = product_agentx::host_housekeep::load_or_init_config(&home);
+                    let st = product_agentx::host_housekeep::load_status(&home);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "config": cfg,
+                            "status": st,
+                        }))
+                        .unwrap_or_default()
+                    );
+                }
+                HousekeepAction::Vitals => {
+                    let cfg = product_agentx::host_housekeep::load_or_init_config(&home);
+                    let raw = product_agentx::dashboard_probe::collect_vitals(
+                        cfg.cpu_sample_ms,
+                        &cfg.root_mount,
+                    );
+                    let vitals = product_agentx::host_housekeep::VitalsSnapshotSerde::from(&raw);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "vitals": vitals,
+                            "root_mount": cfg.root_mount,
+                        }))
+                        .unwrap_or_default()
+                    );
                 }
             }
         }

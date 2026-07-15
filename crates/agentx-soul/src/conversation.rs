@@ -429,6 +429,9 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
         let _ = input; // input kept for future per-agent filtering; currently unused
         let mut tools: Vec<(&'static str, &'static str)> = vec![
             ("server.status", "Returns host asset profile and runtime status."),
+            ("host.vitals", "Returns current host CPU/memory/disk vitals from the OS housekeep probe (read-only)."),
+            ("host.housekeep.status", "Returns last OS housekeep cycle status, alerts, and config."),
+            ("host.housekeep.run", "Runs one OS housekeep cycle now (monitor thresholds; safe-path reclaim per policy). Args: {force_cleanup?: bool}."),
             ("service.health.http", "Checks liveness of an HTTP endpoint (GET)."),
             ("delivery.im_macos_dmg.check", "Checks whether the latest IM macOS DMG is available for download."),
             ("file.read", "Reads lines from a file path with optional offset/limit."),

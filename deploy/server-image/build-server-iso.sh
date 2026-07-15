@@ -296,7 +296,7 @@ echo "=== [4b/8] systemd units（server-image 专用·无 GUI）==="
 UNIT_SRC="$SELF_DIR/systemd"
 UNIT_DST="$WORK_DIR/rootfs/etc/systemd/system"
 sudo mkdir -p "$UNIT_DST"
-for unit in agentx-daemon.service agentx-pg-init.service agentx-firewall.service office-suite-api.service agentx-api.service; do
+for unit in agentx-daemon.service agentx-pg-init.service agentx-firewall.service office-suite-api.service agentx-api.service agentx-housekeep.service agentx-housekeep.timer; do
   require_file "$UNIT_SRC/$unit" "systemd 单元 ($unit)"
   sudo install -D -m 644 "$UNIT_SRC/$unit" "$UNIT_DST/$unit"
 done
@@ -324,6 +324,8 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   systemctl enable agentx-daemon.service
   systemctl enable office-suite-api.service
   systemctl enable agentx-api.service
+  # OS 系统维生闭环（timer 备份路径；daemon 内亦有周期）
+  systemctl enable agentx-housekeep.timer
 
   # headless：default.target = multi-user.target（不是 agentx.target）
   systemctl set-default multi-user.target
@@ -580,7 +582,7 @@ check "autoinstall-guard.sh" "$ROOTFS/usr/local/lib/agentx/autoinstall-guard.sh"
 check "autoinstall unit"     "$ROOTFS/etc/systemd/system/agentx-autoinstall.service"
 
 echo "-- 4. systemd units + enable --"
-for unit in agentx-daemon.service agentx-pg-init.service agentx-firewall.service office-suite-api.service agentx-api.service; do
+for unit in agentx-daemon.service agentx-pg-init.service agentx-firewall.service office-suite-api.service agentx-api.service agentx-housekeep.service agentx-housekeep.timer; do
   check "unit $unit" "$ROOTFS/etc/systemd/system/$unit"
 done
 # 检查 multi-user.target.wants 下的 enable 符号链接
@@ -592,6 +594,14 @@ for svc in agentx-pg-init.service agentx-firewall.service agentx-daemon.service 
     CHECK_OK=0
   fi
 done
+# housekeep timer → timers.target.wants
+if sudo test -L "$ROOTFS/etc/systemd/system/timers.target.wants/agentx-housekeep.timer" \
+  || sudo test -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentx-housekeep.timer"; then
+  printf '  [OK]   %-44s\n' "enabled agentx-housekeep.timer"
+else
+  printf '  [MISS] %-44s (未 enable timer)\n' "enabled agentx-housekeep.timer"
+  CHECK_OK=0
+fi
 # default.target 指向 multi-user.target
 DEFAULT_LINK=$(sudo readlink "$ROOTFS/etc/systemd/system/default.target" 2>/dev/null || true)
 if printf '%s' "$DEFAULT_LINK" | grep -q "multi-user.target"; then
@@ -658,7 +668,7 @@ check_tool "git"     git
 check_tool "jq"      jq
 check_tool "node"    node
 # headless Chromium（browser.*/web.search 硬依赖·路径含版本 rev 故用 glob·功能对等·防再被丢）
-if sudo sh -c "ls $ROOTFS/opt/agentx/browsers/*/chrome*/headless_shell $ROOTFS/opt/agentx/browsers/*/*/chrome-headless-shell" >/dev/null 2>&1; then printf '  [OK]   %-44s\n' "headless Chromium (browser/web.search)"; else printf '  [MISS] %-44s\n' "headless Chromium (browser/web.search)"; CHECK_OK=0; fi
+if sudo sh -c "ls $ROOTFS/opt/agentx/browsers/*/chrome*/headless_shell 2>/dev/null || ls $ROOTFS/opt/agentx/browsers/*/*/chrome-headless-shell 2>/dev/null" >/dev/null 2>&1; then printf '  [OK]   %-44s\n' "headless Chromium (browser/web.search)"; else printf '  [MISS] %-44s\n' "headless Chromium (browser/web.search)"; CHECK_OK=0; fi
 
 echo ""
 echo "=== BUILD COMPLETE ==="

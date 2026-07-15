@@ -1,0 +1,20 @@
+# AgentOS X Desktop · OS 系统维生闭环（与 server 同语义）
+[Unit]
+Description=AgentOS X host housekeep cycle (CPU/memory/disk vitals + safe reclaim)
+After=local-fs.target
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+User=agentx
+Group=agentx
+Environment=AGENTX_HOME=/opt/agentx
+EnvironmentFile=-/etc/agentx/root.env
+EnvironmentFile=-/etc/agentx/housekeep.env
+ExecStart=/usr/local/bin/agentx housekeep run
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+
+[Install]
+WantedBy=multi-user.target
