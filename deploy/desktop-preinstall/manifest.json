@@ -1,8 +1,8 @@
 {
   "scheme": "3",
   "product": "agentos-x-desktop",
-  "updated": "2026-07-15",
-  "note": "Generated companion to product_agentx::desktop_scheme3::desktop_preinstall_manifest(); bake must install these paths.",
+  "updated": "2026-07-16",
+  "note": "Full IM client = agentnet-im-app; launcher agentnet-im; HTML fallback only",
   "entries": [
     {
       "id": "agentx-cli",
@@ -15,9 +15,16 @@
       "kind": "bin"
     },
     {
+      "id": "agentnet-im-app",
+      "path": "/usr/bin/agentnet-im-app",
+      "kind": "bin",
+      "note": "full Claude-level IM client (im-desktop-app)"
+    },
+    {
       "id": "im-client",
       "path": "/usr/bin/agentnet-im",
-      "kind": "bin"
+      "kind": "bin",
+      "note": "launcher prefers agentnet-im-app"
     },
     {
       "id": "im-desktop-entry",
@@ -30,6 +37,12 @@
       "kind": "desktop"
     },
     {
+      "id": "im-avatar-field-ui",
+      "path": "/usr/share/agentnet-im/avatar-field.html",
+      "kind": "ui",
+      "note": "transitional deep-link fallback only; not formal DoD"
+    },
+    {
       "id": "cosmic-applet-agentx",
       "path": "/usr/bin/cosmic-applet-agentx",
       "kind": "bin"
@@ -38,11 +51,6 @@
       "id": "llm-day0-path",
       "path": "/opt/agentx/llm.json",
       "kind": "config_path"
-    },
-    {
-      "id": "im-avatar-field-ui",
-      "path": "/usr/share/agentnet-im/avatar-field.html",
-      "kind": "ui"
     }
   ]
 }

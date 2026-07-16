@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=AgentNet IM
-Comment=Agent-native messaging and avatar field (preinstalled on AgentOS X Desktop)
+Comment=AgentNet IM Desktop — Claude-level messaging shell (AgentOS X preinstall)
 Exec=/usr/bin/agentnet-im %u
 Icon=agentnet-im
 Terminal=false

@@ -1,106 +1,89 @@
 #!/usr/bin/env bash
-# AgentNet IM · Desktop 预装启动器（方案③ · D4）
-# 完整 GUI 包优先；否则打开本机分身场人机面（avatar-field.html）或 scheme3 API。
+# AgentNet IM Desktop launcher (SPEC Claude-level client).
+# Prefer full native client binary; transitional HTML only as last-resort deep-link fallback.
 set -euo pipefail
 
-SCHEME_PREFIX="agentnet-im://"
-SURFACE_CANDIDATES=(
-  "/usr/share/agentnet-im/avatar-field.html"
-  "/opt/agentnet-im/share/avatar-field.html"
+FULL_CLIENT_CANDIDATES=(
+  "/usr/bin/agentnet-im-app"
+  "/usr/lib/agentnet-im/agentnet-im-app"
+  "/opt/agentnet-im/bin/agentnet-im-app"
+  "$(command -v agentnet-im-app 2>/dev/null || true)"
 )
 
-# Resolve surface next to this script when running from repo/evidence tree
+# Dev: workspace release binary relative to this script when running from repo preinstall tree
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -f "${SCRIPT_DIR}/../share/agentnet-im/avatar-field.html" ]]; then
-  SURFACE_CANDIDATES+=("${SCRIPT_DIR}/../share/agentnet-im/avatar-field.html")
-fi
-# monorepo IM product path (dev)
-if [[ -f "${SCRIPT_DIR}/../../../../../产品线/IM产品/代码/clients/linux-desktop/avatar-field.html" ]]; then
-  SURFACE_CANDIDATES+=("${SCRIPT_DIR}/../../../../../产品线/IM产品/代码/clients/linux-desktop/avatar-field.html")
+# monorepo clients path guess from agentos-x deploy tree is fragile; also search PATH + known build dirs
+if [[ -n "${AGENTNET_IM_APP_BIN:-}" && -x "${AGENTNET_IM_APP_BIN}" ]]; then
+  FULL_CLIENT_CANDIDATES=("${AGENTNET_IM_APP_BIN}" "${FULL_CLIENT_CANDIDATES[@]}")
 fi
 
-find_surface() {
+find_full_client() {
   local c
-  for c in "${SURFACE_CANDIDATES[@]}"; do
-    if [[ -f "${c}" ]]; then
+  for c in "${FULL_CLIENT_CANDIDATES[@]}"; do
+    if [[ -n "${c}" && -x "${c}" && "${c}" != "$0" ]]; then
       echo "${c}"
       return 0
     fi
   done
-  # also check well-known monorepo relative from CWD
-  if [[ -f "产品线/IM产品/代码/clients/linux-desktop/avatar-field.html" ]]; then
-    echo "产品线/IM产品/代码/clients/linux-desktop/avatar-field.html"
+  # local cargo release (dev)
+  local dev="${SCRIPT_DIR}/../../../../../产品线/IM产品/代码/clients/linux-desktop/target/release/agentnet-im-app"
+  if [[ -x "${dev}" ]]; then
+    echo "${dev}"
     return 0
   fi
   return 1
 }
 
-# 1) 完整 IM 桌面包优先
-for cand in \
-  /usr/lib/agentnet-im/agentnet-im \
-  /opt/agentnet-im/bin/agentnet-im \
-  "$(command -v agentnet-im-app 2>/dev/null || true)"; do
-  if [[ -n "${cand}" && -x "${cand}" && "${cand}" != "$0" ]]; then
-    exec "${cand}" "$@"
-  fi
-done
-
 cmd="${1:-}"
 
-# 2) scheme3 API 代理
+# API proxy helpers (still allowed)
 if [[ "${cmd}" == "human-send" || "${cmd}" == "agent-send" || "${cmd}" == "enroll-bind" ]]; then
-  if ! command -v agentx >/dev/null 2>&1; then
-    echo "agentx not in PATH; cannot run scheme3 ${cmd}" >&2
-    exit 127
+  if command -v agentx >/dev/null 2>&1; then
+    shift
+    case "${cmd}" in
+      human-send) exec agentx scheme3 human-send "$@" ;;
+      agent-send) exec agentx scheme3 send "$@" ;;
+      enroll-bind) exec agentx scheme3 enroll-bind "$@" ;;
+    esac
   fi
-  shift
-  case "${cmd}" in
-    human-send) exec agentx scheme3 human-send "$@" ;;
-    agent-send) exec agentx scheme3 send "$@" ;;
-    enroll-bind) exec agentx scheme3 enroll-bind "$@" ;;
-  esac
+  echo "agentx not available for ${cmd}" >&2
+  exit 127
 fi
 
-# 3) 打开分身场人机面（HTML · IM 产品线交付）
-open_surface() {
-  local surface agent_q file_url
-  surface="$(find_surface)" || {
-    echo "avatar-field.html not installed; expected under /usr/share/agentnet-im/" >&2
-    return 1
-  }
-  agent_q=""
-  if [[ "${1:-}" == agentnet-im://* ]]; then
-    # parse ?agent=
-    if [[ "${1}" == *agent=* ]]; then
-      agent_q="?agent=$(printf '%s' "${1#*agent=}" | sed 's/[&].*//')"
-    fi
-  elif [[ -n "${1:-}" && "${1}" != avatar-field && "${1}" != "${SCHEME_PREFIX}avatar-field" ]]; then
-    agent_q="?agent=$(printf '%s' "$1" | sed 's#^agentnet-im://avatar-field?agent=##')"
-  fi
-  # canonicalize for stable file:// evidence
-  if command -v realpath >/dev/null 2>&1; then
-    surface="$(realpath "${surface}")"
-  fi
-  file_url="file://${surface}${agent_q}"
-  # CI / evidence: force print without GUI open
+# Prefer full client binary (SPEC: HTML-only is not completion)
+if full="$(find_full_client)"; then
   if [[ -n "${AGENTNET_IM_PRINT:-}" ]]; then
-    echo "${file_url}"
+    echo "full_client=${full}"
+    echo "args=$*"
+    exit 0
+  fi
+  exec "${full}" "$@"
+fi
+
+# Fallback only: open transitional avatar-field.html (not formal DoD)
+SURFACE="/usr/share/agentnet-im/avatar-field.html"
+if [[ ! -f "${SURFACE}" ]]; then
+  SURFACE="${SCRIPT_DIR}/../share/agentnet-im/avatar-field.html"
+fi
+if [[ -f "${SURFACE}" ]]; then
+  if command -v realpath >/dev/null 2>&1; then
+    SURFACE="$(realpath "${SURFACE}")"
+  fi
+  url="file://${SURFACE}"
+  if [[ -n "${AGENTNET_IM_PRINT:-}" ]]; then
+    echo "fallback_html=${url}"
+    echo "warning=full_client_missing"
     exit 0
   fi
   if command -v xdg-open >/dev/null 2>&1 && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
-    exec xdg-open "${file_url}"
+    exec xdg-open "${url}"
   fi
-  if command -v open >/dev/null 2>&1 && [[ -z "${SSH_CONNECTION:-}" ]]; then
-    exec open "${file_url}"
+  if command -v open >/dev/null 2>&1; then
+    exec open "${url}"
   fi
-  echo "${file_url}"
+  echo "${url}"
   exit 0
-}
-
-# default / deep-link → human surface
-if [[ -z "${cmd}" || "${cmd}" == "avatar-field" || "${cmd}" == agentnet-im://avatar-field* || "${cmd}" == agentnet-im://* ]]; then
-  open_surface "${cmd:-}"
 fi
 
-# unknown arg: still try surface with agent query
-open_surface "${cmd}"
+echo "agentnet-im-app not installed; build clients/linux-desktop (im-desktop-app)" >&2
+exit 127

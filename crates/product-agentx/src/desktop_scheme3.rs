@@ -281,6 +281,11 @@ pub fn desktop_preinstall_manifest() -> Vec<DesktopPreinstallEntry> {
             kind: "bin".into(),
         },
         DesktopPreinstallEntry {
+            id: "agentnet-im-app".into(),
+            path: "/usr/bin/agentnet-im-app".into(),
+            kind: "bin".into(),
+        },
+        DesktopPreinstallEntry {
             id: "im-client".into(),
             path: "/usr/bin/agentnet-im".into(),
             kind: "bin".into(),
@@ -603,10 +608,12 @@ mod tests {
     fn d7_preinstall_manifest_includes_im_and_applet() {
         let m = desktop_preinstall_manifest();
         let ids: Vec<_> = m.iter().map(|e| e.id.as_str()).collect();
+        assert!(ids.contains(&"agentnet-im-app"));
         assert!(ids.contains(&"im-client"));
         assert!(ids.contains(&"cosmic-applet-agentx"));
         assert!(ids.contains(&"llm-day0-path"));
         let json = preinstall_manifest_json();
+        assert!(json.contains("agentnet-im-app"));
         assert!(json.contains("agentnet-im"));
     }
 
