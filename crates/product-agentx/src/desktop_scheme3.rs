@@ -486,6 +486,161 @@ pub fn human_send_text_http(
     parse_send_message_id(&body).ok_or_else(|| format!("no message_id in human send {body}"))
 }
 
+/// List available agents (same route as im-desktop-core `ImClient::list_available_agents`).
+pub fn list_available_agents_http(
+    im_base: &str,
+    human_access_token: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let base = im_base.trim_end_matches('/');
+    let url = format!("{base}/api/v1/im/agents/available");
+    let client = blocking_http()?;
+    let resp = client
+        .get(&url)
+        .bearer_auth(human_access_token)
+        .send()
+        .map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16();
+    let body = resp.text().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(format!("agents available http {status}: {body}"));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("agents json: {e}; body={body}"))?;
+    let mut out = Vec::new();
+    for key in ["owned", "assistant", "recommended"] {
+        if let Some(arr) = v.get(key).and_then(|x| x.as_array()) {
+            for item in arr {
+                out.push(item.clone());
+            }
+        }
+    }
+    if out.is_empty() {
+        if let Some(arr) = v.as_array() {
+            out.extend(arr.iter().cloned());
+        } else if let Some(arr) = v.get("items").and_then(|x| x.as_array()) {
+            out.extend(arr.iter().cloned());
+        }
+    }
+    Ok(out)
+}
+
+/// List conversation messages (same route as `ImClient::list_messages`).
+pub fn list_messages_http(
+    im_base: &str,
+    human_access_token: &str,
+    conversation_id: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let base = im_base.trim_end_matches('/');
+    let url = format!(
+        "{base}/api/v1/im/conversations/{}/messages?limit=100",
+        urlencoding_loose(conversation_id)
+    );
+    let client = blocking_http()?;
+    let resp = client
+        .get(&url)
+        .bearer_auth(human_access_token)
+        .send()
+        .map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16();
+    let body = resp.text().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(format!("messages http {status}: {body}"));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("messages json: {e}; body={body}"))?;
+    if let Some(arr) = v.as_array() {
+        return Ok(arr.clone());
+    }
+    for key in ["items", "messages"] {
+        if let Some(arr) = v.get(key).and_then(|x| x.as_array()) {
+            return Ok(arr.clone());
+        }
+    }
+    Ok(vec![v])
+}
+
+/// Headless D1 two-way probe using **shipped** `desktop_scheme3` HTTP helpers only
+/// (not a parallel urllib stack). Prints one JSON object for evidence capture.
+///
+/// Steps: enroll_bind → human send → agent HMAC send → list agents → list messages → deep_link.
+pub fn two_way_probe_http(
+    im_base: &str,
+    human_access_token: &str,
+    agent_hmac_secret: &str,
+    enroll: &AgentImEnrollRequest,
+    agent_principal_id: &str,
+) -> Result<serde_json::Value, String> {
+    let chain = enroll_bind_main_agent_http(im_base, human_access_token, enroll, agent_principal_id)?;
+    let conversation_id = chain
+        .get("conversation_id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "missing conversation_id after enroll_bind".to_string())?
+        .to_string();
+    let human_message_id = human_send_text_http(
+        im_base,
+        human_access_token,
+        &conversation_id,
+        "hello from human scheme3 two-way",
+    )?;
+    let signer = hmac_signer_from_secret(agent_principal_id, agent_hmac_secret);
+    let agent_message_id = agent_hmac_send_text_http(
+        im_base,
+        &signer,
+        &conversation_id,
+        "hello from agent HMAC scheme3 two-way",
+    )?;
+    // negative: bad signature must fail
+    let bad_err = agent_hmac_send_text_http(
+        im_base,
+        &hmac_signer_from_secret(agent_principal_id, "totally-wrong-secret"),
+        &conversation_id,
+        "should fail",
+    )
+    .err()
+    .unwrap_or_else(|| "expected 401".into());
+    let bad_rejected = bad_err.contains("401") || bad_err.contains("UNAUTHORIZED");
+    let agents = list_available_agents_http(im_base, human_access_token).unwrap_or_default();
+    let agent_visible = agents.iter().any(|a| {
+        a.get("principal_id")
+            .or_else(|| a.get("id"))
+            .and_then(|x| x.as_str())
+            == Some(agent_principal_id)
+    });
+    let messages = list_messages_http(im_base, human_access_token, &conversation_id)?;
+    let human_seen = messages.iter().any(|m| {
+        let id = m
+            .get("id")
+            .or_else(|| m.get("message_id"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        id == human_message_id
+    });
+    let agent_seen = messages.iter().any(|m| {
+        let id = m
+            .get("id")
+            .or_else(|| m.get("message_id"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        id == agent_message_id
+    });
+    let deep_link = deep_link_conversation(&conversation_id);
+    Ok(serde_json::json!({
+        "path": "product-agentx::desktop_scheme3::two_way_probe_http",
+        "conversation_id": conversation_id,
+        "agent_principal_id": agent_principal_id,
+        "human_message_id": human_message_id,
+        "agent_message_id": agent_message_id,
+        "agent_visible_in_available": agent_visible,
+        "human_message_listed": human_seen,
+        "agent_message_listed": agent_seen,
+        "bad_hmac_rejected": bad_rejected,
+        "bad_hmac_err": bad_err,
+        "deep_link": deep_link,
+        "agents_count": agents.len(),
+        "messages_count": messages.len(),
+    }))
+}
+
 fn uuid_lite() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let t = SystemTime::now()

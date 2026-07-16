@@ -476,6 +476,27 @@ enum Scheme3Action {
         #[arg(long)]
         im_base: Option<String>,
     },
+    /// Headless D1 two-way: enroll_bind + human/agent send + list agents/messages.
+    /// Env: AGENTX_IM_API_BASE / IM_BASE, HUMAN_TOKEN or --access-token, AGENT_HMAC_SECRET.
+    TwoWayProbe {
+        #[arg(long)]
+        access_token: Option<String>,
+        #[arg(long)]
+        secret: Option<String>,
+        #[arg(long)]
+        agent_principal_id: Option<String>,
+        #[arg(long)]
+        agin: Option<String>,
+        #[arg(long)]
+        instance_id: Option<String>,
+        #[arg(long, default_value = "desktop-main")]
+        display_name: String,
+        #[arg(long)]
+        im_base: Option<String>,
+        /// Also read AGIN/instance from agentos identity.json
+        #[arg(long, default_value = "true")]
+        use_local_agin: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -5364,6 +5385,89 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 )
                 .map_err(|e| e.to_string())?;
                 println!("{}", serde_json::json!({ "message_id": mid }));
+            }
+            Scheme3Action::TwoWayProbe {
+                access_token,
+                secret,
+                agent_principal_id,
+                agin,
+                instance_id,
+                display_name,
+                im_base,
+                use_local_agin,
+            } => {
+                let base = im_base
+                    .or_else(|| std::env::var("IM_BASE").ok())
+                    .unwrap_or_else(product_agentx::human_session::im_api_base);
+                let token = access_token
+                    .or_else(|| std::env::var("HUMAN_TOKEN").ok())
+                    .ok_or_else(|| "--access-token or HUMAN_TOKEN required".to_string())?;
+                let secret = secret
+                    .or_else(|| std::env::var("AGENT_HMAC_SECRET").ok())
+                    .or_else(|| std::env::var("AGENTX_IM_HMAC_SECRET").ok())
+                    .ok_or_else(|| "--secret or AGENT_HMAC_SECRET required".to_string())?;
+                let mk_uuid = || {
+                    use std::time::{SystemTime, UNIX_EPOCH};
+                    let t = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    // UUID-shaped agent principal (im-api PrincipalId requires agent:<uuid>)
+                    format!(
+                        "{:08x}-{:04x}-4{:03x}-a{:03x}-{:012x}",
+                        (t & 0xffff_ffff) as u32,
+                        ((t >> 32) & 0xffff) as u16,
+                        ((t >> 48) & 0x0fff) as u16,
+                        ((t >> 60) & 0x0fff) as u16,
+                        (t >> 72) & 0xffff_ffff_ffff
+                    )
+                };
+                let (agin_v, inst_v) = if use_local_agin {
+                    match product_agentx::desktop_scheme3::obtain_local_agin(
+                        &home, "desktop-main", "1.0.0",
+                    ) {
+                        Ok(id) => (id.agin, id.instance_id),
+                        Err(_) => (
+                            agin.unwrap_or_else(|| format!("agin-{}", mk_uuid())),
+                            instance_id.unwrap_or_else(|| format!("inst-{}", mk_uuid())),
+                        ),
+                    }
+                } else {
+                    (
+                        agin.ok_or_else(|| "--agin required when --use-local-agin=false".to_string())?,
+                        instance_id
+                            .ok_or_else(|| "--instance-id required when --use-local-agin=false".to_string())?,
+                    )
+                };
+                let agent_pid = agent_principal_id.unwrap_or_else(|| format!("agent:{}", mk_uuid()));
+                let req = product_agentx::desktop_scheme3::AgentImEnrollRequest {
+                    agin: agin_v,
+                    display_name,
+                    instance_id: inst_v,
+                    principal_id: Some(agent_pid.clone()),
+                };
+                let evidence = product_agentx::desktop_scheme3::two_way_probe_http(
+                    &base, &token, &secret, &req, &agent_pid,
+                )
+                .map_err(|e| e.to_string())?;
+                // Stable evidence line for guest serial / skeptic grep
+                println!("IM_CLIENT_EVIDENCE {}", serde_json::to_string(&evidence)?);
+                println!("{}", serde_json::to_string_pretty(&evidence)?);
+                let ok = evidence
+                    .get("agent_message_id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.is_empty())
+                    && evidence
+                        .get("human_message_id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| !s.is_empty())
+                    && evidence
+                        .get("bad_hmac_rejected")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                if !ok {
+                    std::process::exit(2);
+                }
             }
         },
         Commands::Driver { action } => match action {
