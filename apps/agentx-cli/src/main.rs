@@ -505,6 +505,10 @@ enum DriverAction {
     Lsmod,
     /// 可用模块扫描
     Available,
+    /// 诊断：PCI 无驱动 / firmware / dmesg（docs: driver.diagnose）
+    Diagnose,
+    /// ensure：对 diagnose 建议的模块尝试 modprobe（docs: driver.ensure）
+    Ensure,
     /// modprobe 加载
     Load {
         #[arg(long)]
@@ -5478,6 +5482,22 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             DriverAction::Available => {
                 let rows = product_agentx::driver_manager::available_modules()?;
                 println!("{}", serde_json::to_string_pretty(&rows)?);
+            }
+            DriverAction::Diagnose => {
+                let report = product_agentx::driver_manager::diagnose_drivers()?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                println!(
+                    "DRIVER_DIAGNOSE_EVIDENCE pci_total={} pci_without_driver={} firmware_missing={} issues={}",
+                    report.pci_total,
+                    report.pci_without_driver,
+                    report.firmware_missing,
+                    report.issues.len()
+                );
+            }
+            DriverAction::Ensure => {
+                let r = product_agentx::driver_manager::ensure_drivers()?;
+                println!("{}", serde_json::to_string_pretty(&r)?);
+                println!("DRIVER_ENSURE_EVIDENCE ok=true");
             }
             DriverAction::Load { module, arg } => {
                 // 访客也可做系统驱动（真源：系统能力访客可用）
