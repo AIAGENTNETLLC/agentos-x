@@ -53,6 +53,9 @@ BUILD_DIR="${BUILD_DIR:-/home/agentnet/agentos-x-build}"
 AGENTX_BINARY="${AGENTX_BINARY:-$BUILD_DIR/target/release/agentx}"
 AGENTX_API_BINARY="${AGENTX_API_BINARY:-$BUILD_DIR/target/release/agentx-api}"
 OFFICE_SUITE_API_BINARY="${OFFICE_SUITE_API_BINARY:-$BUILD_DIR/target/release/office-suite-api}"
+# AgentNet IM Desktop full client (Claude-level shell · SPEC 2026-07-15)
+IM_DESKTOP_APP_BINARY="${IM_DESKTOP_APP_BINARY:-$BUILD_DIR/target/release/agentnet-im-app}"
+DESKTOP_PREINSTALL_DIR="${DESKTOP_PREINSTALL_DIR:-$SELF_DIR/../desktop-preinstall}"
 
 # ── 可选：Forge V2 / Forgejo 二进制（A-1/A-2·未提供则跳过） ────────────────────
 FORGE_API_BINARY="${FORGE_API_BINARY:-}"
@@ -176,6 +179,20 @@ if [ -n "$FORGEJO_BINARY" ] && [ -e "$FORGEJO_BINARY" ]; then
   sudo install -D -m 755 "$FORGEJO_BINARY" "$WORK_DIR/rootfs/usr/local/bin/forgejo"
   echo "  forgejo 烤入 /usr/local/bin/forgejo"
 else echo "  [SKIP] forgejo 未配（FORGEJO_BINARY 空或不存在）" >&2; fi
+
+echo "=== [3im] 安装 AgentNet IM Desktop（完整客户端 + 启动器）==="
+# SPEC Claude-level IM: full agentnet-im-app required; HTML alone is not DoD.
+if [ ! -x "$IM_DESKTOP_APP_BINARY" ] && [ -x "$DESKTOP_PREINSTALL_DIR/usr/bin/agentnet-im-app" ]; then
+  IM_DESKTOP_APP_BINARY="$DESKTOP_PREINSTALL_DIR/usr/bin/agentnet-im-app"
+fi
+if [ -x "$IM_DESKTOP_APP_BINARY" ] && [ -x "$DESKTOP_PREINSTALL_DIR/install-im-desktop.sh" ]; then
+  sudo bash "$DESKTOP_PREINSTALL_DIR/install-im-desktop.sh" "$WORK_DIR/rootfs" "$IM_DESKTOP_APP_BINARY"
+  echo "  AgentNet IM Desktop 烤入 /usr/bin/agentnet-im-app + launcher"
+else
+  echo "  [FAIL] IM Desktop full client missing → set IM_DESKTOP_APP_BINARY or stage desktop-preinstall/usr/bin/agentnet-im-app" >&2
+  echo "         build on 宇: clients/linux-desktop cargo build -p im-desktop-app --release" >&2
+  exit 1
+fi
 
 echo "=== [3b/9] 安装 COSMIC 底座 + applet ==="
 sudo install -D -m 755 "$COSMIC_COMP"  "$WORK_DIR/rootfs/usr/bin/cosmic-comp"
