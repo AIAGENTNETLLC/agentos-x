@@ -428,8 +428,15 @@ fi
 sudo tee "$WORK_DIR/rootfs/etc/motd" >/dev/null <<'MOTD'
 AgentOS X Desktop
 AgentNet · Enterprise AI Agent Communication OS
+
+SSH (product default · change after first login):
+  ssh agentx@<this-host-ip>   password: agentx
+  ssh root@<this-host-ip>     password: agentx
+  service: enabled at boot (ssh.service)
+
 Brand mark: /usr/share/agentos-x/brand/desktop/mark-flat-512.png
 MOTD
+
 
 
 # bg config writer（写 ~/.config/cosmic/com.system76.CosmicBackground·指向上面那张壁纸）
@@ -447,46 +454,231 @@ printf "%s" '(output: "all", source: Path("/usr/share/backgrounds/agentos-x/wall
 BGEOF
 sudo chmod 755 "$WORK_DIR/rootfs/usr/local/lib/agentx/setup-cosmic-bg.sh"
 
-# COSMIC 会话启动脚本：KMS compositor → bg → panel(+applet)。
-# 优先用 cosmic-session（若烤入·标准会话编排）；否则手动按序拉起（run-winit-session 同款）。
+# COSMIC 会话启动脚本：默认手动 cosmic-comp 路径（systemd User= 下可靠）
+# AGENTX_COSMIC_USE_SESSION=1 才尝试 cosmic-session。
 sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentx/start-cosmic-session.sh" >/dev/null <<'SESSIONEOF'
 #!/bin/bash
-# AgentOS X COSMIC 桌面会话启动（在 seat0/tty1·真 DRM scanout）。
+# AgentOS X COSMIC desktop session — KMS on seat0/tty1
+# Default path = manual compositor (reliable under systemd User= auto-login).
 set -uo pipefail
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
-export XDG_DATA_DIRS=/usr/local/share:/usr/share
-export XDG_SESSION_TYPE=wayland
-export COSMIC_BACKEND=kms
-export LIBSEAT_BACKEND=${LIBSEAT_BACKEND:-seatd}
-export RUST_LOG=${RUST_LOG:-warn}
-# panel 加载 applet 的配置 + 壁纸配置（会话启动时写到当前用户 ~/.config/cosmic）
-bash /usr/local/lib/agentx/setup-cosmic-panel.sh || true
-bash /usr/local/lib/agentx/setup-cosmic-bg.sh || true
 
-# 标准会话编排（cosmic-session 拉起 comp/panel/bg/settings-daemon）；缺则手动。
-if command -v cosmic-session >/dev/null 2>&1; then
+LOGDIR="${AGENTX_COSMIC_LOGDIR:-/var/log/agentx-cosmic}"
+mkdir -p "$LOGDIR" 2>/dev/null || LOGDIR=/tmp
+LOG="$LOGDIR/session.log"
+exec > >(tee -a "$LOG") 2>&1
+echo "[cosmic] ===== start $(date -Is) pid=$$ uid=$(id -u) groups=$(id -Gn) ====="
+echo "[cosmic] tty=$(tty 2>/dev/null || true) XDG_SESSION_ID=${XDG_SESSION_ID:-} XDG_VTNR=${XDG_VTNR:-}"
+
+export HOME="${HOME:-/home/agentx}"
+UID_NUM="$(id -u)"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${UID_NUM}}"
+mkdir -p "$XDG_RUNTIME_DIR" "$HOME/.config" "$HOME/.local/share" "$HOME/.cache"
+chmod 700 "$XDG_RUNTIME_DIR"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+export XDG_DATA_DIRS="/usr/local/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-COSMIC}"
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_CLASS=user
+export XDG_SESSION_DESKTOP=COSMIC
+export COSMIC_BACKEND="${COSMIC_BACKEND:-kms}"
+export RUST_LOG="${RUST_LOG:-info}"
+export WGPU_POWER_PREF="${WGPU_POWER_PREF:-low}"
+export WGPU_BACKEND="${WGPU_BACKEND:-gl}"
+
+if command -v chvt >/dev/null 2>&1; then
+  chvt 1 2>/dev/null || true
+fi
+
+_wait_drm() {
+  local i
+  for i in $(seq 1 45); do
+    if [ -e /dev/dri/card0 ] || [ -e /dev/dri/renderD128 ]; then
+      echo "[cosmic] DRM ready (try=$i): $(ls -la /dev/dri 2>/dev/null | tr '\n' ' ')"
+      return 0
+    fi
+    if [ "$i" = "1" ] || [ "$i" = "5" ] || [ "$i" = "15" ]; then
+      modprobe virtio_gpu 2>/dev/null || true
+      modprobe virtio-gpu 2>/dev/null || true
+      modprobe drm 2>/dev/null || true
+      udevadm settle --timeout=3 2>/dev/null || true
+    fi
+    sleep 1
+  done
+  echo "[cosmic] WARN: no /dev/dri after 45s"
+  return 1
+}
+_wait_drm || true
+
+if [ -z "${LIBSEAT_BACKEND:-}" ]; then
+  if [ -n "${XDG_SESSION_ID:-}" ] || [ -S /run/systemd/private ]; then
+    export LIBSEAT_BACKEND=logind
+  else
+    export LIBSEAT_BACKEND=seatd
+  fi
+fi
+echo "[cosmic] LIBSEAT_BACKEND=$LIBSEAT_BACKEND COSMIC_BACKEND=$COSMIC_BACKEND"
+
+_sw=0
+[ -n "${AGENTX_FORCE_SW_RENDER:-}" ] && _sw=1
+if [ ! -e /dev/dri/card0 ] && [ ! -e /dev/dri/renderD128 ]; then
+  _sw=1
+fi
+if [ "$_sw" = 1 ]; then
+  export LIBGL_ALWAYS_SOFTWARE=1
+  export GALLIUM_DRIVER=llvmpipe
+  export MESA_GL_VERSION_OVERRIDE=3.3
+  export MESA_GLSL_VERSION_OVERRIDE=330
+  export WGPU_BACKEND=gl
+  for icd in /usr/share/vulkan/icd.d/lvp_icd*.json; do
+    [ -f "$icd" ] && export VK_ICD_FILENAMES="$icd" && break
+  done
+  echo "[cosmic] software render enabled"
+else
+  unset LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_GL_VERSION_OVERRIDE MESA_GLSL_VERSION_OVERRIDE || true
+  if [ -f /usr/share/vulkan/icd.d/virtio_icd.x86_64.json ]; then
+    export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.x86_64.json
+  fi
+  echo "[cosmic] hardware/virtio GL path"
+fi
+
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-launch >/dev/null 2>&1; then
+  eval "$(dbus-launch --sh-syntax 2>/dev/null)" || true
+fi
+
+if [ -x /usr/local/lib/agentx/setup-cosmic-panel.sh ]; then
+  bash /usr/local/lib/agentx/setup-cosmic-panel.sh || true
+fi
+if [ -x /usr/local/lib/agentx/setup-cosmic-bg.sh ]; then
+  bash /usr/local/lib/agentx/setup-cosmic-bg.sh || true
+fi
+
+# cosmic-session needs full user systemd — OFF by default (was exit 101 under auto-login)
+if [ "${AGENTX_COSMIC_USE_SESSION:-0}" = "1" ] \
+   && command -v cosmic-session >/dev/null 2>&1 \
+   && [ -z "${AGENTX_COSMIC_MANUAL:-}" ]; then
+  echo "[cosmic] trying cosmic-session"
   exec cosmic-session
 fi
 
-# ── fallback：手动按序拉起 ──────────────────────────────────────────────────
-command -v cosmic-settings-daemon >/dev/null 2>&1 && cosmic-settings-daemon >/tmp/cosmic-sd.log 2>&1 &
-/usr/bin/cosmic-comp >/tmp/cosmic-comp.log 2>&1 &
+echo "[cosmic] manual path: cosmic-comp + bg + panel"
+
+if command -v cosmic-notifications >/dev/null 2>&1; then
+  cosmic-notifications >"$LOGDIR/cosmic-notifications.log" 2>&1 &
+fi
+if command -v cosmic-settings-daemon >/dev/null 2>&1; then
+  cosmic-settings-daemon >"$LOGDIR/cosmic-settings-daemon.log" 2>&1 &
+fi
+systemctl --user start pipewire.socket pipewire pipewire-pulse wireplumber 2>/dev/null || true
+
+if [ ! -x /usr/bin/cosmic-comp ]; then
+  echo "[cosmic] FATAL: /usr/bin/cosmic-comp missing" >&2
+  exit 1
+fi
+
+/usr/bin/cosmic-comp >"$LOGDIR/cosmic-comp.log" 2>&1 &
 COMP=$!
-sleep 4
-# 找 compositor 暴露的 wayland socket（排除 lock/renderD/host）
-for i in $(seq 1 10); do
-  CD=$(ls -t "$XDG_RUNTIME_DIR"/wayland-* 2>/dev/null | grep -vE "lock|renderD|host" | head -1)
-  [ -n "$CD" ] && break; sleep 1
+echo "[cosmic] cosmic-comp pid=$COMP"
+
+WAYLAND_SOCK=""
+for i in $(seq 1 30); do
+  if ! kill -0 "$COMP" 2>/dev/null; then
+    echo "[cosmic] FATAL: cosmic-comp exited early"
+    tail -n 80 "$LOGDIR/cosmic-comp.log" 2>/dev/null || true
+    wait "$COMP" || true
+    exit 1
+  fi
+  for cand in "$XDG_RUNTIME_DIR"/wayland-?; do
+    if [ -S "$cand" ]; then
+      WAYLAND_SOCK="$cand"
+      break
+    fi
+  done
+  [ -n "$WAYLAND_SOCK" ] && break
+  sleep 1
 done
-export WAYLAND_DISPLAY=$(basename "${CD:-wayland-1}")
-/usr/bin/cosmic-bg    >/tmp/cosmic-bg.log 2>&1 &
+
+if [ -z "$WAYLAND_SOCK" ]; then
+  echo "[cosmic] FATAL: no wayland socket after 30s"
+  tail -n 80 "$LOGDIR/cosmic-comp.log" 2>/dev/null || true
+  kill "$COMP" 2>/dev/null || true
+  wait "$COMP" 2>/dev/null || true
+  exit 1
+fi
+
+export WAYLAND_DISPLAY
+WAYLAND_DISPLAY="$(basename "$WAYLAND_SOCK")"
+echo "[cosmic] WAYLAND_DISPLAY=$WAYLAND_DISPLAY sock=$WAYLAND_SOCK"
+
+if [ -x /usr/bin/cosmic-bg ]; then
+  /usr/bin/cosmic-bg >"$LOGDIR/cosmic-bg.log" 2>&1 &
+fi
 sleep 1
-/usr/bin/cosmic-panel >/tmp/cosmic-panel.log 2>&1 &
-wait $COMP
+if [ -x /usr/bin/cosmic-panel ]; then
+  /usr/bin/cosmic-panel >"$LOGDIR/cosmic-panel.log" 2>&1 &
+fi
+if [ -x /usr/bin/cosmic-agentx-sidebar ]; then
+  /usr/bin/cosmic-agentx-sidebar >"$LOGDIR/cosmic-agentx-sidebar.log" 2>&1 &
+fi
+# Applet in panel via setup-cosmic-panel; also ensure agentx applet process if standalone
+if [ -x /usr/bin/cosmic-applet-agentx ]; then
+  /usr/bin/cosmic-applet-agentx >"$LOGDIR/cosmic-applet-agentx.log" 2>&1 &
+fi
+
+echo "[cosmic] session up — waiting on cosmic-comp"
+wait "$COMP"
+rc=$?
+echo "[cosmic] cosmic-comp exited rc=$rc"
+exit "$rc"
 SESSIONEOF
 sudo chmod 755 "$WORK_DIR/rootfs/usr/local/lib/agentx/start-cosmic-session.sh"
-echo "  会话启动脚本 + panel config 烤入"
+
+# DRM wait + failure recovery helpers
+sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentx/wait-drm.sh" >/dev/null <<'WAITDRMEOF'
+#!/bin/bash
+set -uo pipefail
+for i in $(seq 1 45); do
+  if [ -e /dev/dri/card0 ] || [ -e /dev/dri/renderD128 ]; then
+    exit 0
+  fi
+  modprobe virtio_gpu 2>/dev/null || true
+  udevadm settle --timeout=2 2>/dev/null || true
+  sleep 1
+done
+echo "[wait-drm] WARN: no DRM nodes" >&2
+exit 0
+WAITDRMEOF
+sudo chmod 755 "$WORK_DIR/rootfs/usr/local/lib/agentx/wait-drm.sh"
+
+sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentx/cosmic-session-failed.sh" >/dev/null <<'FAILEOF'
+#!/bin/bash
+set -uo pipefail
+LOG=/var/log/agentx-cosmic/failure.log
+mkdir -p /var/log/agentx-cosmic 2>/dev/null || true
+{
+  echo "[cosmic-failed] $(date -Is) RESULT=${SERVICE_RESULT:-?} EXIT=${EXIT_CODE:-?}"
+} >>"$LOG" 2>&1
+if systemctl is-failed --quiet agentx-cosmic.service 2>/dev/null; then
+  systemctl unmask getty@tty1.service 2>/dev/null || true
+  systemctl enable getty@tty1.service 2>/dev/null || true
+  systemctl start getty@tty1.service 2>/dev/null || true
+fi
+exit 0
+FAILEOF
+sudo chmod 755 "$WORK_DIR/rootfs/usr/local/lib/agentx/cosmic-session-failed.sh"
+
+# PAM for seat
+sudo tee "$WORK_DIR/rootfs/etc/pam.d/agentx-cosmic" >/dev/null <<'PAMEOF'
+#%PAM-1.0
+auth     sufficient pam_permit.so
+account  sufficient pam_permit.so
+password sufficient pam_permit.so
+session  required   pam_unix.so nullok
+session  optional   pam_systemd.so
+PAMEOF
+
+echo "  会话启动脚本 + panel config + DRM wait 烤入"
 
 echo "=== [5b/9] pg-init.sh（自包含 bundle·与 pg_embedded.rs 咬合）==="
 sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentx/pg-init.sh" >/dev/null <<'PGINIT_EOF'
@@ -713,31 +905,62 @@ if [[ -f "$SELF_DIR/systemd/agentx-housekeep.service" ]]; then
     "$UNIT_DST/agentx-housekeep.timer"
   echo "  agentx-housekeep.service + .timer 烤入"
 fi
-# agentx-cosmic（桌面会话·graphical.target·tty1）
+# agentx-cosmic（桌面会话·graphical.target·tty1 · 不依赖 agentx-daemon）
 sudo tee "$UNIT_DST/agentx-cosmic.service" >/dev/null <<'EOF'
 [Unit]
-Description=AgentOS X COSMIC desktop session (auto-login·seat0)
-After=systemd-user-sessions.service seatd.service agentx-daemon.service
-Wants=seatd.service
+Description=AgentOS X COSMIC desktop session (auto-login seat0/tty1)
+After=systemd-user-sessions.service systemd-logind.service seatd.service dbus.service local-fs.target
+Wants=seatd.service systemd-logind.service dbus.service
 Conflicts=getty@tty1.service
 After=getty@tty1.service
+ConditionPathExists=/usr/local/lib/agentx/start-cosmic-session.sh
+
 [Service]
 Type=simple
 User=agentx
 Group=agentx
-PAMName=login
+SupplementaryGroups=video render input seat tty
+PAMName=agentx-cosmic
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
-Environment=XDG_RUNTIME_DIR=/run/user/1000
+TTYVTDisallocate=yes
+WorkingDirectory=/home/agentx
 Environment=HOME=/home/agentx
-Environment=LIBSEAT_BACKEND=seatd
-ExecStart=/usr/local/lib/agentx/start-cosmic-session.sh
-Restart=always
-RestartSec=3
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_SESSION_CLASS=user
+Environment=XDG_SESSION_DESKTOP=COSMIC
+Environment=XDG_CURRENT_DESKTOP=COSMIC
+Environment=LIBSEAT_BACKEND=logind
+Environment=COSMIC_BACKEND=kms
+Environment=WGPU_BACKEND=gl
+Environment=RUST_LOG=info
+Environment=AGENTX_COSMIC_MANUAL=1
+Environment=AGENTX_COSMIC_USE_SESSION=0
+Environment=AGENTX_COSMIC_LOGDIR=/var/log/agentx-cosmic
+# + prefix = run pre as root even with User=agentx
+ExecStartPre=+/usr/local/lib/agentx/wait-drm.sh
+ExecStartPre=+/bin/mkdir -p /run/user/1000 /var/log/agentx-cosmic
+ExecStartPre=+/bin/chown agentx:agentx /run/user/1000 /var/log/agentx-cosmic
+ExecStartPre=+/bin/chmod 700 /run/user/1000
+ExecStart=/usr/bin/dbus-run-session -- /usr/local/lib/agentx/start-cosmic-session.sh
+ExecStopPost=-/usr/local/lib/agentx/cosmic-session-failed.sh
+Restart=on-failure
+RestartSec=2
+StartLimitIntervalSec=120
+StartLimitBurst=30
+KillMode=control-group
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal
+UtmpMode=user
+UtmpIdentifier=tty1
+
 [Install]
 WantedBy=graphical.target
 EOF
+
 # autoinstall unit
 sudo tee "$UNIT_DST/agentx-autoinstall.service" >/dev/null <<'EOF'
 [Unit]
@@ -784,9 +1007,29 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   getent group  agentx >/dev/null || groupadd -g 1000 agentx
   getent passwd agentx >/dev/null || \
     useradd -u 1000 -g agentx -m -d /home/agentx -s /bin/bash \
-            -G video,render,input,seat,tty -c "AgentOS X" agentx
-  # 自动登录会话用户无需密码（个人桌面·首配走 applet）
-  passwd -d agentx || true
+            -G video,render,input,seat,tty,sudo -c "AgentOS X" agentx
+  # ── SSH 产品铁律（kent 真机验收）：装完即可远程 · 固定账号密码 · 禁止「空密码/禁 root 密码」坑用户 ──
+  # 默认（公开写进装机横幅 / 运维文档）：
+  #   用户 agentx  密码 agentx
+  #   用户 root    密码 agentx
+  #   SSH 开机自启 · 密码登录开 · root 可用密码（内网首装/救援）
+  echo "root:agentx" | chpasswd
+  echo "agentx:agentx" | chpasswd
+  usermod -U root || true
+  usermod -U agentx || true
+  # 覆盖 Ubuntu 默认 prohibit-password / 未 enable sshd（printf 避免 chroot -c 嵌套引号炸）
+  mkdir -p /etc/ssh/sshd_config.d
+  printf "%s\n" \
+    "# AgentOS X Desktop · product remote access" \
+    "PasswordAuthentication yes" \
+    "KbdInteractiveAuthentication yes" \
+    "PermitRootLogin yes" \
+    "PubkeyAuthentication yes" \
+    "UsePAM yes" \
+    > /etc/ssh/sshd_config.d/99-agentos-x-ssh.conf
+  chmod 644 /etc/ssh/sshd_config.d/99-agentos-x-ssh.conf
+  # Debian/Ubuntu 单元名多为 ssh.service
+  systemctl enable ssh.service 2>/dev/null || systemctl enable sshd.service 2>/dev/null || true
   mkdir -p /opt/agentx /opt/agentx/run /opt/agentx/pg /home/agentx
   chown -R agentx:agentx /opt/agentx /home/agentx
 
@@ -804,7 +1047,10 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   #   COSMIC 桌面会话内由用户 systemd 自起，无需在 system 层 enable。
   systemctl enable seatd.service             || true
   systemctl enable agentx-pg-init.service
-  systemctl enable agentx-firewall.service
+  # 桌面默认：agentx-firewall 空策略 = input drop，会干掉 SSH:22。
+  # 产品要求装完即可远程 → Desktop 不默认拉起 deny-all 防火墙；要收紧用设置页/CLI 再 apply。
+  systemctl disable agentx-firewall.service 2>/dev/null || true
+  systemctl mask agentx-firewall.service 2>/dev/null || true
   systemctl enable agentx-daemon.service
   systemctl enable agentx-api.service        || true
   systemctl enable office-suite-api.service  || true
@@ -813,6 +1059,8 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   systemctl enable forge-api.service         || true
   systemctl enable forgejo.service           || true
   systemctl enable agentx-cosmic.service
+  # SSH：产品默认远程入口（与上面 sshd_config.d 配套）
+  systemctl enable ssh.service 2>/dev/null || systemctl enable sshd.service 2>/dev/null || true
 
   # 桌面：default.target = graphical.target
   systemctl set-default graphical.target
@@ -855,6 +1103,28 @@ export XMODIFIERS="${XMODIFIERS:-@im=fcitx}"
 EOF
 sudo chmod 644 "$WORK_DIR/rootfs/etc/profile.d/agentos-ime.sh"
 sudo chmod 755 "$WORK_DIR/rootfs/opt/agentx/models/whisper"
+
+# NM out-of-box ethernet: Ubuntu leaves en* unmanaged via 10-globally-managed-devices.conf
+sudo mkdir -p "$WORK_DIR/rootfs/etc/NetworkManager/conf.d"
+sudo tee "$WORK_DIR/rootfs/etc/NetworkManager/conf.d/10-agentos-managed-ethernet.conf" >/dev/null <<'NMEOF'
+[keyfile]
+unmanaged-devices=
+[ifupdown]
+managed=true
+[connection]
+autoconnect=true
+autoconnect-retries=0
+ipv4.method=auto
+ipv4.dns-priority=100
+NMEOF
+# neutralize distro unmanaged ethernet default if present
+if [ -f "$WORK_DIR/rootfs/usr/lib/NetworkManager/conf.d/10-globally-managed-devices.conf" ]; then
+  sudo tee "$WORK_DIR/rootfs/etc/NetworkManager/conf.d/10-globally-managed-devices.conf" >/dev/null <<'NMEOF'
+# AgentOS X: override distro — manage all ethernet for DHCP OOB
+[keyfile]
+unmanaged-devices=
+NMEOF
+fi
 
 echo "=== [6c/9] 默认 DHCP 网络（NetworkManager 接管）+ NTP + 横幅 ==="
 # 网络已由 NetworkManager 全面接管（[6b/9] 启用 NM·禁用 systemd-networkd）：
@@ -1080,6 +1350,31 @@ DEFAULT_LINK=$(sudo readlink "$ROOTFS/etc/systemd/system/default.target" 2>/dev/
 if printf '%s' "$DEFAULT_LINK" | grep -q "graphical.target"; then printf '  [OK]   %-40s\n' "default.target → graphical"; else printf '  [MISS] %-40s (=%s)\n' "default.target → graphical" "${DEFAULT_LINK:-未设}"; CHECK_OK=0; fi
 echo "-- 桌面用户 + GUI 系统库 --"
 if sudo chroot "$ROOTFS" getent passwd agentx >/dev/null 2>&1; then printf '  [OK]   %-40s\n' "用户 agentx"; else printf '  [MISS] %-40s\n' "用户 agentx"; CHECK_OK=0; fi
+echo "-- SSH 产品默认（装完可远程）--"
+check "sshd_config.d/99-agentos-x-ssh.conf" "$ROOTFS/etc/ssh/sshd_config.d/99-agentos-x-ssh.conf"
+if sudo test -f "$ROOTFS/etc/ssh/sshd_config.d/99-agentos-x-ssh.conf" \
+  && sudo grep -q 'PermitRootLogin yes' "$ROOTFS/etc/ssh/sshd_config.d/99-agentos-x-ssh.conf" \
+  && sudo grep -q 'PasswordAuthentication yes' "$ROOTFS/etc/ssh/sshd_config.d/99-agentos-x-ssh.conf"; then
+  printf '  [OK]   %-40s\n' "SSH password+root allowed"
+else
+  printf '  [MISS] %-40s\n' "SSH password+root allowed"
+  CHECK_OK=0
+fi
+# wants/enabled 符号链接（Debian: ssh.service）
+if sudo test -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/ssh.service" \
+  || sudo test -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/sshd.service" \
+  || sudo test -e "$ROOTFS/etc/systemd/system/ssh.service" \
+  || sudo test -e "$ROOTFS/lib/systemd/system/ssh.service"; then
+  printf '  [OK]   %-40s\n' "ssh unit present/enabled wants"
+else
+  # enable 在 chroot 可能只写 wants；缺则仍标 MISS
+  if sudo ls "$ROOTFS/etc/systemd/system/multi-user.target.wants/" 2>/dev/null | grep -qE '^ssh'; then
+    printf '  [OK]   %-40s\n' "ssh enabled under multi-user.wants"
+  else
+    printf '  [MISS] %-40s\n' "ssh enabled under multi-user.wants"
+    CHECK_OK=0
+  fi
+fi
 check "seatd binary"   "$ROOTFS/usr/sbin/seatd"
 check_soft "Xwayland"  "$ROOTFS/usr/bin/Xwayland"
 echo "-- 网络后端（C-2 Wi-Fi / 有线）--"

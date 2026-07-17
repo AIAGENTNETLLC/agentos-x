@@ -343,8 +343,11 @@ pub fn firewall_preview() -> String {
 }
 
 /// 应用防火墙策略（系统能力：访客也允许）。
+/// 产品默认始终放行 TCP/22（SSH 远程入口）；其它端口仍 default-deny。
 pub fn firewall_apply() -> Result<(), OsSettingsError> {
-    let policy = agentx_mechanism::firewall::FirewallPolicy::new();
+    use agentx_mechanism::firewall::InboundAllow;
+    let policy = agentx_mechanism::firewall::FirewallPolicy::new()
+        .with_inbound(InboundAllow::tcp(22, "AgentOS X SSH remote access"));
     agentx_mechanism::firewall::apply_firewall_policy(&policy)
         .map_err(|e| OsSettingsError::Msg(e.to_string()))
 }

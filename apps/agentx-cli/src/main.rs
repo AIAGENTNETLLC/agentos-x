@@ -3801,11 +3801,11 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             }
         }
         Commands::Firewall { action } => {
-            use agentx_mechanism::firewall::FirewallPolicy;
-            // 首版基础策略：default-deny inbound + established/related + loopback + outbound accept。
-            // 入站放行留空（最安全默认）；后续按声明叠加。WireGuard = phase2 不做。
-            let policy = FirewallPolicy::new();
-            let profile = "default";
+            use agentx_mechanism::firewall::{FirewallPolicy, InboundAllow};
+            // 产品：default-deny inbound，但始终放行 SSH:22（装完可远程）。
+            let policy = FirewallPolicy::new()
+                .with_inbound(InboundAllow::tcp(22, "AgentOS X SSH remote access"));
+            let profile = "default-ssh22";
             match action {
                 FirewallAction::Show => {
                     print!("{}", policy.render_nft_ruleset());

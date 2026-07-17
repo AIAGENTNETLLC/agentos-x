@@ -12,6 +12,8 @@ Wants=network-pre.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/bin/agentx firewall apply
+# 产品：SSH:22 必须可达（apply 默认带 22；旧 binary 无 22 时 oneshot 补洞）
+ExecStartPost=-/usr/local/lib/agentx/ensure-ssh-nft.sh
 StandardOutput=journal
 StandardError=journal
 

@@ -308,31 +308,76 @@ sudo mount --bind /proc "$WORK_DIR/rootfs/proc"
 sudo mount --bind /sys  "$WORK_DIR/rootfs/sys"
 sudo mount --bind /dev  "$WORK_DIR/rootfs/dev"
 sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
-  # 建 agentx 系统用户（daemon service 用）
+  # agentx：服务账号 + 可 SSH 登录（产品铁律：装完即可远程）
   getent group  agentx >/dev/null || groupadd -r agentx
   getent passwd agentx >/dev/null || \
-    useradd -r -g agentx -d /opt/agentx -s /usr/sbin/nologin \
+    useradd -r -g agentx -m -d /opt/agentx -s /bin/bash \
             -c "AgentOS X service account" agentx
-  mkdir -p /opt/agentx /opt/agentx/run /opt/agentx/pg
+  # 已存在则改为可登录 shell（旧烤盘 nologin → 无法 ssh agentx）
+  usermod -s /bin/bash -d /opt/agentx agentx 2>/dev/null || true
+  mkdir -p /opt/agentx /opt/agentx/run /opt/agentx/pg /home/agentx
   chown -R agentx:agentx /opt/agentx
+  # ── SSH 产品铁律（与 Desktop 一致）──
+  #   agentx / agentx · root / agentx · 开机 enable ssh · 密码登录 · 允许 root 密码
+  echo "root:agentx" | chpasswd
+  echo "agentx:agentx" | chpasswd
+  usermod -U root || true
+  usermod -U agentx || true
+  mkdir -p /etc/ssh/sshd_config.d
+  printf "%s\n" \
+    "# AgentOS X Server · product remote access" \
+    "PasswordAuthentication yes" \
+    "KbdInteractiveAuthentication yes" \
+    "PermitRootLogin yes" \
+    "PubkeyAuthentication yes" \
+    "UsePAM yes" \
+    > /etc/ssh/sshd_config.d/99-agentos-x-ssh.conf
+  chmod 644 /etc/ssh/sshd_config.d/99-agentos-x-ssh.conf
+  systemctl enable ssh.service 2>/dev/null || systemctl enable sshd.service 2>/dev/null || true
 
   # enable services（multi-user.target）
   systemctl enable systemd-networkd.service  || true
   systemctl enable systemd-resolved.service  || true
   systemctl enable systemd-timesyncd.service || true
   systemctl enable agentx-pg-init.service
+  # 空策略 firewall = drop 22。Server 仍 enable unit，但落地策略必须带 SSH。
+  # 产品 binary firewall apply 已默认 22；另写 nft 兜底，旧 binary 也不砍远程。
   systemctl enable agentx-firewall.service
+  mkdir -p /usr/local/lib/agentx
+  printf "%s\n" \
+    "#!/bin/sh" \
+    "# Ensure SSH:22 accepted even if agentx firewall apply is empty/old" \
+    "nft list table inet agentx_fw >/dev/null 2>&1 || exit 0" \
+    "nft add rule inet agentx_fw input tcp dport 22 ct state new accept comment ssh 2>/dev/null || true" \
+    > /usr/local/lib/agentx/ensure-ssh-nft.sh
+  chmod 755 /usr/local/lib/agentx/ensure-ssh-nft.sh
+  printf "%s\n" \
+    "[Unit]" \
+    "Description=AgentOS X ensure SSH port 22 in agentx_fw" \
+    "After=agentx-firewall.service network.target" \
+    "Wants=agentx-firewall.service" \
+    "[Service]" \
+    "Type=oneshot" \
+    "ExecStart=/usr/local/lib/agentx/ensure-ssh-nft.sh" \
+    "RemainAfterExit=yes" \
+    "[Install]" \
+    "WantedBy=multi-user.target" \
+    > /etc/systemd/system/agentx-ensure-ssh.service
+  systemctl enable agentx-ensure-ssh.service
   systemctl enable agentx-daemon.service
   systemctl enable office-suite-api.service
   systemctl enable agentx-api.service
   # OS 系统维生闭环（timer 备份路径；daemon 内亦有周期）
   systemctl enable agentx-housekeep.timer
+  systemctl enable ssh.service 2>/dev/null || systemctl enable sshd.service 2>/dev/null || true
 
   # headless：default.target = multi-user.target（不是 agentx.target）
   systemctl set-default multi-user.target
 
   # 确保 serial console getty 可用（headless boot 串口登录调试）
   systemctl enable getty@ttyS0.service || true
+  # getty 本机密码登录（救援）
+  systemctl enable getty@tty1.service || true
 '
 for m in dev sys proc; do sudo umount -lf "$WORK_DIR/rootfs/$m" 2>/dev/null || true; done
 
@@ -641,7 +686,30 @@ else
   CHECK_OK=0
 fi
 
-echo "-- 5. NTP 校时 + 默认网络 --"
+echo "-- 5. SSH 产品默认（装完可远程）--"
+check "sshd_config.d/99-agentos-x-ssh.conf" "$ROOTFS/etc/ssh/sshd_config.d/99-agentos-x-ssh.conf"
+if sudo test -f "$ROOTFS/etc/ssh/sshd_config.d/99-agentos-x-ssh.conf" \
+  && sudo grep -q "PermitRootLogin yes" "$ROOTFS/etc/ssh/sshd_config.d/99-agentos-x-ssh.conf" \
+  && sudo grep -q "PasswordAuthentication yes" "$ROOTFS/etc/ssh/sshd_config.d/99-agentos-x-ssh.conf"; then
+  printf '  [OK]   %-44s\n' "SSH password+root allowed"
+else
+  printf '  [MISS] %-44s\n' "SSH password+root allowed"
+  CHECK_OK=0
+fi
+if sudo ls "$ROOTFS/etc/systemd/system/multi-user.target.wants/" 2>/dev/null | grep -qE '^ssh'; then
+  printf '  [OK]   %-44s\n' "ssh enabled multi-user.wants"
+else
+  printf '  [MISS] %-44s\n' "ssh enabled multi-user.wants"
+  CHECK_OK=0
+fi
+if sudo chroot "$ROOTFS" getent passwd agentx 2>/dev/null | grep -q "/bin/bash"; then
+  printf '  [OK]   %-44s\n' "agentx shell /bin/bash (SSH login)"
+else
+  printf '  [MISS] %-44s\n' "agentx shell /bin/bash (SSH login)"
+  CHECK_OK=0
+fi
+
+echo "-- 5b. NTP 校时 + 默认网络 --"
 check "timesyncd.conf" "$ROOTFS/etc/systemd/timesyncd.conf"
 check "默认 DHCP networkd 配置" "$ROOTFS/etc/systemd/network/10-dhcp-en.network"
 if sudo grep -q "ntp.aliyun.com" "$ROOTFS/etc/systemd/timesyncd.conf" 2>/dev/null; then
@@ -697,8 +765,13 @@ check_tool "curl"    curl
 check_tool "git"     git
 check_tool "jq"      jq
 check_tool "node"    node
-# headless Chromium（browser.*/web.search 硬依赖·路径含版本 rev 故用 glob·功能对等·防再被丢）
-if sudo sh -c "ls $ROOTFS/opt/agentx/browsers/*/chrome*/headless_shell 2>/dev/null || ls $ROOTFS/opt/agentx/browsers/*/*/chrome-headless-shell 2>/dev/null" >/dev/null 2>&1; then printf '  [OK]   %-44s\n' "headless Chromium (browser/web.search)"; else printf '  [MISS] %-44s\n' "headless Chromium (browser/web.search)"; CHECK_OK=0; fi
+# Server 产品口径：不要求 Chromium（kent·无头服务器无 browser 搜索面）
+# 若宿主已有 playwright cache 则烤入并记 OK；缺失只 WARN，不阻断发布
+if sudo sh -c "ls $ROOTFS/opt/agentx/browsers/*/chrome*/headless_shell 2>/dev/null || ls $ROOTFS/opt/agentx/browsers/*/*/chrome-headless-shell 2>/dev/null" >/dev/null 2>&1; then
+  printf '  [OK]   %-44s\n' "headless Chromium (optional)"
+else
+  printf '  [SKIP] %-44s (server 不要求 browser)\n' "headless Chromium"
+fi
 
 echo ""
 echo "=== BUILD COMPLETE ==="

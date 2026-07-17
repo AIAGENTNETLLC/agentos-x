@@ -187,7 +187,27 @@ chmod 600 "$ETC_DIR/agentx.env"
 log "systemctl daemon-reload..."
 systemctl daemon-reload
 
-# ── 8. enable 但暂不 start（等首配完成后再起）────────────────────────────────
+# ── 8. SSH 产品默认（与 ISO 烤盘一致）──────────────────────────────────────
+log "SSH 产品默认：agentx/agentx · root/agentx · enable ssh..."
+if id agentx &>/dev/null; then
+  usermod -s /bin/bash agentx 2>/dev/null || true
+  echo "agentx:agentx" | chpasswd 2>/dev/null || true
+fi
+echo "root:agentx" | chpasswd 2>/dev/null || true
+mkdir -p /etc/ssh/sshd_config.d
+printf "%s\n" \
+  "# AgentOS X Server · product remote access" \
+  "PasswordAuthentication yes" \
+  "KbdInteractiveAuthentication yes" \
+  "PermitRootLogin yes" \
+  "PubkeyAuthentication yes" \
+  "UsePAM yes" \
+  > /etc/ssh/sshd_config.d/99-agentos-x-ssh.conf
+chmod 644 /etc/ssh/sshd_config.d/99-agentos-x-ssh.conf
+systemctl enable ssh 2>/dev/null || systemctl enable sshd 2>/dev/null || true
+systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
+
+# ── 8b. enable 但暂不 start agentx（等首配完成后再起）────────────────────────
 log "enable systemd units（不 start·等首配完成）..."
 systemctl enable agentx-pg-init.service  2>/dev/null || true
 systemctl enable agentx-firewall.service 2>/dev/null || true
