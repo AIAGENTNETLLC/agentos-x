@@ -1,10 +1,10 @@
-# AgentX Applet i18n — 简体中文
+# AgentX Applet i18n — 简体中文（FINAL 五 Tab）
 applet-name = AgentX Agent
-popup-title = ⬡ AgentX
+popup-title = AgentX
 
 # panel 按钮 / 状态
-status-idle = ⬡ AgentX 待命
-status-thinking = ⬡ AgentX 思考中…
+status-idle = AgentX 待命
+status-thinking = AgentX 思考中…
 
 # 对话
 greeting = 你好，我是 AgentX。有什么可以帮你？
@@ -13,9 +13,16 @@ send = 发送
 sending = …
 connect-failed = 连接失败：{ $error }
 
-# 设置
+# 五 Tab
+tab-chat = 对话
+tab-system = 系统
+tab-network = 网络
+tab-ssh = SSH
+tab-llm = LLM
+
+# 设置 / LLM（独立 Tab，禁止与系统页混标题）
 settings = 设置
-settings-title = LLM 设置
+settings-title = LLM 模型配置
 back = 返回
 field-protocol = 协议
 field-base-url = 接口地址
@@ -31,3 +38,8 @@ save-failed = 保存失败：{ $error }
 # 语言
 language = 语言
 lang-switch = English
+
+# 启动器
+open-terminal = 打开终端
+open-settings = 系统设置
+open-im = 打开 IM 分身场

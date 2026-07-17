@@ -1,0 +1,65 @@
+#!/bin/bash
+# AgentOS X Desktop firstboot wizard (FINAL 图 02)
+# 三卡：配网 → 远程 SSH → 对话；「开始使用」写 done flag。
+set -euo pipefail
+
+FLAG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/agentos-x"
+FLAG="$FLAG_DIR/firstboot.done"
+mkdir -p "$FLAG_DIR"
+
+if [[ -f "$FLAG" ]]; then
+  exit 0
+fi
+
+# 本机 IP（展示）
+IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+IP="${IP:-<本机IP>}"
+
+MSG="欢迎使用 AgentOS X Desktop
+
+① 配网：打开 AgentX →「网络」Tab，选 DHCP 或静态并应用
+② 远程：打开 AgentX →「SSH」Tab；默认账号
+     ssh agentx@${IP}   密码 agentx
+     ssh root@${IP}     密码 agentx
+③ 对话：打开 AgentX →「对话」Tab，配置 LLM 后开始
+
+系统登录账号 agentx / agentx（与网站 IM 主账号分离）
+
+点「开始使用」进入桌面（不再显示本向导）。"
+
+notify() {
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send -a "AgentOS X" "首启向导" "$1" || true
+  fi
+}
+
+# 优先图形对话框
+if command -v zenity >/dev/null 2>&1; then
+  if zenity --question --title="AgentOS X 首启" --width=480 --height=360 \
+      --ok-label="开始使用" --cancel-label="稍后" \
+      --text="$MSG"; then
+    date -Iseconds >"$FLAG"
+    notify "首启完成 · 可从顶栏打开 AgentX"
+  fi
+elif command -v kdialog >/dev/null 2>&1; then
+  if kdialog --yesno "$MSG" --title "AgentOS X 首启" --yes-label "开始使用" --no-label "稍后"; then
+    date -Iseconds >"$FLAG"
+    notify "首启完成 · 可从顶栏打开 AgentX"
+  fi
+else
+  # 无对话框：写欢迎文件 + 通知，并自动 mark done（避免无限挡）
+  WELCOME="$FLAG_DIR/firstboot-welcome.txt"
+  printf '%s\n' "$MSG" >"$WELCOME"
+  notify "请阅读 $WELCOME；顶栏 AgentX 五 Tab：对话/系统/网络/SSH/LLM"
+  # 仍要求用户可跳过：若存在终端，打印一次
+  echo "$MSG" >&2 || true
+  date -Iseconds >"$FLAG"
+fi
+
+# 尝试拉起 AgentX applet（失败可见，不静默致命）
+if command -v cosmic-applet-agentx >/dev/null 2>&1; then
+  # applet 通常由 panel 托管；这里 best-effort 无
+  :
+fi
+
+exit 0

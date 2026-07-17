@@ -44,6 +44,41 @@ pub struct NetworkSettingsView {
     pub recommendations: Vec<String>,
 }
 
+/// 单网卡详情（产品网络页列表）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkInterfaceView {
+    pub name: String,
+    /// ethernet | wifi | loopback | other
+    pub iface_type: String,
+    pub state: String,
+    pub addresses: Vec<String>,
+    pub mac: Option<String>,
+}
+
+/// 完整网络详情（GET /settings/network 扩展体）。
+#[derive(Debug, Serialize)]
+pub struct NetworkDetailView {
+    pub overall: String,
+    pub dns_ok: bool,
+    pub internet_ok: bool,
+    pub platform_ok: bool,
+    pub avg_latency_ms: Option<u64>,
+    pub recommendations: Vec<String>,
+    pub interfaces: Vec<NetworkInterfaceView>,
+    /// 首选可 SSH 的非回环 IPv4
+    pub primary_ip: Option<String>,
+    pub dns: Vec<String>,
+    pub gateway: Option<String>,
+}
+
+/// 本机地址列表（SSH 页 / 连接命令）。
+#[derive(Debug, Serialize)]
+pub struct HostAddressesView {
+    pub addresses: Vec<String>,
+    pub primary_ip: Option<String>,
+    pub hostname: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct FirewallSettingsView {
     pub table_name: String,
@@ -278,6 +313,248 @@ fn network_settings_view() -> NetworkSettingsView {
     }
 }
 
+fn classify_iface(name: &str) -> String {
+    let n = name.to_ascii_lowercase();
+    if n == "lo" || n.starts_with("lo:") {
+        "loopback".into()
+    } else if n.starts_with("wl") || n.starts_with("wlan") || n.starts_with("wifi") {
+        "wifi".into()
+    } else if n.starts_with("en")
+        || n.starts_with("eth")
+        || n.starts_with("em")
+        || n.starts_with("p")
+        || n.starts_with("eno")
+        || n.starts_with("ens")
+        || n.starts_with("enp")
+    {
+        "ethernet".into()
+    } else {
+        "other".into()
+    }
+}
+
+/// 解析 `ip -j addr`；失败则回退 `ip -br addr` / `hostname -I`。
+pub fn list_network_interfaces() -> Vec<NetworkInterfaceView> {
+    if let Some(list) = list_ifaces_from_ip_json() {
+        return list;
+    }
+    if let Some(list) = list_ifaces_from_ip_br() {
+        return list;
+    }
+    // last resort: hostname -I as a single pseudo interface
+    let addrs = host_ipv4_list();
+    if addrs.is_empty() {
+        return Vec::new();
+    }
+    vec![NetworkInterfaceView {
+        name: "default".into(),
+        iface_type: "ethernet".into(),
+        state: "unknown".into(),
+        addresses: addrs,
+        mac: None,
+    }]
+}
+
+fn list_ifaces_from_ip_json() -> Option<Vec<NetworkInterfaceView>> {
+    let out = Command::new("ip")
+        .args(["-j", "addr"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let arr = v.as_array()?;
+    let mut list = Vec::new();
+    for item in arr {
+        let name = item
+            .get("ifname")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let state = item
+            .get("operstate")
+            .and_then(|x| x.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let mac = item
+            .get("address")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string());
+        let mut addresses = Vec::new();
+        if let Some(addr_info) = item.get("addr_info").and_then(|x| x.as_array()) {
+            for a in addr_info {
+                let family = a.get("family").and_then(|x| x.as_str()).unwrap_or("");
+                if family != "inet" && family != "inet6" {
+                    continue;
+                }
+                let local = a.get("local").and_then(|x| x.as_str()).unwrap_or("");
+                if local.is_empty() {
+                    continue;
+                }
+                let prefix = a
+                    .get("prefixlen")
+                    .and_then(|x| x.as_u64())
+                    .unwrap_or(0);
+                addresses.push(format!("{local}/{prefix}"));
+            }
+        }
+        list.push(NetworkInterfaceView {
+            iface_type: classify_iface(&name),
+            name,
+            state,
+            addresses,
+            mac,
+        });
+    }
+    Some(list)
+}
+
+fn list_ifaces_from_ip_br() -> Option<Vec<NetworkInterfaceView>> {
+    let out = Command::new("ip")
+        .args(["-br", "addr"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut list = Vec::new();
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let name = parts[0].to_string();
+        let state = parts[1].to_string();
+        let addresses = parts[2..].iter().map(|s| s.to_string()).collect();
+        list.push(NetworkInterfaceView {
+            iface_type: classify_iface(&name),
+            name,
+            state,
+            addresses,
+            mac: None,
+        });
+    }
+    if list.is_empty() {
+        None
+    } else {
+        Some(list)
+    }
+}
+
+fn host_ipv4_list() -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(o) = Command::new("hostname").args(["-I"]).output() {
+        if o.status.success() {
+            if let Ok(s) = String::from_utf8(o.stdout) {
+                for tok in s.split_whitespace() {
+                    // prefer IPv4
+                    if tok.contains('.') && !tok.contains(':') {
+                        out.push(tok.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        for iface in list_ifaces_from_ip_json().into_iter().flatten() {
+            for a in iface.addresses {
+                if let Some(ip) = a.split('/').next() {
+                    if ip.contains('.') && !ip.starts_with("127.") {
+                        out.push(ip.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn read_resolv_dns() -> Vec<String> {
+    std::fs::read_to_string("/etc/resolv.conf")
+        .ok()
+        .map(|s| {
+            s.lines()
+                .filter_map(|l| {
+                    let l = l.trim();
+                    l.strip_prefix("nameserver ")
+                        .map(|v| v.trim().to_string())
+                        .filter(|v| !v.is_empty())
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn read_default_gateway() -> Option<String> {
+    let out = Command::new("ip")
+        .args(["route", "show", "default"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    // default via 192.168.1.1 dev eth0
+    for line in text.lines() {
+        let mut it = line.split_whitespace();
+        while let Some(tok) = it.next() {
+            if tok == "via" {
+                return it.next().map(|s| s.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 完整网络详情（含网卡列表 / 主 IP / DNS / 网关）。
+pub fn network_detail() -> NetworkDetailView {
+    let base = network_settings_view();
+    let interfaces = list_network_interfaces();
+    let primary_ip = host_ipv4_list().into_iter().next().or_else(|| {
+        interfaces.iter().find_map(|i| {
+            if i.iface_type == "loopback" {
+                return None;
+            }
+            i.addresses.iter().find_map(|a| {
+                let ip = a.split('/').next().unwrap_or("");
+                if ip.contains('.') && !ip.starts_with("127.") {
+                    Some(ip.to_string())
+                } else {
+                    None
+                }
+            })
+        })
+    });
+    NetworkDetailView {
+        overall: base.overall,
+        dns_ok: base.dns_ok,
+        internet_ok: base.internet_ok,
+        platform_ok: base.platform_ok,
+        avg_latency_ms: base.avg_latency_ms,
+        recommendations: base.recommendations,
+        interfaces,
+        primary_ip,
+        dns: read_resolv_dns(),
+        gateway: read_default_gateway(),
+    }
+}
+
+/// 本机地址（SSH 连接命令用）。
+pub fn host_addresses() -> HostAddressesView {
+    let addresses = host_ipv4_list();
+    let primary_ip = addresses.first().cloned();
+    HostAddressesView {
+        addresses,
+        primary_ip,
+        hostname: hostname(),
+    }
+}
+
 /// 仅区域/键盘（不触网）。
 pub fn locale_status() -> LocaleSettingsView {
     current_locale()
@@ -432,14 +709,76 @@ pub fn apply_network(home: &Path, net: NetworkInput) -> Result<PathBuf, OsSettin
         .map_err(|e| OsSettingsError::Msg(e.to_string()))
 }
 
+/// 产品默认 SSH 配置 drop-in（与烤盘 `99-agentos-x-ssh.conf` 一致）。
+pub const SSH_PRODUCT_DROPIN: &str = "/etc/ssh/sshd_config.d/99-agentos-x-ssh.conf";
+pub const SSH_PRODUCT_USER: &str = "agentx";
+pub const SSH_PRODUCT_PASSWORD_HINT: &str = "agentx";
+pub const SSH_PRODUCT_PORT: u16 = 22;
+
+/// 写入密码登录 + root 登录允许（best-effort；无权限时仍尝试 enable）。
+pub fn ensure_ssh_product_conf() -> Result<(), OsSettingsError> {
+    let conf = "\
+# AgentOS X product defaults — do not remove
+PasswordAuthentication yes
+KbdInteractiveAuthentication yes
+PermitRootLogin yes
+PubkeyAuthentication yes
+";
+    if let Some(parent) = Path::new(SSH_PRODUCT_DROPIN).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(SSH_PRODUCT_DROPIN, conf).map_err(|e| {
+        OsSettingsError::Msg(format!(
+            "无法写入 SSH 产品配置 {SSH_PRODUCT_DROPIN}: {e}（需要 root/权限）"
+        ))
+    })?;
+    Ok(())
+}
+
 /// 启用并启动 SSH（访客可 — Server 机房首启主路径）。
+/// 同时保证产品 drop-in（密码 SSH + PermitRootLogin）。
 pub fn ssh_enable() -> Result<SshSettingsView, OsSettingsError> {
+    // conf 写失败不阻断 enable（live 用户可能无 root）；UI 会展示状态
+    let _ = ensure_ssh_product_conf();
     let unit = detect_ssh_unit();
     for args in [
         vec!["enable", "--now", unit.as_str()],
         vec!["start", unit.as_str()],
     ] {
-        let _ = Command::new("systemctl").args(&args).status();
+        let status = Command::new("systemctl")
+            .args(&args)
+            .status()
+            .map_err(|e| OsSettingsError::Msg(format!("systemctl {:?}: {e}", args)))?;
+        if !status.success() && args[0] == "enable" {
+            // try start only path already in loop
+        }
+    }
+    // reload config after drop-in
+    let _ = Command::new("systemctl")
+        .args(["reload-or-restart", unit.as_str()])
+        .status();
+    let st = ssh_status();
+    if !st.active {
+        return Err(OsSettingsError::Msg(format!(
+            "SSH 单元 {} 未能进入 active；请检查 systemctl status {}",
+            st.unit, st.unit
+        )));
+    }
+    Ok(st)
+}
+
+/// 重启 SSH 服务（访客可）。
+pub fn ssh_restart() -> Result<SshSettingsView, OsSettingsError> {
+    let _ = ensure_ssh_product_conf();
+    let unit = detect_ssh_unit();
+    let status = Command::new("systemctl")
+        .args(["restart", unit.as_str()])
+        .status()
+        .map_err(|e| OsSettingsError::Msg(format!("systemctl restart {unit}: {e}")))?;
+    if !status.success() {
+        return Err(OsSettingsError::Msg(format!(
+            "systemctl restart {unit} 失败（exit {status}）"
+        )));
     }
     Ok(ssh_status())
 }
@@ -451,6 +790,49 @@ pub fn ssh_disable() -> Result<SshSettingsView, OsSettingsError> {
         .args(["disable", "--now", unit.as_str()])
         .status();
     Ok(ssh_status())
+}
+
+/// SSH 产品页聚合：状态 + 本机 IP + 默认账号文案。
+#[derive(Debug, Serialize)]
+pub struct SshProductView {
+    pub unit: String,
+    pub active: bool,
+    pub enabled: Option<bool>,
+    pub listen_hint: String,
+    pub port: u16,
+    pub primary_ip: Option<String>,
+    pub addresses: Vec<String>,
+    pub username: String,
+    pub password_hint: String,
+    pub root_username: String,
+    pub root_password_hint: String,
+    pub connect_command: String,
+    pub notes: Vec<String>,
+}
+
+pub fn ssh_product_view() -> SshProductView {
+    let st = ssh_status();
+    let host = host_addresses();
+    let ip = host.primary_ip.clone().unwrap_or_else(|| "<本机IP>".into());
+    SshProductView {
+        unit: st.unit,
+        active: st.active,
+        enabled: st.enabled,
+        listen_hint: st.listen_hint,
+        port: SSH_PRODUCT_PORT,
+        primary_ip: host.primary_ip,
+        addresses: host.addresses,
+        username: SSH_PRODUCT_USER.into(),
+        password_hint: SSH_PRODUCT_PASSWORD_HINT.into(),
+        root_username: "root".into(),
+        root_password_hint: SSH_PRODUCT_PASSWORD_HINT.into(),
+        connect_command: format!("ssh {}@{}", SSH_PRODUCT_USER, ip),
+        notes: vec![
+            "系统登录默认 agentx / agentx；root / agentx（与烤盘一致）".into(),
+            "与网站 IM 主账号登录分离：SSH 是系统远程入口".into(),
+            "改密：在终端执行 passwd".into(),
+        ],
+    }
 }
 
 /// 用户列表摘要（不含密码）。
@@ -585,6 +967,43 @@ mod tests {
         let r = NetworkApplyRequest::Dhcp;
         let n: NetworkInput = r.into();
         assert!(matches!(n, NetworkInput::Dhcp));
+        let r2 = NetworkApplyRequest::Static {
+            ip: "192.0.2.10".into(),
+            prefix_len: 24,
+            gateway: "192.168.1.1".into(),
+            dns: vec!["1.1.1.1".into()],
+        };
+        let n2: NetworkInput = r2.into();
+        match n2 {
+            NetworkInput::Static {
+                ip,
+                prefix_len,
+                gateway,
+                dns,
+            } => {
+                assert_eq!(ip, "192.0.2.10");
+                assert_eq!(prefix_len, 24);
+                assert_eq!(gateway, "192.168.1.1");
+                assert_eq!(dns, vec!["1.1.1.1".to_string()]);
+            }
+            _ => panic!("expected static"),
+        }
+    }
+
+    #[test]
+    fn classify_iface_basics() {
+        assert_eq!(classify_iface("lo"), "loopback");
+        assert_eq!(classify_iface("wlan0"), "wifi");
+        assert_eq!(classify_iface("enp3s0"), "ethernet");
+    }
+
+    #[test]
+    fn ssh_product_view_has_credentials() {
+        let v = ssh_product_view();
+        assert_eq!(v.username, "agentx");
+        assert_eq!(v.password_hint, "agentx");
+        assert_eq!(v.port, 22);
+        assert!(v.connect_command.starts_with("ssh agentx@"));
     }
 
     #[test]

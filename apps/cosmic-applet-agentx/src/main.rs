@@ -1,26 +1,26 @@
 // ─── AgentX COSMIC Panel Applet ─────────────────────────────────────────────
 //
-// COSMIC 桌面 agent 灵魂层。点 panel bar 按钮 → 弹出对话侧栏 popup。
-//   · 对话：发送 → POST /api/v1/ax/chat → 显示 agent 回复
-//   · 设置：popup 内 LLM 配置表单 → POST /api/v1/ax/llm-config（写 llm.json + reload）
-//   · 主动推送：SSE 订阅 /api/v1/ax/push，daemon 主动消息实时进 popup
-//   · i18n：Fluent 中英可切（lang 按钮）
-// agentx-api 未启动时显示连接失败提示，不崩溃。
+// FINAL IA（delivery/evidence/agentos-x/desktop-ui-mockup-FINAL 08–12）：
+//   五 Tab：对话 / 系统 / 网络 / SSH / LLM
+// 铁律：无 mock、无死链静默、错误大字可读、主色 #3DF59A、桌面浮动面板。
 
 use cosmic_applet_agentx::chat_core::{
-    CapacityInfo, ChatMessage, HumanSessionInfo, OsSettingsInfo, PROTOCOL_IDS, PROTOCOL_LABELS,
-    build_history, fetch_capacity, fetch_human_session, fetch_llm_config, fetch_os_settings,
-    main_login, office_refresh, push_stream, save_llm_config, send_chat, session_renew,
-    settings_apply_dhcp, settings_firewall_apply, settings_set_hostname, settings_set_locale_lang,
-    settings_set_timezone, settings_ssh_enable, switch_guest,
+    CapacityInfo, ChatMessage, HumanSessionInfo, NetworkDetailInfo, OsSettingsInfo, PROTOCOL_IDS,
+    PROTOCOL_LABELS, SshProductInfo, build_history, fetch_capacity, fetch_human_session,
+    fetch_llm_config, fetch_network_detail, fetch_os_settings, fetch_ssh_product, main_login,
+    office_refresh, push_stream, save_llm_config, send_chat, session_renew,
+    settings_apply_network_dhcp, settings_apply_network_static, settings_firewall_apply,
+    settings_set_hostname, settings_set_locale_lang, settings_set_timezone,
+    settings_ssh_enable_msg, settings_ssh_restart, switch_guest,
 };
+use cosmic_applet_agentx::launchers;
 use cosmic_applet_agentx::{fl, i18n};
 use cosmic::{
     Action, Element, Task,
     app::Core,
     applet::cosmic_panel_config::PanelAnchor,
     iced::{
-        Alignment, Length, Subscription,
+        Alignment, Color, Length, Subscription,
         platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup},
         window,
     },
@@ -28,14 +28,18 @@ use cosmic::{
 };
 use std::sync::LazyLock;
 
-/// autosize 容器 ID（cosmic applet 标准范式：让 panel 按钮按内容自适应排版）。
 static AUTOSIZE_MAIN_ID: LazyLock<Id> = LazyLock::new(|| Id::new("agentx-autosize-main"));
 
 const APP_ID: &str = "net.agentnet.CosmicAppletAgentX";
-/// popup 宽度（像素）
-const POPUP_WIDTH: f32 = 360.0;
-/// popup 高度（像素）
-const POPUP_HEIGHT: f32 = 520.0;
+/// 桌面浮动面板（非手机壳）— FINAL 宽度
+const POPUP_WIDTH: f32 = 420.0;
+const POPUP_HEIGHT: f32 = 600.0;
+/// Brand Pack 主色调（COLOR_SYSTEM · #3DF59A）
+const ACCENT: Color = Color::from_rgb(
+    0x3D as f32 / 255.0,
+    0xF5 as f32 / 255.0,
+    0x9A as f32 / 255.0,
+);
 
 fn main() -> cosmic::iced::Result {
     tracing_subscriber::fmt::init();
@@ -43,13 +47,23 @@ fn main() -> cosmic::iced::Result {
     cosmic::applet::run::<AgentXApplet>(())
 }
 
-// ─── popup 视图 ──────────────────────────────────────────────────────────────
+// ─── 五 Tab（FINAL 08–12）────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum View {
     Chat,
-    Settings,
+    System,
+    Network,
+    Ssh,
+    Llm,
+    /// 次级：产能（从对话页进入，非主 Tab）
     Capacity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NetMode {
+    Dhcp,
+    Static,
 }
 
 // ─── 应用状态 ─────────────────────────────────────────────────────────────────
@@ -58,68 +72,80 @@ struct AgentXApplet {
     core: Core,
     popup: Option<window::Id>,
     view: View,
+    /// 全局错误/成功条（顶栏固定）
+    banner: Option<(bool, String)>, // (is_error, text)
+
     messages: Vec<ChatMessage>,
     input: String,
-    /// true = 正在等 agent 回复（禁止重复发送）
     waiting: bool,
 
-    // ── LLM 设置表单 ──
+    // LLM
     llm_protocol_idx: usize,
     llm_base_url: String,
     llm_model: String,
-    /// api_key 输入框（留空 = 保持现值不变）。
     llm_api_key: String,
-    /// 服务端是否已存 api_key（控制 placeholder 文案）。
     llm_has_key: bool,
     llm_saving: bool,
-    /// 保存反馈（一行提示，None = 无）。
     llm_feedback: Option<String>,
 
-    // ── 产能视图 ──
+    // 产能
     capacity: Option<CapacityInfo>,
     capacity_loading: bool,
-    /// 主/访客会话
+
+    // 会话
     human_session: Option<HumanSessionInfo>,
-    /// 主账号登录表单（访客可见）
     login_email: String,
     login_password: String,
     login_busy: bool,
     login_feedback: Option<String>,
-    /// 系统设置摘要（设置页）
+
+    // 系统
     os_settings: Option<OsSettingsInfo>,
     os_hostname_input: String,
     os_tz_input: String,
-    os_settings_feedback: Option<String>,
     os_settings_busy: bool,
+
+    // 网络
+    network: Option<NetworkDetailInfo>,
+    network_busy: bool,
+    net_mode: NetMode,
+    net_ip: String,
+    net_prefix: String,
+    net_gateway: String,
+    net_dns: String,
+    selected_iface: Option<String>,
+
+    // SSH
+    ssh: Option<SshProductInfo>,
+    ssh_busy: bool,
 }
 
-// ─── 消息类型 ─────────────────────────────────────────────────────────────────
+// ─── 消息 ─────────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
 enum Message {
     TogglePopup,
     CloseRequested(window::Id),
+    ClearBanner,
+    SwitchTab(View),
+
     InputChanged(String),
     Send,
-    /// agentx-api 返回回复文字（Ok）或错误描述（Err）
     AgentReply(Result<String, String>),
-    /// daemon 经 SSE 主动推来的消息
     PushReceived(String),
-    // ── 视图切换 ──
-    OpenSettings,
-    CloseSettings,
+
     OpenCapacity,
     CapacityLoaded(Option<CapacityInfo>),
     ToggleLanguage,
-    // ── LLM 设置表单 ──
+
     LlmProtocolSelected(usize),
     LlmBaseUrlChanged(String),
     LlmModelChanged(String),
     LlmApiKeyChanged(String),
-    /// 打开设置时拉取当前配置（protocol_idx, base_url, model, has_key）
     LlmConfigLoaded(Option<(usize, String, String, bool)>),
     SaveLlm,
     LlmSaved(Result<(), String>),
+
     SessionLoaded(Option<HumanSessionInfo>),
     RefreshSession,
     LoginEmailChanged(String),
@@ -128,24 +154,47 @@ enum Message {
     DoGuest,
     DoOfficeRefresh,
     DoSessionRenew,
-    /// 方案③：深链打开预装 IM（分身场），不在壳内建消息库
     OpenIm,
     AuthActionDone(Result<HumanSessionInfo, String>),
+
     OsSettingsLoaded(Option<OsSettingsInfo>),
     OsHostnameInput(String),
     OsTzInput(String),
     OsRefresh,
     OsSetHostname,
     OsSetTimezone,
-    OsSshEnable,
-    OsApplyDhcp,
     OsFirewallApply,
     OsLocaleZh,
     OsLocaleEn,
     OsActionDone(Result<String, String>),
+
+    NetworkLoaded(Result<NetworkDetailInfo, String>),
+    NetworkRefresh,
+    NetModeDhcp,
+    NetModeStatic,
+    NetIpChanged(String),
+    NetPrefixChanged(String),
+    NetGatewayChanged(String),
+    NetDnsChanged(String),
+    SelectIface(String),
+    ApplyNetwork,
+    NetworkActionDone(Result<String, String>),
+
+    SshLoaded(Result<SshProductInfo, String>),
+    SshRefresh,
+    SshEnable,
+    SshRestart,
+    SshCopyCommand,
+    SshActionDone(Result<String, String>),
+
+    OpenTerminal,
+    OpenSystemSettings,
+    OpenBrowser,
+    OpenFiles,
+    LauncherDone(Result<String, String>),
 }
 
-// ─── Application impl ────────────────────────────────────────────────────────
+// ─── Application ──────────────────────────────────────────────────────────────
 
 impl cosmic::Application for AgentXApplet {
     type Executor = cosmic::executor::Default;
@@ -153,14 +202,19 @@ impl cosmic::Application for AgentXApplet {
     type Message = Message;
     const APP_ID: &'static str = APP_ID;
 
-    fn core(&self) -> &Core { &self.core }
-    fn core_mut(&mut self) -> &mut Core { &mut self.core }
+    fn core(&self) -> &Core {
+        &self.core
+    }
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
 
     fn init(core: Core, _flags: ()) -> (Self, Task<Action<Message>>) {
         let app = Self {
             core,
             popup: None,
             view: View::Chat,
+            banner: None,
             messages: vec![ChatMessage::greeting()],
             input: String::new(),
             waiting: false,
@@ -181,8 +235,17 @@ impl cosmic::Application for AgentXApplet {
             os_settings: None,
             os_hostname_input: String::new(),
             os_tz_input: String::new(),
-            os_settings_feedback: None,
             os_settings_busy: false,
+            network: None,
+            network_busy: false,
+            net_mode: NetMode::Dhcp,
+            net_ip: String::new(),
+            net_prefix: "24".into(),
+            net_gateway: String::new(),
+            net_dns: "1.1.1.1".into(),
+            selected_iface: None,
+            ssh: None,
+            ssh_busy: false,
         };
         let load_sess = Task::perform(fetch_human_session(), |s| {
             Action::App(Message::SessionLoaded(s))
@@ -190,54 +253,48 @@ impl cosmic::Application for AgentXApplet {
         (app, load_sess)
     }
 
-    // Panel bar 按钮（COSMIC applet 标准范式·对标 cosmic-applet-time）：
-    //   · 用 self.core.applet.text(...) 渲染「⬡ AgentX」——文字按 panel 高度正确排版，永不被裁切。
-    //   · 纯文字 glyph，不依赖系统 icon theme（根除「空心圆占位图标」：无主题时 symbolic icon 渲不出）。
-    //   · button::custom + theme::Button::AppletIcon = COSMIC 原生扁平 applet 风（无突兀胶囊背景）。
-    //   · 内嵌一个按 panel 高度撑满的竖向 Space，确保按钮撑开到 panel 高度、文字垂直居中不挤压。
-    //   · autosize 让按钮按内容自适应宽度，和旁边系统 applet 排版一致。
     fn view(&self) -> Element<'_, Message> {
         let horizontal = matches!(
             self.core.applet.anchor,
             PanelAnchor::Top | PanelAnchor::Bottom
         );
-
-        // 🔴 D1.5 真机实测：⬡/◐ glyph 不在面板字体里→渲成豆腐块「○」。
-        // label(status-idle/thinking)本身已含「AgentX 待命/思考中」自足·去掉 glyph 零字体依赖。
         let label = if self.waiting {
             fl!("status-thinking")
         } else {
             fl!("status-idle")
         };
-
-        // applet.text 渲染的标签 + 撑满 panel 高度的竖向 Space（保证按钮不矮于 panel）。
         let panel_height = (self.core.applet.suggested_size(true).1
             + 2 * self.core.applet.suggested_padding(true).1) as f32;
-
         let content = row![
             self.core.applet.text(label),
             container(space::vertical().height(Length::Fixed(panel_height)))
         ]
         .align_y(Alignment::Center)
         .spacing(4);
-
         let pad = self.core.applet.suggested_padding(true).0;
         let btn = button::custom(content)
             .padding(if horizontal { [0, pad] } else { [pad, 0] })
             .on_press_down(Message::TogglePopup)
             .class(cosmic::theme::Button::AppletIcon);
-
         autosize::autosize(btn, AUTOSIZE_MAIN_ID.clone()).into()
     }
 
-    // popup 窗口：对话面板 / 设置面板 / 产能面板
     fn view_window(&self, _id: window::Id) -> Element<'_, Message> {
-        let content = match self.view {
+        let body = match self.view {
             View::Chat => self.chat_view(),
-            View::Settings => self.settings_view(),
+            View::System => self.system_view(),
+            View::Network => self.network_view(),
+            View::Ssh => self.ssh_view(),
+            View::Llm => self.llm_view(),
             View::Capacity => self.capacity_view(),
         };
-        container(content)
+        let mut col = column![self.tab_bar(), Self::divider()];
+        if let Some((is_err, msg)) = &self.banner {
+            col = col.push(self.banner_widget(*is_err, msg));
+            col = col.push(Self::divider());
+        }
+        col = col.push(body);
+        container(col)
             .width(Length::Fixed(POPUP_WIDTH))
             .height(Length::Fixed(POPUP_HEIGHT))
             .into()
@@ -261,19 +318,46 @@ impl cosmic::Application for AgentXApplet {
                     get_popup(popup_settings)
                 }
             }
-
             Message::CloseRequested(id) => {
                 if self.popup == Some(id) {
                     self.popup = None;
                 }
                 Task::none()
             }
+            Message::ClearBanner => {
+                self.banner = None;
+                Task::none()
+            }
+            Message::SwitchTab(v) => {
+                self.view = v;
+                self.banner = None;
+                match v {
+                    View::System => Task::perform(fetch_os_settings(), |r| {
+                        Action::App(Message::OsSettingsLoaded(r))
+                    }),
+                    View::Network => {
+                        self.network_busy = true;
+                        Task::perform(fetch_network_detail(), |r| {
+                            Action::App(Message::NetworkLoaded(r))
+                        })
+                    }
+                    View::Ssh => {
+                        self.ssh_busy = true;
+                        Task::perform(fetch_ssh_product(), |r| {
+                            Action::App(Message::SshLoaded(r))
+                        })
+                    }
+                    View::Llm => Task::perform(fetch_llm_config(), |r| {
+                        Action::App(Message::LlmConfigLoaded(r))
+                    }),
+                    View::Chat | View::Capacity => Task::none(),
+                }
+            }
 
             Message::InputChanged(s) => {
                 self.input = s;
                 Task::none()
             }
-
             Message::Send => {
                 let text = self.input.trim().to_string();
                 if text.is_empty() || self.waiting {
@@ -282,52 +366,30 @@ impl cosmic::Application for AgentXApplet {
                 self.messages.push(ChatMessage::user(text.clone()));
                 self.input.clear();
                 self.waiting = true;
-
-                // 构造历史（最近 20 条·不含刚加的这条；Greeting 不进历史）
                 let history = build_history(&self.messages, 1);
-
-                Task::perform(
-                    send_chat(text, history),
-                    |r| Action::App(Message::AgentReply(r)),
-                )
+                Task::perform(send_chat(text, history), |r| {
+                    Action::App(Message::AgentReply(r))
+                })
             }
-
             Message::AgentReply(result) => {
                 self.waiting = false;
                 let reply_text = match result {
                     Ok(reply) => reply,
-                    Err(e) => fl!("connect-failed", error = e),
+                    Err(e) => {
+                        self.banner = Some((true, format!("对话失败：{e}")));
+                        fl!("connect-failed", error = e)
+                    }
                 };
                 self.messages.push(ChatMessage::agent(reply_text));
                 Task::none()
             }
-
             Message::PushReceived(text) => {
-                // daemon 主动消息：作为 agent 气泡入列。
                 if !text.trim().is_empty() {
                     self.messages.push(ChatMessage::agent(text));
                 }
                 Task::none()
             }
 
-            // ── 视图切换 ──
-            Message::OpenSettings => {
-                self.view = View::Settings;
-                self.llm_feedback = None;
-                self.os_settings_feedback = None;
-                Task::batch([
-                    Task::perform(fetch_llm_config(), |r| {
-                        Action::App(Message::LlmConfigLoaded(r))
-                    }),
-                    Task::perform(fetch_os_settings(), |r| {
-                        Action::App(Message::OsSettingsLoaded(r))
-                    }),
-                ])
-            }
-            Message::CloseSettings => {
-                self.view = View::Chat;
-                Task::none()
-            }
             Message::OpenCapacity => {
                 self.view = View::Capacity;
                 self.capacity_loading = true;
@@ -341,12 +403,15 @@ impl cosmic::Application for AgentXApplet {
                 Task::none()
             }
             Message::ToggleLanguage => {
-                let next = if i18n::current_language() == "zh" { "en" } else { "zh-CN" };
+                let next = if i18n::current_language() == "zh" {
+                    "en"
+                } else {
+                    "zh-CN"
+                };
                 i18n::set_language(next);
                 Task::none()
             }
 
-            // ── LLM 设置表单 ──
             Message::LlmProtocolSelected(idx) => {
                 if idx < PROTOCOL_IDS.len() {
                     self.llm_protocol_idx = idx;
@@ -372,6 +437,8 @@ impl cosmic::Application for AgentXApplet {
                     self.llm_model = model;
                     self.llm_has_key = has_key;
                     self.llm_api_key.clear();
+                } else {
+                    self.banner = Some((true, "无法加载 LLM 配置（agentx-api 未响应）".into()));
                 }
                 Task::none()
             }
@@ -385,6 +452,7 @@ impl cosmic::Application for AgentXApplet {
                 if base_url.is_empty() || model.is_empty() {
                     self.llm_feedback =
                         Some(fl!("save-failed", error = "base_url / model".to_string()));
+                    self.banner = Some((true, "LLM：接口地址与模型必填".into()));
                     return Task::none();
                 }
                 self.llm_saving = true;
@@ -395,6 +463,25 @@ impl cosmic::Application for AgentXApplet {
                     |r| Action::App(Message::LlmSaved(r)),
                 )
             }
+            Message::LlmSaved(result) => {
+                self.llm_saving = false;
+                match result {
+                    Ok(()) => {
+                        if !self.llm_api_key.trim().is_empty() {
+                            self.llm_has_key = true;
+                        }
+                        self.llm_api_key.clear();
+                        self.llm_feedback = Some(fl!("saved"));
+                        self.banner = Some((false, "LLM 已保存，下条对话生效".into()));
+                    }
+                    Err(e) => {
+                        self.llm_feedback = Some(fl!("save-failed", error = e.clone()));
+                        self.banner = Some((true, format!("LLM 保存失败：{e}")));
+                    }
+                }
+                Task::none()
+            }
+
             Message::SessionLoaded(info) => {
                 self.human_session = info;
                 Task::none()
@@ -418,6 +505,7 @@ impl cosmic::Application for AgentXApplet {
                 let password = self.login_password.clone();
                 if email.is_empty() || password.is_empty() {
                     self.login_feedback = Some("邮箱与密码必填".into());
+                    self.banner = Some((true, "主账号登录：邮箱与密码必填".into()));
                     return Task::none();
                 }
                 self.login_busy = true;
@@ -439,17 +527,8 @@ impl cosmic::Application for AgentXApplet {
                 Task::perform(session_renew(), |r| Action::App(Message::AuthActionDone(r)))
             }
             Message::OpenIm => {
-                // D5: deep-link only into preinstalled IM (`agentnet-im://`); no shell message store.
-                let url = cosmic_applet_agentx::deep_link::avatar_field_url(None);
-                match cosmic_applet_agentx::deep_link::open_im_deep_link(&url) {
-                    Ok(_) => {
-                        self.login_feedback = Some(format!("打开 IM: {url}"));
-                    }
-                    Err(e) => {
-                        self.login_feedback = Some(format!("打开 IM 失败: {e}"));
-                    }
-                }
-                Task::none()
+                let r = launchers::open_im_app();
+                Task::perform(async move { r }, |r| Action::App(Message::LauncherDone(r)))
             }
             Message::AuthActionDone(result) => {
                 self.login_busy = false;
@@ -458,13 +537,16 @@ impl cosmic::Application for AgentXApplet {
                         self.human_session = Some(info);
                         self.login_password.clear();
                         self.login_feedback = Some("会话已更新".into());
+                        self.banner = Some((false, "会话已更新".into()));
                     }
                     Err(e) => {
-                        self.login_feedback = Some(e);
+                        self.login_feedback = Some(e.clone());
+                        self.banner = Some((true, e));
                     }
                 }
                 Task::none()
             }
+
             Message::OsSettingsLoaded(info) => {
                 if let Some(ref s) = info {
                     if self.os_hostname_input.is_empty() {
@@ -473,6 +555,8 @@ impl cosmic::Application for AgentXApplet {
                     if self.os_tz_input.is_empty() {
                         self.os_tz_input = s.timezone.clone();
                     }
+                } else {
+                    self.banner = Some((true, "无法加载系统摘要（agentx-api 未响应）".into()));
                 }
                 self.os_settings = info;
                 Task::none()
@@ -494,7 +578,7 @@ impl cosmic::Application for AgentXApplet {
                 }
                 let name = self.os_hostname_input.trim().to_string();
                 if name.is_empty() {
-                    self.os_settings_feedback = Some("主机名不能为空".into());
+                    self.banner = Some((true, "主机名不能为空".into()));
                     return Task::none();
                 }
                 self.os_settings_busy = true;
@@ -508,30 +592,12 @@ impl cosmic::Application for AgentXApplet {
                 }
                 let tz = self.os_tz_input.trim().to_string();
                 if tz.is_empty() {
-                    self.os_settings_feedback = Some("时区不能为空".into());
+                    self.banner = Some((true, "时区不能为空".into()));
                     return Task::none();
                 }
                 self.os_settings_busy = true;
                 Task::perform(settings_set_timezone(tz), |r| {
                     Action::App(Message::OsActionDone(r.map(|_| "时区已设置".into())))
-                })
-            }
-            Message::OsSshEnable => {
-                if self.os_settings_busy {
-                    return Task::none();
-                }
-                self.os_settings_busy = true;
-                Task::perform(settings_ssh_enable(), |r| {
-                    Action::App(Message::OsActionDone(r.map(|_| "SSH 已启用".into())))
-                })
-            }
-            Message::OsApplyDhcp => {
-                if self.os_settings_busy {
-                    return Task::none();
-                }
-                self.os_settings_busy = true;
-                Task::perform(settings_apply_dhcp(), |r| {
-                    Action::App(Message::OsActionDone(r.map(|_| "DHCP 已应用".into())))
                 })
             }
             Message::OsFirewallApply => {
@@ -540,7 +606,9 @@ impl cosmic::Application for AgentXApplet {
                 }
                 self.os_settings_busy = true;
                 Task::perform(settings_firewall_apply(), |r| {
-                    Action::App(Message::OsActionDone(r.map(|_| "防火墙已应用".into())))
+                    Action::App(Message::OsActionDone(
+                        r.map(|_| "防火墙已应用（含 TCP/22）".into()),
+                    ))
                 })
             }
             Message::OsLocaleZh => {
@@ -565,37 +633,211 @@ impl cosmic::Application for AgentXApplet {
                 self.os_settings_busy = false;
                 match result {
                     Ok(msg) => {
-                        self.os_settings_feedback = Some(msg);
+                        self.banner = Some((false, msg));
                         Task::perform(fetch_os_settings(), |r| {
                             Action::App(Message::OsSettingsLoaded(r))
                         })
                     }
                     Err(e) => {
-                        self.os_settings_feedback = Some(e);
+                        self.banner = Some((true, e));
                         Task::none()
                     }
                 }
             }
-            Message::LlmSaved(result) => {
-                self.llm_saving = false;
-                match result {
-                    Ok(()) => {
-                        if !self.llm_api_key.trim().is_empty() {
-                            self.llm_has_key = true;
+
+            Message::NetworkLoaded(r) => {
+                self.network_busy = false;
+                match r {
+                    Ok(n) => {
+                        if self.net_ip.is_empty() {
+                            if let Some(ip) = n.primary_ip.clone() {
+                                self.net_ip = ip;
+                            }
                         }
-                        self.llm_api_key.clear();
-                        self.llm_feedback = Some(fl!("saved"));
+                        if self.net_gateway.is_empty() {
+                            if let Some(gw) = n.gateway.clone() {
+                                self.net_gateway = gw;
+                            }
+                        }
+                        if self.selected_iface.is_none() {
+                            self.selected_iface = n
+                                .interfaces
+                                .iter()
+                                .find(|i| i.iface_type != "loopback")
+                                .map(|i| i.name.clone());
+                        }
+                        self.network = Some(n);
                     }
                     Err(e) => {
-                        self.llm_feedback = Some(fl!("save-failed", error = e));
+                        self.banner = Some((true, e));
+                        self.network = None;
                     }
+                }
+                Task::none()
+            }
+            Message::NetworkRefresh => {
+                self.network_busy = true;
+                Task::perform(fetch_network_detail(), |r| {
+                    Action::App(Message::NetworkLoaded(r))
+                })
+            }
+            Message::NetModeDhcp => {
+                self.net_mode = NetMode::Dhcp;
+                Task::none()
+            }
+            Message::NetModeStatic => {
+                self.net_mode = NetMode::Static;
+                Task::none()
+            }
+            Message::NetIpChanged(s) => {
+                self.net_ip = s;
+                Task::none()
+            }
+            Message::NetPrefixChanged(s) => {
+                self.net_prefix = s;
+                Task::none()
+            }
+            Message::NetGatewayChanged(s) => {
+                self.net_gateway = s;
+                Task::none()
+            }
+            Message::NetDnsChanged(s) => {
+                self.net_dns = s;
+                Task::none()
+            }
+            Message::SelectIface(name) => {
+                self.selected_iface = Some(name);
+                Task::none()
+            }
+            Message::ApplyNetwork => {
+                if self.network_busy {
+                    return Task::none();
+                }
+                self.network_busy = true;
+                match self.net_mode {
+                    NetMode::Dhcp => Task::perform(settings_apply_network_dhcp(), |r| {
+                        Action::App(Message::NetworkActionDone(r))
+                    }),
+                    NetMode::Static => {
+                        let prefix: u8 = self.net_prefix.trim().parse().unwrap_or(0);
+                        let dns: Vec<String> = self
+                            .net_dns
+                            .split(|c: char| c == ',' || c == ' ' || c == ';')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        Task::perform(
+                            settings_apply_network_static(
+                                self.net_ip.clone(),
+                                prefix,
+                                self.net_gateway.clone(),
+                                dns,
+                            ),
+                            |r| Action::App(Message::NetworkActionDone(r)),
+                        )
+                    }
+                }
+            }
+            Message::NetworkActionDone(result) => {
+                self.network_busy = false;
+                match result {
+                    Ok(msg) => {
+                        self.banner = Some((false, msg));
+                        Task::perform(fetch_network_detail(), |r| {
+                            Action::App(Message::NetworkLoaded(r))
+                        })
+                    }
+                    Err(e) => {
+                        self.banner = Some((true, e));
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::SshLoaded(r) => {
+                self.ssh_busy = false;
+                match r {
+                    Ok(s) => self.ssh = Some(s),
+                    Err(e) => {
+                        self.banner = Some((true, e));
+                        self.ssh = None;
+                    }
+                }
+                Task::none()
+            }
+            Message::SshRefresh => {
+                self.ssh_busy = true;
+                Task::perform(fetch_ssh_product(), |r| Action::App(Message::SshLoaded(r)))
+            }
+            Message::SshEnable => {
+                if self.ssh_busy {
+                    return Task::none();
+                }
+                self.ssh_busy = true;
+                Task::perform(settings_ssh_enable_msg(), |r| {
+                    Action::App(Message::SshActionDone(r))
+                })
+            }
+            Message::SshRestart => {
+                if self.ssh_busy {
+                    return Task::none();
+                }
+                self.ssh_busy = true;
+                Task::perform(settings_ssh_restart(), |r| {
+                    Action::App(Message::SshActionDone(r))
+                })
+            }
+            Message::SshCopyCommand => {
+                let cmd = self
+                    .ssh
+                    .as_ref()
+                    .map(|s| s.connect_command.clone())
+                    .unwrap_or_else(|| "ssh agentx@<IP>".into());
+                let r = launchers::copy_to_clipboard(&cmd);
+                Task::perform(async move { r }, |r| Action::App(Message::SshActionDone(r)))
+            }
+            Message::SshActionDone(result) => {
+                self.ssh_busy = false;
+                match result {
+                    Ok(msg) => {
+                        self.banner = Some((false, msg));
+                        Task::perform(fetch_ssh_product(), |r| {
+                            Action::App(Message::SshLoaded(r))
+                        })
+                    }
+                    Err(e) => {
+                        self.banner = Some((true, e));
+                        Task::none()
+                    }
+                }
+            }
+
+            Message::OpenTerminal => {
+                let r = launchers::open_terminal();
+                Task::perform(async move { r }, |r| Action::App(Message::LauncherDone(r)))
+            }
+            Message::OpenSystemSettings => {
+                let r = launchers::open_system_settings();
+                Task::perform(async move { r }, |r| Action::App(Message::LauncherDone(r)))
+            }
+            Message::OpenBrowser => {
+                let r = launchers::open_browser();
+                Task::perform(async move { r }, |r| Action::App(Message::LauncherDone(r)))
+            }
+            Message::OpenFiles => {
+                let r = launchers::open_files();
+                Task::perform(async move { r }, |r| Action::App(Message::LauncherDone(r)))
+            }
+            Message::LauncherDone(result) => {
+                match result {
+                    Ok(msg) => self.banner = Some((false, msg)),
+                    Err(e) => self.banner = Some((true, e)),
                 }
                 Task::none()
             }
         }
     }
 
-    // SSE 订阅 daemon 主动推送（断线自动重连）。
     fn subscription(&self) -> Subscription<Message> {
         Subscription::run(push_subscription)
     }
@@ -605,7 +847,7 @@ impl cosmic::Application for AgentXApplet {
     }
 }
 
-// ─── 视图构造 ────────────────────────────────────────────────────────────────
+// ─── 视图 ─────────────────────────────────────────────────────────────────────
 
 impl AgentXApplet {
     fn divider<'a>() -> Element<'a, Message> {
@@ -619,6 +861,53 @@ impl AgentXApplet {
                 }
             })
             .into()
+    }
+
+    fn banner_widget<'a>(&'a self, is_err: bool, msg: &'a str) -> Element<'a, Message> {
+        let label = if is_err {
+            format!("⚠ {msg}")
+        } else {
+            format!("✓ {msg}")
+        };
+        row![
+            text(label).size(12).width(Length::Fill),
+            button::text("关闭").on_press(Message::ClearBanner),
+        ]
+        .spacing(6)
+        .padding([6, 10])
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    /// 五主 Tab + 品牌标题（FINAL 08–12）
+    fn tab_bar(&self) -> Element<'_, Message> {
+        let tab = |label: &'static str, v: View, active: bool| {
+            if active {
+                button::suggested(label).on_press(Message::SwitchTab(v))
+            } else {
+                button::standard(label).on_press(Message::SwitchTab(v))
+            }
+        };
+        column![
+            row![
+                // 品牌位：连续结由 panel icon / 烤盘注入；此处文字锁 AgentX + 主色说明
+                text("AgentX").size(15).width(Length::Fill),
+                button::text(fl!("lang-switch")).on_press(Message::ToggleLanguage),
+            ]
+            .spacing(6)
+            .padding([8, 10])
+            .align_y(Alignment::Center),
+            row![
+                tab("对话", View::Chat, self.view == View::Chat),
+                tab("系统", View::System, self.view == View::System),
+                tab("网络", View::Network, self.view == View::Network),
+                tab("SSH", View::Ssh, self.view == View::Ssh),
+                tab("LLM", View::Llm, self.view == View::Llm),
+            ]
+            .spacing(4)
+            .padding([0, 8, 6, 8]),
+        ]
+        .into()
     }
 
     fn chat_view(&self) -> Element<'_, Message> {
@@ -638,44 +927,36 @@ impl AgentXApplet {
                 };
                 format!("主 · {who} · {o}")
             }
-            Some(_) => "访客 · 可配系统".to_string(),
+            Some(_) => "访客 · 可配系统（非 IM 主账号）".to_string(),
             None => "…".to_string(),
         };
-        // 主账号登录条（访客/未登录时展示）
         let is_main = self
             .human_session
             .as_ref()
             .map(|s| s.role == "main")
             .unwrap_or(false);
-        // 访客不展示 IM 入口（方案③ · D5）；主账号深链打开预装 IM
-        let session_bar = if is_main {
-            row![
-                text(session_label).size(11).width(Length::Fill),
-                button::text("IM").on_press(Message::OpenIm),
-                button::text("刷新").on_press(Message::RefreshSession),
-                button::text("续期").on_press(Message::DoSessionRenew),
-                button::text("访客").on_press(Message::DoGuest),
-                button::text("Office").on_press(Message::DoOfficeRefresh),
-            ]
-            .spacing(3)
-            .align_y(Alignment::Center)
-            .padding([4, 6])
-        } else {
-            row![
-                text(session_label).size(11).width(Length::Fill),
-                button::text("刷新").on_press(Message::RefreshSession),
-                button::text("续期").on_press(Message::DoSessionRenew),
-                button::text("访客").on_press(Message::DoGuest),
-                button::text("Office").on_press(Message::DoOfficeRefresh),
-            ]
-            .spacing(3)
-            .align_y(Alignment::Center)
-            .padding([4, 6])
-        };
+
+        let mut session_btns = row![
+            text(session_label).size(11).width(Length::Fill),
+            button::text("终端").on_press(Message::OpenTerminal),
+            button::text("刷新").on_press(Message::RefreshSession),
+            button::text("续期").on_press(Message::DoSessionRenew),
+            button::text("访客").on_press(Message::DoGuest),
+            button::text("Office").on_press(Message::DoOfficeRefresh),
+            button::text("产能").on_press(Message::OpenCapacity),
+        ]
+        .spacing(3)
+        .align_y(Alignment::Center)
+        .padding([4, 6]);
+        if is_main {
+            session_btns = session_btns.push(button::text("打开 IM 分身场").on_press(Message::OpenIm));
+        }
+
         let login_row: Element<'_, Message> = if is_main {
             column![].into()
         } else {
             column![
+                text("网站主账号登录（与系统 SSH 账号 agentx 分离）").size(11),
                 text_input("邮箱", &self.login_email)
                     .on_input(Message::LoginEmailChanged)
                     .padding(6),
@@ -683,20 +964,17 @@ impl AgentXApplet {
                     .on_input(Message::LoginPasswordChanged)
                     .password()
                     .padding(6),
-                row![
-                    if self.login_busy {
-                        button::standard("登录中…").width(Length::Fill)
-                    } else {
-                        button::standard("主账号登录")
-                            .on_press(Message::DoMainLogin)
-                            .width(Length::Fill)
-                    },
-                ]
-                .spacing(4),
+                if self.login_busy {
+                    button::standard("登录中…").width(Length::Fill)
+                } else {
+                    button::standard("主账号登录")
+                        .on_press(Message::DoMainLogin)
+                        .width(Length::Fill)
+                },
                 text(
                     self.login_feedback
                         .as_deref()
-                        .unwrap_or("网站账号经 IM account-login")
+                        .unwrap_or("访客可配网络/SSH；IM 分身场需主账号")
                 )
                 .size(11),
             ]
@@ -705,18 +983,6 @@ impl AgentXApplet {
             .into()
         };
 
-        // ── 标题栏：标题 + 语言切换 + 产能 + 设置 ──
-        let header = row![
-            text(fl!("popup-title")).size(16).width(Length::Fill),
-            button::text(fl!("lang-switch")).on_press(Message::ToggleLanguage),
-            button::text("产能").on_press(Message::OpenCapacity),
-            button::text(fl!("settings")).on_press(Message::OpenSettings),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .padding([10, 12]);
-
-        // ── 消息气泡列表 ──
         let bubbles: Vec<Element<'_, Message>> = self
             .messages
             .iter()
@@ -727,12 +993,13 @@ impl AgentXApplet {
                     .style(move |theme: &cosmic::Theme| {
                         let cosmic = theme.cosmic();
                         let bg = if is_user {
-                            cosmic.accent_color()
+                            // 用户气泡用品牌强调色
+                            ACCENT
                         } else {
-                            cosmic.bg_component_color()
+                            cosmic.bg_component_color().into()
                         };
                         cosmic::widget::container::Style {
-                            background: Some(cosmic::iced::Background::Color(bg.into())),
+                            background: Some(cosmic::iced::Background::Color(bg)),
                             border: cosmic::iced::Border {
                                 radius: 10.0.into(),
                                 ..Default::default()
@@ -740,15 +1007,10 @@ impl AgentXApplet {
                             ..Default::default()
                         }
                     });
-
                 if is_user {
-                    row![cosmic::widget::Space::new().width(Length::Fill), bubble]
-                        .spacing(0)
-                        .into()
+                    row![cosmic::widget::Space::new().width(Length::Fill), bubble].into()
                 } else {
-                    row![bubble, cosmic::widget::Space::new().width(Length::Fill)]
-                        .spacing(0)
-                        .into()
+                    row![bubble, cosmic::widget::Space::new().width(Length::Fill)].into()
                 }
             })
             .collect();
@@ -756,7 +1018,6 @@ impl AgentXApplet {
         let msg_list =
             scrollable(column(bubbles).spacing(8).padding([8, 12])).height(Length::Fill);
 
-        // ── 底部输入区 ──
         let send_btn = if self.waiting {
             button::standard(fl!("sending")).width(Length::Fixed(72.0))
         } else {
@@ -764,7 +1025,6 @@ impl AgentXApplet {
                 .on_press(Message::Send)
                 .width(Length::Fixed(72.0))
         };
-
         let input_row = row![
             text_input(fl!("input-placeholder"), &self.input)
                 .on_input(Message::InputChanged)
@@ -777,35 +1037,16 @@ impl AgentXApplet {
         .align_y(Alignment::Center)
         .padding([8, 12]);
 
-        column![
-            session_bar,
-            login_row,
-            Self::divider(),
-            header,
-            Self::divider(),
-            msg_list,
-            input_row
-        ]
-        .width(Length::Fixed(POPUP_WIDTH))
-        .height(Length::Fixed(POPUP_HEIGHT))
-        .into()
+        column![session_btns, login_row, Self::divider(), msg_list, input_row]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
-    fn settings_view(&self) -> Element<'_, Message> {
-        // ── 标题栏：返回 + 标题 ──
-        let header = row![
-            button::text(fl!("back")).on_press(Message::CloseSettings),
-            text(fl!("settings-title")).size(16).width(Length::Fill),
-            button::text("刷新OS").on_press(Message::OsRefresh),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .padding([10, 12]);
-
-        // ── 系统设置（访客可改网络/主机名/时区/SSH）──
+    fn system_view(&self) -> Element<'_, Message> {
         let os = self.os_settings.as_ref();
-        let os_summary = column![
-            text("系统（访客可配）").size(14),
+        let body = column![
+            text("系统").size(16),
             text(format!(
                 "主机: {}",
                 os.map(|o| o.hostname.as_str()).unwrap_or("…")
@@ -846,47 +1087,236 @@ impl AgentXApplet {
                 .on_input(Message::OsHostnameInput)
                 .width(Length::Fill)
                 .size(13),
-            row![
-                button::standard("设主机名").on_press(Message::OsSetHostname),
-            ]
-            .spacing(4),
+            button::standard("保存主机名")
+                .on_press(Message::OsSetHostname)
+                .width(Length::Fill),
             text_input("Asia/Shanghai", &self.os_tz_input)
                 .on_input(Message::OsTzInput)
                 .width(Length::Fill)
                 .size(13),
-            row![
-                button::standard("设时区").on_press(Message::OsSetTimezone),
-                button::standard("DHCP").on_press(Message::OsApplyDhcp),
-            ]
-            .spacing(4),
-            row![
-                button::standard("启用SSH").on_press(Message::OsSshEnable),
-                button::standard("防火墙").on_press(Message::OsFirewallApply),
-                button::standard("Office刷新").on_press(Message::DoOfficeRefresh),
-            ]
-            .spacing(4),
+            button::standard("保存时区")
+                .on_press(Message::OsSetTimezone)
+                .width(Length::Fill),
             row![
                 button::standard("中文").on_press(Message::OsLocaleZh),
                 button::standard("English").on_press(Message::OsLocaleEn),
             ]
-            .spacing(4),
-            text(
-                self.os_settings_feedback
-                    .as_deref()
-                    .unwrap_or(if self.os_settings_busy {
-                        "执行中…"
-                    } else {
-                        "系统写访客可用；Office 仅主账号"
-                    })
-            )
+            .spacing(6),
+            row![
+                button::standard("打开终端").on_press(Message::OpenTerminal),
+                button::standard("系统设置").on_press(Message::OpenSystemSettings),
+            ]
+            .spacing(6),
+            row![
+                button::standard("文件").on_press(Message::OpenFiles),
+                button::standard("浏览器").on_press(Message::OpenBrowser),
+            ]
+            .spacing(6),
+            button::standard("应用防火墙（放行 22）")
+                .on_press(Message::OsFirewallApply)
+                .width(Length::Fill),
+            button::standard("刷新摘要")
+                .on_press(Message::OsRefresh)
+                .width(Length::Fill),
+            text(if self.os_settings_busy {
+                "执行中…"
+            } else {
+                "系统写访客可用；Office 仅主账号"
+            })
             .size(11),
-            Self::divider(),
-            text("LLM").size(14),
+        ]
+        .spacing(6)
+        .padding([8, 12]);
+        scrollable(body).height(Length::Fill).into()
+    }
+
+    fn network_view(&self) -> Element<'_, Message> {
+        let mut body = column![
+            text("网络").size(16),
+            text("有线/网卡列表 · DHCP 或静态 · 应用后生效").size(11),
         ]
         .spacing(6)
         .padding([8, 12]);
 
-        // ── 协议选择（3 个互斥按钮）──
+        if let Some(n) = &self.network {
+            body = body.push(text(format!(
+                "状态: {} · DNS {} · 外网 {} · 主 IP {}",
+                n.overall,
+                if n.dns_ok { "ok" } else { "fail" },
+                if n.internet_ok { "ok" } else { "fail" },
+                n.primary_ip.as_deref().unwrap_or("—")
+            )).size(12));
+            if let Some(gw) = &n.gateway {
+                body = body.push(text(format!("网关: {gw}")).size(12));
+            }
+            if !n.dns.is_empty() {
+                body = body.push(text(format!("DNS: {}", n.dns.join(", "))).size(12));
+            }
+            body = body.push(text("网卡").size(13));
+            for iface in &n.interfaces {
+                let selected = self.selected_iface.as_deref() == Some(iface.name.as_str());
+                let label = format!(
+                    "{} [{}] {} — {}",
+                    if selected { "●" } else { "○" },
+                    iface.iface_type,
+                    iface.name,
+                    if iface.addresses.is_empty() {
+                        iface.state.clone()
+                    } else {
+                        iface.addresses.join(", ")
+                    }
+                );
+                let name = iface.name.clone();
+                body = body.push(
+                    button::text(label).on_press(Message::SelectIface(name)),
+                );
+            }
+            for r in &n.recommendations {
+                body = body.push(text(format!("· {r}")).size(11));
+            }
+        } else if self.network_busy {
+            body = body.push(text("加载网络…").size(13));
+        } else {
+            body = body.push(text("无网络数据 — 点刷新重试").size(13));
+        }
+
+        let mode_row = row![
+            if self.net_mode == NetMode::Dhcp {
+                button::suggested("DHCP").on_press(Message::NetModeDhcp)
+            } else {
+                button::standard("DHCP").on_press(Message::NetModeDhcp)
+            },
+            if self.net_mode == NetMode::Static {
+                button::suggested("静态").on_press(Message::NetModeStatic)
+            } else {
+                button::standard("静态").on_press(Message::NetModeStatic)
+            },
+        ]
+        .spacing(6);
+        body = body.push(mode_row);
+
+        if self.net_mode == NetMode::Static {
+            body = body.push(text("IP 地址").size(12));
+            body = body.push(
+                text_input("192.0.2.10", &self.net_ip)
+                    .on_input(Message::NetIpChanged)
+                    .width(Length::Fill),
+            );
+            body = body.push(text("前缀长度（如 24）").size(12));
+            body = body.push(
+                text_input("24", &self.net_prefix)
+                    .on_input(Message::NetPrefixChanged)
+                    .width(Length::Fill),
+            );
+            body = body.push(text("网关").size(12));
+            body = body.push(
+                text_input("192.168.1.1", &self.net_gateway)
+                    .on_input(Message::NetGatewayChanged)
+                    .width(Length::Fill),
+            );
+            body = body.push(text("DNS（逗号分隔）").size(12));
+            body = body.push(
+                text_input("1.1.1.1,8.8.8.8", &self.net_dns)
+                    .on_input(Message::NetDnsChanged)
+                    .width(Length::Fill),
+            );
+            body = body.push(
+                text("⚠ 静态配错可能导致失联；恢复：Ctrl+Alt+F3 登录后 nmcli/dhclient")
+                    .size(11),
+            );
+        }
+
+        body = body.push(
+            row![
+                if self.network_busy {
+                    button::standard("应用中…").width(Length::Fill)
+                } else {
+                    button::suggested("应用网络配置")
+                        .on_press(Message::ApplyNetwork)
+                        .width(Length::Fill)
+                },
+                button::standard("刷新").on_press(Message::NetworkRefresh),
+            ]
+            .spacing(6),
+        );
+        body = body.push(
+            button::standard("打开系统设置网络")
+                .on_press(Message::OpenSystemSettings)
+                .width(Length::Fill),
+        );
+
+        scrollable(body).height(Length::Fill).into()
+    }
+
+    fn ssh_view(&self) -> Element<'_, Message> {
+        let mut body = column![
+            text("SSH 远程").size(16),
+            text("产品默认：agentx / agentx · root / agentx · 端口 22").size(11),
+        ]
+        .spacing(6)
+        .padding([8, 12]);
+
+        if let Some(s) = &self.ssh {
+            let status = if s.active { "运行中" } else { "未运行" };
+            let en = match s.enabled {
+                Some(true) => "已 enable",
+                Some(false) => "disabled",
+                None => "—",
+            };
+            body = body.push(text(format!("服务: {} · {status} · {en}", s.unit)).size(13));
+            body = body.push(text(s.listen_hint.clone()).size(12));
+            body = body.push(text(format!(
+                "本机 IP: {}",
+                s.primary_ip.as_deref().unwrap_or("（无地址 — 先配网络）")
+            )).size(13));
+            if !s.addresses.is_empty() {
+                body = body.push(text(format!("全部: {}", s.addresses.join(", "))).size(11));
+            }
+            body = body.push(text(format!("端口: {}", s.port)).size(12));
+            body = body.push(text(format!(
+                "账号: {} / {} · root / {}",
+                s.username, s.password_hint, s.root_password_hint
+            )).size(12));
+            body = body.push(text(format!("连接: {}", s.connect_command)).size(13));
+            for n in &s.notes {
+                body = body.push(text(format!("· {n}")).size(11));
+            }
+        } else if self.ssh_busy {
+            body = body.push(text("加载 SSH…").size(13));
+        } else {
+            body = body.push(text("无 SSH 数据 — 点刷新").size(13));
+        }
+
+        body = body.push(
+            row![
+                if self.ssh_busy {
+                    button::standard("…").width(Length::Fill)
+                } else {
+                    button::suggested("启用 SSH")
+                        .on_press(Message::SshEnable)
+                        .width(Length::Fill)
+                },
+                button::standard("重启").on_press(Message::SshRestart),
+            ]
+            .spacing(6),
+        );
+        body = body.push(
+            row![
+                button::standard("复制连接命令").on_press(Message::SshCopyCommand),
+                button::standard("刷新").on_press(Message::SshRefresh),
+            ]
+            .spacing(6),
+        );
+        body = body.push(
+            button::standard("打开终端（passwd 改密）")
+                .on_press(Message::OpenTerminal)
+                .width(Length::Fill),
+        );
+
+        scrollable(body).height(Length::Fill).into()
+    }
+
+    fn llm_view(&self) -> Element<'_, Message> {
         let mut protocol_row = row![].spacing(6);
         for (i, label) in PROTOCOL_LABELS.iter().enumerate() {
             let btn = if i == self.llm_protocol_idx {
@@ -896,13 +1326,11 @@ impl AgentXApplet {
             };
             protocol_row = protocol_row.push(btn);
         }
-
         let api_key_placeholder = if self.llm_has_key {
             fl!("api-key-placeholder-set")
         } else {
             fl!("api-key-placeholder-unset")
         };
-
         let save_btn = if self.llm_saving {
             button::suggested(fl!("saving")).width(Length::Fixed(120.0))
         } else {
@@ -910,9 +1338,8 @@ impl AgentXApplet {
                 .on_press(Message::SaveLlm)
                 .width(Length::Fixed(120.0))
         };
-
         let mut form = column![
-            os_summary,
+            text("LLM 模型配置").size(16),
             text(fl!("field-protocol")).size(13),
             protocol_row,
             text(fl!("field-base-url")).size(13),
@@ -934,22 +1361,16 @@ impl AgentXApplet {
             save_btn,
         ]
         .spacing(8)
-        .padding([0, 0]);
-
+        .padding([8, 12]);
         if let Some(fb) = &self.llm_feedback {
             form = form.push(text(fb.clone()).size(12));
         }
-
-        column![header, Self::divider(), scrollable(form).height(Length::Fill)]
-            .width(Length::Fixed(POPUP_WIDTH))
-            .height(Length::Fixed(POPUP_HEIGHT))
-            .into()
+        scrollable(form).height(Length::Fill).into()
     }
 
     fn capacity_view(&self) -> Element<'_, Message> {
-        // ── 标题栏：返回 + 标题 ──
         let header = row![
-            button::text("← 返回对话").on_press(Message::CloseSettings),
+            button::text("← 对话").on_press(Message::SwitchTab(View::Chat)),
             text("产能 / 订阅").size(16).width(Length::Fill),
         ]
         .spacing(6)
@@ -970,25 +1391,19 @@ impl AgentXApplet {
                 .spacing(8)
                 .padding([8, 12])
                 .into(),
-
                 Some(info) => {
-                    // 订阅状态文案
                     let sub_label = if info.subscription_active {
                         "✓ 订阅有效"
                     } else {
                         "订阅未激活"
                     };
-
-                    // reason 降级态友好文案
                     let reason_label = match info.reason.as_str() {
                         "no_credential" => "尚未登录 / 无凭据".to_string(),
                         "upstream_error" => "暂时无法连接服务（稍后重试）".to_string(),
                         "partial_upstream_error" => "部分数据暂不可用".to_string(),
-                        _ => String::new(), // "ok" 或其他：不额外显示
+                        _ => String::new(),
                     };
-
                     let debited = info.period_debited_micros as f64 / 1_000_000.0;
-
                     let mut body_col = column![
                         text(sub_label).size(14),
                         text(format!("余额：{:.2} 元", info.balance)).size(14),
@@ -996,35 +1411,26 @@ impl AgentXApplet {
                     ]
                     .spacing(8)
                     .padding([8, 12]);
-
                     if !reason_label.is_empty() {
                         body_col = body_col.push(text(reason_label).size(13));
                     }
-
                     body_col = body_col.push(
                         row![
                             button::standard("刷新").on_press(Message::OpenCapacity),
-                            button::standard("返回对话").on_press(Message::CloseSettings),
+                            button::standard("返回对话").on_press(Message::SwitchTab(View::Chat)),
                         ]
                         .spacing(8),
                     );
-
                     body_col.into()
                 }
             }
         };
-
         column![header, Self::divider(), scrollable(body).height(Length::Fill)]
-            .width(Length::Fixed(POPUP_WIDTH))
-            .height(Length::Fixed(POPUP_HEIGHT))
+            .height(Length::Fill)
             .into()
     }
 }
 
-// ─── SSE：daemon 主动推送订阅（薄包装 chat_core::push_stream）──────────────────
-
-/// 长生命周期订阅：连 /api/v1/ax/push（SSE），每条 `data:` 行 → PushReceived。
-/// 实现复用 chat_core，applet 与 sidebar 共享同一套 SSE 重连逻辑。
 fn push_subscription() -> impl futures::Stream<Item = Message> {
     push_stream(Message::PushReceived)
 }

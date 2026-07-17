@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=AgentOS X Firstboot
+Name[zh_CN]=AgentOS X 首启向导
+Comment=Network · SSH · Chat onboarding cards
+Comment[zh_CN]=配网·远程·对话 三卡首启
+Exec=/usr/local/bin/agentos-x-firstboot
+Icon=net.agentnet.CosmicAppletAgentX
+Terminal=false
+Categories=System;
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=COSMIC;GNOME;KDE;

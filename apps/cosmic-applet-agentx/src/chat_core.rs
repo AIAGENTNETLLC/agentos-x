@@ -361,11 +361,11 @@ pub async fn settings_ssh_enable() -> Result<(), String> {
         .post(format!("{API_BASE}/api/v1/ax/settings/ssh/enable"))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("启用 SSH 失败：{e}"))?;
     if resp.status().is_success() {
         Ok(())
     } else {
-        Err(resp.text().await.unwrap_or_else(|_| "ssh enable failed".into()))
+        Err(api_err_body(resp).await)
     }
 }
 
@@ -379,11 +379,11 @@ pub async fn settings_apply_dhcp() -> Result<(), String> {
         .json(&serde_json::json!({ "mode": "dhcp" }))
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("应用 DHCP 失败：{e}"))?;
     if resp.status().is_success() {
         Ok(())
     } else {
-        Err(resp.text().await.unwrap_or_else(|_| "dhcp failed".into()))
+        Err(api_err_body(resp).await)
     }
 }
 
@@ -419,8 +419,311 @@ pub async fn settings_set_locale_lang(language: String) -> Result<(), String> {
     if resp.status().is_success() {
         Ok(())
     } else {
-        Err(resp.text().await.unwrap_or_else(|_| "locale failed".into()))
+        Err(api_err_body(resp).await)
     }
+}
+
+/// 从 API 错误响应提取人类可读 message/error。
+async fn api_err_body(resp: reqwest::Response) -> String {
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+        if let Some(m) = v.get("message").and_then(|x| x.as_str()) {
+            return m.to_string();
+        }
+        if let Some(m) = v.get("error").and_then(|x| x.as_str()) {
+            return m.to_string();
+        }
+    }
+    if text.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        text.chars().take(400).collect()
+    }
+}
+
+// ─── 网络详情 / 应用 ─────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Default)]
+pub struct NetworkIfaceInfo {
+    pub name: String,
+    pub iface_type: String,
+    pub state: String,
+    pub addresses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NetworkDetailInfo {
+    pub overall: String,
+    pub dns_ok: bool,
+    pub internet_ok: bool,
+    pub primary_ip: Option<String>,
+    pub gateway: Option<String>,
+    pub dns: Vec<String>,
+    pub interfaces: Vec<NetworkIfaceInfo>,
+    pub recommendations: Vec<String>,
+}
+
+/// GET /api/v1/ax/settings/network
+pub async fn fetch_network_detail() -> Result<NetworkDetailInfo, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(format!("{API_BASE}/api/v1/ax/settings/network"))
+        .send()
+        .await
+        .map_err(|e| format!("读取网络失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(api_err_body(resp).await);
+    }
+    let j: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("网络响应解析失败：{e}"))?;
+    let mut interfaces = Vec::new();
+    if let Some(arr) = j.get("interfaces").and_then(|x| x.as_array()) {
+        for it in arr {
+            let addresses = it
+                .get("addresses")
+                .and_then(|x| x.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            interfaces.push(NetworkIfaceInfo {
+                name: it
+                    .get("name")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("?")
+                    .into(),
+                iface_type: it
+                    .get("iface_type")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("other")
+                    .into(),
+                state: it
+                    .get("state")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("?")
+                    .into(),
+                addresses,
+            });
+        }
+    }
+    let dns = j
+        .get("dns")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let recs = j
+        .get("recommendations")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(NetworkDetailInfo {
+        overall: j
+            .get("overall")
+            .and_then(|x| x.as_str())
+            .unwrap_or("—")
+            .into(),
+        dns_ok: j.get("dns_ok").and_then(|x| x.as_bool()).unwrap_or(false),
+        internet_ok: j
+            .get("internet_ok")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        primary_ip: j
+            .get("primary_ip")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
+        gateway: j
+            .get("gateway")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
+        dns,
+        interfaces,
+        recommendations: recs,
+    })
+}
+
+/// POST network/apply DHCP
+pub async fn settings_apply_network_dhcp() -> Result<String, String> {
+    settings_apply_dhcp()
+        .await
+        .map(|_| "DHCP 已应用".into())
+}
+
+/// POST network/apply Static
+pub async fn settings_apply_network_static(
+    ip: String,
+    prefix_len: u8,
+    gateway: String,
+    dns: Vec<String>,
+) -> Result<String, String> {
+    if ip.trim().is_empty() || gateway.trim().is_empty() {
+        return Err("静态配置：IP 与网关必填".into());
+    }
+    if prefix_len == 0 || prefix_len > 32 {
+        return Err("静态配置：掩码前缀须在 1–32".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/settings/network/apply"))
+        .json(&serde_json::json!({
+            "mode": "static",
+            "ip": ip.trim(),
+            "prefix_len": prefix_len,
+            "gateway": gateway.trim(),
+            "dns": dns,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("应用静态网络失败：{e}"))?;
+    if resp.status().is_success() {
+        Ok(format!("静态网络已应用：{ip}/{prefix_len}"))
+    } else {
+        Err(api_err_body(resp).await)
+    }
+}
+
+// ─── SSH 产品页 ──────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Default)]
+pub struct SshProductInfo {
+    pub unit: String,
+    pub active: bool,
+    pub enabled: Option<bool>,
+    pub listen_hint: String,
+    pub port: u16,
+    pub primary_ip: Option<String>,
+    pub addresses: Vec<String>,
+    pub username: String,
+    pub password_hint: String,
+    pub root_username: String,
+    pub root_password_hint: String,
+    pub connect_command: String,
+    pub notes: Vec<String>,
+}
+
+/// GET /api/v1/ax/settings/ssh
+pub async fn fetch_ssh_product() -> Result<SshProductInfo, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(format!("{API_BASE}/api/v1/ax/settings/ssh"))
+        .send()
+        .await
+        .map_err(|e| format!("读取 SSH 状态失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(api_err_body(resp).await);
+    }
+    let j: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("SSH 响应解析失败：{e}"))?;
+    let notes = j
+        .get("notes")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let addresses = j
+        .get("addresses")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(SshProductInfo {
+        unit: j
+            .get("unit")
+            .and_then(|x| x.as_str())
+            .unwrap_or("ssh")
+            .into(),
+        active: j.get("active").and_then(|x| x.as_bool()).unwrap_or(false),
+        enabled: j.get("enabled").and_then(|x| x.as_bool()),
+        listen_hint: j
+            .get("listen_hint")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .into(),
+        port: j.get("port").and_then(|x| x.as_u64()).unwrap_or(22) as u16,
+        primary_ip: j
+            .get("primary_ip")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
+        addresses,
+        username: j
+            .get("username")
+            .and_then(|x| x.as_str())
+            .unwrap_or("agentx")
+            .into(),
+        password_hint: j
+            .get("password_hint")
+            .and_then(|x| x.as_str())
+            .unwrap_or("agentx")
+            .into(),
+        root_username: j
+            .get("root_username")
+            .and_then(|x| x.as_str())
+            .unwrap_or("root")
+            .into(),
+        root_password_hint: j
+            .get("root_password_hint")
+            .and_then(|x| x.as_str())
+            .unwrap_or("agentx")
+            .into(),
+        connect_command: j
+            .get("connect_command")
+            .and_then(|x| x.as_str())
+            .unwrap_or("ssh agentx@<IP>")
+            .into(),
+        notes,
+    })
+}
+
+pub async fn settings_ssh_restart() -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .post(format!("{API_BASE}/api/v1/ax/settings/ssh/restart"))
+        .send()
+        .await
+        .map_err(|e| format!("重启 SSH 失败：{e}"))?;
+    if resp.status().is_success() {
+        Ok("SSH 已重启".into())
+    } else {
+        Err(api_err_body(resp).await)
+    }
+}
+
+pub async fn settings_ssh_enable_msg() -> Result<String, String> {
+    settings_ssh_enable()
+        .await
+        .map(|_| "SSH 已启用（密码登录 agentx/agentx）".into())
 }
 
 // ─── HTTP：对话 ───────────────────────────────────────────────────────────────

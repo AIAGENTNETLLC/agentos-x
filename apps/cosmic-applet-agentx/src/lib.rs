@@ -9,3 +9,4 @@
 pub mod chat_core;
 pub mod deep_link;
 pub mod i18n;
+pub mod launchers;

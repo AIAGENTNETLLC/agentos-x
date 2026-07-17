@@ -191,7 +191,9 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/settings/locale", post(settings_set_locale))
         .route("/api/v1/ax/settings/ssh", get(settings_ssh_status))
         .route("/api/v1/ax/settings/ssh/enable", post(settings_ssh_enable))
+        .route("/api/v1/ax/settings/ssh/restart", post(settings_ssh_restart))
         .route("/api/v1/ax/settings/ssh/disable", post(settings_ssh_disable))
+        .route("/api/v1/ax/host/addresses", get(host_addresses))
         .with_state(state)
     }
 
@@ -214,20 +216,38 @@ async fn settings_summary(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-async fn settings_network(State(state): State<AppState>) -> impl IntoResponse {
-    let path = state.storage_path.clone();
-    match tokio::task::spawn_blocking(move || product_agentx::os_settings::settings_summary(&path))
-        .await
-    {
-        Ok(Ok(s)) => (
+async fn settings_network() -> impl IntoResponse {
+    // 完整网络详情：interfaces + primary_ip + DNS/gateway + 健康探测
+    match tokio::task::spawn_blocking(product_agentx::os_settings::network_detail).await {
+        Ok(detail) => (
             StatusCode::OK,
-            Json(serde_json::to_value(s.network).unwrap_or_default()),
+            Json(serde_json::to_value(detail).unwrap_or_default()),
         )
             .into_response(),
-        Ok(Err(e)) => settings_err(e),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": format!("join: {e}")})),
+            Json(serde_json::json!({
+                "error": format!("join: {e}"),
+                "message": format!("读取网络详情失败：{e}")
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn host_addresses() -> impl IntoResponse {
+    match tokio::task::spawn_blocking(product_agentx::os_settings::host_addresses).await {
+        Ok(v) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(v).unwrap_or_default()),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": format!("join: {e}"),
+                "message": format!("读取本机地址失败：{e}")
+            })),
         )
             .into_response(),
     }
@@ -383,14 +403,67 @@ async fn settings_network_apply(
 }
 
 async fn settings_ssh_status() -> impl IntoResponse {
-    let s = product_agentx::os_settings::ssh_status();
-    (StatusCode::OK, Json(serde_json::to_value(s).unwrap_or_default())).into_response()
+    // 产品 SSH 页聚合：状态 + IP + 默认账号 + 连接命令
+    match tokio::task::spawn_blocking(product_agentx::os_settings::ssh_product_view).await {
+        Ok(s) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(s).unwrap_or_default()),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": format!("join: {e}"),
+                "message": format!("读取 SSH 状态失败：{e}")
+            })),
+        )
+            .into_response(),
+    }
 }
 
 async fn settings_ssh_enable() -> impl IntoResponse {
-    match product_agentx::os_settings::ssh_enable() {
-        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s).unwrap_or_default())).into_response(),
-        Err(e) => settings_err(e),
+    match tokio::task::spawn_blocking(product_agentx::os_settings::ssh_enable).await {
+        Ok(Ok(s)) => {
+            // 返回产品视图，便于 UI 一页刷新
+            let view = product_agentx::os_settings::ssh_product_view();
+            let mut v = serde_json::to_value(view).unwrap_or_default();
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("unit".into(), serde_json::json!(s.unit));
+                obj.insert("active".into(), serde_json::json!(s.active));
+            }
+            (StatusCode::OK, Json(v)).into_response()
+        }
+        Ok(Err(e)) => settings_err(e),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": format!("join: {e}"),
+                "message": format!("启用 SSH 失败：{e}")
+            })),
+        )
+            .into_response(),
+    }
+}
+
+async fn settings_ssh_restart() -> impl IntoResponse {
+    match tokio::task::spawn_blocking(product_agentx::os_settings::ssh_restart).await {
+        Ok(Ok(_s)) => {
+            let view = product_agentx::os_settings::ssh_product_view();
+            (
+                StatusCode::OK,
+                Json(serde_json::to_value(view).unwrap_or_default()),
+            )
+                .into_response()
+        }
+        Ok(Err(e)) => settings_err(e),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": format!("join: {e}"),
+                "message": format!("重启 SSH 失败：{e}")
+            })),
+        )
+            .into_response(),
     }
 }
 
@@ -407,7 +480,15 @@ fn settings_err(e: product_agentx::os_settings::OsSettingsError) -> axum::respon
         OsSettingsError::Forbidden(_) => StatusCode::FORBIDDEN,
         OsSettingsError::Msg(_) => StatusCode::BAD_REQUEST,
     };
-    (code, Json(serde_json::json!({"error": e.to_string()}))).into_response()
+    let msg = e.to_string();
+    (
+        code,
+        Json(serde_json::json!({
+            "error": msg,
+            "message": msg,
+        })),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize)]

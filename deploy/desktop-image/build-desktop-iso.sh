@@ -230,6 +230,20 @@ if [ -e "$COSMIC_APPLET_DESKTOP" ]; then
   echo "  applet .desktop 烤入"
 else echo "  [WARN] applet .desktop 缺失（panel 可能发现不到 applet）" >&2; fi
 
+# FINAL 图 02：首启向导（配网 / SSH / 对话三卡 · done flag）
+if [ -f "$DESKTOP_PREINSTALL_DIR/usr/local/bin/agentos-x-firstboot" ]; then
+  sudo install -D -m 755 "$DESKTOP_PREINSTALL_DIR/usr/local/bin/agentos-x-firstboot" \
+    "$WORK_DIR/rootfs/usr/local/bin/agentos-x-firstboot"
+  if [ -f "$DESKTOP_PREINSTALL_DIR/etc/xdg/autostart/agentos-x-firstboot.desktop" ]; then
+    sudo install -D -m 644 \
+      "$DESKTOP_PREINSTALL_DIR/etc/xdg/autostart/agentos-x-firstboot.desktop" \
+      "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-x-firstboot.desktop"
+  fi
+  echo "  agentos-x-firstboot 烤入 + XDG autostart"
+else
+  echo "  [WARN] agentos-x-firstboot 脚本缺失" >&2
+fi
+
 echo "=== [3c/9] 安装 COSMIC 自带应用 ==="
 # WP-D1：核心桌面应用「必烤」——缺则 build 失败（不静默出残缺桌面）。
 #   传统桌面为主需要：会话/设置守护/启动器/文件管理器/终端/设置中心。
