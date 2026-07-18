@@ -127,9 +127,20 @@ fn agentx_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(web_index))
         .route("/web", get(web_index))
+        // Desktop 一等 AgentX 产品 UI（五 Tab · 非 COSMIC applet）
+        .route("/agentx", get(agentx_desktop_ui))
+        .route("/agentx/", get(agentx_desktop_ui))
+        .route("/agentx/firstboot", get(agentx_firstboot_ui))
+        .route("/agentx/firstboot/", get(agentx_firstboot_ui))
+        .route("/agentx/mark.png", get(agentx_mark_png))
+        .route("/api/v1/ax/desktop/launch", post(desktop_launch))
+        .route("/api/v1/ax/desktop/firstboot-done", post(desktop_firstboot_done))
         .route("/health", get(health))
         .route("/api/v1/ax/templates", get(list_templates))
         .route("/api/v1/ax/ota/updates", get(agentx_ota_updates))
+        .route("/api/v1/ax/ota/status", get(agentx_ota_status))
+        .route("/api/v1/ax/ota/check", get(agentx_ota_check))
+        .route("/api/v1/ax/ota/apply", post(agentx_ota_apply))
         .route("/api/v1/ax/agents", post(create_agent))
         .route("/api/v1/ax/agents/:agent_id/bind", post(bind_agent))
         .route(
@@ -173,6 +184,8 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/auth/office-unlock", post(auth_office_unlock))
         .route("/api/v1/ax/auth/session-renew", post(auth_session_renew))
         .route("/api/v1/ax/auth/visibility", get(auth_visibility))
+        // P1 主链：人登录 + agent 注册 + office 锁态 单一查询面
+        .route("/api/v1/ax/auth/chain-status", get(auth_chain_status))
         // 驱动（系统能力：访客可用 list；download-install 无头）
         .route("/api/v1/ax/driver/lsmod", get(driver_lsmod))
         .route("/api/v1/ax/driver/available", get(driver_available))
@@ -576,8 +589,16 @@ async fn auth_main_login(
         .await;
     match result {
         Ok(Ok(session)) => {
-            let view = SessionPublicView::from(&session);
-            (StatusCode::OK, Json(serde_json::to_value(view).unwrap_or_default())).into_response()
+            // P1：登录成功后回主链快照（人 + office 锁态 + agent 注册态）
+            let chain = product_agentx::mainchain::main_chain_status(&state.storage_path).ok();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "session": SessionPublicView::from(&session),
+                    "chain": chain,
+                })),
+            )
+                .into_response()
         }
         Ok(Err(e)) => (
             StatusCode::UNAUTHORIZED,
@@ -715,6 +736,22 @@ async fn auth_visibility(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
+/// GET /api/v1/ax/auth/chain-status — P1 人/agent/office 主链单一查询面
+async fn auth_chain_status(State(state): State<AppState>) -> impl IntoResponse {
+    match product_agentx::mainchain::main_chain_status(&state.storage_path) {
+        Ok(st) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(&st).unwrap_or_default()),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
 /// 门禁：主账号才允许的 API（chat 对访客仍开放——属 OS 对话；Office 工具在 executor 侧硬拦）。
 fn require_main_session(storage: &std::path::Path) -> Result<(), (StatusCode, String)> {
     match load_session(storage) {
@@ -727,11 +764,431 @@ fn require_main_session(storage: &std::path::Path) -> Result<(), (StatusCode, St
     }
 }
 
+/// Prefer on-disk product HTML under /usr/share/agentos-x/web (hot-update without full re-bake).
+/// Fallback to compile-time include_str for headless/server embeds.
+fn load_web_html(name: &str, embedded: &'static str) -> Html<String> {
+    const DIRS: &[&str] = &[
+        "/usr/share/agentos-x/web",
+        "/opt/agentos-x/web",
+        "/usr/local/share/agentos-x/web",
+    ];
+    for dir in DIRS {
+        let p = std::path::Path::new(dir).join(name);
+        if let Ok(s) = std::fs::read_to_string(&p) {
+            if !s.trim().is_empty() {
+                return Html(s);
+            }
+        }
+    }
+    Html(embedded.to_string())
+}
+
 /// GET / · GET /web — 服务器版 Web 控制台（对话 + 投影审阅）。
-/// 单文件 HTML（含内嵌 CSS+JS）编译进 binary · 无外部依赖 · 无 Node.js 构建链。
-/// 桌面版用 COSMIC 侧栏·服务器版用此 Web 页面覆盖人机交互入口。
-async fn web_index() -> Html<&'static str> {
-    Html(include_str!("web/index.html"))
+async fn web_index() -> Html<String> {
+    load_web_html("index.html", include_str!("web/index.html"))
+}
+
+/// GET /agentx — Desktop 一等产品面：对话/系统/网络/SSH/LLM（FINAL 08–12）。
+async fn agentx_desktop_ui() -> Html<String> {
+    load_web_html("agentx.html", include_str!("web/agentx.html"))
+}
+
+/// GET /agentx/firstboot — FINAL 02 三卡首启（产品页，非 zenity）。
+async fn agentx_firstboot_ui() -> Html<String> {
+    load_web_html("firstboot.html", include_str!("web/firstboot.html"))
+}
+
+/// POST /api/v1/ax/desktop/firstboot-done — 写 firstboot.done flag。
+async fn desktop_firstboot_done(State(state): State<AppState>) -> impl IntoResponse {
+    let home = state.storage_path.clone();
+    // 产品 flag 在用户家目录；API 以 agentx 运行时写 AGENTX_HOME 旁路 + /home/agentx
+    let candidates = [
+        PathBuf::from("/home/agentx/.config/agentos-x/firstboot.done"),
+        home.join("firstboot.done"),
+    ];
+    let mut last_err = String::new();
+    for p in &candidates {
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs().to_string())
+            .unwrap_or_else(|_| "0".into());
+        match std::fs::write(p, format!("{stamp}\n")) {
+            Ok(()) => {
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({"ok": true, "path": p.display().to_string()})),
+                )
+                    .into_response();
+            }
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "ok": false,
+            "error": last_err,
+            "message": format!("无法写入 firstboot.done：{last_err}")
+        })),
+    )
+        .into_response()
+}
+
+/// GET /agentx/mark.png — 品牌连续结（优先磁盘烤入路径，否则 404 由前端 onerror 隐藏）。
+async fn agentx_mark_png() -> impl IntoResponse {
+    const CANDIDATES: &[&str] = &[
+        "/usr/share/agentos-x/brand/desktop/mark-flat-512.png",
+        "/usr/share/icons/hicolor/512x512/apps/net.agentnet.AgentX.png",
+        "/usr/share/pixmaps/net.agentnet.AgentX.png",
+    ];
+    for p in CANDIDATES {
+        if let Ok(bytes) = std::fs::read(p) {
+            return (
+                StatusCode::OK,
+                [("content-type", "image/png")],
+                bytes,
+            )
+                .into_response();
+        }
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct DesktopLaunchBody {
+    app: String,
+}
+
+/// POST /api/v1/ax/desktop/launch — 启动终端/设置/文件/浏览器/IM（失败返回中文 message）。
+async fn desktop_launch(Json(body): Json<DesktopLaunchBody>) -> impl IntoResponse {
+    let app = body.app.trim().to_ascii_lowercase();
+    let result = tokio::task::spawn_blocking(move || desktop_launch_sync(&app)).await;
+    match result {
+        Ok(Ok(msg)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "message": msg})),
+        )
+            .into_response(),
+        Ok(Err(msg)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"ok": false, "error": msg, "message": msg})),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": format!("join: {e}"),
+                "message": format!("启动失败：{e}")
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// agentx-api runs as systemd (no session). GUI spawn must inject the logged-in
+/// graphical session env (DISPLAY / WAYLAND / DBUS / XDG_RUNTIME_DIR / XAUTHORITY).
+fn session_gui_env() -> Vec<(String, String)> {
+    use std::path::Path;
+    let mut out: Vec<(String, String)> = Vec::new();
+    let push = |out: &mut Vec<(String, String)>, k: &str, v: String| {
+        if !v.is_empty() && !out.iter().any(|(ek, _)| ek == k) {
+            out.push((k.to_string(), v));
+        }
+    };
+    for key in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XAUTHORITY",
+        "HOME",
+    ] {
+        if let Ok(v) = std::env::var(key) {
+            push(&mut out, key, v);
+        }
+    }
+    // Prefer the desktop user home/runtime (agentx uid commonly 1000).
+    let home = out
+        .iter()
+        .find(|(k, _)| k == "HOME")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| "/home/agentx".into());
+    push(&mut out, "HOME", home.clone());
+
+    let mut runtime_dirs: Vec<String> = Vec::new();
+    if let Some((_, v)) = out.iter().find(|(k, _)| k == "XDG_RUNTIME_DIR") {
+        runtime_dirs.push(v.clone());
+    }
+    for candidate in ["/run/user/1000", "/run/user/1001"] {
+        if Path::new(candidate).is_dir() {
+            runtime_dirs.push(candidate.to_string());
+        }
+    }
+    if let Some(rt) = runtime_dirs.first() {
+        push(&mut out, "XDG_RUNTIME_DIR", rt.clone());
+        if !out.iter().any(|(k, _)| k == "DBUS_SESSION_BUS_ADDRESS") {
+            let bus = format!("{rt}/bus");
+            if Path::new(&bus).exists() {
+                push(
+                    &mut out,
+                    "DBUS_SESSION_BUS_ADDRESS",
+                    format!("unix:path={bus}"),
+                );
+            }
+        }
+        if !out.iter().any(|(k, _)| k == "WAYLAND_DISPLAY") {
+            for name in ["wayland-0", "wayland-1"] {
+                if Path::new(&format!("{rt}/{name}")).exists() {
+                    push(&mut out, "WAYLAND_DISPLAY", name.to_string());
+                    break;
+                }
+            }
+        }
+    }
+    if !out.iter().any(|(k, _)| k == "DISPLAY") {
+        if Path::new("/tmp/.X11-unix/X0").exists() {
+            push(&mut out, "DISPLAY", ":0".into());
+        } else if Path::new("/tmp/.X11-unix/X1").exists() {
+            push(&mut out, "DISPLAY", ":1".into());
+        }
+    }
+    if !out.iter().any(|(k, _)| k == "XAUTHORITY") {
+        for p in [
+            format!("{home}/.Xauthority"),
+            "/run/user/1000/gdm/Xauthority".into(),
+            "/run/user/1000/.mutter-Xwaylandauth.*".into(),
+        ] {
+            // exact paths only for the glob-ish last entry
+            if p.contains('*') {
+                if let Ok(rd) = std::fs::read_dir("/run/user/1000") {
+                    for ent in rd.flatten() {
+                        let name = ent.file_name().to_string_lossy().to_string();
+                        if name.starts_with(".mutter-Xwaylandauth") {
+                            push(&mut out, "XAUTHORITY", ent.path().display().to_string());
+                            break;
+                        }
+                    }
+                }
+            } else if Path::new(&p).exists() {
+                push(&mut out, "XAUTHORITY", p);
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn spawn_with_session(bin: &str, args: &[&str], env: &[(String, String)]) -> Result<(), String> {
+    // Prefer absolute path when bare name fails existence later.
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args(args);
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::null());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{bin}: {e}"))
+}
+
+fn try_desktop_launch(desktops: &[&str], env: &[(String, String)]) -> Result<String, String> {
+    use std::path::Path;
+    let mut errors = Vec::new();
+    for d in desktops {
+        let paths = [
+            format!("/usr/share/applications/{d}"),
+            format!("/usr/local/share/applications/{d}"),
+            format!("/home/agentx/.local/share/applications/{d}"),
+        ];
+        for p in &paths {
+            if !Path::new(p).is_file() {
+                continue;
+            }
+            if spawn_with_session("gio", &["launch", p], env).is_ok() {
+                return Ok(format!("已启动（gio launch {p}）"));
+            }
+            errors.push(format!("gio launch {p} failed"));
+        }
+        let id = d.trim_end_matches(".desktop");
+        if spawn_with_session("gtk-launch", &[id], env).is_ok() {
+            return Ok(format!("已启动（gtk-launch {id}）"));
+        }
+        errors.push(format!("gtk-launch {id} failed"));
+    }
+    Err(errors.join("；"))
+}
+
+fn desktop_launch_sync(app: &str) -> Result<String, String> {
+    use std::path::Path;
+    let env = session_gui_env();
+    let has_display = env.iter().any(|(k, _)| k == "DISPLAY" || k == "WAYLAND_DISPLAY");
+    if !has_display {
+        // still try — some headless may have only dbus; report after attempts
+    }
+
+    // Build ordered (bin, args) candidates. Absolute paths first for IM.
+    let home = env
+        .iter()
+        .find(|(k, _)| k == "HOME")
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("/home/agentx");
+    let home_open = home.to_string();
+
+    let candidates: Vec<(String, Vec<String>)> = match app {
+        "terminal" | "term" => vec![
+            ("gnome-terminal".into(), vec![]),
+            ("kgx".into(), vec![]),
+            ("x-terminal-emulator".into(), vec![]),
+            ("xterm".into(), vec![]),
+            ("cosmic-term".into(), vec![]),
+        ],
+        "settings" | "control-center" => vec![
+            ("gnome-control-center".into(), vec!["network".into()]),
+            ("gnome-control-center".into(), vec![]),
+            ("cosmic-settings".into(), vec![]),
+        ],
+        "files" | "file" | "nautilus" => vec![
+            ("nautilus".into(), vec!["--new-window".into()]),
+            ("xdg-open".into(), vec![home_open.clone()]),
+            ("cosmic-files".into(), vec![]),
+        ],
+        "browser" | "web" => vec![
+            (
+                "agentos-browser".into(),
+                vec!["https://www.aiagentnet.cloud/".into()],
+            ),
+            (
+                "/usr/local/bin/agentos-browser".into(),
+                vec!["https://www.aiagentnet.cloud/".into()],
+            ),
+            (
+                "/usr/bin/agentos-browser".into(),
+                vec!["https://www.aiagentnet.cloud/".into()],
+            ),
+            (
+                "firefox".into(),
+                vec!["https://www.aiagentnet.cloud/".into()],
+            ),
+            (
+                "firefox-esr".into(),
+                vec!["https://www.aiagentnet.cloud/".into()],
+            ),
+            (
+                "/opt/firefox/firefox".into(),
+                vec!["https://www.aiagentnet.cloud/".into()],
+            ),
+            (
+                "chromium-browser".into(),
+                vec!["https://www.aiagentnet.cloud/".into()],
+            ),
+            (
+                "chromium".into(),
+                vec!["https://www.aiagentnet.cloud/".into()],
+            ),
+            (
+                "epiphany".into(),
+                vec!["https://www.aiagentnet.cloud/".into()],
+            ),
+            (
+                "epiphany-browser".into(),
+                vec!["https://www.aiagentnet.cloud/".into()],
+            ),
+            (
+                "xdg-open".into(),
+                vec!["https://www.aiagentnet.cloud/".into()],
+            ),
+        ],
+        "im" | "agentnet-im" => {
+            // Prefer launcher (raise-if-running); then app binary; then desktop.
+            let mut v = Vec::new();
+            for p in [
+                "/usr/bin/agentnet-im",
+                "/usr/local/bin/agentnet-im",
+                "/usr/bin/agentnet-im-app",
+                "/usr/lib/agentnet-im/agentnet-im-app",
+                "/opt/agentnet-im/bin/agentnet-im-app",
+                "/usr/local/bin/agentnet-im-app",
+            ] {
+                if Path::new(p).is_file() {
+                    v.push((p.to_string(), vec![]));
+                }
+            }
+            v.push(("agentnet-im".into(), vec![]));
+            v.push(("agentnet-im-app".into(), vec![]));
+            v
+        }
+        "agentx" => vec![
+            ("agentos-agentx".into(), vec![]),
+            (
+                "xdg-open".into(),
+                vec!["http://127.0.0.1:18086/agentx/".into()],
+            ),
+        ],
+        other => {
+            return Err(format!(
+                "未知应用：{other}（支持 terminal/settings/files/browser/im/agentx）"
+            ));
+        }
+    };
+
+    let mut errors = Vec::new();
+    for (bin, args) in &candidates {
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        match spawn_with_session(bin, &arg_refs, &env) {
+            Ok(()) => return Ok(format!("已启动 {app}（{bin}）")),
+            Err(e) => errors.push(e),
+        }
+    }
+
+    // .desktop fallback (especially IM + dock ids)
+    let desktops: &[&str] = match app {
+        "im" | "agentnet-im" => &["agentos-im.desktop", "agentnet-im.desktop", "agentnet-im-url.desktop"],
+        "terminal" | "term" => &["agentos-term.desktop", "org.gnome.Terminal.desktop"],
+        "settings" | "control-center" => &["agentos-settings.desktop", "org.gnome.Settings.desktop"],
+        "files" | "file" | "nautilus" => &["agentos-files.desktop", "org.gnome.Nautilus.desktop"],
+        "browser" | "web" => &[
+            "agentos-browser.desktop",
+            "firefox.desktop",
+            "org.gnome.Epiphany.desktop",
+            "chromium-browser.desktop",
+        ],
+        "agentx" => &["agentos-agentx.desktop", "net.agentnet.AgentX.desktop"],
+        _ => &[],
+    };
+    if !desktops.is_empty() {
+        match try_desktop_launch(desktops, &env) {
+            Ok(msg) => return Ok(format!("已启动 {app} · {msg}")),
+            Err(e) => errors.push(e),
+        }
+    }
+
+    let mut msg = format!("无法打开{app}：{}", errors.join("；"));
+    if !has_display {
+        msg.push_str("（未检测到 DISPLAY/WAYLAND_DISPLAY：agentx-api 可能在无图形会话环境运行）");
+    }
+    if app == "im" || app == "agentnet-im" {
+        let missing_bins = [
+            "/usr/bin/agentnet-im-app",
+            "/usr/bin/agentnet-im",
+        ]
+        .iter()
+        .filter(|p| !Path::new(p).exists())
+        .cloned()
+        .collect::<Vec<_>>();
+        if !missing_bins.is_empty() {
+            msg.push_str(&format!(
+                "；缺失二进制：{}（需预装 agentnet-im / agentnet-im-app）",
+                missing_bins.join(", ")
+            ));
+        }
+    }
+    Err(msg)
 }
 
 async fn health() -> impl IntoResponse {
@@ -747,88 +1204,143 @@ struct OtaUpdateQuery {
     channel: Option<String>,
 }
 
-async fn agentx_ota_updates(Query(query): Query<OtaUpdateQuery>) -> impl IntoResponse {
+/// GET /api/v1/ax/ota/status — 发布源 + 本机版本 + 公钥是否就绪
+async fn agentx_ota_status(State(state): State<AppState>) -> impl IntoResponse {
+    let view = product_agentx::ota_product::ota_status(&state.storage_path);
+    (StatusCode::OK, Json(serde_json::to_value(view).unwrap_or_default())).into_response()
+}
+
+/// GET /api/v1/ax/ota/check — 从发布源拉 latest.json，报告是否可升级
+async fn agentx_ota_check(State(state): State<AppState>) -> impl IntoResponse {
+    let home = state.storage_path.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        product_agentx::ota_product::check_for_update(&home)
+    })
+    .await;
+    match result {
+        Ok(Ok(v)) => (StatusCode::OK, Json(serde_json::to_value(v).unwrap_or_default())).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": e.to_string(), "ok": false })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OtaApplyBody {
+    #[serde(default)]
+    force_downgrade: bool,
+    /// 必须 true 才执行（防误触）
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// POST /api/v1/ax/ota/apply — 下载签名制品 → 验签 → 落盘（已装盘用户唯一升级路径）
+async fn agentx_ota_apply(
+    State(state): State<AppState>,
+    Json(body): Json<OtaApplyBody>,
+) -> impl IntoResponse {
+    if !body.confirm {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "confirm_required",
+                "message": "POST body 必须含 confirm:true 才会执行 OTA"
+            })),
+        )
+            .into_response();
+    }
+    let home = state.storage_path.clone();
+    let force = body.force_downgrade;
+    let result = tokio::task::spawn_blocking(move || {
+        product_agentx::ota_product::apply_update(&home, force)
+    })
+    .await;
+    match result {
+        Ok(Ok(v)) => (StatusCode::OK, Json(serde_json::to_value(v).unwrap_or_default())).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string(), "message": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/v1/ax/ota/updates — 兼容旧客户端；优先发布源，失败再回落 env 投影
+async fn agentx_ota_updates(
+    State(state): State<AppState>,
+    Query(query): Query<OtaUpdateQuery>,
+) -> impl IntoResponse {
+    let home = state.storage_path.clone();
+    let channel = query
+        .channel
+        .clone()
+        .unwrap_or_else(|| "stable".to_string());
+    if let Ok(Ok(check)) = tokio::task::spawn_blocking(move || {
+        product_agentx::ota_product::check_for_update(&home)
+    })
+    .await
+    {
+        let latest = check.latest.as_ref();
+        return Json(serde_json::json!({
+            "schema_version": "agentnet.ota_update.v2",
+            "product": latest.map(|l| l.product.clone()).unwrap_or_else(|| "agentx-runtime".into()),
+            "channel": channel,
+            "platform": query.platform.unwrap_or_else(|| "desktop".to_string()),
+            "current": {
+                "version": check.current_version,
+            },
+            "latest": latest.map(|l| serde_json::json!({
+                "version": l.version,
+                "build_number": l.build,
+                "download_url": l.download_url,
+                "checksum_sha256": l.artifact_sha256,
+                "signature_present": !l.signature.is_empty(),
+                "notes": l.notes,
+            })),
+            "update_available": check.update_available,
+            "blocked": check.blocked,
+            "blocked_reason": check.blocked_reason,
+            "latest_index_url": check.latest_index_url,
+            "message": check.message,
+            "path": "signed_release_index",
+            "ui": { "check": "GET /api/v1/ax/ota/check", "apply": "POST /api/v1/ax/ota/apply" },
+            "safety": {
+                "prechecks": ["ed25519_signature", "artifact_sha256", "anti_downgrade"],
+                "policy": "installed_instances_upgrade_via_ota_only"
+            }
+        }))
+        .into_response();
+    }
+
+    // fallback: env-only projection (legacy bake / lab)
     let product = query
         .product
         .unwrap_or_else(|| "agentx-runtime".to_string());
-    let product = match product.trim().to_ascii_lowercase().as_str() {
-        "" | "agentx" | "agentx-runtime" => "agentx-runtime",
-        "agentx-api" => "agentx-api",
-        _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "unsupported_product",
-                    "supported_products": ["agentx-runtime", "agentx-api"]
-                })),
-            )
-                .into_response();
-        }
-    };
-    let prefix = if product == "agentx-api" {
-        "AGENTX_API"
-    } else {
-        "AGENTX"
-    };
+    let prefix = "AGENTX";
     let latest_version = env::var(format!("{prefix}_LATEST_VERSION"))
-        .or_else(|_| env::var(format!("{prefix}_UPDATE_VERSION")))
         .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
-    let latest_build = env::var(format!("{prefix}_LATEST_BUILD"))
-        .or_else(|_| env::var(format!("{prefix}_UPDATE_BUILD")))
-        .ok()
-        .and_then(|value| value.trim().parse::<i64>().ok())
-        .unwrap_or(1);
-    let download_url = env::var(format!("{prefix}_LATEST_DOWNLOAD_URL"))
-        .or_else(|_| env::var(format!("{prefix}_UPDATE_URL")))
-        .ok();
-    let checksum = env::var(format!("{prefix}_LATEST_SHA256"))
-        .or_else(|_| env::var(format!("{prefix}_UPDATE_SHA256")))
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let current_build = query.current_build.unwrap_or(0);
-    let current_version = query.current_version.unwrap_or_default();
-    let update_available = latest_build > current_build
-        || (!current_version.is_empty()
-            && latest_version != current_version
-            && latest_build >= current_build);
-    let blocked_reason = if update_available && checksum.is_none() {
-        Some("missing_update_sha256")
-    } else {
-        None
-    };
-
     Json(serde_json::json!({
-        "schema_version": "agentnet.ota_update.v1",
+        "schema_version": "agentnet.ota_update.v1_env_fallback",
         "product": product,
-        "service_class_id": "agentx",
-        "release_package_id": "agentx-standard-package",
-        "platform": query.platform.unwrap_or_else(|| "server".to_string()),
-        "channel": query.channel.unwrap_or_else(|| "stable".to_string()),
-        "current": {
-            "version": if current_version.is_empty() { None::<String> } else { Some(current_version) },
-            "build_number": current_build
-        },
-        "latest": {
-            "version": latest_version,
-            "build_number": latest_build,
-            "download_url": if update_available && blocked_reason.is_none() { download_url } else { None },
-            "checksum_sha256": checksum
-        },
-        "update_available": update_available && blocked_reason.is_none(),
-        "blocked": blocked_reason.is_some(),
-        "blocked_reason": blocked_reason,
-        "services": ["agentx-api.service", "com.agentnet.agentx.service"],
-        "rollout": {
-            "strategy": "runtime_staged_percentage",
-            "phases": ["notify", "policy_precheck", "download", "quiesce", "apply", "heartbeat_verify", "rollback_if_failed"],
-            "user_prompt": "admin_approval_required",
-            "default_percentage": 10
-        },
-        "safety": {
-            "prechecks": ["policy_gate", "no_active_high_risk_execution", "disk_space", "sha256", "signature_or_unsigned_declared"],
-            "rollback": "previous_runtime_release_symlink"
-        }
+        "channel": channel,
+        "latest": { "version": latest_version },
+        "update_available": false,
+        "blocked": true,
+        "blocked_reason": "release_index_unreachable_use_env_or_publish_latest_json",
+        "message": "发布源不可达；请发布 downloads…/ota/.../latest.json 或配置 AGENTOS_OTA_BASE_URL"
     }))
     .into_response()
 }

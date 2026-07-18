@@ -681,7 +681,7 @@ pub fn set_office_unlocked(
 }
 
 /// 公开摘要（API/CLI whoami；不含 token 明文）。
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SessionPublicView {
     pub role: SessionRole,
     pub principal_id: Option<String>,

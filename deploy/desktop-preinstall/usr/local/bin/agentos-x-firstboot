@@ -1,143 +1,62 @@
-#!/bin/bash
-# AgentOS X Desktop firstboot — FINAL mockup 02
-# Three interactive cards: 配网 · 远程 SSH · 对话 + 开始使用 / 打开终端
-set -euo pipefail
+#!/usr/bin/env python3
+"""FINAL 02 firstboot — product window (same stack as AgentX), not zenity."""
+from __future__ import annotations
 
-FLAG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/agentos-x"
-FLAG="$FLAG_DIR/firstboot.done"
-TAB_FILE="$FLAG_DIR/pending-tab"
-mkdir -p "$FLAG_DIR"
+import os
+import sys
+import time
+import urllib.request
+from pathlib import Path
 
-if [[ -f "$FLAG" ]]; then
-  exit 0
-fi
+URL = os.environ.get("AGENTX_FIRSTBOOT_URL", "http://127.0.0.1:18086/agentx/firstboot/")
+FLAG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "agentos-x" / "firstboot.done"
 
-IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
-IP="${IP:-<本机IP>}"
-SSH_CMD="ssh agentx@${IP}"
 
-write_tab() {
-  printf '%s\n' "$1" >"$TAB_FILE"
-}
+def wait_api(timeout: float = 20.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:18086/health", timeout=1) as r:
+                if r.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.4)
 
-open_terminal() {
-  if command -v cosmic-term >/dev/null 2>&1; then
-    cosmic-term &
-  elif command -v x-terminal-emulator >/dev/null 2>&1; then
-    x-terminal-emulator &
-  elif command -v xterm >/dev/null 2>&1; then
-    xterm &
-  else
-    notify-send -a "AgentOS X" "首启" "无法打开终端：未找到 cosmic-term" 2>/dev/null || true
-  fi
-}
 
-open_network_card() {
-  write_tab "network"
-  # product network surface = AgentX 网络 Tab；同时尝试系统设置
-  if command -v cosmic-settings >/dev/null 2>&1; then
-    cosmic-settings &
-  fi
-  if command -v notify-send >/dev/null 2>&1; then
-    notify-send -a "AgentOS X" "① 配网" \
-      "请从顶栏打开 AgentX →「网络」Tab，选择 DHCP 或静态并应用。也可使用已打开的系统设置。"
-  fi
-}
+def main() -> int:
+    FLAG.parent.mkdir(parents=True, exist_ok=True)
+    if FLAG.is_file():
+        return 0
+    wait_api()
+    try:
+        import gi
 
-open_ssh_card() {
-  write_tab "ssh"
-  MSG="② 远程 SSH
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("WebKit2", "4.1")
+        from gi.repository import Gtk, WebKit2
+    except Exception:
+        # fallback open via agentos-agentx or xdg
+        for cmd in (
+            ["agentos-agentx"],  # wrong page but better than nothing
+        ):
+            pass
+        os.execvp("xdg-open", ["xdg-open", URL]) if False else None
+        # last: spawn agentos-agentx with firstboot env
+        env = os.environ.copy()
+        env["AGENTX_UI_URL"] = URL
+        os.execvpe("agentos-agentx", ["agentos-agentx"], env)
 
-连接命令：
-  ${SSH_CMD}
-  密码：agentx
+    win = Gtk.Window(title="AgentOS X 首启")
+    win.set_default_size(760, 560)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    view = WebKit2.WebView()
+    view.load_uri(URL)
+    win.add(view)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+    return 0
 
-也可用：
-  ssh root@${IP}
-  密码：agentx
 
-请从顶栏打开 AgentX →「SSH」Tab 查看状态、复制命令、启用/重启。"
-  if command -v zenity >/dev/null 2>&1; then
-    if zenity --question --title="AgentOS X · 远程" --width=440 \
-        --ok-label="复制连接命令" --cancel-label="关闭" \
-        --text="$MSG"; then
-      if command -v wl-copy >/dev/null 2>&1; then
-        printf '%s' "$SSH_CMD" | wl-copy || true
-      elif command -v xclip >/dev/null 2>&1; then
-        printf '%s' "$SSH_CMD" | xclip -selection clipboard || true
-      fi
-      notify-send -a "AgentOS X" "已复制" "$SSH_CMD" 2>/dev/null || true
-    fi
-  else
-    printf '%s\n' "$MSG" >"$FLAG_DIR/ssh-card.txt"
-    notify-send -a "AgentOS X" "② 远程 SSH" "$SSH_CMD 密码 agentx（详见 $FLAG_DIR/ssh-card.txt）" 2>/dev/null || true
-  fi
-}
-
-open_chat_card() {
-  write_tab "chat"
-  if command -v notify-send >/dev/null 2>&1; then
-    notify-send -a "AgentOS X" "③ 对话" \
-      "请从顶栏打开 AgentX →「对话」Tab。可先到 LLM Tab 配置模型。"
-  fi
-  # best-effort: panel applet is already loaded; pending-tab is consumed on open
-}
-
-have_zenity=0
-command -v zenity >/dev/null 2>&1 && have_zenity=1
-
-if [[ "$have_zenity" -eq 1 ]]; then
-  while true; do
-    # Extra buttons = three cards; OK = 开始使用
-    set +e
-    # --question: OK=开始使用；Cancel=稍后；extra-button=三卡/终端
-    out=$(zenity --question --title="AgentOS X 首启" --width=520 --height=300 \
-      --ok-label="开始使用" \
-      --cancel-label="稍后" \
-      --extra-button="① 配网" \
-      --extra-button="② 远程 SSH" \
-      --extra-button="③ 开始对话" \
-      --extra-button="打开终端" \
-      --text="欢迎使用 AgentOS X Desktop
-
-三张可点卡片（点下方按钮）：
-
-① 配网 — 跳转网络设置 / AgentX「网络」Tab（DHCP 或静态并应用）
-② 远程 SSH — 展示连接命令 agentx@${IP}，可复制
-③ 开始对话 — 打开 AgentX「对话」Tab
-
-系统登录：agentx / agentx（与网站 IM 主账号分离）
-
-完成点「开始使用」；未完成可「稍后」。" 2>/dev/null)
-    code=$?
-    set -e
-    # zenity: OK → 0; Cancel → 1 empty; extra-button → 1 + label on stdout
-    btn="${out:-}"
-    if [[ $code -eq 0 ]]; then
-      date -Iseconds >"$FLAG"
-      notify-send -a "AgentOS X" "首启完成" "可从顶栏打开 AgentX（五 Tab：对话/系统/网络/SSH/LLM）" 2>/dev/null || true
-      break
-    fi
-    case "$btn" in
-      *配网*) open_network_card ;;
-      *远程*|*SSH*|*ssh*) open_ssh_card ;;
-      *对话*) open_chat_card ;;
-      *终端*) open_terminal ;;
-      *)
-        # 稍后 / 关窗：不写 done，下次会话再出
-        exit 0
-        ;;
-    esac
-  done
-else
-  # no zenity: still three discrete notify cards + write done after short delay
-  open_network_card
-  sleep 1
-  open_ssh_card
-  sleep 1
-  open_chat_card
-  printf '%s\n' "AgentOS X firstboot (no zenity): complete three tabs in AgentX applet" >"$FLAG_DIR/firstboot-welcome.txt"
-  date -Iseconds >"$FLAG"
-fi
-
-exit 0
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,3 +1,5 @@
+> 🔴 **AgentOS X 三条铁律**：见 monorepo `delivery/SOP_AgentOS_X_OTA与ISO同源同步_2026-07-18.md`（双轨同步·公开OTA发版·独立定制系统更新非apt）。
+
 # CLAUDE.md — AgentOS X 独立仓 工作守则
 
 本仓 = **AgentOS X 独立自包含产品仓**（从 AgentNet monorepo 抽离·vendor 共享依赖）。

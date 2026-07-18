@@ -1,10 +1,13 @@
 [Desktop Entry]
 Type=Application
 Name=AgentNet IM
-Comment=AgentNet IM Desktop — Claude-level messaging shell (AgentOS X preinstall)
+Name[zh_CN]=IM
+Comment=AgentNet IM Desktop
 Exec=/usr/bin/agentnet-im %u
-Icon=agentnet-im
+Icon=agentos-im
 Terminal=false
 Categories=Network;InstantMessaging;
 StartupNotify=true
+StartupWMClass=agentnet.im
 MimeType=x-scheme-handler/agentnet-im;
+Keywords=im;chat;agent;

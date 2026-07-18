@@ -82,9 +82,22 @@ enum Commands {
         #[arg(long, default_value = "standalone")]
         mode: String,
     },
+    /// Runtime 包升级。生产路径必须带 --ota-manifest（Ed25519 验签+拒降级）；无签名则拒绝。
     Upgrade {
         #[arg(long)]
         to_version: String,
+        /// 已下载的 runtime 制品路径（二进制/包）
+        #[arg(long)]
+        package: Option<std::path::PathBuf>,
+        /// 签名 manifest JSON：product/channel/version/build/artifact_sha256/artifact_size/download_url + signature
+        #[arg(long)]
+        ota_manifest: Option<std::path::PathBuf>,
+        /// 显式允许降级（默认拒）
+        #[arg(long, default_value_t = false)]
+        force_downgrade: bool,
+        /// 仅测试：允许无 OTA 签名的本地计划（默认 false）
+        #[arg(long, default_value_t = false)]
+        allow_unsigned: bool,
     },
     Rollback,
     Version,
@@ -2427,13 +2440,51 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                     run_foreground_daemon_blocking(home.clone(), policy).await?;
                 }
             } else {
-                return Err(
-                    "agentx run: no credentials available.\n\
-                     Either set AX_ACTIVATION_TOKEN for deploy credential bootstrap mode,\n\
-                     or ensure /etc/agentnet/agentx.credentials exists from a prior registration.\n\
-                     To register manually: agentx register --organization-id <id> --endpoint <url>"
-                        .into(),
+                // P0 激活：无 AX_ACTIVATION_TOKEN / 无 system credentials 时不得 exit
+                // （systemd Restart=on-failure 会 crash loop）。与 server 口径一致：
+                // unsigned_local 降级常驻，等人登录/首启写入凭据后再正式注册。
+                tracing::warn!(
+                    "agentx run: no credentials — unsigned_local degrade (P0 stop crash loop)"
                 );
+                eprintln!(
+                    "agentx run: no credentials yet — starting in unsigned_local degrade mode.\n\
+                     Set AX_ACTIVATION_TOKEN or complete firstboot registration for full platform link.\n\
+                     Manual: agentx register --organization-id <id> --endpoint <url>"
+                );
+
+                let mut supervisor = LifecycleSupervisor::new(home.clone());
+                supervisor.load_state()?;
+                if supervisor.phase() == LifecyclePhase::Uninitialized {
+                    supervisor.install("agentx-daemon", env!("CARGO_PKG_VERSION"))?;
+                }
+                // ensure_ready_to_start 可能在未配置时失败——尽量降级推进，不因缺激活令退出
+                if let Err(e) = supervisor.ensure_ready_to_start() {
+                    tracing::warn!(error = %e, "ensure_ready_to_start failed; continue unsigned_local");
+                    let _ = supervisor.configure();
+                    let _ = supervisor.activate();
+                }
+                supervisor.save_state()?;
+
+                let config_store = ConfigStore::new(home.join("config"));
+                if let Ok(mut runtime_config) = config_store.load_config() {
+                    runtime_config.runtime_mode = product_agentx::config::RuntimeMode::Standalone;
+                    let _ = config_store.save_config(&runtime_config);
+                }
+
+                if foreground {
+                    let mut sup = LifecycleSupervisor::new(home.clone());
+                    sup.load_state()?;
+                    if sup.phase() != LifecyclePhase::Running {
+                        let _ = sup.start();
+                        let _ = sup.save_state();
+                    }
+                    run_foreground_daemon_blocking(home.clone(), policy).await?;
+                } else {
+                    eprintln!(
+                        "unsigned_local bootstrap done (no --foreground); \
+                         pass --foreground for systemd daemon path."
+                    );
+                }
             }
         }
         Commands::Install { name, version } => {
@@ -2869,12 +2920,62 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 }
             );
         }
-        Commands::Upgrade { to_version } => {
+        Commands::Upgrade {
+            to_version,
+            package,
+            ota_manifest,
+            force_downgrade,
+            allow_unsigned,
+        } => {
             let identity_bootstrap = IdentityBootstrap::new(home.join("identity"));
-            let identity = identity_bootstrap.load()?;
+            let current_version = identity_bootstrap
+                .load()
+                .map(|id| id.version.clone())
+                .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
 
             let mut executor = UpgradeExecutor::new(home.clone());
-            let plan = executor.create_plan(&identity.version, &to_version, None, &[])?;
+            if let Some(pkg) = package.as_ref() {
+                executor.set_local_package_path(pkg.clone());
+            }
+
+            // P2：runtime 升级强制 OTA 验签链（Ed25519 + sha256 + 拒降级），除非 allow_unsigned
+            if let Some(manifest_path) = ota_manifest.as_ref() {
+                let raw = std::fs::read_to_string(manifest_path)
+                    .map_err(|e| format!("read ota_manifest: {e}"))?;
+                let v: serde_json::Value = serde_json::from_str(&raw)
+                    .map_err(|e| format!("parse ota_manifest JSON: {e}"))?;
+                let m = product_agentx::ota_verify::OtaManifest {
+                    product: v["product"].as_str().unwrap_or("").to_string(),
+                    channel: v["channel"].as_str().unwrap_or("").to_string(),
+                    version: v["version"]
+                        .as_str()
+                        .unwrap_or(&to_version)
+                        .to_string(),
+                    build: v["build"].as_u64().unwrap_or(0),
+                    artifact_sha256: v["artifact_sha256"].as_str().unwrap_or("").to_string(),
+                    artifact_size: v["artifact_size"].as_u64().unwrap_or(0),
+                    download_url: v["download_url"].as_str().unwrap_or("").to_string(),
+                };
+                let sig = v["signature"]
+                    .as_str()
+                    .or_else(|| v["signature_b64"].as_str())
+                    .ok_or("ota_manifest missing signature")?
+                    .to_string();
+                let ctx = product_agentx::upgrade::OtaUpgradeContext::new(m, sig)
+                    .with_force_downgrade(force_downgrade);
+                executor.set_ota_context(ctx);
+                println!("OTA context: Ed25519 verify + anti-downgrade armed");
+            } else if !allow_unsigned {
+                return Err(
+                    "P2 OTA: runtime upgrade requires --ota-manifest (Ed25519 signed). \
+                     Refusing unsigned upgrade. Test-only: --allow-unsigned"
+                        .into(),
+                );
+            } else {
+                eprintln!("warning: --allow-unsigned: skipping OTA signature chain");
+            }
+
+            let plan = executor.create_plan(&current_version, &to_version, None, &[])?;
             println!(
                 "Upgrade plan created: {} -> {}",
                 plan.from_version, plan.to_version

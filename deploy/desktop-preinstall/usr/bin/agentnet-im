@@ -1,42 +1,43 @@
 #!/usr/bin/env bash
-# AgentNet IM Desktop launcher (SPEC Claude-level client).
-# Prefer full native client binary; transitional HTML only as last-resort deep-link fallback.
+# AgentNet IM Desktop launcher — reliable dock re-click / raise.
+# Prefer full native client; raise existing window; kill stale process without window.
 set -euo pipefail
 
 FULL_CLIENT_CANDIDATES=(
+  "${AGENTNET_IM_APP_BIN:-}"
   "/usr/bin/agentnet-im-app"
+  "/usr/local/bin/agentnet-im-app"
   "/usr/lib/agentnet-im/agentnet-im-app"
   "/opt/agentnet-im/bin/agentnet-im-app"
-  "$(command -v agentnet-im-app 2>/dev/null || true)"
 )
-
-# Dev: workspace release binary relative to this script when running from repo preinstall tree
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# monorepo clients path guess from agentos-x deploy tree is fragile; also search PATH + known build dirs
-if [[ -n "${AGENTNET_IM_APP_BIN:-}" && -x "${AGENTNET_IM_APP_BIN}" ]]; then
-  FULL_CLIENT_CANDIDATES=("${AGENTNET_IM_APP_BIN}" "${FULL_CLIENT_CANDIDATES[@]}")
-fi
 
 find_full_client() {
   local c
   for c in "${FULL_CLIENT_CANDIDATES[@]}"; do
-    if [[ -n "${c}" && -x "${c}" && "${c}" != "$0" ]]; then
+    if [[ -n "${c}" && -x "${c}" ]]; then
+      # Refuse non-ELF (e.g. macOS Mach-O staged by mistake)
+      if command -v file >/dev/null 2>&1; then
+        if file -b "${c}" 2>/dev/null | grep -qiE 'ELF.*(executable|shared object)'; then
+          echo "${c}"
+          return 0
+        fi
+        # file missing ELF tag — still try if Linux
+        if file -b "${c}" 2>/dev/null | grep -qi 'Mach-O'; then
+          continue
+        fi
+      fi
       echo "${c}"
       return 0
     fi
   done
-  # local cargo release (dev)
-  local dev="${SCRIPT_DIR}/../../../../../产品线/IM产品/代码/clients/linux-desktop/target/release/agentnet-im-app"
-  if [[ -x "${dev}" ]]; then
-    echo "${dev}"
+  if command -v agentnet-im-app >/dev/null 2>&1; then
+    command -v agentnet-im-app
     return 0
   fi
   return 1
 }
 
 cmd="${1:-}"
-
-# API proxy helpers (still allowed)
 if [[ "${cmd}" == "human-send" || "${cmd}" == "agent-send" || "${cmd}" == "enroll-bind" ]]; then
   if command -v agentx >/dev/null 2>&1; then
     shift
@@ -50,40 +51,60 @@ if [[ "${cmd}" == "human-send" || "${cmd}" == "agent-send" || "${cmd}" == "enrol
   exit 127
 fi
 
-# Prefer full client binary (SPEC: HTML-only is not completion)
+raise_im() {
+  # Title / app-id used by agentnet-im-app (eframe)
+  wmctrl -xa "AgentNet IM" 2>/dev/null && return 0
+  wmctrl -xa "agentnet.im" 2>/dev/null && return 0
+  wmctrl -a "AgentNet IM" 2>/dev/null && return 0
+  # xdotool search
+  if command -v xdotool >/dev/null 2>&1; then
+    local id
+    id=$(xdotool search --name "AgentNet IM" 2>/dev/null | head -1 || true)
+    if [[ -n "${id}" ]]; then
+      xdotool windowactivate --sync "${id}" 2>/dev/null && return 0
+    fi
+  fi
+  return 1
+}
+
+# If already running: raise; if process alive but no window → kill stale and relaunch
+if pgrep -x agentnet-im-app >/dev/null 2>&1; then
+  if raise_im; then
+    exit 0
+  fi
+  # Stale process without visible window (common after crash/minimize glitch)
+  if [[ "${AGENTNET_IM_FORCE_NEW:-}" != "1" ]]; then
+    pkill -x agentnet-im-app 2>/dev/null || true
+    sleep 0.25
+  fi
+fi
+
 if full="$(find_full_client)"; then
   if [[ -n "${AGENTNET_IM_PRINT:-}" ]]; then
     echo "full_client=${full}"
     echo "args=$*"
     exit 0
   fi
+  # Detach so .desktop/gio launch returns immediately; keeps dock responsive
+  if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+    nohup "${full}" "$@" >/dev/null 2>&1 &
+    # Give it a moment; if it dies instantly, surface error
+    sleep 0.4
+    if ! pgrep -x agentnet-im-app >/dev/null 2>&1; then
+      # Foreground once for error visibility
+      exec "${full}" "$@"
+    fi
+    exit 0
+  fi
   exec "${full}" "$@"
 fi
 
-# Fallback only: open transitional avatar-field.html (not formal DoD)
+# Fallback only: transitional HTML (not formal DoD)
 SURFACE="/usr/share/agentnet-im/avatar-field.html"
-if [[ ! -f "${SURFACE}" ]]; then
-  SURFACE="${SCRIPT_DIR}/../share/agentnet-im/avatar-field.html"
-fi
-if [[ -f "${SURFACE}" ]]; then
-  if command -v realpath >/dev/null 2>&1; then
-    SURFACE="$(realpath "${SURFACE}")"
-  fi
-  url="file://${SURFACE}"
-  if [[ -n "${AGENTNET_IM_PRINT:-}" ]]; then
-    echo "fallback_html=${url}"
-    echo "warning=full_client_missing"
-    exit 0
-  fi
-  if command -v xdg-open >/dev/null 2>&1 && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
-    exec xdg-open "${url}"
-  fi
-  if command -v open >/dev/null 2>&1; then
-    exec open "${url}"
-  fi
-  echo "${url}"
-  exit 0
+if [[ -f "${SURFACE}" ]] && command -v xdg-open >/dev/null 2>&1; then
+  echo "warning: agentnet-im-app missing; opening HTML fallback" >&2
+  exec xdg-open "file://${SURFACE}"
 fi
 
-echo "agentnet-im-app not installed; build clients/linux-desktop (im-desktop-app)" >&2
+echo "agentnet-im-app not installed; bake requires Linux x86_64 agentnet-im-app" >&2
 exit 127
