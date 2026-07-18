@@ -40,8 +40,8 @@
 set -euo pipefail
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
-WORK_DIR=/tmp/agentx-server-iso-work
-ISO_OUT=${1:-/tmp/agentx-server.iso}
+WORK_DIR="${WORK_DIR:-/srv/agentnet-data/iso-bake/work/server}"
+ISO_OUT="${1:-${ISO_OUT:-/srv/agentnet-data/iso-bake/out/agentos-x-server.iso}}"
 
 # ── base 发行版（与 os-image-iso/build-iso.sh 相同：Ubuntu noble glibc 2.39）──────────
 DISTRO="${DISTRO:-ubuntu}"
@@ -100,7 +100,7 @@ echo "=== [2/8] debootstrap $DISTRO $SUITE minimal headless rootfs ==="
 sudo debootstrap \
   --variant=minbase \
   --components=main,universe \
-  --include="$KERNEL_PKG",initramfs-tools,live-boot,live-boot-initramfs-tools,systemd-sysv,udev,busybox,dbus,systemd-resolved,systemd-timesyncd,nftables,util-linux,parted,gdisk,dosfstools,e2fsprogs,rsync,squashfs-tools,efibootmgr,grub2-common,grub-efi-amd64-bin,grub-pc-bin,ca-certificates,git,curl,jq,openssh-client,openssh-server,passwd,login,libpam-modules,libpam-runtime \
+  --include="$KERNEL_PKG",initramfs-tools,live-boot,live-boot-initramfs-tools,systemd-sysv,udev,busybox,dbus,systemd-resolved,systemd-timesyncd,nftables,util-linux,parted,gdisk,dosfstools,e2fsprogs,rsync,squashfs-tools,efibootmgr,grub2-common,grub-efi-amd64-bin,grub-pc-bin,ca-certificates,git,curl,jq,openssh-client,openssh-server,passwd,login,libpam-modules,libpam-modules-bin,libpam-runtime,libpam-systemd,ubuntu-keyring,gnupg,gpgv,apt-utils \
   "$SUITE" "$WORK_DIR/rootfs" \
   "$MIRROR"
 
@@ -412,12 +412,15 @@ TIMESYNCD_EOF
 
 echo "=== [4d/8] OTA 验签公钥（Ed25519·/etc/agentx/ota/pubkeys.ed25519）==="
 OTA_PUBKEY_OTA_2026_06="slk2MgMQOLjV0655uME4sndOE3xw2QW0OPT95BS53hk="
+OTA_PUBKEY_OTA_2026_07_18="qKDW0yIW2soeNa3T/c65SCDap5DDW8Jd+hiqHrPkb0g="
 OTA_PUBKEYS_EXTRA="${OTA_PUBKEYS_EXTRA:-}"
 sudo mkdir -p "$WORK_DIR/rootfs/etc/agentx/ota"
 sudo tee "$WORK_DIR/rootfs/etc/agentx/ota/pubkeys.ed25519" >/dev/null <<OTA_EOF
 # AgentOS X Server · OTA 升级包 Ed25519 验签公钥
 # 契约: 地基/文档/对接契约/OTA_RELEASE_SIGN.md
 # key_id=ota-2026-06
+# key_id=ota-2026-07-18
+$OTA_PUBKEY_OTA_2026_07_18
 $OTA_PUBKEY_OTA_2026_06
 OTA_EOF
 if [ -n "$OTA_PUBKEYS_EXTRA" ] && [ -f "$OTA_PUBKEYS_EXTRA" ]; then
@@ -425,16 +428,53 @@ if [ -n "$OTA_PUBKEYS_EXTRA" ] && [ -f "$OTA_PUBKEYS_EXTRA" ]; then
 fi
 sudo chmod 644 "$WORK_DIR/rootfs/etc/agentx/ota/pubkeys.ed25519"
 
-echo "=== [4e/8] office license 验签公钥 ==="
-OFFICE_LICENSE_PUBKEYS_FILE="${OFFICE_LICENSE_PUBKEYS_FILE:-$SELF_DIR/../os-image-iso/office_license_pubkeys.json}"
+# 已装盘 OTA 发布源（与 Desktop 同源；Server 无 GUI，更新走 agentx CLI/API）
+sudo tee "$WORK_DIR/rootfs/etc/agentx/ota.env" >/dev/null <<'EOF'
+# AgentOS X Server · OTA release source
+AGENTOS_OTA_BASE_URL=https://downloads.aiagentnet.cloud/ota
+AGENTOS_OTA_PRODUCT=agentx-runtime
+AGENTOS_OTA_CHANNEL=stable
+AGENTOS_OTA_PUBKEYS=/etc/agentx/ota/pubkeys.ed25519
+EOF
+sudo chmod 644 "$WORK_DIR/rootfs/etc/agentx/ota.env"
+AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.2.0}"
+sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx"
+echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/runtime.version" >/dev/null
+echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/version" >/dev/null
+echo "  ota.env + runtime.version=$AGENTOS_RUNTIME_VERSION 已烤入"
+
+echo "=== [4e/8] office license 验签公钥（硬依赖 · 禁止空 keys / 禁止装完再补）==="
+# 根因：历史上默认路径 ../os-image-iso/ 常未进仓，脚本静默写 {keys:[]} 或完全不装 →
+# 自检 MISS 或 fail-closed 锁办公。真源文件必须与 build-server-iso.sh 同仓提交。
+_office_pk_resolved=""
+for _cand in \
+  "${OFFICE_LICENSE_PUBKEYS_FILE:-}" \
+  "$SELF_DIR/office_license_pubkeys.json" \
+  "$SELF_DIR/../os-image-iso/office_license_pubkeys.json"
+do
+  [ -n "$_cand" ] && [ -f "$_cand" ] || continue
+  if grep -q 'pubkey_b64' "$_cand" 2>/dev/null && ! grep -qE '"keys"[[:space:]]*:[[:space:]]*\[\s*\]' "$_cand" 2>/dev/null; then
+    _office_pk_resolved="$_cand"
+    break
+  fi
+done
+if [ -z "$_office_pk_resolved" ]; then
+  echo "ERR: 缺少有效 office license 公钥 JSON（需含 pubkey_b64，禁止空 keys）" >&2
+  echo "  期望路径（任一）：" >&2
+  echo "    \$OFFICE_LICENSE_PUBKEYS_FILE" >&2
+  echo "    $SELF_DIR/office_license_pubkeys.json" >&2
+  echo "    $SELF_DIR/../os-image-iso/office_license_pubkeys.json" >&2
+  echo "  真源：deploy/server-image/office_license_pubkeys.json（与本脚本同仓）" >&2
+  exit 1
+fi
 sudo mkdir -p "$WORK_DIR/rootfs/etc/agentx/office"
-if [ -n "$OFFICE_LICENSE_PUBKEYS_FILE" ] && [ -f "$OFFICE_LICENSE_PUBKEYS_FILE" ]; then
-  sudo install -D -m 644 "$OFFICE_LICENSE_PUBKEYS_FILE" \
-    "$WORK_DIR/rootfs/etc/agentx/office/license_pubkeys.json"
-  echo "  office license 公钥 : 烤入 ← $OFFICE_LICENSE_PUBKEYS_FILE"
-else
-  echo '{ "keys": [] }' | sudo tee "$WORK_DIR/rootfs/etc/agentx/office/license_pubkeys.json" >/dev/null
-  sudo chmod 644 "$WORK_DIR/rootfs/etc/agentx/office/license_pubkeys.json"
+sudo install -D -m 644 "$_office_pk_resolved" \
+  "$WORK_DIR/rootfs/etc/agentx/office/license_pubkeys.json"
+echo "  office license 公钥 : 烤入 ← $_office_pk_resolved"
+# 自检：必须非空 keys
+if ! sudo grep -q 'pubkey_b64' "$WORK_DIR/rootfs/etc/agentx/office/license_pubkeys.json"; then
+  echo "ERR: 烤入后 license_pubkeys.json 仍无 pubkey_b64" >&2
+  exit 1
 fi
 
 # 树根 Office facts + IM + AGIN 出厂默认（与桌面一致；禁止烤入 FACTS 服务 token）
@@ -498,6 +538,28 @@ sudo tee "$WORK_DIR/rootfs/etc/motd" >/dev/null <<'MOTD_EOF'
 ╰──────────────────────────────────────────────────────────╯
 
 MOTD_EOF
+
+
+echo "=== [4z] 镜像质量：/ /etc root:root 755 + install-boot seed ==="
+sudo chown root:root "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
+sudo chmod 755 "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
+KVER=$(ls "$WORK_DIR/rootfs/boot/vmlinuz-"* 2>/dev/null | head -1 | sed 's/.*vmlinuz-//')
+if [ -z "$KVER" ]; then
+  echo "ERR: rootfs 无 /boot/vmlinuz-*，无法 seed install-boot" >&2
+  exit 1
+fi
+sudo install -d -m 755 "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot"
+sudo cp -a "$WORK_DIR/rootfs/boot/vmlinuz-$KVER" "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot/vmlinuz"
+sudo cp -a "$WORK_DIR/rootfs/boot/vmlinuz-$KVER" "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot/vmlinuz-$KVER"
+if [ -f "$WORK_DIR/rootfs/boot/initrd.img-$KVER" ]; then
+  sudo cp -a "$WORK_DIR/rootfs/boot/initrd.img-$KVER" "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot/initrd.img"
+  sudo cp -a "$WORK_DIR/rootfs/boot/initrd.img-$KVER" "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot/initrd.img-$KVER"
+fi
+printf '%s\n' "$KVER" | sudo tee "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot/KVER" >/dev/null
+sudo chown -R root:root "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot"
+echo "  install-boot seed kver=$KVER"
+sudo chown root:root "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
+sudo chmod 755 "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
 
 echo "=== [5/8] 打包 squashfs filesystem ==="
 sudo mksquashfs "$WORK_DIR/rootfs" "$WORK_DIR/iso/live/filesystem.squashfs" \
@@ -721,6 +783,8 @@ fi
 
 echo "-- 6. OTA + office 公钥 --"
 check "OTA pubkeys"         "$ROOTFS/etc/agentx/ota/pubkeys.ed25519"
+check "ota.env"             "$ROOTFS/etc/agentx/ota.env"
+check "runtime.version"     "$ROOTFS/opt/agentx/runtime.version"
 check "office license keys" "$ROOTFS/etc/agentx/office/license_pubkeys.json"
 check "root.env (tree/im/identity)" "$ROOTFS/etc/agentx/root.env"
 check "market.env" "$ROOTFS/etc/agentx/market.env"

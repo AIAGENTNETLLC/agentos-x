@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=AgentX
+Name[zh_CN]=AgentX
+Comment=AgentOS X agent product surface — Chat / System / Network / SSH / LLM
+Comment[zh_CN]=AgentOS X Agent 产品面：对话 / 系统 / 网络 / SSH / LLM
+Exec=agentos-agentx
+Icon=net.agentnet.AgentX
+Terminal=false
+Categories=Utility;System;
+StartupNotify=true
+Keywords=agent;agentx;ai;agentos;

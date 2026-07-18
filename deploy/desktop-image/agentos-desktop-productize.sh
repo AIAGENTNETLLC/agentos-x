@@ -1,0 +1,133 @@
+#!/bin/bash
+# AgentOS X Desktop productization vs FINAL 01/13
+# Run as user agentx with session bus (login session), or from bake into dconf system db.
+set -euo pipefail
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+export DISPLAY="${DISPLAY:-:0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+
+# ── FINAL 01 底栏五键：文件 · 终端 · 设置 · 浏览器 · IM ──
+# AgentX 不进 dock（FINAL 为右侧浮层/独立窗）；登录 autostart 打开。
+pick_browser_desktop() {
+  for d in \
+    firefox_firefox.desktop \
+    firefox.desktop \
+    org.gnome.Epiphany.desktop \
+    chromium_chromium.desktop \
+    chromium-browser.desktop \
+    google-chrome.desktop
+  do
+    if [ -f "/usr/share/applications/$d" ] || [ -f "$HOME/.local/share/applications/$d" ]; then
+      echo "$d"
+      return 0
+    fi
+  done
+  echo "org.gnome.Epiphany.desktop"
+}
+
+BROWSER_DESKTOP="$(pick_browser_desktop)"
+if [ -f /usr/share/applications/agentos-files.desktop ]; then
+  FAVS="['agentos-files.desktop', 'agentos-term.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-im.desktop']"
+else
+  FAVS="['org.gnome.Nautilus.desktop', 'org.gnome.Terminal.desktop', 'org.gnome.Settings.desktop', '${BROWSER_DESKTOP}', 'agentnet-im.desktop']"
+fi
+
+gsettings set org.gnome.shell favorite-apps "$FAVS" || true
+
+if command -v gnome-extensions >/dev/null 2>&1; then
+  gnome-extensions enable ubuntu-dock@ubuntu.com 2>/dev/null || true
+  gnome-extensions enable dash-to-dock@micxgx.gmail.com 2>/dev/null || true
+fi
+
+if gsettings list-schemas 2>/dev/null | grep -q dash-to-dock; then
+  SCHEMA=org.gnome.shell.extensions.dash-to-dock
+  gsettings set "$SCHEMA" dock-position 'BOTTOM' || true
+  gsettings set "$SCHEMA" extend-height false || true
+  gsettings set "$SCHEMA" dock-fixed true || true
+  gsettings set "$SCHEMA" transparency-mode 'FIXED' || true
+  gsettings set "$SCHEMA" background-opacity 0.72 || true
+  gsettings set "$SCHEMA" dash-max-icon-size 48 || true
+  gsettings set "$SCHEMA" show-trash false || true
+  gsettings set "$SCHEMA" show-mounts false || true
+  gsettings set "$SCHEMA" show-show-apps-button false || true
+  gsettings set "$SCHEMA" show-running false || true
+  gsettings set "$SCHEMA" show-favorites true || true
+  gsettings set "$SCHEMA" always-center-icons true || true
+  gsettings set "$SCHEMA" multi-monitor true || true
+  gsettings set "$SCHEMA" autohide false || true
+  gsettings set "$SCHEMA" require-pressure-to-show false || true
+  gsettings set "$SCHEMA" intellihide false || true
+  gsettings set "$SCHEMA" isolate-workspaces false || true
+  gsettings set "$SCHEMA" apply-custom-theme true || true
+  gsettings set "$SCHEMA" custom-theme-shrink true || true
+  gsettings set "$SCHEMA" disable-overview-on-startup true || true
+  dconf write /org/gnome/shell/extensions/dash-to-dock/dock-position "'BOTTOM'" 2>/dev/null || true
+  dconf write /org/gnome/shell/extensions/dash-to-dock/extend-height false 2>/dev/null || true
+  dconf write /org/gnome/shell/extensions/dash-to-dock/show-trash false 2>/dev/null || true
+fi
+
+gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' || true
+gsettings set org.gnome.desktop.interface font-name 'Noto Sans CJK SC 11' || true
+gsettings set org.gnome.desktop.interface document-font-name 'Noto Sans CJK SC 11' || true
+gsettings set org.gnome.desktop.interface monospace-font-name 'Noto Sans Mono CJK SC 11' || true
+gsettings set org.gnome.desktop.interface gtk-theme 'Yaru-dark' || true
+gsettings set org.gnome.desktop.interface icon-theme 'Yaru' || true
+gsettings set org.gnome.desktop.interface clock-show-seconds false || true
+gsettings set org.gnome.desktop.wm.preferences button-layout 'close,minimize,maximize:' || true
+gsettings set org.gnome.desktop.background picture-options 'none' || true
+gsettings set org.gnome.desktop.background primary-color '#1D1D1F' || true
+gsettings set org.gnome.desktop.background secondary-color '#1D1D1F' || true
+gsettings set org.gnome.desktop.background color-shading-type 'solid' || true
+if [ "${AGENTOS_USE_WALLPAPER:-0}" = "1" ] && [ -f /usr/share/backgrounds/agentos-x/wallpaper.png ]; then
+  gsettings set org.gnome.desktop.background picture-uri 'file:///usr/share/backgrounds/agentos-x/wallpaper.png' || true
+  gsettings set org.gnome.desktop.background picture-uri-dark 'file:///usr/share/backgrounds/agentos-x/wallpaper.png' || true
+  gsettings set org.gnome.desktop.background picture-options 'zoom' || true
+fi
+
+gsettings set com.ubuntu.update-notifier no-show-notifications true 2>/dev/null || true
+gsettings set com.ubuntu.update-notifier show-apport-crashes false 2>/dev/null || true
+gsettings set org.gnome.desktop.notifications show-banners false 2>/dev/null || true || true
+
+mkdir -p "$HOME/.config/autostart"
+for junk in \
+  ubuntu-report-on-upgrade.desktop \
+  gnome-initial-setup-first-login.desktop \
+  gnome-welcome-tour.desktop \
+  org.gnome.Software.desktop \
+  update-notifier.desktop \
+  software-properties-gtk.desktop \
+  snap-userd-autostart.desktop
+do
+  printf '%s\n' '[Desktop Entry]' 'Hidden=true' 'X-GNOME-Autostart-enabled=false' \
+    > "$HOME/.config/autostart/$junk"
+done
+
+cat > "$HOME/.config/autostart/agentos-agentx.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=AgentX
+Exec=env GDK_BACKEND=wayland agentos-agentx
+Icon=net.agentnet.AgentX
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=GNOME;Unity;
+EOF
+
+if [ ! -f "$HOME/.config/agentos-x/firstboot.done" ]; then
+  cat > "$HOME/.config/autostart/agentos-x-firstboot.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=AgentOS X Firstboot
+Exec=env GDK_BACKEND=wayland agentos-x-firstboot
+Icon=net.agentnet.AgentX
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=GNOME;Unity;
+EOF
+else
+  printf '%s\n' '[Desktop Entry]' 'Hidden=true' > "$HOME/.config/autostart/agentos-x-firstboot.desktop"
+fi
+
+echo "PRODUCTIZE_OK favs=$(gsettings get org.gnome.shell favorite-apps 2>/dev/null)"
+echo "dock=$(gsettings get org.gnome.shell.extensions.dash-to-dock dock-position 2>/dev/null || echo n/a)"
+echo "browser_desktop=$BROWSER_DESKTOP"

@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AgentOS X 首启</title>
+<style>
+/* FINAL 02 firstboot */
+:root {
+  --bg: #1D1D1F;
+  --card: #24272C;
+  --text: #F5F5F7;
+  --dim: #86868B;
+  --accent: #3DF59A;
+  --accent-ink: #0C0B0A;
+  --blue: #2F6FED;
+  --font: "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  min-height: 100vh;
+  font-family: var(--font);
+  background: radial-gradient(1200px 600px at 50% 20%, #2a2d33 0%, var(--bg) 55%);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 20px;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { width: min(880px, 100%); text-align: center; }
+.brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.brand img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  border-radius: 10px;
+  background: #1a1a1c;
+}
+h1 {
+  font-size: clamp(22px, 3.2vw, 30px);
+  font-weight: 700;
+  letter-spacing: .01em;
+  margin-bottom: 28px;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  margin-bottom: 28px;
+  text-align: left;
+}
+@media (max-width: 720px) {
+  .cards { grid-template-columns: 1fr; }
+}
+.card {
+  background: linear-gradient(180deg, #2a2d33 0%, var(--card) 100%);
+  border-radius: 18px;
+  padding: 20px 18px 16px;
+  border: 1px solid #3a3d44;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.35);
+}
+.icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #1a1c20;
+  color: #cfd0d4;
+  font-size: 22px;
+  margin-bottom: 4px;
+}
+.card h2 { font-size: 18px; font-weight: 700; }
+.card .sub { font-size: 12px; color: var(--dim); min-height: 1.2em; }
+.card .body { font-size: 13px; color: var(--dim); line-height: 1.45; flex: 1; }
+.pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+}
+.pill.green { background: #1f8f4a; }
+.pill.blue { background: var(--blue); }
+.cmd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #1a1c20;
+  border-radius: 10px;
+  padding: 8px 10px;
+  border: 1px solid #3a3d44;
+}
+.cmd code {
+  flex: 1;
+  font-size: 12px;
+  color: var(--text);
+  word-break: break-all;
+  text-align: left;
+}
+.cmd button, .card .act {
+  border: 0;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  background: #3a3d44;
+  color: var(--text);
+}
+.card .act.primary {
+  background: rgba(61,245,154,.18);
+  color: var(--accent);
+}
+.input-fake {
+  background: #1a1c20;
+  border: 1px solid #3a3d44;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.actions button {
+  min-width: 140px;
+  padding: 14px 22px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  border: 1px solid transparent;
+}
+.actions .primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.actions .secondary {
+  background: transparent;
+  border-color: #666;
+  color: var(--text);
+}
+#msg {
+  margin-top: 16px;
+  font-size: 12px;
+  color: var(--dim);
+  min-height: 1.2em;
+}
+.foot {
+  margin-top: 18px;
+  font-size: 12px;
+  color: #5c5c60;
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="brand">
+    <img src="/agentx/mark.png" alt="mark" onerror="this.style.display='none'"/>
+  </div>
+  <h1>欢迎使用 AgentOS X 桌面版</h1>
+
+  <div class="cards">
+    <div class="card" id="card-net">
+      <div class="icon">◈</div>
+      <h2>配网</h2>
+      <div class="sub" id="net-sub">检测中…</div>
+      <div class="pills">
+        <span class="pill green" id="pill-eth">以太网 · —</span>
+        <span class="pill blue" id="pill-wifi">Wi‑Fi · —</span>
+      </div>
+      <div class="body" id="net-body">网络延迟 / 带宽将在此显示</div>
+      <button type="button" class="act primary" id="btn-net">网络设置</button>
+    </div>
+
+    <div class="card" id="card-ssh">
+      <div class="icon">&gt;_</div>
+      <h2>远程 SSH</h2>
+      <div class="sub">用户名：agentx / agentx</div>
+      <div class="cmd">
+        <code id="ssh-cmd">ssh agentx@…</code>
+        <button type="button" id="btn-copy">复制</button>
+      </div>
+      <div class="body" id="ssh-body">最后状态：检测中</div>
+      <button type="button" class="act primary" id="btn-ssh">复制命令</button>
+    </div>
+
+    <div class="card" id="card-chat">
+      <div class="icon">◎</div>
+      <h2>对话</h2>
+      <div class="sub">AgentX 对话入口</div>
+      <div class="input-fake">AgentX 对话入口…</div>
+      <div class="body">LLM 配置在 AgentX 底栏 <b>LLM</b> Tab，首启后仍可随时改（非一次性）。</div>
+      <button type="button" class="act primary" id="btn-chat">开始对话</button>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button type="button" class="primary" id="btn-done">开始使用</button>
+    <button type="button" class="secondary" id="btn-term">打开终端</button>
+  </div>
+  <div id="msg"></div>
+  <div class="foot">系统登录 agentx / agentx（与 IM 主账号分离）</div>
+</div>
+<script>
+const msg = (t) => { document.getElementById("msg").textContent = t || ""; };
+let sshCmd = "ssh agentx@localhost";
+
+async function launch(app) {
+  try {
+    const r = await fetch("/api/v1/ax/desktop/launch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ app })
+    });
+    const j = await r.json();
+    msg(j.message || j.error || "");
+  } catch (e) { msg(String(e)); }
+}
+
+async function boot() {
+  try {
+    const s = await fetch("/api/v1/ax/settings/ssh").then(r => r.json());
+    const ip = s.primary_ip || "127.0.0.1";
+    sshCmd = s.connect_command || ("ssh agentx@" + ip);
+    document.getElementById("ssh-cmd").textContent = sshCmd;
+    document.getElementById("ssh-body").textContent =
+      s.active ? "SSH 服务运行中 · 可远程登录" : "SSH 未运行 · 可在 AgentX SSH 页启用";
+  } catch (_) {
+    document.getElementById("ssh-body").textContent = "SSH 状态暂不可用";
+  }
+  try {
+    const n = await fetch("/api/v1/ax/settings/network").then(r => r.json());
+    const ifaces = n.interfaces || [];
+    const eth = ifaces.find(i => /ether|enp|eth|eno/i.test(i.name + (i.iface_type || "")));
+    const wifi = ifaces.find(i => /wlan|wifi|wl/i.test(i.name + (i.iface_type || "")));
+    const ethUp = eth && String(eth.state || "").toLowerCase().match(/up|connected/);
+    const wifiUp = wifi && String(wifi.state || "").toLowerCase().match(/up|connected/);
+    document.getElementById("pill-eth").textContent =
+      eth ? ("以太网 · " + (ethUp ? "已连接" : (eth.state || "—"))) : "以太网 · 无";
+    document.getElementById("pill-wifi").textContent =
+      wifi ? ("Wi‑Fi · " + (wifiUp ? "已连接" : (wifi.state || "—"))) : "Wi‑Fi · 无";
+    document.getElementById("net-sub").textContent =
+      n.overall ? ("状态 · " + n.overall) : "网络";
+    document.getElementById("net-body").textContent =
+      "主 IP " + (n.primary_ip || "—") +
+      (n.gateway ? " · 网关 " + n.gateway : "") +
+      " · DNS " + (n.dns_ok ? "ok" : "—");
+  } catch (_) {
+    document.getElementById("net-sub").textContent = "网络状态暂不可用";
+  }
+}
+
+document.getElementById("btn-net").onclick = async () => {
+  await launch("settings");
+  location.href = "/agentx/?tab=network";
+};
+document.getElementById("btn-ssh").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(sshCmd);
+    msg("已复制 " + sshCmd);
+  } catch {
+    msg("请手动复制：" + sshCmd);
+  }
+};
+document.getElementById("btn-copy").onclick = () => document.getElementById("btn-ssh").click();
+document.getElementById("btn-chat").onclick = () => { location.href = "/agentx/?tab=chat"; };
+document.getElementById("btn-term").onclick = () => launch("terminal");
+document.getElementById("btn-done").onclick = async () => {
+  try {
+    await fetch("/api/v1/ax/desktop/firstboot-done", { method: "POST" });
+  } catch (_) {}
+  msg("首启完成");
+  location.href = "/agentx/";
+};
+boot();
+</script>
+</body>
+</html>
