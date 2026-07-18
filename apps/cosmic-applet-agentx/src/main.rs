@@ -24,8 +24,9 @@ use cosmic::{
         platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup},
         window,
     },
-    widget::{Id, autosize, button, column, container, row, scrollable, space, text, text_input},
+    widget::{Id, autosize, button, column, container, icon, row, scrollable, space, text, text_input},
 };
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 static AUTOSIZE_MAIN_ID: LazyLock<Id> = LazyLock::new(|| Id::new("agentx-autosize-main"));
@@ -45,6 +46,35 @@ fn main() -> cosmic::iced::Result {
     tracing_subscriber::fmt::init();
     i18n::init();
     cosmic::applet::run::<AgentXApplet>(())
+}
+
+/// Firstboot / deep-link: `~/.config/agentos-x/pending-tab` → switch to tab once.
+fn consume_pending_tab() -> Option<View> {
+    let home = std::env::var_os("HOME")?;
+    let path = PathBuf::from(home).join(".config/agentos-x/pending-tab");
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    match raw.trim() {
+        "network" | "net" => Some(View::Network),
+        "ssh" => Some(View::Ssh),
+        "chat" | "dialog" => Some(View::Chat),
+        "system" => Some(View::System),
+        "llm" => Some(View::Llm),
+        _ => None,
+    }
+}
+
+/// Brand continuous-knot mark paths (bake installs hicolor + brand pack).
+fn brand_mark_paths() -> Vec<PathBuf> {
+    let mut v = vec![
+        PathBuf::from("/usr/share/icons/hicolor/512x512/apps/net.agentnet.CosmicAppletAgentX.png"),
+        PathBuf::from("/usr/share/agentos-x/brand/desktop/mark-flat-512.png"),
+        PathBuf::from("/usr/share/pixmaps/net.agentnet.CosmicAppletAgentX.png"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        v.push(PathBuf::from(home).join(".local/share/icons/hicolor/512x512/apps/net.agentnet.CosmicAppletAgentX.png"));
+    }
+    v
 }
 
 // ─── 五 Tab（FINAL 08–12）────────────────────────────────────────────────────
@@ -306,6 +336,33 @@ impl cosmic::Application for AgentXApplet {
                 if let Some(popup_id) = self.popup.take() {
                     destroy_popup(popup_id)
                 } else {
+                    // Consume firstboot pending-tab (配网/SSH/对话 cards)
+                    let load = if let Some(v) = consume_pending_tab() {
+                        self.view = v;
+                        match v {
+                            View::System => Some(Task::perform(fetch_os_settings(), |r| {
+                                Action::App(Message::OsSettingsLoaded(r))
+                            })),
+                            View::Network => {
+                                self.network_busy = true;
+                                Some(Task::perform(fetch_network_detail(), |r| {
+                                    Action::App(Message::NetworkLoaded(r))
+                                }))
+                            }
+                            View::Ssh => {
+                                self.ssh_busy = true;
+                                Some(Task::perform(fetch_ssh_product(), |r| {
+                                    Action::App(Message::SshLoaded(r))
+                                }))
+                            }
+                            View::Llm => Some(Task::perform(fetch_llm_config(), |r| {
+                                Action::App(Message::LlmConfigLoaded(r))
+                            })),
+                            View::Chat | View::Capacity => None,
+                        }
+                    } else {
+                        None
+                    };
                     let new_id = window::Id::unique();
                     self.popup = Some(new_id);
                     let popup_settings = self.core.applet.get_popup_settings(
@@ -315,7 +372,12 @@ impl cosmic::Application for AgentXApplet {
                         None,
                         None,
                     );
-                    get_popup(popup_settings)
+                    let popup = get_popup(popup_settings);
+                    if let Some(t) = load {
+                        Task::batch([popup, t])
+                    } else {
+                        popup
+                    }
                 }
             }
             Message::CloseRequested(id) => {
@@ -879,7 +941,7 @@ impl AgentXApplet {
         .into()
     }
 
-    /// 五主 Tab + 品牌标题（FINAL 08–12）
+    /// 五主 Tab + 品牌标题（FINAL 08–12）· 品牌位 = 连续结 mark-flat
     fn tab_bar(&self) -> Element<'_, Message> {
         let tab = |label: &'static str, v: View, active: bool| {
             if active {
@@ -888,9 +950,26 @@ impl AgentXApplet {
                 button::standard(label).on_press(Message::SwitchTab(v))
             }
         };
+        // Prefer themed app icon (hicolor mark-flat); fallback named icon handle
+        let mark: Element<'_, Message> = {
+            let mut found: Option<PathBuf> = None;
+            for p in brand_mark_paths() {
+                if p.is_file() {
+                    found = Some(p);
+                    break;
+                }
+            }
+            match found {
+                Some(p) => icon::icon(icon::from_path(p)).size(22).into(),
+                None => icon::from_name("net.agentnet.CosmicAppletAgentX")
+                    .size(22)
+                    .icon()
+                    .into(),
+            }
+        };
         column![
             row![
-                // 品牌位：连续结由 panel icon / 烤盘注入；此处文字锁 AgentX + 主色说明
+                mark,
                 text("AgentX").size(15).width(Length::Fill),
                 button::text(fl!("lang-switch")).on_press(Message::ToggleLanguage),
             ]

@@ -327,6 +327,8 @@ enum SettingsAction {
     SshStatus,
     /// 启用并启动 SSH（访客可 · Server 首启）
     SshEnable,
+    /// 重启 SSH（访客可）
+    SshRestart,
     /// 禁用 SSH
     SshDisable,
     /// 服务器运维一览：会话+网络+SSH+防火墙+Office 门禁（无头）
@@ -5613,6 +5615,10 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             }
             SettingsAction::SshEnable => {
                 let s = product_agentx::os_settings::ssh_enable().map_err(|e| format!("{e}"))?;
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            }
+            SettingsAction::SshRestart => {
+                let s = product_agentx::os_settings::ssh_restart().map_err(|e| format!("{e}"))?;
                 println!("{}", serde_json::to_string_pretty(&s)?);
             }
             SettingsAction::SshDisable => {

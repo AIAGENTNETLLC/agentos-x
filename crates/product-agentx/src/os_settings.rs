@@ -622,6 +622,9 @@ pub fn firewall_preview() -> String {
 /// 应用防火墙策略（系统能力：访客也允许）。
 /// 产品默认始终放行 TCP/22（SSH 远程入口）；其它端口仍 default-deny。
 pub fn firewall_apply() -> Result<(), OsSettingsError> {
+    if !settings_direct_mode() {
+        return run_privileged(&["firewall-apply"]);
+    }
     use agentx_mechanism::firewall::InboundAllow;
     let policy = agentx_mechanism::firewall::FirewallPolicy::new()
         .with_inbound(InboundAllow::tcp(22, "AgentOS X SSH remote access"));
@@ -644,6 +647,9 @@ pub fn set_hostname(name: &str) -> Result<(), OsSettingsError> {
             "invalid hostname (1-63 chars, alnum/.-, no leading/trailing -)".into(),
         ));
     }
+    if !settings_direct_mode() {
+        return run_privileged(&["set-hostname", "--name", name]);
+    }
     let status = Command::new("hostnamectl")
         .args(["set-hostname", name])
         .status()
@@ -659,10 +665,14 @@ pub fn set_hostname(name: &str) -> Result<(), OsSettingsError> {
 
 /// 设置时区（访客可）：复用 firstboot `write_timezone`。
 pub fn set_timezone(home: &Path, tz: &str) -> Result<(), OsSettingsError> {
+    let tz = tz.trim();
+    if !settings_direct_mode() {
+        return run_privileged(&["set-timezone", "--tz", tz]);
+    }
     let mut applier = FirstbootApplier::new(Some(home.to_path_buf()));
     applier
         .write_timezone(&TimezoneInput {
-            tz: tz.trim().to_string(),
+            tz: tz.to_string(),
         })
         .map_err(|e| OsSettingsError::Msg(e.to_string()))?;
     Ok(())
@@ -697,12 +707,106 @@ pub fn set_locale(home: &Path, locale: &str, keymap: &str) -> Result<(), OsSetti
 
 /// 从语言代码联动 locale（zh-CN / en）。
 pub fn set_locale_from_language(home: &Path, language: &str) -> Result<(), OsSettingsError> {
+    if !settings_direct_mode() {
+        return run_privileged(&["set-language", "--language", language.trim()]);
+    }
     let input = LocaleInput::from_language(language);
     set_locale(home, &input.locale, &input.keymap)
 }
 
+/// 特权助手路径（Desktop 烤入；sudoers NOPASSWD for agentx）。
+pub const PRIVILEGED_SETTINGS_HELPER: &str = "/usr/local/lib/agentos-x/privileged-settings";
+
+/// 已是 root 或 helper 内（`AGENTX_SETTINGS_DIRECT=1`）→ 直接写系统；否则 sudo -n helper。
+fn settings_direct_mode() -> bool {
+    if std::env::var_os("AGENTX_SETTINGS_DIRECT").is_some() {
+        return true;
+    }
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim() == "0")
+        .unwrap_or(false)
+}
+
+fn run_privileged(args: &[&str]) -> Result<(), OsSettingsError> {
+    if !Path::new(PRIVILEGED_SETTINGS_HELPER).is_file() {
+        return Err(OsSettingsError::Msg(format!(
+            "缺少特权助手 {PRIVILEGED_SETTINGS_HELPER}（烤盘未安装）；无法以非 root 改系统设置"
+        )));
+    }
+    let output = Command::new("sudo")
+        .args(["-n", PRIVILEGED_SETTINGS_HELPER])
+        .args(args)
+        .output()
+        .map_err(|e| {
+            OsSettingsError::Msg(format!(
+                "无法调用特权助手（sudo -n）：{e}。请确认 sudoers 已允许 agentx"
+            ))
+        })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = format!("{} {}", stdout.trim(), stderr.trim())
+        .trim()
+        .to_string();
+    Err(OsSettingsError::Msg(if detail.is_empty() {
+        format!(
+            "特权操作失败：{}（exit {}）",
+            args.join(" "),
+            output.status
+        )
+    } else {
+        format!("特权操作失败：{detail}")
+    }))
+}
+
 /// 应用网络配置（访客可）：DHCP / Static / Wi-Fi → firstboot applier。
+/// 非 root 时经 privileged-settings 提权写入 NM / networkd。
 pub fn apply_network(home: &Path, net: NetworkInput) -> Result<PathBuf, OsSettingsError> {
+    if !settings_direct_mode() {
+        match &net {
+            NetworkInput::Dhcp => {
+                run_privileged(&["apply-network-dhcp"])?;
+                return Ok(PathBuf::from(PRIVILEGED_SETTINGS_HELPER));
+            }
+            NetworkInput::Static {
+                ip,
+                prefix_len,
+                gateway,
+                dns,
+            } => {
+                let pl = prefix_len.to_string();
+                let mut owned: Vec<String> = vec![
+                    "apply-network-static".into(),
+                    "--ip".into(),
+                    ip.clone(),
+                    "--prefix-len".into(),
+                    pl,
+                    "--gateway".into(),
+                    gateway.clone(),
+                ];
+                for d in dns {
+                    owned.push("--dns".into());
+                    owned.push(d.clone());
+                }
+                let args: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+                run_privileged(&args)?;
+                return Ok(PathBuf::from(PRIVILEGED_SETTINGS_HELPER));
+            }
+            NetworkInput::Wifi { ssid, password } => {
+                let _ = (ssid, password);
+                return Err(OsSettingsError::Msg(
+                    "Wi-Fi 配置请使用系统设置或：sudo agentx settings apply-network --mode wifi --ssid …"
+                        .into(),
+                ));
+            }
+        }
+    }
     let mut applier = FirstbootApplier::new(Some(home.to_path_buf()));
     applier
         .write_network_config(&net)
@@ -737,38 +841,42 @@ PubkeyAuthentication yes
 
 /// 启用并启动 SSH（访客可 — Server 机房首启主路径）。
 /// 同时保证产品 drop-in（密码 SSH + PermitRootLogin）。
+/// 非 root 经 privileged-settings 提权。
 pub fn ssh_enable() -> Result<SshSettingsView, OsSettingsError> {
-    // conf 写失败不阻断 enable（live 用户可能无 root）；UI 会展示状态
+    if !settings_direct_mode() {
+        run_privileged(&["ssh-enable"])?;
+        return Ok(ssh_status());
+    }
     let _ = ensure_ssh_product_conf();
     let unit = detect_ssh_unit();
     for args in [
         vec!["enable", "--now", unit.as_str()],
         vec!["start", unit.as_str()],
     ] {
-        let status = Command::new("systemctl")
+        let _ = Command::new("systemctl")
             .args(&args)
             .status()
             .map_err(|e| OsSettingsError::Msg(format!("systemctl {:?}: {e}", args)))?;
-        if !status.success() && args[0] == "enable" {
-            // try start only path already in loop
-        }
     }
-    // reload config after drop-in
     let _ = Command::new("systemctl")
         .args(["reload-or-restart", unit.as_str()])
         .status();
     let st = ssh_status();
     if !st.active {
         return Err(OsSettingsError::Msg(format!(
-            "SSH 单元 {} 未能进入 active；请检查 systemctl status {}",
-            st.unit, st.unit
+            "SSH 单元 {} 未能进入 active；请检查 systemctl status {} 与产品配置 {}",
+            st.unit, st.unit, SSH_PRODUCT_DROPIN
         )));
     }
     Ok(st)
 }
 
-/// 重启 SSH 服务（访客可）。
+/// 重启 SSH 服务（访客可）。非 root 经 privileged-settings。
 pub fn ssh_restart() -> Result<SshSettingsView, OsSettingsError> {
+    if !settings_direct_mode() {
+        run_privileged(&["ssh-restart"])?;
+        return Ok(ssh_status());
+    }
     let _ = ensure_ssh_product_conf();
     let unit = detect_ssh_unit();
     let status = Command::new("systemctl")
@@ -785,6 +893,9 @@ pub fn ssh_restart() -> Result<SshSettingsView, OsSettingsError> {
 
 /// 停止 SSH（访客可；生产慎用）。
 pub fn ssh_disable() -> Result<SshSettingsView, OsSettingsError> {
+    if !settings_direct_mode() {
+        let _ = run_privileged(&["ssh-disable"]);
+    }
     let unit = detect_ssh_unit();
     let _ = Command::new("systemctl")
         .args(["disable", "--now", unit.as_str()])
@@ -1004,6 +1115,73 @@ mod tests {
         assert_eq!(v.password_hint, "agentx");
         assert_eq!(v.port, 22);
         assert!(v.connect_command.starts_with("ssh agentx@"));
+    }
+
+    #[test]
+    fn apply_network_dry_run_writes_under_temp_root() {
+        // Drive real FirstbootApplier dry-run path (not a reimplementation).
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ax-net-dry-{n}"));
+        let _ = std::fs::create_dir_all(&root);
+        std::env::set_var("AGENTX_INSTALL_DRY_RUN", "1");
+        std::env::set_var("AGENTX_SETTINGS_DIRECT", "1");
+        // dry-run applier uses for_dry_run / new with dry env
+        let mut applier = crate::firstboot_apply::FirstbootApplier::new_dry_run(&root);
+        let path = applier
+            .write_network_config(&NetworkInput::Dhcp)
+            .expect("dry-run dhcp write");
+        assert!(path.exists(), "network unit must be written: {path:?}");
+        let body = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            body.contains("DHCP=yes") || body.contains("dhcp") || body.to_ascii_lowercase().contains("dhcp"),
+            "dhcp content missing: {body}"
+        );
+        let path2 = applier
+            .write_network_config(&NetworkInput::Static {
+                ip: "10.0.0.50".into(),
+                prefix_len: 24,
+                gateway: "10.0.0.1".into(),
+                dns: vec!["1.1.1.1".into()],
+            })
+            .expect("dry-run static write");
+        let body2 = std::fs::read_to_string(&path2).unwrap();
+        assert!(body2.contains("10.0.0.50"), "static ip missing: {body2}");
+        std::env::remove_var("AGENTX_INSTALL_DRY_RUN");
+        std::env::remove_var("AGENTX_SETTINGS_DIRECT");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_direct_mode_respects_env() {
+        std::env::remove_var("AGENTX_SETTINGS_DIRECT");
+        // without env, direct mode is only true if root (test process usually not)
+        let before = settings_direct_mode();
+        std::env::set_var("AGENTX_SETTINGS_DIRECT", "1");
+        assert!(settings_direct_mode(), "DIRECT env must force direct mode");
+        std::env::remove_var("AGENTX_SETTINGS_DIRECT");
+        // restore observation
+        let _ = before;
+    }
+
+    #[test]
+    fn run_privileged_missing_helper_errors_clearly() {
+        std::env::remove_var("AGENTX_SETTINGS_DIRECT");
+        // only meaningful when not root and helper path absent or unusable
+        if settings_direct_mode() {
+            return; // running as root in CI — skip
+        }
+        // helper path is fixed; if present on this machine, still OK to call with bad verb
+        if !std::path::Path::new(PRIVILEGED_SETTINGS_HELPER).is_file() {
+            let err = run_privileged(&["ssh-enable"]).unwrap_err();
+            let msg = err.to_string();
+            assert!(
+                msg.contains("特权") || msg.contains("helper") || msg.contains("缺少"),
+                "expected Chinese privilege error, got {msg}"
+            );
+        }
     }
 
     #[test]

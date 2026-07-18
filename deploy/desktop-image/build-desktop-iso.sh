@@ -127,7 +127,8 @@ echo "=== [2b/9] chroot apt 装 GUI 补充包（CJK 字体 / pipewire / nodejs /
 #   密码经 stdin 传入·loginctl 由 systemd-sysv 已提供·用于 list-sessions/show-session）。
 # fcitx5 + chinese-addons：中文输入法（Desktop 产品面）
 # linux-firmware + ubuntu-drivers-common：驱动闭环（与 Server 同）
-DESKTOP_PKGS="polkitd fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils snapd flatpak pciutils usbutils lshw dmidecode alsa-utils ethtool kmod cups cups-client sane-utils v4l-utils ffmpeg fprintd libfprint-2-2 linux-firmware ubuntu-drivers-common fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk4 fcitx5-frontend-gtk3 fcitx5-frontend-qt5 im-config"
+# zenity = firstboot 三卡对话框；sudo = agentx 经 privileged-settings 提权改网络/SSH
+DESKTOP_PKGS="polkitd sudo zenity fonts-noto-cjk libpipewire-0.3-0 mesa-va-drivers libdisplay-info1 nodejs npm network-manager wpasupplicant wireless-tools iw wl-clipboard xclip libnotify-bin wlr-randr x11-xserver-utils pipewire pipewire-pulse wireplumber bluez wireguard wireguard-tools hostapd dnsmasq rclone curl pamtester desktop-file-utils snapd flatpak pciutils usbutils lshw dmidecode alsa-utils ethtool kmod cups cups-client sane-utils v4l-utils ffmpeg fprintd libfprint-2-2 linux-firmware ubuntu-drivers-common fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk4 fcitx5-frontend-gtk3 fcitx5-frontend-qt5 im-config"
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
@@ -242,6 +243,51 @@ if [ -f "$DESKTOP_PREINSTALL_DIR/usr/local/bin/agentos-x-firstboot" ]; then
   echo "  agentos-x-firstboot 烤入 + XDG autostart"
 else
   echo "  [WARN] agentos-x-firstboot 脚本缺失" >&2
+fi
+
+# 特权助手 + sudoers（agentx 用户经 sudo -n 改网络/SSH；解决 agentx-api User=agentx 无写 /etc）
+PRIV_HELPER_SRC="$SELF_DIR/privileged-settings.sh"
+SUDOERS_SRC="$SELF_DIR/sudoers-agentos-x-settings"
+if [ -f "$PRIV_HELPER_SRC" ]; then
+  sudo install -D -m 755 "$PRIV_HELPER_SRC" \
+    "$WORK_DIR/rootfs/usr/local/lib/agentos-x/privileged-settings"
+  echo "  privileged-settings 烤入 /usr/local/lib/agentos-x/privileged-settings"
+else
+  echo "  [FAIL] privileged-settings.sh 缺失 → $PRIV_HELPER_SRC" >&2
+  exit 1
+fi
+if [ -f "$SUDOERS_SRC" ]; then
+  sudo install -D -m 440 "$SUDOERS_SRC" \
+    "$WORK_DIR/rootfs/etc/sudoers.d/99-agentos-x-settings"
+  # sudoers must be root:root 0440
+  sudo chown root:root "$WORK_DIR/rootfs/etc/sudoers.d/99-agentos-x-settings" 2>/dev/null || true
+  echo "  sudoers 99-agentos-x-settings 烤入"
+else
+  echo "  [FAIL] sudoers-agentos-x-settings 缺失" >&2
+  exit 1
+fi
+
+# Brand continuous-knot → hicolor app icon（applet .desktop Icon=net.agentnet.CosmicAppletAgentX）
+MARK_SRC=""
+for cand in \
+  "$SELF_DIR/../brand/desktop/mark-flat-512.png" \
+  "$COSMIC_BUILD/cosmic-applet-agentx-src/data/icons/net.agentnet.CosmicAppletAgentX.png" \
+  "$BUILD_DIR/apps/cosmic-applet-agentx/data/icons/net.agentnet.CosmicAppletAgentX.png"
+do
+  if [ -f "$cand" ]; then MARK_SRC="$cand"; break; fi
+done
+if [ -n "$MARK_SRC" ]; then
+  sudo install -D -m 644 "$MARK_SRC" \
+    "$WORK_DIR/rootfs/usr/share/icons/hicolor/512x512/apps/net.agentnet.CosmicAppletAgentX.png"
+  sudo install -D -m 644 "$MARK_SRC" \
+    "$WORK_DIR/rootfs/usr/share/pixmaps/net.agentnet.CosmicAppletAgentX.png"
+  # also under brand path (MOTD already references)
+  sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/brand/desktop"
+  sudo install -D -m 644 "$MARK_SRC" \
+    "$WORK_DIR/rootfs/usr/share/agentos-x/brand/desktop/mark-flat-512.png"
+  echo "  brand mark-flat → hicolor + pixmaps + brand/desktop"
+else
+  echo "  [WARN] mark-flat-512.png 未找到，applet 品牌位可能空槽" >&2
 fi
 
 echo "=== [3c/9] 安装 COSMIC 自带应用 ==="
@@ -818,6 +864,8 @@ Environment=AGENTX_HOME=/opt/agentx
 # 代码读 AGENTX_API_BIND_ADDR；兼容旧名一并写
 Environment=AGENTX_API_BIND_ADDR=127.0.0.1:18086
 Environment=AGENTX_API_BIND=127.0.0.1:18086
+# Desktop 默认 NetworkManager（与 NM 托盘一致；apply 经 privileged-settings 提权）
+Environment=AGENTX_NETWORK_BACKEND=network_manager
 Environment=AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink
 Environment=AGENTX_IM_API_BASE=https://api.agentnet.ink
 Environment=ROOT_IDENTITY_URL=https://api.agentnet.ink/identity

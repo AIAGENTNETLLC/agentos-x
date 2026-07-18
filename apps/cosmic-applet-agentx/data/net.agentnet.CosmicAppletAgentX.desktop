@@ -8,7 +8,8 @@ Exec=cosmic-applet-agentx
 Terminal=false
 Categories=COSMIC;
 Keywords=agent;agentx;ai;
-Icon=system-run-symbolic
+# Brand Pack continuous-knot mark (installed as hicolor app icon)
+Icon=net.agentnet.CosmicAppletAgentX
 StartupNotify=false
 NoDisplay=true
 X-CosmicApplet=true

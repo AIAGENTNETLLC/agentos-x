@@ -1,0 +1,3 @@
+# AgentOS X Desktop — passwordless elevation for product system settings only.
+# agentx (desktop session user) may run the narrow privileged-settings helper as root.
+agentx ALL=(root) NOPASSWD: /usr/local/lib/agentos-x/privileged-settings
