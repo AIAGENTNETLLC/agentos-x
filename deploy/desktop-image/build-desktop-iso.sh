@@ -558,6 +558,51 @@ if [ -f "$SELF_DIR/../brand/desktop/wallpaper.png" ]; then
     "$WORK_DIR/rootfs/usr/share/backgrounds/agentos-x/wallpaper.png"
 fi
 
+# UI meta-lib wallpaper (AgentOS-Sources) — dual-track with brand PNG
+# Prefer monorepo-sibling checkout or env AGENTOS_SOURCES_UI
+_UI_SRC="${AGENTOS_SOURCES_UI:-}"
+for _cand in \
+  "$_UI_SRC" \
+  "$HOME/github-company/AgentOS-Sources/components/ui/wallpaper-agentos" \
+  "/Users/kentlee/github-company/AgentOS-Sources/components/ui/wallpaper-agentos"
+do
+  if [ -n "$_cand" ] && [ -f "$_cand/assets/agentos-default.svg" ]; then
+    sudo install -D -m 644 "$_cand/assets/agentos-default.svg" \
+      "$WORK_DIR/rootfs/usr/share/backgrounds/agentos/agentos-default.svg"
+    if [ -f "$_cand/properties/agentos-wallpapers.xml" ]; then
+      sudo install -D -m 644 "$_cand/properties/agentos-wallpapers.xml" \
+        "$WORK_DIR/rootfs/usr/share/gnome-background-properties/agentos-wallpapers.xml"
+    fi
+    echo "  UI meta wallpaper from AgentOS-Sources → backgrounds/agentos/"
+    break
+  fi
+done
+
+# UI meta-lib: OTA helper scripts (settings-panel-system-ota) if present
+_OTA_UI="${AGENTOS_SOURCES_OTA_UI:-}"
+for _cand in \
+  "$_OTA_UI" \
+  "$HOME/github-company/AgentOS-Sources/components/ui/settings-panel-system-ota" \
+  "/Users/kentlee/github-company/AgentOS-Sources/components/ui/settings-panel-system-ota"
+do
+  if [ -n "$_cand" ] && [ -x "$_cand/bin/ota-check.sh" ]; then
+    sudo mkdir -p "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/bin"
+    sudo install -m 0755 "$_cand/bin/"*.sh \
+      "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/bin/"
+    sudo install -m 0644 "$_cand/state-machine.json" "$_cand/ui-wire.json" "$_cand/contract.json" \
+      "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/" 2>/dev/null || true
+    sudo mkdir -p "$WORK_DIR/rootfs/usr/local/bin"
+    sudo ln -sfn /usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-status.sh \
+      "$WORK_DIR/rootfs/usr/local/bin/agentos-ota-status"
+    sudo ln -sfn /usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-check.sh \
+      "$WORK_DIR/rootfs/usr/local/bin/agentos-ota-check"
+    sudo ln -sfn /usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-apply.sh \
+      "$WORK_DIR/rootfs/usr/local/bin/agentos-ota-apply"
+    echo "  UI OTA helpers from AgentOS-Sources baked"
+    break
+  fi
+done
+
 echo "=== [4] systemd units (agent services · gdm · no cosmic session) ==="
 UNIT_DST="$WORK_DIR/rootfs/etc/systemd/system"
 sudo mkdir -p "$UNIT_DST"
