@@ -1,4 +1,9 @@
-<?xml version="1.0" ?>
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  System panel — NO inline OTA buttons (kent 2026-07-19).
+  Sole system update entry = sidebar panel agentos (gnome-agentos-panel).
+  OTA widgets kept invisible so existing CcSystemPanel template binds do not crash.
+-->
 <interface>
   <template class="CcSystemPanel" parent="CcPanel">
     <child type="child">
@@ -72,25 +77,25 @@
                         </child>
                       </object>
                     </child>
+                    <!-- Hidden stubs: keep ids for legacy binary bind; visible=False converges dual OTA UI -->
                     <child>
-                      <!-- AgentOS product OTA (signed runtime) — NOT Ubuntu apt -->
                       <object class="AdwPreferencesGroup" id="agentos_ota_group">
+                        <property name="visible">False</property>
                         <property name="title" translatable="yes">系统更新</property>
-                        <property name="description" translatable="yes">AgentOS 独立系统更新通道（签名 OTA）。不再使用 Ubuntu apt / Software Updater 作为系统升级路径。</property>
                         <child>
                           <object class="AdwActionRow" id="agentos_ota_status_row">
+                            <property name="visible">False</property>
                             <property name="title" translatable="yes">状态</property>
-                            <property name="subtitle" translatable="yes">点击「检查更新」查询发布源</property>
                           </object>
                         </child>
                         <child>
                           <object class="AdwActionRow">
+                            <property name="visible">False</property>
                             <property name="title" translatable="yes">检查更新</property>
-                            <property name="subtitle" translatable="yes">拉取 latest.json（Ed25519 签名索引）</property>
                             <child type="suffix">
                               <object class="GtkButton" id="agentos_ota_check_button">
+                                <property name="visible">False</property>
                                 <property name="label" translatable="yes">检查更新</property>
-                                <property name="valign">center</property>
                                 <signal name="clicked" handler="on_agentos_ota_check_clicked" swapped="yes"/>
                               </object>
                             </child>
@@ -98,12 +103,12 @@
                         </child>
                         <child>
                           <object class="AdwActionRow">
+                            <property name="visible">False</property>
                             <property name="title" translatable="yes">立即升级</property>
-                            <property name="subtitle" translatable="yes">下载签名制品并应用（需确认）</property>
                             <child type="suffix">
                               <object class="GtkButton" id="agentos_ota_apply_button">
+                                <property name="visible">False</property>
                                 <property name="label" translatable="yes">立即升级</property>
-                                <property name="valign">center</property>
                                 <signal name="clicked" handler="on_agentos_ota_apply_clicked" swapped="yes"/>
                               </object>
                             </child>
