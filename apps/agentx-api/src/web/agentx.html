@@ -284,6 +284,152 @@ nav.tabs button.active::after {
   border-radius: 2px;
   background: var(--accent);
 }
+
+/* llm-panel.css · CC Switch list */
+/* AgentX LLM panel · CC Switch–style (list-first) · AgentOS tokens */
+.llm-status {
+  border: 1px solid rgba(61, 245, 154, 0.25);
+  background: rgba(61, 245, 154, 0.08);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dim, #86868B);
+}
+.llm-status strong {
+  color: var(--accent, #3DF59A);
+  font-size: 13px;
+  display: block;
+  margin-bottom: 4px;
+}
+.llm-toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.llm-toolbar select,
+.llm-form input,
+.llm-form select {
+  width: 100%;
+  background: var(--bg0, #0C0B0A);
+  border: 1px solid var(--line, #3A3A3C);
+  color: var(--text, #F5F5F7);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.llm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.llm-card {
+  border: 1px solid var(--line, #3A3A3C);
+  background: var(--panel2, #2C2C2E);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: start;
+}
+.llm-card.enabled {
+  border-color: rgba(61, 245, 154, 0.45);
+  box-shadow: 0 0 0 1px rgba(61, 245, 154, 0.12);
+}
+.llm-card .title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text, #F5F5F7);
+}
+.llm-card .meta {
+  font-size: 11px;
+  color: var(--dim, #86868B);
+  margin-top: 4px;
+  line-height: 1.4;
+  word-break: break-all;
+}
+.llm-badge {
+  display: inline-block;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  margin-right: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--dim, #86868B);
+}
+.llm-badge.on {
+  background: rgba(61, 245, 154, 0.2);
+  color: var(--accent, #3DF59A);
+}
+.llm-card .actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 72px;
+}
+.llm-card .actions button,
+.llm-toolbar button,
+.llm-form button {
+  border: 0;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  background: var(--line, #3A3A3C);
+  color: var(--text, #F5F5F7);
+}
+.llm-card .actions button.primary,
+.llm-toolbar button.primary,
+.llm-form button.primary {
+  background: var(--accent, #3DF59A);
+  color: var(--accent-ink, #0C0B0A);
+  font-weight: 600;
+}
+.llm-card .actions button.danger {
+  background: rgba(239, 111, 44, 0.25);
+  color: #ffb48a;
+}
+.llm-form {
+  border-top: 1px solid var(--line, #3A3A3C);
+  padding-top: 12px;
+  margin-top: 4px;
+}
+.llm-form h3 {
+  font-size: 13px;
+  margin-bottom: 8px;
+  color: var(--text, #F5F5F7);
+}
+.llm-form label {
+  display: block;
+  font-size: 11px;
+  color: var(--dim, #86868B);
+  margin: 6px 0 4px;
+}
+.llm-form .row-btns {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.llm-form.hidden { display: none; }
+.llm-empty {
+  font-size: 12px;
+  color: var(--dim, #86868B);
+  padding: 16px 8px;
+  text-align: center;
+}
+.llm-fb {
+  font-size: 12px;
+  color: var(--dim, #86868B);
+  min-height: 1.2em;
+  margin-top: 8px;
+}
+
 </style>
 </head>
 <body>
@@ -343,28 +489,9 @@ nav.tabs button.active::after {
       </div>
     </section>
 
-    <!-- 模型 · LLM -->
+    <!-- 模型 · LLM · CC Switch 风格（SPEC 2026-07-19 · 只调 /api/v1/ax/llm/*） -->
     <section class="page" id="page-llm">
-      <h2>模型配置</h2>
-      <label>协议</label>
-      <div class="seg" id="llm-proto-seg">
-        <button type="button" data-proto="openai_chat" class="active">OpenAI</button>
-        <button type="button" data-proto="openai_responses">Responses</button>
-        <button type="button" data-proto="anthropic">Anthropic</button>
-      </div>
-      <select id="llm-proto" style="display:none">
-        <option value="openai_chat">OpenAI Chat</option>
-        <option value="openai_responses">OpenAI Responses</option>
-        <option value="anthropic">Anthropic</option>
-      </select>
-      <label>Base URL</label>
-      <input id="llm-url" placeholder="https://api.openai.com/v1"/>
-      <label>Model</label>
-      <input id="llm-model" placeholder="gpt-4o"/>
-      <label>API Key</label>
-      <input id="llm-key" type="password" placeholder="留空保持不变"/>
-      <button class="btn primary row" type="button" id="btn-llm-save">保存</button>
-      <p class="hint" id="llm-fb"></p>
+      <!-- filled by AgentOsLlmPanel -->
     </section>
   </main>
 
@@ -401,6 +528,371 @@ async function api(method, path, body) {
   return j;
 }
 
+
+/**
+ * AgentOS · AgentX LLM panel (CC Switch–style)
+ * Only calls SPEC APIs under /api/v1/ax/llm/* — never writes llm.json.
+ * Spec: delivery/SPEC_AgentOS_X_LLM配置优化_CCSwitch对标_后端UI分工_2026-07-19.md
+ *
+ * Usage:
+ *   AgentOsLlmPanel.mount(document.getElementById("page-llm"), { api, banner });
+ *   api(method, path, body?) → Promise<json>
+ */
+(function (global) {
+  "use strict";
+
+  const PATH = {
+    status: "/api/v1/ax/llm/status",
+    presets: "/api/v1/ax/llm/presets",
+    profiles: "/api/v1/ax/llm/profiles",
+    enable: (id) => `/api/v1/ax/llm/profiles/${encodeURIComponent(id)}/enable`,
+    del: (id) => `/api/v1/ax/llm/profiles/${encodeURIComponent(id)}`,
+    test: "/api/v1/ax/llm/test",
+    oauthLogin: "/api/v1/ax/llm/oauth/login",
+    oauthLogout: "/api/v1/ax/llm/oauth/logout",
+  };
+
+  function el(html) {
+    const t = document.createElement("template");
+    t.innerHTML = html.trim();
+    return t.content.firstChild;
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function mount(root, opts) {
+    if (!root) throw new Error("AgentOsLlmPanel: root required");
+    const api = opts.api;
+    const banner = opts.banner || function () {};
+    const onConfigured = opts.onConfigured || function () {};
+
+    root.innerHTML = "";
+    root.appendChild(
+      el(`
+      <div class="llm-root">
+        <h2>模型配置</h2>
+        <p class="hint" style="margin-bottom:10px">对标 CC Switch：列表启用 · 预设添加 · API Key / 登录双轨 · 不落密钥到界面</p>
+        <div class="llm-status" id="llm-status-box"><strong>加载中…</strong></div>
+        <div class="llm-toolbar">
+          <select id="llm-preset-sel" title="预设"></select>
+          <button type="button" class="primary" id="llm-btn-add">添加配置</button>
+          <button type="button" id="llm-btn-refresh">刷新</button>
+        </div>
+        <div class="llm-list" id="llm-list"></div>
+        <div class="llm-form hidden" id="llm-form">
+          <h3 id="llm-form-title">添加 / 编辑</h3>
+          <label>ID</label>
+          <input id="llm-f-id" placeholder="deepseek" autocomplete="off"/>
+          <label>名称</label>
+          <input id="llm-f-name" placeholder="DeepSeek" autocomplete="off"/>
+          <label>协议</label>
+          <select id="llm-f-protocol">
+            <option value="openai_chat">openai_chat</option>
+            <option value="openai_responses">openai_responses</option>
+            <option value="anthropic">anthropic</option>
+          </select>
+          <label>Base URL</label>
+          <input id="llm-f-url" placeholder="https://api.example.com/v1"/>
+          <label>Model</label>
+          <input id="llm-f-model" placeholder="model-id"/>
+          <label>鉴权</label>
+          <select id="llm-f-auth">
+            <option value="api_key">api_key</option>
+            <option value="oauth">oauth</option>
+          </select>
+          <label>API Key（留空保持不变）</label>
+          <input id="llm-f-key" type="password" placeholder="sk-… 或留空" autocomplete="off"/>
+          <div class="row-btns">
+            <button type="button" class="primary" id="llm-f-save">保存</button>
+            <button type="button" id="llm-f-save-enable">保存并启用</button>
+            <button type="button" id="llm-f-cancel">取消</button>
+          </div>
+        </div>
+        <p class="llm-fb" id="llm-fb"></p>
+      </div>
+    `)
+    );
+
+    const $ = (id) => root.querySelector("#" + id);
+    let presets = [];
+    let profiles = [];
+    let editingId = null;
+
+    function fb(msg) {
+      const n = $("llm-fb");
+      if (n) n.textContent = msg || "";
+    }
+
+    function fillPresets(list) {
+      presets = list || [];
+      const sel = $("llm-preset-sel");
+      sel.innerHTML = "";
+      const o0 = document.createElement("option");
+      o0.value = "";
+      o0.textContent = "选择预设…";
+      sel.appendChild(o0);
+      presets.forEach((p) => {
+        const o = document.createElement("option");
+        o.value = p.preset_id;
+        o.textContent = `${p.name} (${p.auth})`;
+        sel.appendChild(o);
+      });
+    }
+
+    function applyPresetToForm(presetId) {
+      const p = presets.find((x) => x.preset_id === presetId);
+      if (!p) return;
+      $("llm-f-id").value = (p.preset_id || "").replace(/_api$|_oauth$/g, "") || p.preset_id;
+      $("llm-f-name").value = p.name || "";
+      $("llm-f-protocol").value = p.protocol || "openai_chat";
+      $("llm-f-url").value = p.base_url || "";
+      $("llm-f-model").value = p.model || "";
+      $("llm-f-auth").value = p.auth || "api_key";
+      $("llm-f-key").value = "";
+    }
+
+    function showForm(show, title) {
+      $("llm-form").classList.toggle("hidden", !show);
+      if (title) $("llm-form-title").textContent = title;
+    }
+
+    function renderStatus(st) {
+      const box = $("llm-status-box");
+      if (!st || !st.configured) {
+        box.innerHTML =
+          "<strong>尚未配置模型</strong>请从预设添加配置并启用。对话需要可用凭证。";
+        onConfigured(false);
+        return;
+      }
+      const cred = st.has_credential ? "凭证就绪" : "凭证未就绪";
+      box.innerHTML = `<strong>当前启用 · ${esc(st.enabled_name || st.enabled_profile_id || "—")}</strong>
+        ${esc(st.auth)} · ${esc(st.model)} · ${esc(cred)}<br/>
+        <span style="opacity:.85">${esc(st.base_url || "")}</span>`;
+      onConfigured(!!st.has_credential);
+    }
+
+    function renderList() {
+      const list = $("llm-list");
+      list.innerHTML = "";
+      if (!profiles.length) {
+        list.appendChild(el('<div class="llm-empty">还没有配置。选预设后点「添加配置」。</div>'));
+        return;
+      }
+      profiles.forEach((p) => {
+        const card = el(`
+          <div class="llm-card ${p.enabled ? "enabled" : ""}" data-id="${esc(p.id)}">
+            <div>
+              <div class="title">${esc(p.name || p.id)}
+                ${p.enabled ? '<span class="llm-badge on">启用中</span>' : ""}
+                <span class="llm-badge">${esc(p.auth)}</span>
+              </div>
+              <div class="meta">
+                ${esc(p.model)} · ${esc(p.protocol)}<br/>
+                ${esc(p.base_url)}<br/>
+                ${
+                  p.auth === "oauth"
+                    ? p.oauth_logged_in
+                      ? "OAuth 已登录"
+                      : "OAuth 未登录"
+                    : p.has_api_key
+                      ? "API Key 已配置"
+                      : "API Key 未配置"
+                }
+              </div>
+            </div>
+            <div class="actions">
+              ${p.enabled ? "" : '<button type="button" class="primary act-enable">启用</button>'}
+              <button type="button" class="act-edit">编辑</button>
+              <button type="button" class="act-test">测试</button>
+              ${
+                p.auth === "oauth"
+                  ? p.oauth_logged_in
+                    ? '<button type="button" class="act-oauth-out">登出</button>'
+                    : '<button type="button" class="primary act-oauth-in">登录</button>'
+                  : ""
+              }
+              <button type="button" class="danger act-del">删除</button>
+            </div>
+          </div>
+        `);
+        const id = p.id;
+        card.querySelector(".act-enable")?.addEventListener("click", () => doEnable(id));
+        card.querySelector(".act-edit")?.addEventListener("click", () => openEdit(p));
+        card.querySelector(".act-test")?.addEventListener("click", () => doTest(id));
+        card.querySelector(".act-del")?.addEventListener("click", () => doDelete(id));
+        card.querySelector(".act-oauth-in")?.addEventListener("click", () => doOauthLogin(id));
+        card.querySelector(".act-oauth-out")?.addEventListener("click", () => doOauthLogout(id));
+        list.appendChild(card);
+      });
+    }
+
+    async function reload() {
+      fb("");
+      try {
+        const [st, pr, pf] = await Promise.all([
+          api("GET", PATH.status).catch(() => null),
+          api("GET", PATH.presets).catch(() => []),
+          api("GET", PATH.profiles).catch(() => []),
+        ]);
+        fillPresets(Array.isArray(pr) ? pr : pr?.presets || []);
+        profiles = Array.isArray(pf) ? pf : pf?.profiles || [];
+        renderStatus(st);
+        renderList();
+      } catch (e) {
+        fb(e.message || String(e));
+        banner("模型配置加载失败：" + (e.message || e), false);
+      }
+    }
+
+    function openEdit(p) {
+      editingId = p.id;
+      $("llm-f-id").value = p.id;
+      $("llm-f-id").readOnly = true;
+      $("llm-f-name").value = p.name || "";
+      $("llm-f-protocol").value = p.protocol || "openai_chat";
+      $("llm-f-url").value = p.base_url || "";
+      $("llm-f-model").value = p.model || "";
+      $("llm-f-auth").value = p.auth || "api_key";
+      $("llm-f-key").value = "";
+      showForm(true, "编辑 · " + (p.name || p.id));
+    }
+
+    function openAdd() {
+      editingId = null;
+      $("llm-f-id").readOnly = false;
+      const pid = $("llm-preset-sel").value;
+      if (pid) applyPresetToForm(pid);
+      else {
+        $("llm-f-id").value = "";
+        $("llm-f-name").value = "";
+        $("llm-f-protocol").value = "openai_chat";
+        $("llm-f-url").value = "";
+        $("llm-f-model").value = "";
+        $("llm-f-auth").value = "api_key";
+        $("llm-f-key").value = "";
+      }
+      showForm(true, "添加配置");
+    }
+
+    async function saveProfile(enable) {
+      const id = $("llm-f-id").value.trim();
+      const name = $("llm-f-name").value.trim() || id;
+      if (!id) {
+        fb("请填写 ID");
+        return;
+      }
+      const body = {
+        id,
+        name,
+        protocol: $("llm-f-protocol").value,
+        base_url: $("llm-f-url").value.trim(),
+        model: $("llm-f-model").value.trim(),
+        auth: $("llm-f-auth").value,
+        enable: !!enable,
+      };
+      const preset = $("llm-preset-sel").value;
+      if (preset && !editingId) body.preset_id = preset;
+      const key = $("llm-f-key").value;
+      if (key) body.api_key = key;
+      // omit api_key when empty → keep existing (SPEC)
+      try {
+        await api("POST", PATH.profiles, body);
+        banner(enable ? "已保存并启用" : "已保存", true);
+        showForm(false);
+        $("llm-f-key").value = "";
+        await reload();
+      } catch (e) {
+        banner("保存失败：" + e.message, false);
+        fb(e.message);
+      }
+    }
+
+    async function doEnable(id) {
+      try {
+        await api("POST", PATH.enable(id), {});
+        banner("已切换启用：" + id, true);
+        await reload();
+      } catch (e) {
+        banner("启用失败：" + e.message, false);
+      }
+    }
+
+    async function doTest(id) {
+      fb("测试中…");
+      try {
+        const r = await api("POST", PATH.test, { profile_id: id });
+        const ok = r && (r.ok === true || r.success === true || r.status === "ok");
+        const msg = (r && (r.message || r.detail || r.error)) || (ok ? "连通正常" : JSON.stringify(r));
+        fb(msg);
+        banner(ok ? "测连接成功" : "测连接：" + msg, !!ok);
+      } catch (e) {
+        fb(e.message);
+        banner("测连接失败：" + e.message, false);
+      }
+    }
+
+    async function doDelete(id) {
+      if (!confirm("删除配置 " + id + "？")) return;
+      try {
+        await api("DELETE", PATH.del(id));
+        banner("已删除 " + id, true);
+        await reload();
+      } catch (e) {
+        banner("删除失败：" + e.message, false);
+      }
+    }
+
+    async function doOauthLogin(id) {
+      try {
+        const r = await api("POST", PATH.oauthLogin, { profile_id: id });
+        const msg =
+          (r && (r.message || r.user_code || r.verification_uri || r.error)) ||
+          JSON.stringify(r);
+        fb(typeof msg === "string" ? msg : JSON.stringify(msg));
+        banner("OAuth：" + (r?.status || "started"), true);
+        await reload();
+      } catch (e) {
+        banner("OAuth 登录：" + e.message, false);
+        fb(e.message);
+      }
+    }
+
+    async function doOauthLogout(id) {
+      try {
+        await api("POST", PATH.oauthLogout, { profile_id: id });
+        banner("已登出 OAuth", true);
+        await reload();
+      } catch (e) {
+        banner("登出失败：" + e.message, false);
+      }
+    }
+
+    $("llm-btn-add").onclick = openAdd;
+    $("llm-btn-refresh").onclick = () => reload();
+    $("llm-preset-sel").onchange = () => {
+      if ($("llm-preset-sel").value) {
+        openAdd();
+        applyPresetToForm($("llm-preset-sel").value);
+      }
+    };
+    $("llm-f-save").onclick = () => saveProfile(false);
+    $("llm-f-save-enable").onclick = () => saveProfile(true);
+    $("llm-f-cancel").onclick = () => showForm(false);
+
+    reload();
+    return { reload };
+  }
+
+  global.AgentOsLlmPanel = { mount, PATH };
+})(typeof window !== "undefined" ? window : globalThis);
+
+
 function showTab(name) {
   // map legacy tabs → host
   if (name === "system" || name === "network" || name === "ssh") name = "host";
@@ -418,7 +910,20 @@ document.querySelectorAll("#tabs button").forEach(btn => {
   btn.onclick = () => showTab(btn.dataset.tab);
 });
 
-function addBubble(text, who) {
+function async function loadLlm() {
+  if (window.__llmPanel && window.__llmPanel.reload) {
+    window.__llmPanel.reload();
+  } else if (window.AgentOsLlmPanel) {
+    window.__llmPanel = AgentOsLlmPanel.mount(document.getElementById("page-llm"), {
+      api,
+      banner,
+      onConfigured: (ok) => setLlmCta(!ok),
+    });
+  }
+  refreshLlmPresence();
+}
+
+addBubble(text, who) {
   const d = document.createElement("div");
   d.className = "bubble " + who;
   d.textContent = text;
@@ -599,8 +1104,10 @@ function setLlmCta(show) {
 
 async function refreshLlmPresence() {
   try {
-    const j = await api("GET", "/api/v1/ax/llm-config");
-    const has = !!(j.has_api_key || j.configured);
+    let j = null;
+    try { j = await api("GET", "/api/v1/ax/llm/status"); } catch (_) {}
+    if (!j) j = await api("GET", "/api/v1/ax/llm-config");
+    const has = !!(j.has_credential || j.has_api_key || j.configured);
     setLlmCta(!has);
     return j;
   } catch (_) {
@@ -609,42 +1116,6 @@ async function refreshLlmPresence() {
   }
 }
 
-document.querySelectorAll("#llm-proto-seg button").forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll("#llm-proto-seg button").forEach(b => b.classList.remove("active"));
-    btn.classList.add("active");
-    document.getElementById("llm-proto").value = btn.dataset.proto;
-  };
-});
-
-async function loadLlm() {
-  try {
-    const j = (await refreshLlmPresence()) || await api("GET", "/api/v1/ax/llm-config");
-    if (j && j.protocol) {
-      document.getElementById("llm-proto").value = j.protocol;
-      document.querySelectorAll("#llm-proto-seg button").forEach(b => {
-        b.classList.toggle("active", b.dataset.proto === j.protocol);
-      });
-    }
-    if (j) {
-      document.getElementById("llm-url").value = j.base_url || "";
-      document.getElementById("llm-model").value = j.model || "";
-      document.getElementById("llm-fb").textContent = j.has_api_key
-        ? "密钥已配置 · 留空保持不变 · 可随时改"
-        : "未配置密钥 · 填好后点保存";
-    }
-  } catch (e) {
-    document.getElementById("llm-fb").textContent = e.message;
-  }
-}
-document.getElementById("btn-llm-save").onclick = async () => {
-  try {
-    const body = {
-      protocol: document.getElementById("llm-proto").value,
-      base_url: document.getElementById("llm-url").value.trim(),
-      model: document.getElementById("llm-model").value.trim(),
-      api_key: document.getElementById("llm-key").value || "",
-    };
     await api("POST", "/api/v1/ax/llm-config", body);
     banner("模型已保存", true);
     document.getElementById("llm-key").value = "";
