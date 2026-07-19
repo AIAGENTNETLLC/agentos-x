@@ -2952,11 +2952,30 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             force_downgrade,
             allow_unsigned,
         } => {
-            let identity_bootstrap = IdentityBootstrap::new(home.join("identity"));
-            let current_version = identity_bootstrap
-                .load()
-                .map(|id| id.version.clone())
-                .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
+            // T1: disk stamps beat identity (often stuck at 1.0.0)
+            let current_version = {
+                let mut v = None;
+                for stamp in [
+                    std::path::Path::new("/opt/agentx/version"),
+                    std::path::Path::new("/etc/agentx/version"),
+                    home.join("version").as_path(),
+                ] {
+                    if let Ok(s) = std::fs::read_to_string(stamp) {
+                        let s = s.trim().to_string();
+                        if !s.is_empty() {
+                            v = Some(s);
+                            break;
+                        }
+                    }
+                }
+                v.or_else(|| {
+                    IdentityBootstrap::new(home.join("identity"))
+                        .load()
+                        .ok()
+                        .map(|id| id.version)
+                })
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+            };
 
             let mut executor = UpgradeExecutor::new(home.clone());
             if let Some(pkg) = package.as_ref() {
@@ -3008,6 +3027,12 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
 
             let result = executor.execute()?;
             println!("Upgrade completed: {:?}", result.status);
+            // T0: Failed must be non-zero process exit (UI/priv look at $?)
+            let code = product_agentx::upgrade::upgrade_process_exit_code(&result.status);
+            if code != 0 {
+                eprintln!("upgrade: status={:?} — exiting {}", result.status, code);
+                std::process::exit(code);
+            }
         }
         Commands::Rollback => {
             let mut executor = UpgradeExecutor::new(home.clone());

@@ -21,6 +21,29 @@ pub enum UpgradeStatus {
     RolledBack,
 }
 
+/// Process exit code for CLI after upgrade execute (T0).
+/// Completed → 0; any other status (Failed, etc.) → 1.
+pub fn upgrade_process_exit_code(status: &UpgradeStatus) -> i32 {
+    match status {
+        UpgradeStatus::Completed => 0,
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod upgrade_exit_code_tests {
+    use super::*;
+    #[test]
+    fn completed_is_zero() {
+        assert_eq!(upgrade_process_exit_code(&UpgradeStatus::Completed), 0);
+    }
+    #[test]
+    fn failed_is_one() {
+        assert_eq!(upgrade_process_exit_code(&UpgradeStatus::Failed), 1);
+    }
+}
+
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UpgradePlan {
     pub plan_id: String,

@@ -445,7 +445,7 @@ AGENTOS_OTA_CHANNEL=stable
 AGENTOS_OTA_PUBKEYS=/etc/agentx/ota/pubkeys.ed25519
 EOF
 sudo chmod 644 "$WORK_DIR/rootfs/etc/agentx/ota.env"
-AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.2.0}"
+AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.21}"
 sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx"
 echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/runtime.version" >/dev/null
 echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/version" >/dev/null

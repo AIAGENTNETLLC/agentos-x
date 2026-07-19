@@ -468,7 +468,7 @@ do
     break
   fi
 done
-AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.2.0}"
+AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.21}"
 echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/runtime.version" >/dev/null
 echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/version" >/dev/null
 sudo install -D -m 755 "$SELF_DIR/agentos-disable-ubuntu-update-surface.sh" \
@@ -642,6 +642,50 @@ do
   fi
 done
 
+# UI meta-lib: agentx-llm-config (OAuth device pairing · dual-track with OTA 1.3.14+)
+_LLM_UI="${AGENTOS_SOURCES_LLM_UI:-}"
+for _cand in \
+  "$_LLM_UI" \
+  "$HOME/github-company/AgentOS-Sources/components/ui/agentx-llm-config" \
+  "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui/agentx-llm-config" \
+  "/Users/kentlee/project/AgentOS-Sources/components/ui/agentx-llm-config"
+do
+  if [ -n "$_cand" ] && [ -x "$_cand/bin/agentos-llm-config" ]; then
+    sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/ui/agentx-llm-config/bin" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/ui/agentx-llm-config/web" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/preinstall/org.agentnet.agentos-x.llm-config.ui" \
+      "$WORK_DIR/rootfs/usr/share/applications" \
+      "$WORK_DIR/rootfs/usr/local/bin"
+    sudo install -m 755 "$_cand/bin/agentos-llm-config" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/ui/agentx-llm-config/bin/agentos-llm-config"
+    sudo ln -sfn /usr/share/agentos-x/ui/agentx-llm-config/bin/agentos-llm-config \
+      "$WORK_DIR/rootfs/usr/local/bin/agentos-llm-config"
+    sudo install -m 644 "$_cand/AGPK_MANIFEST.json" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/ui/agentx-llm-config/" 2>/dev/null || true
+    sudo install -m 644 "$_cand/agent-commands.json" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/ui/agentx-llm-config/" 2>/dev/null || true
+    sudo install -m 644 "$_cand/contract.json" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/ui/agentx-llm-config/" 2>/dev/null || true
+    if [ -f "$_cand/templates/agentos-llm-config.desktop" ]; then
+      sudo install -m 644 "$_cand/templates/agentos-llm-config.desktop" \
+        "$WORK_DIR/rootfs/usr/share/applications/agentos-llm-config.desktop"
+    fi
+    if [ -f "$_cand/web/llm-panel.js" ]; then
+      sudo install -m 644 "$_cand/web/llm-panel.js" \
+        "$WORK_DIR/rootfs/usr/share/agentos-x/ui/agentx-llm-config/web/"
+      sudo install -m 644 "$_cand/web/llm-panel.css" \
+        "$WORK_DIR/rootfs/usr/share/agentos-x/ui/agentx-llm-config/web/" 2>/dev/null || true
+    fi
+    sudo install -m 644 "$_cand/AGPK_MANIFEST.json" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/preinstall/org.agentnet.agentos-x.llm-config.ui/" 2>/dev/null || true
+    printf '%s\n' \
+      '{"package_id":"org.agentnet.agentos-x.llm-config.ui","version":"0.6.0","immutable":true,"source":"system_preinstall","ota":"1.3.14"}' \
+      | sudo tee "$WORK_DIR/rootfs/usr/share/agentos-x/preinstall/org.agentnet.agentos-x.llm-config.ui/preinstall.json" >/dev/null
+    echo "  agentx-llm-config 0.6.0 baked from $_cand"
+    break
+  fi
+done
+
 # UI meta-lib: settings-shell zh_CN desktop overlays + gettext .mo into control-center LOCALEDIR
 _SHELL_UI="${AGENTOS_SOURCES_SETTINGS_SHELL:-}"
 for _cand in \
@@ -704,6 +748,7 @@ _UI_COMP_ROOT="${AGENTOS_SOURCES_UI_ROOT:-}"
 for _root in \
   "$_UI_COMP_ROOT" \
   "$HOME/github-company/AgentOS-Sources/components/ui" \
+  "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui" \
   "/Users/kentlee/github-company/AgentOS-Sources/components/ui"
 do
   [ -n "$_root" ] && [ -d "$_root" ] || continue
