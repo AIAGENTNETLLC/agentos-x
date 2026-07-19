@@ -6,8 +6,9 @@ AgentOS X 的全部开发从此在本仓进行，不再回 monorepo。
 ## 🔴 文档外暴露政策（最高优先级）
 
 > 🔴 **三条铁律（2026-07-18）**：双轨同步 OTA⟷ISO · 发版只走公开签名 OTA · 系统更新独立定制（非 apt）。  
-> 真源 monorepo：`delivery/SOP_AgentOS_X_OTA与ISO同源同步_2026-07-18.md`（若本仓在 monorepo 外，仍以 monorepo delivery 为准）。
-
+> 真源 monorepo：`delivery/SOP_AgentOS_X_OTA与ISO同源同步_2026-07-18.md`（若本仓在 monorepo 外，仍以 monorepo delivery 为准）。  
+> 🔴 **每次开发强制技能**：monorepo `.grok/skills/agentnet-system-dev-flow/SKILL.md`（`/agentnet-system-dev-flow`）— **任何升级只走公开 OTA** · **验证完宇回退** · 禁未批准现机落地。  
+> 🔴 **分工（kent 2026-07-19）**：本仓 **系统服务 / OTA / bake / runtime / API** 为主开发面；**Desktop UI** 交 UI 工程师。落地即 **commit + push**（`main` → Forgejo），禁止堆未推改动。
 
 本仓有公开远端（GitHub）。**只准公开：使用说明 + 故障排查指南**（`docs/` 下中英文档）。
 内部设计稿、架构决策、契约对账、施工方案、工作记忆、delivery gate 报告——**一律不进本仓、不外暴露**。

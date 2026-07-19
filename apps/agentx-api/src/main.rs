@@ -141,6 +141,9 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/ota/status", get(agentx_ota_status))
         .route("/api/v1/ax/ota/check", get(agentx_ota_check))
         .route("/api/v1/ax/ota/apply", post(agentx_ota_apply))
+        .route("/api/v1/ax/ota/base/status", get(agentx_ota_base_status))
+        .route("/api/v1/ax/ota/base/check", get(agentx_ota_base_check))
+        .route("/api/v1/ax/ota/base/apply", post(agentx_ota_base_apply))
         .route("/api/v1/ax/agents", post(create_agent))
         .route("/api/v1/ax/agents/:agent_id/bind", post(bind_agent))
         .route(
@@ -1261,6 +1264,71 @@ async fn agentx_ota_apply(
     let force = body.force_downgrade;
     let result = tokio::task::spawn_blocking(move || {
         product_agentx::ota_product::apply_update(&home, force)
+    })
+    .await;
+    match result {
+        Ok(Ok(v)) => (StatusCode::OK, Json(serde_json::to_value(v).unwrap_or_default())).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string(), "message": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/v1/ax/ota/base/status — 底座安全包频道（agentos-base）
+async fn agentx_ota_base_status(State(state): State<AppState>) -> impl IntoResponse {
+    let view = product_agentx::ota_product::ota_base_status(&state.storage_path);
+    (StatusCode::OK, Json(serde_json::to_value(view).unwrap_or_default())).into_response()
+}
+
+/// GET /api/v1/ax/ota/base/check — 检查 agentos-base 是否有新版本
+async fn agentx_ota_base_check(State(state): State<AppState>) -> impl IntoResponse {
+    let home = state.storage_path.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        product_agentx::ota_product::check_for_base_update(&home)
+    })
+    .await;
+    match result {
+        Ok(Ok(v)) => (StatusCode::OK, Json(serde_json::to_value(v).unwrap_or_default())).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": e.to_string(), "ok": false })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/v1/ax/ota/base/apply — 应用底座安全包（内核/tar/ntfs · 可能需重启）
+async fn agentx_ota_base_apply(
+    State(state): State<AppState>,
+    Json(body): Json<OtaApplyBody>,
+) -> impl IntoResponse {
+    if !body.confirm {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "confirm_required",
+                "message": "POST body 必须含 confirm:true 才会执行 base-security OTA"
+            })),
+        )
+            .into_response();
+    }
+    let home = state.storage_path.clone();
+    let force = body.force_downgrade;
+    let result = tokio::task::spawn_blocking(move || {
+        product_agentx::ota_product::apply_base_update(&home, force)
     })
     .await;
     match result {

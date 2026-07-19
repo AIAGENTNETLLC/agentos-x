@@ -16,6 +16,10 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_OTA_BASE_URL: &str = "https://downloads.aiagentnet.cloud/ota";
 pub const DEFAULT_PRODUCT: &str = "agentx-runtime";
 pub const DEFAULT_CHANNEL: &str = "stable";
+/// 底座安全包频道（内核 / tar / ntfs 等 · 与 runtime 并列）。
+pub const DEFAULT_BASE_PRODUCT: &str = "agentos-base";
+pub const DEFAULT_BASE_CHANNEL: &str = "stable";
+pub const BASE_SECURITY_VERSION_REL: &str = "base-security.version";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OtaSourceConfig {
@@ -48,6 +52,16 @@ impl OtaSourceConfig {
         }
     }
 
+    /// 底座安全包发布源（product=`agentos-base`）。
+    pub fn base_security_from_env() -> Self {
+        let mut s = Self::from_env();
+        s.product = std::env::var("AGENTOS_OTA_BASE_PRODUCT")
+            .unwrap_or_else(|_| DEFAULT_BASE_PRODUCT.to_string());
+        s.channel = std::env::var("AGENTOS_OTA_BASE_CHANNEL")
+            .unwrap_or_else(|_| DEFAULT_BASE_CHANNEL.to_string());
+        s
+    }
+
     pub fn latest_index_url(&self) -> String {
         format!(
             "{}/{}/{}/latest.json",
@@ -55,6 +69,16 @@ impl OtaSourceConfig {
             self.product,
             self.channel
         )
+    }
+
+    /// CDN 制品本地缓存文件名（与 publish 脚本前缀约定一致）。
+    pub fn artifact_local_name(&self, version: &str) -> String {
+        let prefix = if self.product == DEFAULT_PRODUCT {
+            "agentx".to_string()
+        } else {
+            self.product.clone()
+        };
+        format!("{prefix}-{version}.tar.gz")
     }
 }
 
@@ -170,6 +194,21 @@ pub fn current_installed_version(home: &Path) -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// 底座安全包本机版本：`$AGENTX_HOME/base-security.version` → `/etc/agentx/…` → `0.0.0`。
+pub fn current_base_security_version(home: &Path) -> String {
+    for p in [
+        home.join(BASE_SECURITY_VERSION_REL),
+        PathBuf::from("/etc/agentx/base-security.version"),
+    ] {
+        if let Ok(v) = std::fs::read_to_string(&p).map(|s| s.trim().to_string()) {
+            if !v.is_empty() {
+                return v;
+            }
+        }
+    }
+    "0.0.0".to_string()
+}
+
 pub fn ota_status(home: &Path) -> OtaStatusView {
     let source = OtaSourceConfig::from_env();
     let bin = home.join("bin").join(if cfg!(windows) {
@@ -188,6 +227,26 @@ pub fn ota_status(home: &Path) -> OtaStatusView {
         pubkeys_present: source.pubkeys_path.is_file(),
         source,
         decision: "installed_instances_upgrade_via_ota_only",
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OtaBaseStatusView {
+    pub source: OtaSourceConfig,
+    pub current_version: String,
+    pub pubkeys_present: bool,
+    pub decision: &'static str,
+    pub kind: &'static str,
+}
+
+pub fn ota_base_status(home: &Path) -> OtaBaseStatusView {
+    let source = OtaSourceConfig::base_security_from_env();
+    OtaBaseStatusView {
+        current_version: current_base_security_version(home),
+        pubkeys_present: source.pubkeys_path.is_file(),
+        source,
+        decision: "base_security_via_signed_ota_only",
+        kind: "base-security",
     }
 }
 
@@ -227,88 +286,28 @@ pub fn fetch_latest_index(source: &OtaSourceConfig) -> Result<OtaReleaseIndex, O
     Ok(idx)
 }
 
-/// 检查是否有可用更新（相对 current_version）。
-pub fn check_for_update(home: &Path) -> Result<OtaCheckResult, OtaProductError> {
-    let source = OtaSourceConfig::from_env();
-    let current = current_installed_version(home);
-    let index_url = source.latest_index_url();
-    let latest = match fetch_latest_index(&source) {
-        Ok(l) => l,
-        Err(e) => {
-            return Ok(OtaCheckResult {
-                update_available: false,
-                current_version: current,
-                latest: None,
-                latest_index_url: index_url,
-                blocked: true,
-                blocked_reason: Some(e.to_string()),
-                message: format!("无法从发布源读取更新：{e}"),
-            });
-        }
-    };
-
-    // 验签公钥是否存在（不下载制品）
-    let pubkeys_ok = source.pubkeys_path.is_file();
-    if !pubkeys_ok {
-        return Ok(OtaCheckResult {
-            update_available: false,
-            current_version: current,
-            latest: Some(latest),
-            latest_index_url: index_url,
-            blocked: true,
-            blocked_reason: Some("ota_pubkeys_missing".into()),
-            message: format!(
-                "缺少验签公钥 {}，无法安全升级",
-                source.pubkeys_path.display()
-            ),
-        });
-    }
-
-    // 拒降级语义预检
-    let available = match ota_verify::check_not_downgrade(&latest.to_manifest(), &current, false) {
-        Ok(()) => true,
-        Err(OtaVerifyError::DowngradeRejected { .. }) => false,
-        Err(e) => {
-            return Ok(OtaCheckResult {
-                update_available: false,
-                current_version: current,
-                latest: Some(latest),
-                latest_index_url: index_url,
-                blocked: true,
-                blocked_reason: Some(e.to_string()),
-                message: e.to_string(),
-            });
-        }
-    };
-
-    let message = if available {
-        format!(
-            "发现新版本 {} (build {})，可升级",
-            latest.version, latest.build
-        )
-    } else {
-        format!("已是最新或更高版本（当前 {current}，远端 {}）", latest.version)
-    };
-
-    Ok(OtaCheckResult {
-        update_available: available,
-        current_version: current,
-        latest: Some(latest),
-        latest_index_url: index_url,
-        blocked: false,
-        blocked_reason: None,
-        message,
-    })
-}
-
 /// 下载制品到 home/upgrade_downloads，返回本地路径。
 pub fn download_artifact(
     home: &Path,
     release: &OtaReleaseIndex,
 ) -> Result<PathBuf, OtaProductError> {
+    let source = OtaSourceConfig {
+        base_url: String::new(),
+        product: release.product.clone(),
+        channel: release.channel.clone(),
+        pubkeys_path: PathBuf::new(),
+    };
+    download_artifact_with_source(home, release, &source)
+}
+
+pub fn download_artifact_with_source(
+    home: &Path,
+    release: &OtaReleaseIndex,
+    source: &OtaSourceConfig,
+) -> Result<PathBuf, OtaProductError> {
     let dir = home.join("upgrade_downloads");
     std::fs::create_dir_all(&dir)?;
-    let dest = dir.join(format!("agentx-{}.tar.gz", release.version));
+    let dest = dir.join(source.artifact_local_name(&release.version));
     let client = http_client()?;
     let resp = client
         .get(&release.download_url)
@@ -343,16 +342,108 @@ pub fn download_artifact(
     Ok(dest)
 }
 
-/// 完整应用：check → download → OtaUpgradeContext → UpgradeExecutor::execute。
-pub fn apply_update(home: &Path, force_downgrade: bool) -> Result<OtaApplyResult, OtaProductError> {
+fn check_for_update_with_source(
+    source: &OtaSourceConfig,
+    current: String,
+) -> Result<OtaCheckResult, OtaProductError> {
+    let index_url = source.latest_index_url();
+    let latest = match fetch_latest_index(source) {
+        Ok(l) => l,
+        Err(e) => {
+            return Ok(OtaCheckResult {
+                update_available: false,
+                current_version: current,
+                latest: None,
+                latest_index_url: index_url,
+                blocked: true,
+                blocked_reason: Some(e.to_string()),
+                message: format!("无法从发布源读取更新：{e}"),
+            });
+        }
+    };
+
+    let pubkeys_ok = source.pubkeys_path.is_file();
+    if !pubkeys_ok {
+        return Ok(OtaCheckResult {
+            update_available: false,
+            current_version: current,
+            latest: Some(latest),
+            latest_index_url: index_url,
+            blocked: true,
+            blocked_reason: Some("ota_pubkeys_missing".into()),
+            message: format!(
+                "缺少验签公钥 {}，无法安全升级",
+                source.pubkeys_path.display()
+            ),
+        });
+    }
+
+    let available = match ota_verify::check_not_downgrade(&latest.to_manifest(), &current, false) {
+        Ok(()) => true,
+        Err(OtaVerifyError::DowngradeRejected { .. }) => false,
+        Err(e) => {
+            return Ok(OtaCheckResult {
+                update_available: false,
+                current_version: current,
+                latest: Some(latest),
+                latest_index_url: index_url,
+                blocked: true,
+                blocked_reason: Some(e.to_string()),
+                message: e.to_string(),
+            });
+        }
+    };
+
+    let message = if available {
+        format!(
+            "发现新版本 {} (build {})，可升级",
+            latest.version, latest.build
+        )
+    } else {
+        format!(
+            "已是最新或更高版本（当前 {current}，远端 {}）",
+            latest.version
+        )
+    };
+
+    Ok(OtaCheckResult {
+        update_available: available,
+        current_version: current,
+        latest: Some(latest),
+        latest_index_url: index_url,
+        blocked: false,
+        blocked_reason: None,
+        message,
+    })
+}
+
+/// 检查是否有可用更新（相对 current_version）。
+pub fn check_for_update(home: &Path) -> Result<OtaCheckResult, OtaProductError> {
     let source = OtaSourceConfig::from_env();
-    let from = current_installed_version(home);
-    let release = fetch_latest_index(&source)?;
+    let current = current_installed_version(home);
+    check_for_update_with_source(&source, current)
+}
+
+/// 检查底座安全包更新（product=`agentos-base`）。
+pub fn check_for_base_update(home: &Path) -> Result<OtaCheckResult, OtaProductError> {
+    let source = OtaSourceConfig::base_security_from_env();
+    let current = current_base_security_version(home);
+    check_for_update_with_source(&source, current)
+}
+
+fn apply_update_with_source(
+    home: &Path,
+    source: &OtaSourceConfig,
+    from: String,
+    force_downgrade: bool,
+    version_stamp: &Path,
+) -> Result<OtaApplyResult, OtaProductError> {
+    let release = fetch_latest_index(source)?;
     if !force_downgrade {
         ota_verify::check_not_downgrade(&release.to_manifest(), &from, false)?;
     }
 
-    let package = download_artifact(home, &release)?;
+    let package = download_artifact_with_source(home, &release, source)?;
     let bytes = std::fs::read(&package)?;
     let (pubkeys, _) = ota_verify::load_pubkeys_from_file(&source.pubkeys_path)?;
     ota_verify::verify_ota_chain(
@@ -375,8 +466,7 @@ pub fn apply_update(home: &Path, force_downgrade: bool) -> Result<OtaApplyResult
     let plan_id = plan.plan_id.clone();
     let result: UpgradePlan = executor.execute()?;
 
-    // 写 version 文件便于 status
-    let _ = std::fs::write(home.join("version"), format!("{}\n", release.version));
+    let _ = std::fs::write(version_stamp, format!("{}\n", release.version));
 
     Ok(OtaApplyResult {
         ok: true,
@@ -384,10 +474,40 @@ pub fn apply_update(home: &Path, force_downgrade: bool) -> Result<OtaApplyResult
         to_version: release.version,
         plan_id: Some(plan_id),
         message: format!(
-            "OTA 升级完成：{} → {}（plan {}）",
-            result.from_version, result.to_version, result.plan_id
+            "OTA 升级完成：{} → {}（plan {} · product {}）",
+            result.from_version, result.to_version, result.plan_id, source.product
         ),
     })
+}
+
+/// 完整应用：check → download → OtaUpgradeContext → UpgradeExecutor::execute。
+pub fn apply_update(home: &Path, force_downgrade: bool) -> Result<OtaApplyResult, OtaProductError> {
+    let source = OtaSourceConfig::from_env();
+    let from = current_installed_version(home);
+    apply_update_with_source(home, &source, from, force_downgrade, &home.join("version"))
+}
+
+/// 应用底座安全包 OTA（内核/tar/ntfs 等 · 可能需重启）。
+pub fn apply_base_update(
+    home: &Path,
+    force_downgrade: bool,
+) -> Result<OtaApplyResult, OtaProductError> {
+    let source = OtaSourceConfig::base_security_from_env();
+    let from = current_base_security_version(home);
+    let mut result = apply_update_with_source(
+        home,
+        &source,
+        from,
+        force_downgrade,
+        &home.join(BASE_SECURITY_VERSION_REL),
+    )?;
+    // best-effort system stamp（无 root 时忽略）
+    let _ = std::fs::write(
+        "/etc/agentx/base-security.version",
+        format!("{}\n", result.to_version),
+    );
+    result.message.push_str(" · 若含内核更新请计划重启");
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -405,6 +525,21 @@ mod tests {
         assert_eq!(
             s.latest_index_url(),
             "https://downloads.aiagentnet.cloud/ota/agentx-runtime/stable/latest.json"
+        );
+    }
+
+    #[test]
+    fn base_product_artifact_name() {
+        let s = OtaSourceConfig {
+            base_url: "https://downloads.aiagentnet.cloud/ota".into(),
+            product: "agentos-base".into(),
+            channel: "stable".into(),
+            pubkeys_path: PathBuf::from("/etc/agentx/ota/pubkeys.ed25519"),
+        };
+        assert_eq!(s.artifact_local_name("0.1.0"), "agentos-base-0.1.0.tar.gz");
+        assert_eq!(
+            s.latest_index_url(),
+            "https://downloads.aiagentnet.cloud/ota/agentos-base/stable/latest.json"
         );
     }
 }

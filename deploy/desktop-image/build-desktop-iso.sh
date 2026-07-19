@@ -18,6 +18,14 @@ DISTRO="${DISTRO:-ubuntu}"
 # Prefer Tsinghua for large packages (aliyun often flakes on linux-firmware)
 MIRROR="${MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/ubuntu}"
 KERNEL_PKG="${KERNEL_PKG:-linux-image-generic}"
+# base-security 钉包真源（NEED 内核/tar/ntfs · 与 OTA agentos-base 同源）
+BASE_SECURITY_DIR="${BASE_SECURITY_DIR:-$SELF_DIR/../base-security}"
+if [ -f "$BASE_SECURITY_DIR/package-pins.env" ]; then
+  # shellcheck source=/dev/null
+  source "$BASE_SECURITY_DIR/package-pins.env"
+  # meta 版本可覆盖 debootstrap 默认；实际 ABI 由 install-pinned 钉死
+  KERNEL_PKG="${KERNEL_PKG:-linux-image-generic}"
+fi
 
 BUILD_DIR="${BUILD_DIR:-/home/agentx/ws/agentos-x}"
 AGENTX_BINARY="${AGENTX_BINARY:-$BUILD_DIR/target/release/agentx}"
@@ -136,9 +144,17 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   locale-gen zh_CN.UTF-8 en_US.UTF-8 || locale-gen
   printf "LANG=zh_CN.UTF-8\\n" > /etc/default/locale
   update-locale LANG=zh_CN.UTF-8 || true
+  # base-security 预装：tar + ntfs-3g（版本在 chroot 外 install-pinned 再钉死）
+  apt-get install -y --no-install-recommends tar ntfs-3g || true
   apt-get clean
   rm -rf /var/lib/apt/lists/*
 '
+echo "=== [2c] base-security 钉包（内核/tar/ntfs · OTA 同源）==="
+if [ -x "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh" ] || [ -f "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh" ]; then
+  ROOTFS="$WORK_DIR/rootfs" FLAVOR=desktop bash "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh"
+else
+  echo "WARN: base-security install script missing at $BASE_SECURITY_DIR" >&2
+fi
 for m in dev/pts dev sys proc; do sudo umount -lf "$WORK_DIR/rootfs/$m" 2>/dev/null || true; done
 sudo rm -f "$WORK_DIR/rootfs/usr/sbin/policy-rc.d"
 

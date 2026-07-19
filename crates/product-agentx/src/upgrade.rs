@@ -860,25 +860,89 @@ impl UpgradeExecutor {
             }
         }
 
+        // base-security OTA：含 base/apply.sh 或 base/package-pins.json 时走底座应用（可无 agentx binary）
+        let base_apply = staging_dir.join("base").join("apply.sh");
+        let base_pins = staging_dir.join("base").join("package-pins.json");
+        let is_base_security = base_apply.exists() || base_pins.exists();
+        if is_base_security {
+            #[cfg(unix)]
+            {
+                let flavor = std::env::var("AGENTOS_BASE_OTA_FLAVOR").unwrap_or_else(|_| {
+                    // Desktop 启发式：有 ntfs 钉或 DISPLAY；默认 common+desktop pins via "all"
+                    if Path::new("/usr/bin/gnome-shell").exists()
+                        || Path::new("/usr/bin/gnome-control-center").exists()
+                    {
+                        "desktop".into()
+                    } else {
+                        "server".into()
+                    }
+                });
+                let script = if base_apply.exists() {
+                    base_apply.clone()
+                } else {
+                    // pins only — use system copy if present
+                    PathBuf::from("/usr/local/lib/agentos-base-security/apply-base-security.sh")
+                };
+                if !script.exists() {
+                    return Err(UpgradeError::ApplyFailed(format!(
+                        "base-security apply script missing: {}",
+                        script.display()
+                    )));
+                }
+                let status = std::process::Command::new("bash")
+                    .arg(&script)
+                    .arg(&flavor)
+                    .env("BASE_SECURITY_PINS_JSON", &base_pins)
+                    .env(
+                        "BASE_SECURITY_POOL_DIR",
+                        staging_dir.join("base").join("pool"),
+                    )
+                    .env(
+                        "BASE_SECURITY_VERSION_HOME",
+                        self.storage_path.join("base-security.version"),
+                    )
+                    .status()
+                    .map_err(|e| {
+                        UpgradeError::ApplyFailed(format!("base-security apply spawn: {e}"))
+                    })?;
+                if !status.success() {
+                    return Err(UpgradeError::ApplyFailed(format!(
+                        "base-security apply failed (exit {:?})",
+                        status.code()
+                    )));
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                return Err(UpgradeError::ApplyFailed(
+                    "base-security OTA only supported on unix".into(),
+                ));
+            }
+        }
+
         let binary_name = runtime_binary_filename();
         let bin_src = [
             staging_dir.join("bin").join(binary_name),
             staging_dir.join(binary_name),
         ]
         .into_iter()
-        .find(|path| path.exists())
-        .ok_or_else(|| {
-            UpgradeError::ApplyFailed("agentx binary missing from upgrade archive".to_string())
-        })?;
-        let bin_dst = self.runtime_binary_path();
-        std::fs::create_dir_all(bin_dst.parent().unwrap())
-            .map_err(|e| UpgradeError::ApplyFailed(format!("bin dir: {}", e)))?;
-        std::fs::copy(&bin_src, &bin_dst)
-            .map_err(|e| UpgradeError::ApplyFailed(format!("bin copy: {}", e)))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&bin_dst, std::fs::Permissions::from_mode(0o755));
+        .find(|path| path.exists());
+
+        if let Some(bin_src) = bin_src {
+            let bin_dst = self.runtime_binary_path();
+            std::fs::create_dir_all(bin_dst.parent().unwrap())
+                .map_err(|e| UpgradeError::ApplyFailed(format!("bin dir: {}", e)))?;
+            std::fs::copy(&bin_src, &bin_dst)
+                .map_err(|e| UpgradeError::ApplyFailed(format!("bin copy: {}", e)))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&bin_dst, std::fs::Permissions::from_mode(0o755));
+            }
+        } else if !is_base_security {
+            return Err(UpgradeError::ApplyFailed(
+                "agentx binary missing from upgrade archive".to_string(),
+            ));
         }
 
         let new_config = staging_dir.join("config").join("agent.config.json");

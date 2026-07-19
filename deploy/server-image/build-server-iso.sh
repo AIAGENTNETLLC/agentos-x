@@ -138,9 +138,17 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c "
   # headless Chromium（browser.* + web.search 零配置搜索·两版功能对等必装·playwright@1.50.1 钉版本·
   #   npmmirror 国内镜像绕被墙 Google CDN·--with-deps 经 apt 装运行时依赖故须在删 apt lists 前）
   # chromium installed host-side after chroot (see below)
+  apt-get install -y --no-install-recommends tar || true
   apt-get clean
   rm -rf /var/lib/apt/lists/*
 "
+echo "=== [2c] base-security 钉包（内核/tar · OTA 同源 · Server 无 ntfs）==="
+BASE_SECURITY_DIR="${BASE_SECURITY_DIR:-$SELF_DIR/../base-security}"
+if [ -f "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh" ]; then
+  ROOTFS="$WORK_DIR/rootfs" FLAVOR=server bash "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh"
+else
+  echo "WARN: base-security install script missing at $BASE_SECURITY_DIR" >&2
+fi
 sudo umount -lf "$WORK_DIR/rootfs/host-playwright-browsers" 2>/dev/null || true
 for m in dev/pts dev sys proc; do sudo umount -lf "$WORK_DIR/rootfs/$m" 2>/dev/null || true; done
 sudo rm -f "$WORK_DIR/rootfs/usr/sbin/policy-rc.d"
