@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!--
-  AgentOS System Update panel UI.
-  Widget ids must match ui-wire.json + cc-agentos-panel.c template binds.
-  Never shell-out apt / update-manager / pkill control-center.
--->
+<!-- AgentOS System Update panel — human progress UI (0.4.8 contract).
+     Status: short human_message only. Progress: GtkProgressBar.
+     Poll agentos-ota-status → progress_bar + human_message.
+     Do NOT dump shell logs / JSON into subtitle. -->
 <interface>
   <template class="CcAgentosPanel" parent="CcPanel">
     <property name="child">
@@ -12,7 +11,7 @@
           <object class="AdwHeaderBar">
             <property name="title-widget">
               <object class="AdwWindowTitle">
-                <property name="title" translatable="yes">System Update</property>
+                <property name="title" translatable="yes">系统更新</property>
               </object>
             </property>
           </object>
@@ -21,21 +20,47 @@
           <object class="AdwPreferencesPage">
             <child>
               <object class="AdwPreferencesGroup" id="agentos_ota_group">
-                <property name="title" translatable="yes">System Update</property>
-                <property name="description" translatable="yes">AgentOS signed OTA channel. Not Ubuntu apt / Software Updater.</property>
+                <property name="title" translatable="yes">系统更新</property>
+                <property name="description" translatable="yes">AgentOS 签名系统更新。不是 Ubuntu apt / Software Updater。</property>
+
                 <child>
                   <object class="AdwActionRow" id="agentos_ota_status_row">
-                    <property name="title" translatable="yes">Status</property>
-                    <property name="subtitle" translatable="yes">Idle — press Check to query the signed index</property>
+                    <property name="title" translatable="yes">状态</property>
+                    <property name="subtitle" translatable="yes">空闲</property>
                   </object>
                 </child>
+
+                <child>
+                  <object class="AdwActionRow" id="agentos_ota_progress_row">
+                    <property name="title" translatable="yes">进度</property>
+                    <property name="subtitle" translatable="yes"></property>
+                    <child type="suffix">
+                      <object class="GtkBox">
+                        <property name="orientation">vertical</property>
+                        <property name="spacing">4</property>
+                        <property name="valign">center</property>
+                        <property name="width-request">220</property>
+                        <child>
+                          <object class="GtkProgressBar" id="agentos_ota_progress_bar">
+                            <property name="hexpand">True</property>
+                            <property name="show-text">True</property>
+                            <property name="text" translatable="yes"></property>
+                            <property name="fraction">0</property>
+                            <property name="visible">False</property>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+
                 <child>
                   <object class="AdwActionRow">
-                    <property name="title" translatable="yes">Check for updates</property>
-                    <property name="subtitle" translatable="yes">Query signed OTA index on CDN (latest.json)</property>
+                    <property name="title" translatable="yes">检查更新</property>
+                    <property name="subtitle" translatable="yes">查看是否有新版本</property>
                     <child type="suffix">
                       <object class="GtkButton" id="agentos_ota_check_button">
-                        <property name="label" translatable="yes">Check</property>
+                        <property name="label" translatable="yes">检查</property>
                         <property name="valign">center</property>
                         <signal name="clicked" handler="on_agentos_ota_check_clicked" swapped="yes"/>
                       </object>
@@ -44,31 +69,16 @@
                 </child>
                 <child>
                   <object class="AdwActionRow">
-                    <property name="title" translatable="yes">Install update</property>
-                    <property name="subtitle" translatable="yes">Download, verify Ed25519, apply (keep this panel open)</property>
+                    <property name="title" translatable="yes">安装更新</property>
+                    <property name="subtitle" translatable="yes">下载并安装系统更新</property>
                     <child type="suffix">
                       <object class="GtkButton" id="agentos_ota_apply_button">
-                        <property name="label" translatable="yes">Update now</property>
+                        <property name="label" translatable="yes">立即更新</property>
                         <property name="valign">center</property>
                         <signal name="clicked" handler="on_agentos_ota_apply_clicked" swapped="yes"/>
-                      </object>
-                    </child>
-                  </object>
-                </child>
-              </object>
-            </child>
-            <child>
-              <object class="AdwPreferencesGroup">
-                <property name="title" translatable="yes">Product</property>
-                <child>
-                  <object class="AdwActionRow">
-                    <property name="title" translatable="yes">Talk</property>
-                    <property name="subtitle" translatable="yes">Open human ↔ agent conversation</property>
-                    <child type="suffix">
-                      <object class="GtkButton" id="talk_button">
-                        <property name="label" translatable="yes">Open Talk</property>
-                        <property name="valign">center</property>
-                        <signal name="clicked" handler="on_talk_clicked" swapped="yes"/>
+                        <style>
+                          <class name="suggested-action"/>
+                        </style>
                       </object>
                     </child>
                   </object>
