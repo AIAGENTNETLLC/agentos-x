@@ -433,6 +433,8 @@ impl SetupWizard {
                 max_tokens: Some(4096),
                 temperature: None,
                 extra_headers: None,
+                auth: Default::default(),
+                oauth: None,
             };
             // 明文 sidecar: AGENTX_HOME/llm.json (0600)
             // daemon 通过 LlmConfig::load_from_sidecar(home) 读取，是唯一事实源。

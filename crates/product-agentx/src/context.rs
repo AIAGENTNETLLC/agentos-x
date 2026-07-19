@@ -1089,6 +1089,8 @@ mod tests {
             max_tokens: Some(256),
             temperature: None,
             extra_headers: None,
+            auth: Default::default(),
+            oauth: None,
         };
         let mock_network: std::sync::Arc<dyn agentx_mechanism::network::NetworkAccess> =
             std::sync::Arc::new(agentx_mechanism::reqwest_network::ReqwestNetwork::new());

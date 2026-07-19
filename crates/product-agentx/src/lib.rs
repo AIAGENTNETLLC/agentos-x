@@ -31,6 +31,7 @@ pub mod authz;
 pub mod capability;
 pub mod command;
 pub mod config;
+pub mod llm_profiles;
 pub mod conflict;
 pub mod connector_host;
 pub mod contracts;

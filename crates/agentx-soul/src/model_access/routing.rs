@@ -185,6 +185,8 @@ mod tests {
             max_tokens: None,
             temperature: None,
             extra_headers: None,
+            auth: crate::model_access::client::LlmAuthKind::ApiKey,
+            oauth: None,
         }
     }
 

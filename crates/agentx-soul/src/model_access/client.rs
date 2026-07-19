@@ -68,11 +68,68 @@ impl LlmProtocol {
 
 // ─── LlmEndpoint ─────────────────────────────────────────────────────────────
 
+/// 模型供应商鉴权轨（与人身份 / AGIN 无关）。
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+    utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmAuthKind {
+    #[default]
+    ApiKey,
+    Oauth,
+}
+
+impl LlmAuthKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            LlmAuthKind::ApiKey => "api_key",
+            LlmAuthKind::Oauth => "oauth",
+        }
+    }
+}
+
+/// OAuth 轨元数据（token 本体在独立 0600 文件，不进本结构）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, utoipa::ToSchema)]
+pub struct LlmOauthConfig {
+    pub issuer: String,
+    pub client_id: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// `device_code` | `loopback_pkce`
+    #[serde(default = "default_oauth_flow")]
+    pub flow: String,
+    /// 相对 storage 或绝对路径
+    pub token_file: String,
+    #[serde(default)]
+    pub audience: Option<String>,
+    #[serde(default)]
+    pub authorization_endpoint: Option<String>,
+    #[serde(default)]
+    pub token_endpoint: Option<String>,
+    #[serde(default)]
+    pub device_authorization_endpoint: Option<String>,
+}
+
+fn default_oauth_flow() -> String {
+    "device_code".to_string()
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema, utoipa::ToSchema)]
 pub struct LlmEndpoint {
     #[serde(default)]
     pub protocol: LlmProtocol,
     pub base_url: String,
+    /// api_key 轨：密钥；oauth 轨：可空（运行时从 token 文件 materialize）
+    #[serde(default)]
     pub api_key: String,
     pub model: String,
     #[serde(default)]
@@ -81,6 +138,11 @@ pub struct LlmEndpoint {
     pub temperature: Option<f32>,
     #[serde(default)]
     pub extra_headers: Option<BTreeMap<String, String>>,
+    /// 缺省 = api_key（兼容旧 llm.json）
+    #[serde(default)]
+    pub auth: LlmAuthKind,
+    #[serde(default)]
+    pub oauth: Option<LlmOauthConfig>,
 }
 
 impl LlmEndpoint {
@@ -95,20 +157,39 @@ impl LlmEndpoint {
         if self.model.trim().is_empty() {
             return Err(LlmError::MissingModel);
         }
-        if self.api_key.trim().is_empty() {
-            return Err(LlmError::MissingApiKeyRef);
+        match self.auth {
+            LlmAuthKind::ApiKey => {
+                if self.api_key.trim().is_empty() {
+                    return Err(LlmError::MissingApiKeyRef);
+                }
+            }
+            LlmAuthKind::Oauth => {
+                let o = self.oauth.as_ref().ok_or(LlmError::MissingOauthConfig)?;
+                if o.issuer.trim().is_empty() || o.client_id.trim().is_empty() {
+                    return Err(LlmError::MissingOauthConfig);
+                }
+                if o.token_file.trim().is_empty() {
+                    return Err(LlmError::MissingOauthConfig);
+                }
+                // oauth 轨不要求静态 api_key
+            }
         }
         Ok(())
     }
 
+    /// 结构可加载（base_url+model）；credential 是否齐另查 status。
     /// sidecar 加载：soul 内只读 json 文本并 deserialize，不用 std::fs 直接操作文件系统。
-    /// 调用方（mechanism/product层）负责把 Path → String 传进来。
     pub fn load_from_json(json_str: &str) -> Option<Self> {
         let cfg: LlmEndpoint = serde_json::from_str(json_str).ok()?;
         if cfg.base_url.trim().is_empty() || cfg.model.trim().is_empty() {
             return None;
         }
         Some(cfg)
+    }
+
+    /// 配置表面是否「已配 endpoint」（不要求 credential 已就绪）。
+    pub fn is_structurally_configured(&self) -> bool {
+        !self.base_url.trim().is_empty() && !self.model.trim().is_empty()
     }
 }
 
@@ -122,6 +203,14 @@ pub enum LlmError {
     MissingApiKeyRef,
     #[error("llm base_url is required")]
     MissingBaseUrl,
+    #[error("llm oauth config is incomplete")]
+    MissingOauthConfig,
+    #[error("llm oauth login required")]
+    LoginRequired,
+    #[error("llm oauth token refresh failed: {0}")]
+    RefreshFailed(String),
+    #[error("llm oauth token missing or unreadable")]
+    TokenMissing,
     #[error("http error: {0}")]
     Http(String),
     #[error("response error: {0}")]
@@ -722,7 +811,38 @@ mod tests {
             max_tokens: None,
             temperature: None,
             extra_headers: None,
+            auth: LlmAuthKind::ApiKey,
+            oauth: None,
         }
+    }
+
+    #[test]
+    fn legacy_json_defaults_auth_api_key() {
+        let j = r#"{"protocol":"openai_chat","base_url":"https://x.test/v1","model":"m","api_key":"sk"}"#;
+        let e = LlmEndpoint::load_from_json(j).unwrap();
+        assert_eq!(e.auth, LlmAuthKind::ApiKey);
+        e.validate().unwrap();
+    }
+
+    #[test]
+    fn oauth_validate_without_api_key() {
+        let e = LlmEndpoint {
+            protocol: LlmProtocol::OpenAiChat,
+            base_url: "https://api.x.ai/v1".into(),
+            api_key: String::new(),
+            model: "grok-3".into(),
+            auth: LlmAuthKind::Oauth,
+            oauth: Some(LlmOauthConfig {
+                issuer: "https://auth.x.ai".into(),
+                client_id: "public-client".into(),
+                scopes: vec!["openid".into()],
+                flow: "device_code".into(),
+                token_file: "llm_oauth_tokens_xai.json".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        e.validate().unwrap();
     }
 
     // ── Task 1 ──────────────────────────────────────────────────────────────
@@ -764,6 +884,8 @@ mod tests {
             max_tokens: None,
             temperature: None,
             extra_headers: None,
+            auth: Default::default(),
+            oauth: None,
         };
         assert_eq!(ep_val.protocol, LlmProtocol::OpenAiChat);
         assert_eq!(ep_val.effective_max_tokens(), DEFAULT_MAX_TOKENS);
@@ -837,6 +959,8 @@ mod tests {
                     max_tokens: None,
                     temperature: None,
                     extra_headers: None,
+                    auth: LlmAuthKind::ApiKey,
+                    oauth: None,
                 },
                 test_net(),
             ),
@@ -975,6 +1099,8 @@ mod tests {
             max_tokens: None,
             temperature: None,
             extra_headers: None,
+            auth: Default::default(),
+            oauth: None,
         };
         assert!(endpoint.validate().is_ok());
     }
@@ -989,6 +1115,8 @@ mod tests {
             max_tokens: None,
             temperature: None,
             extra_headers: None,
+            auth: Default::default(),
+            oauth: None,
         };
         assert!(matches!(endpoint.validate(), Err(LlmError::MissingBaseUrl)));
     }

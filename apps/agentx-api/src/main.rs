@@ -5,7 +5,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse,
     },
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use futures::stream::Stream;
@@ -18,7 +18,9 @@ use product_agentx::human_session::{
     load_session, login_main_with_im, refresh_office_unlock, renew_session_access,
     set_office_unlocked, switch_to_guest, SessionPublicView, SessionRole,
 };
-use product_agentx::config::{write_llm_json, LlmConfig, LlmProtocol, LlmSidecarExt};
+use product_agentx::llm_profiles::{
+    self, UpsertProfileRequest, complete_oauth_login, logout_oauth,
+};
 use product_agentx::runtime::{ApprovalDecision, RuntimeShell};
 use serde::{Deserialize, Serialize};
 use std::{convert::Infallible, env, net::SocketAddr, path::PathBuf, sync::Arc};
@@ -168,6 +170,22 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/chat", post(chat))
         // ── LLM 配置：applet 设置表单读/写 llm.json（写后即时 reload） ──
         .route("/api/v1/ax/llm-config", get(get_llm_config).post(set_llm_config))
+        // ── LLM 多 profile（CC Switch 对标 · UI 契约 SPEC 2026-07-19）──
+        .route("/api/v1/ax/llm/status", get(llm_status))
+        .route("/api/v1/ax/llm/presets", get(llm_presets))
+        .route("/api/v1/ax/llm/profiles", get(llm_profiles_list).post(llm_profiles_upsert))
+        .route(
+            "/api/v1/ax/llm/profiles/:id/enable",
+            post(llm_profile_enable),
+        )
+        .route("/api/v1/ax/llm/profiles/:id", delete(llm_profile_delete))
+        .route("/api/v1/ax/llm/test", post(llm_test))
+        .route("/api/v1/ax/llm/oauth/login", post(llm_oauth_login))
+        .route("/api/v1/ax/llm/oauth/logout", post(llm_oauth_logout))
+        .route(
+            "/api/v1/ax/llm/oauth/complete",
+            post(llm_oauth_complete),
+        )
         // ── 主动推送：daemon POST /notify 广播 → applet GET /push (SSE) 订阅 ──
         .route("/api/v1/ax/notify", post(notify))
         .route("/api/v1/ax/push", get(push_stream))
@@ -1513,48 +1531,24 @@ async fn chat(
 }
 
 /// GET /api/v1/ax/llm-config — applet 设置表单读当前 LLM 配置（绝不回显 api_key）。
+/// 兼容旧 UI：映射当前 enabled profile。
 async fn get_llm_config(State(state): State<AppState>) -> impl IntoResponse {
-    match LlmConfig::load_from_sidecar(&state.storage_path) {
-        Some(cfg) => Json(LlmConfigStatus {
-            configured: !cfg.base_url.trim().is_empty() && !cfg.model.trim().is_empty(),
-            protocol: cfg.protocol.label().to_string(),
-            base_url: cfg.base_url,
-            model: cfg.model,
-            has_api_key: !cfg.api_key.trim().is_empty(),
-        }),
-        None => Json(LlmConfigStatus {
-            configured: false,
-            protocol: "openai_chat".to_string(),
-            base_url: String::new(),
-            model: String::new(),
-            has_api_key: false,
-        }),
-    }
+    let st = llm_profiles::status(&state.storage_path);
+    Json(LlmConfigStatus {
+        configured: st.configured,
+        protocol: st.protocol,
+        base_url: st.base_url,
+        model: st.model,
+        has_api_key: st.has_credential,
+    })
     .into_response()
 }
 
-/// POST /api/v1/ax/llm-config — applet 设置表单写 LLM 配置。
-/// 写 `<home>/llm.json`（0600 原子）→ `shell.reload_llm()` 清缓存 → 下条消息即用新配置。
+/// POST /api/v1/ax/llm-config — 兼容旧表单：upsert + enable default profile。
 async fn set_llm_config(
     State(state): State<AppState>,
     Json(payload): Json<LlmConfigRequest>,
 ) -> impl IntoResponse {
-    let protocol = match payload.protocol.trim() {
-        "openai_chat" => LlmProtocol::OpenAiChat,
-        "openai_responses" => LlmProtocol::OpenAiResponses,
-        "anthropic" => LlmProtocol::Anthropic,
-        other => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "unsupported_protocol",
-                    "supported": ["openai_chat", "openai_responses", "anthropic"],
-                    "got": other,
-                })),
-            )
-                .into_response()
-        }
-    };
     if payload.base_url.trim().is_empty() || payload.model.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -1562,26 +1556,200 @@ async fn set_llm_config(
         )
             .into_response();
     }
-
-    let cfg = LlmConfig {
-        protocol,
-        base_url: payload.base_url.trim().to_string(),
-        api_key: payload.api_key.trim().to_string(),
-        model: payload.model.trim().to_string(),
-        ..Default::default()
-    };
-
-    if let Err(e) = write_llm_json(&state.storage_path, &cfg) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("写 llm.json 失败：{e}") })),
+    let id = llm_profiles::status(&state.storage_path)
+        .enabled_profile_id
+        .unwrap_or_else(|| "default".into());
+    match llm_profiles::upsert_profile(
+        &state.storage_path,
+        UpsertProfileRequest {
+            id: id.clone(),
+            name: id.clone(),
+            preset_id: None,
+            protocol: Some(payload.protocol.trim().to_string()),
+            base_url: Some(payload.base_url.trim().to_string()),
+            model: Some(payload.model.trim().to_string()),
+            auth: Some("api_key".into()),
+            api_key: Some(payload.api_key.trim().to_string()),
+            oauth: None,
+            enable: true,
+        },
+    ) {
+        Ok(_) => {
+            state.shell.reload_llm();
+            Json(serde_json::json!({ "status": "ok", "configured": true, "profile_id": id }))
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
         )
-            .into_response();
+            .into_response(),
     }
-    // 清 per-scenario LLM 客户端缓存 → 下次 reply_once_ex 用新配置重建（无需重启）。
-    state.shell.reload_llm();
+}
 
-    Json(serde_json::json!({ "status": "ok", "configured": true })).into_response()
+async fn llm_status(State(state): State<AppState>) -> impl IntoResponse {
+    Json(llm_profiles::status(&state.storage_path)).into_response()
+}
+
+async fn llm_presets() -> impl IntoResponse {
+    Json(llm_profiles::builtin_presets()).into_response()
+}
+
+async fn llm_profiles_list(State(state): State<AppState>) -> impl IntoResponse {
+    Json(llm_profiles::list_profiles(&state.storage_path)).into_response()
+}
+
+async fn llm_profiles_upsert(
+    State(state): State<AppState>,
+    Json(payload): Json<UpsertProfileRequest>,
+) -> impl IntoResponse {
+    match llm_profiles::upsert_profile(&state.storage_path, payload) {
+        Ok(v) => {
+            state.shell.reload_llm();
+            Json(v).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn llm_profile_enable(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match llm_profiles::enable_profile(&state.storage_path, &id) {
+        Ok(_) => {
+            state.shell.reload_llm();
+            Json(serde_json::json!({ "status": "ok", "enabled": id })).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn llm_profile_delete(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match llm_profiles::delete_profile(&state.storage_path, &id) {
+        Ok(()) => {
+            state.shell.reload_llm();
+            Json(serde_json::json!({ "status": "ok", "deleted": id })).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmTestRequest {
+    #[serde(default)]
+    profile_id: Option<String>,
+}
+
+async fn llm_test(
+    State(state): State<AppState>,
+    Json(payload): Json<LlmTestRequest>,
+) -> impl IntoResponse {
+    match llm_profiles::test_profile(&state.storage_path, payload.profile_id.as_deref()).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => {
+            let code = if e.contains("profile_not_found") || e.contains("LoginRequired") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            (code, Json(serde_json::json!({ "ok": false, "error": e }))).into_response()
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmOauthProfileReq {
+    profile_id: String,
+}
+
+/// Start oauth login: returns device-code instructions or provision error.
+async fn llm_oauth_login(
+    State(state): State<AppState>,
+    Json(payload): Json<LlmOauthProfileReq>,
+) -> impl IntoResponse {
+    match llm_profiles::oauth_login_start(&state.storage_path, &payload.profile_id) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) if e == "oauth_not_provisioned" => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "oauth_not_provisioned",
+                "message": "Set AGENTX_XAI_OAUTH_CLIENT_ID (and optional AGENTX_XAI_OAUTH_ISSUER) or use xai_api key track",
+                "fallback_preset": "xai_api",
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct LlmOauthCompleteReq {
+    profile_id: String,
+    access_token: String,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    expires_at: Option<String>,
+}
+
+async fn llm_oauth_complete(
+    State(state): State<AppState>,
+    Json(payload): Json<LlmOauthCompleteReq>,
+) -> impl IntoResponse {
+    match complete_oauth_login(
+        &state.storage_path,
+        &payload.profile_id,
+        &payload.access_token,
+        payload.refresh_token.as_deref(),
+        payload.expires_at.as_deref(),
+    ) {
+        Ok(()) => {
+            state.shell.reload_llm();
+            Json(serde_json::json!({ "status": "ok", "logged_in": true })).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn llm_oauth_logout(
+    State(state): State<AppState>,
+    Json(payload): Json<LlmOauthProfileReq>,
+) -> impl IntoResponse {
+    match logout_oauth(&state.storage_path, &payload.profile_id) {
+        Ok(()) => {
+            state.shell.reload_llm();
+            Json(serde_json::json!({ "status": "ok", "logged_in": false })).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
 }
 
 /// POST /api/v1/ax/notify — daemon 主动推一条消息到所有已连接的 applet popup。

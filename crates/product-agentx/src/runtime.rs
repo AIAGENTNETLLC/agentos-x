@@ -1731,9 +1731,13 @@ impl RuntimeShell {
                 })
         };
 
-        let client = if let Some(routing) =
-            LlmRoutingConfig::load_from_sidecar(std::path::Path::new(&self.storage_path))
-        {
+        let storage = std::path::Path::new(&self.storage_path);
+        let client = if let Some(routing) = LlmRoutingConfig::load_from_sidecar(storage) {
+            // OAuth → access_token materialize into endpoint.api_key for this request chain.
+            let routing = crate::llm_profiles::materialize_routing_for_scenario(
+                storage, &routing, scenario,
+            )
+            .map_err(|e| e.to_string())?;
             // 先尝试普通路径；若因 api_key 缺失失败且 signer 可用 → 改用 HMAC 网关路径。
             match ResilientLlmClient::for_scenario(&routing, scenario, network.clone()) {
                 Ok(c) => c,
@@ -1745,8 +1749,9 @@ impl RuntimeShell {
                 Err(e) => return Err(e.to_string()),
             }
         } else {
-            let llm_config = LlmConfig::load_from_sidecar(std::path::Path::new(&self.storage_path))
-                .unwrap_or_default();
+            let llm_config = LlmConfig::load_from_sidecar(storage).unwrap_or_default();
+            let llm_config = crate::llm_profiles::materialize_endpoint_for_request(storage, &llm_config)
+                .unwrap_or(llm_config);
             if llm_config.api_key.trim().is_empty() {
                 if let Some(signer) = gateway_signer {
                     // 网关模式：api_key 为空 → HMAC 路径（跳过 api_key 验证）。

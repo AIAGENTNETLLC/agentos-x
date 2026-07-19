@@ -1774,6 +1774,8 @@ pub fn llm_input_to_endpoint(llm: &LlmInput) -> Option<LlmEndpoint> {
             max_tokens: Some(4096),
             temperature: None,
             extra_headers: None,
+            auth: Default::default(),
+            oauth: None,
         }),
         LlmInput::Local {
             model_path,
@@ -1792,6 +1794,8 @@ pub fn llm_input_to_endpoint(llm: &LlmInput) -> Option<LlmEndpoint> {
             max_tokens: Some(4096),
             temperature: None,
             extra_headers: None,
+            auth: Default::default(),
+            oauth: None,
         }),
     }
 }

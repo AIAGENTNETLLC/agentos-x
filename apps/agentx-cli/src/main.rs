@@ -861,6 +861,31 @@ enum LlmAction {
     Check,
     /// 显示当前 LLM 配置摘要(读 ~/.agentx/llm.json),绝不输出 api_key 本体。
     Show,
+    /// 多 profile 总览（不回显密钥）
+    Status,
+    /// 内置供应商预设表
+    Presets,
+    /// 列出 profiles
+    List,
+    /// 启用 profile（default + routes）
+    Switch {
+        profile_id: String,
+    },
+    /// 测连通（可选 profile）
+    Test {
+        #[arg(long)]
+        profile: Option<String>,
+    },
+    /// OAuth 登录启动（返回 issuer/client 或 oauth_not_provisioned）
+    Login {
+        #[arg(long)]
+        profile: String,
+    },
+    /// OAuth 登出（删 token 文件）
+    Logout {
+        #[arg(long)]
+        profile: String,
+    },
     /// 从 JSON 文件载入多 profile 路由配置，写入 ~/.agentx/llm_routing.json(0600)。
     /// JSON 格式：{ "profiles": [...], "routes": {...}, "default_profile_id": "..." }
     SetLlmRouting {
@@ -4810,6 +4835,51 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                     "note": note,
                 });
                 println!("{}", serde_json::to_string(&status_json)?);
+            }
+            LlmAction::Status => {
+                let st = product_agentx::llm_profiles::status(&home);
+                println!("{}", serde_json::to_string_pretty(&st)?);
+            }
+            LlmAction::Presets => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&product_agentx::llm_profiles::builtin_presets())?
+                );
+            }
+            LlmAction::List => {
+                let list = product_agentx::llm_profiles::list_profiles(&home);
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            }
+            LlmAction::Switch { profile_id } => {
+                product_agentx::llm_profiles::enable_profile(&home, &profile_id)?;
+                println!(
+                    "{}",
+                    serde_json::json!({ "enabled": profile_id, "status": "ok" })
+                );
+            }
+            LlmAction::Test { profile } => {
+                let rt = tokio::runtime::Runtime::new()?;
+                let v = rt.block_on(product_agentx::llm_profiles::test_profile(
+                    &home,
+                    profile.as_deref(),
+                ))?;
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            }
+            LlmAction::Login { profile } => {
+                match product_agentx::llm_profiles::oauth_login_start(&home, &profile) {
+                    Ok(v) => println!("{}", serde_json::to_string_pretty(&v)?),
+                    Err(e) => {
+                        println!(
+                            "{}",
+                            serde_json::json!({ "error": e, "fallback_preset": "xai_api" })
+                        );
+                        return Err(e.into());
+                    }
+                }
+            }
+            LlmAction::Logout { profile } => {
+                product_agentx::llm_profiles::logout_oauth(&home, &profile)?;
+                println!("{}", serde_json::json!({ "status": "ok", "logged_in": false }));
             }
             LlmAction::Check => {
                 // 方案③:从 ~/.agentx/llm.json 读配置(含 api_key 明文),不再 require master_key/vault。
