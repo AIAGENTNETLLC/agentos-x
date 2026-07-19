@@ -8,20 +8,33 @@ set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)"
 VERSION="${VERSION:-1.3.4}"
 BUILD="${BUILD:-2026071914}"
-# 真源钉死（kent 2026-07-19 · monorepo clone）：
+# Sources 真源（REPO_NAV 2026-07 · AgentOS X/ 摆放 · 独立仓）：
+#   本机优先: /Users/kentlee/project/AgentOS X/AgentOS-Sources
+#   宇:       /srv/agentnet-data/src/AgentOS-Sources*
+#   旧路径仅 fallback
 if [ -z "${AGENTOS_SOURCES:-}" ]; then
-  if [ -d "/Users/kentlee/project/AgentOS-Sources/components/ui" ]; then
-    AGENTOS_SOURCES="/Users/kentlee/project/AgentOS-Sources"
-  else
-    AGENTOS_SOURCES="/Users/kentlee/github-company/AgentOS-Sources"
-  fi
+  for _src in \
+    "/Users/kentlee/project/AgentOS X/AgentOS-Sources" \
+    "/srv/agentnet-data/src/AgentOS-Sources" \
+    "/srv/agentnet-data/src/AgentOS-Sources-ota" \
+    "$HOME/github-company/AgentOS-Sources" \
+    "/Users/kentlee/github-company/AgentOS-Sources" \
+    "/Users/kentlee/project/AgentOS-Sources"
+  do
+    if [ -d "$_src/components/ui" ]; then
+      AGENTOS_SOURCES="$_src"
+      break
+    fi
+  done
 fi
-if [ ! -d "$AGENTOS_SOURCES/components/ui" ]; then
-  echo "ERR: AgentOS-Sources UI missing at $AGENTOS_SOURCES" >&2
-  echo "  expected monorepo clone: /Users/kentlee/project/AgentOS-Sources" >&2
-  echo "  or company worktree:    /Users/kentlee/github-company/AgentOS-Sources" >&2
+if [ -z "${AGENTOS_SOURCES:-}" ] || [ ! -d "$AGENTOS_SOURCES/components/ui" ]; then
+  echo "ERR: AgentOS-Sources UI missing at ${AGENTOS_SOURCES:-<unset>}" >&2
+  echo "  expected (REPO_NAV): /Users/kentlee/project/AgentOS X/AgentOS-Sources" >&2
+  echo "  or Yu:               /srv/agentnet-data/src/AgentOS-Sources" >&2
+  echo "  or override:         AGENTOS_SOURCES=/path bash $0" >&2
   exit 1
 fi
+echo "  AGENTOS_SOURCES=$AGENTOS_SOURCES"
 MONOREPO_WEB="${MONOREPO_WEB:-}"
 AGENTX_WEB_DIR="${AGENTX_WEB_DIR:-$SELF/../../apps/agentx-api/src/web}"
 BROWSER_LAUNCH="${BROWSER_LAUNCH:-$SELF/../desktop-image/agentos-browser-launch.sh}"

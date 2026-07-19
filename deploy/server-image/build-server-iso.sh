@@ -189,6 +189,14 @@ echo "  install-server.sh 烤入 /usr/local/lib/agentx/install-server.sh"
 sudo install -D -m 755 "$SELF_DIR/install-to-disk.sh" \
   "$WORK_DIR/rootfs/usr/local/lib/agentx/install-to-disk.sh"
 echo "  install-to-disk.sh 烤入 /usr/local/lib/agentx/install-to-disk.sh"
+_SETUID_SRC="${SETUID_ASSERT:-$SELF_DIR/../desktop-image/assert-rootfs-setuid.sh}"
+if [ ! -f "$_SETUID_SRC" ]; then
+  echo "ERR: missing assert-rootfs-setuid.sh at $_SETUID_SRC" >&2
+  exit 1
+fi
+sudo install -D -m 755 "$_SETUID_SRC" \
+  "$WORK_DIR/rootfs/usr/local/lib/agentx/assert-rootfs-setuid.sh"
+echo "  assert-rootfs-setuid.sh 烤入 /usr/local/lib/agentx/"
 
 # ── 无人值守装盘守卫 + systemd unit（cloud/PXE/裸金属·kernel cmdline 触发）──────
 # 仅当 /proc/cmdline 含 agentx.autoinstall=<disk|auto> 时执行装盘→poweroff；
@@ -568,6 +576,23 @@ sudo chown -R root:root "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot"
 echo "  install-boot seed kver=$KVER"
 sudo chown root:root "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
 sudo chmod 755 "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
+
+echo "=== [4s] setuid/sudoers 硬门禁（禁止 agentx 拥有 sudo/pkexec）==="
+SETUID_ASSERT="${SETUID_ASSERT:-$SELF_DIR/../desktop-image/assert-rootfs-setuid.sh}"
+if [ -f "$SETUID_ASSERT" ]; then
+  sudo -E env ROOTFS="$WORK_DIR/rootfs" REPAIR=1 bash "$SETUID_ASSERT"
+  sudo -E env ROOTFS="$WORK_DIR/rootfs" REPAIR=0 bash "$SETUID_ASSERT"
+  if sudo test -d "$WORK_DIR/rootfs/opt/agentx"; then
+    sudo chown -R agentx:agentx "$WORK_DIR/rootfs/opt/agentx" 2>/dev/null || true
+  fi
+  if sudo test -d "$WORK_DIR/rootfs/home/agentx"; then
+    sudo chown -R agentx:agentx "$WORK_DIR/rootfs/home/agentx" 2>/dev/null || true
+  fi
+  echo "  [4s] setuid/sudoers PASS"
+else
+  echo "ERR: missing assert-rootfs-setuid.sh" >&2
+  exit 1
+fi
 
 echo "=== [5/8] 打包 squashfs filesystem ==="
 sudo mksquashfs "$WORK_DIR/rootfs" "$WORK_DIR/iso/live/filesystem.squashfs" \

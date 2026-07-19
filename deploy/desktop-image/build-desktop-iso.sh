@@ -27,7 +27,20 @@ if [ -f "$BASE_SECURITY_DIR/package-pins.env" ]; then
   KERNEL_PKG="${KERNEL_PKG:-linux-image-generic}"
 fi
 
-BUILD_DIR="${BUILD_DIR:-/home/agentx/ws/agentos-x}"
+# agentos-x 仓根 = deploy/desktop-image 的 ../..
+_AX_ROOT="$(cd "$SELF_DIR/../.." && pwd)"
+BUILD_DIR="${BUILD_DIR:-$_AX_ROOT}"
+# 宇常见 target 在数据盘；本机默认同仓 target/
+if [ ! -x "${AGENTX_BINARY:-}" ]; then
+  for _tb in \
+    "$BUILD_DIR/target/release/agentx" \
+    "/srv/agentnet-data/dev/target/agentos-x-ota-1321-full/release/agentx" \
+    "/srv/agentnet-data/dev/target/agentos-x-ota-1311-clean/release/agentx" \
+    "/home/agentx/ws/agentos-x/target/release/agentx"
+  do
+    if [ -x "$_tb" ]; then AGENTX_BINARY="$_tb"; break; fi
+  done
+fi
 AGENTX_BINARY="${AGENTX_BINARY:-$BUILD_DIR/target/release/agentx}"
 AGENTX_API_BINARY="${AGENTX_API_BINARY:-$BUILD_DIR/target/release/agentx-api}"
 OFFICE_SUITE_API_BINARY="${OFFICE_SUITE_API_BINARY:-$BUILD_DIR/target/release/office-suite-api}"
@@ -215,6 +228,12 @@ sudo install -D -m 755 "$SELF_DIR/install-to-disk.sh" \
   "$WORK_DIR/rootfs/usr/local/lib/agentx/install-to-disk.sh"
 sudo ln -sf /usr/local/lib/agentx/install-to-disk.sh \
   "$WORK_DIR/rootfs/usr/local/bin/agentos-install-to-disk"
+if [ ! -f "$SELF_DIR/assert-rootfs-setuid.sh" ]; then
+  echo "ERR: missing $SELF_DIR/assert-rootfs-setuid.sh (agentos-x deploy source required)" >&2
+  exit 1
+fi
+sudo install -D -m 755 "$SELF_DIR/assert-rootfs-setuid.sh" \
+  "$WORK_DIR/rootfs/usr/local/lib/agentx/assert-rootfs-setuid.sh"
 # 无人值守：cmdline agentx.autoinstall=<disk|auto> 才执行；装好后从磁盘启动 no-op
 sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentx/autoinstall-guard.sh" >/dev/null <<'AIEOF'
 #!/usr/bin/env bash
@@ -574,8 +593,8 @@ fi
 MARK_SRC=""
 for cand in \
   "$SELF_DIR/../brand/desktop/mark-flat-512.png" \
-  "$BUILD_DIR/../project/brand/derived/mark-flat-512.png" \
-  "/Users/kentlee/project/brand/derived/mark-flat-512.png"
+  "/Users/kentlee/project/brand/derived/mark-flat-512.png" \
+  "$BUILD_DIR/../project/brand/derived/mark-flat-512.png"
 do
   [ -f "$cand" ] && MARK_SRC="$cand" && break
 done
@@ -598,10 +617,13 @@ if [ -f "$SELF_DIR/../brand/desktop/wallpaper.png" ]; then
 fi
 
 # UI meta-lib wallpaper (AgentOS-Sources) — dual-track with brand PNG
-# Prefer monorepo-sibling checkout or env AGENTOS_SOURCES_UI
+# Prefer REPO_NAV path AgentOS X/AgentOS-Sources or env AGENTOS_SOURCES_UI
 _UI_SRC="${AGENTOS_SOURCES_UI:-}"
 for _cand in \
   "$_UI_SRC" \
+  "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui/wallpaper-agentos" \
+  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/wallpaper-agentos" \
+  "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui/wallpaper-agentos" \
   "$HOME/github-company/AgentOS-Sources/components/ui/wallpaper-agentos" \
   "/Users/kentlee/github-company/AgentOS-Sources/components/ui/wallpaper-agentos"
 do
@@ -621,6 +643,9 @@ done
 _OTA_UI="${AGENTOS_SOURCES_OTA_UI:-}"
 for _cand in \
   "$_OTA_UI" \
+  "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui/settings-panel-system-ota" \
+  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/settings-panel-system-ota" \
+  "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui/settings-panel-system-ota" \
   "$HOME/github-company/AgentOS-Sources/components/ui/settings-panel-system-ota" \
   "/Users/kentlee/github-company/AgentOS-Sources/components/ui/settings-panel-system-ota"
 do
@@ -646,8 +671,11 @@ done
 _LLM_UI="${AGENTOS_SOURCES_LLM_UI:-}"
 for _cand in \
   "$_LLM_UI" \
-  "$HOME/github-company/AgentOS-Sources/components/ui/agentx-llm-config" \
+  "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui/agentx-llm-config" \
+  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/agentx-llm-config" \
   "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui/agentx-llm-config" \
+  "$HOME/github-company/AgentOS-Sources/components/ui/agentx-llm-config" \
+  "/Users/kentlee/github-company/AgentOS-Sources/components/ui/agentx-llm-config" \
   "/Users/kentlee/project/AgentOS-Sources/components/ui/agentx-llm-config"
 do
   if [ -n "$_cand" ] && [ -x "$_cand/bin/agentos-llm-config" ]; then
@@ -690,6 +718,9 @@ done
 _SHELL_UI="${AGENTOS_SOURCES_SETTINGS_SHELL:-}"
 for _cand in \
   "$_SHELL_UI" \
+  "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui/settings-shell" \
+  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/settings-shell" \
+  "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui/settings-shell" \
   "$HOME/github-company/AgentOS-Sources/components/ui/settings-shell" \
   "/Users/kentlee/github-company/AgentOS-Sources/components/ui/settings-shell"
 do
@@ -729,7 +760,12 @@ done
 
 # Language pack meta (AgentOS-Sources lang-zh-CN) — optional on bake host
 _LANG_SRC="${AGENTOS_SOURCES_LANG_ZH:-}"
-for _cand in   "$_LANG_SRC"   "$HOME/github-company/AgentOS-Sources/lang/lang-zh-CN"   "/Users/kentlee/github-company/AgentOS-Sources/lang/lang-zh-CN"
+for _cand in \
+  "$_LANG_SRC" \
+  "/Users/kentlee/project/AgentOS X/AgentOS-Sources/lang/lang-zh-CN" \
+  "/srv/agentnet-data/src/AgentOS-Sources/lang/lang-zh-CN" \
+  "$HOME/github-company/AgentOS-Sources/lang/lang-zh-CN" \
+  "/Users/kentlee/github-company/AgentOS-Sources/lang/lang-zh-CN"
 do
   if [ -n "$_cand" ] && [ -f "$_cand/packages.list" ]; then
     sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/lang/zh-CN"
@@ -747,8 +783,10 @@ done
 _UI_COMP_ROOT="${AGENTOS_SOURCES_UI_ROOT:-}"
 for _root in \
   "$_UI_COMP_ROOT" \
-  "$HOME/github-company/AgentOS-Sources/components/ui" \
+  "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui" \
+  "/srv/agentnet-data/src/AgentOS-Sources/components/ui" \
   "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui" \
+  "$HOME/github-company/AgentOS-Sources/components/ui" \
   "/Users/kentlee/github-company/AgentOS-Sources/components/ui"
 do
   [ -n "$_root" ] && [ -d "$_root" ] || continue
@@ -775,6 +813,8 @@ do
   for _meta in \
     "$_root/shell-chrome-gnome/bin/apply-system-ui-desktop.sh" \
     "$_root/../../scripts/apply-system-ui-desktop.sh" \
+    "/Users/kentlee/project/AgentOS X/AgentOS-Sources/scripts/apply-system-ui-desktop.sh" \
+    "/srv/agentnet-data/src/AgentOS-Sources/scripts/apply-system-ui-desktop.sh" \
     "$HOME/github-company/AgentOS-Sources/scripts/apply-system-ui-desktop.sh" \
     "/Users/kentlee/github-company/AgentOS-Sources/scripts/apply-system-ui-desktop.sh"
   do
@@ -1082,6 +1122,80 @@ case "$_own_etc" in
   root:root\ 755|root:root\ 555) ;;
   *) echo "ERR: squashfs 顶层 /etc 必须 root:root 且模式宜 755，实际：$_own_etc" >&2; exit 1 ;;
 esac
+
+echo "=== [6d] 双轨收口：整包公开 OTA 合入 rootfs（最后一次，禁止被后续步骤冲掉）==="
+# Must run AFTER productize / provisional privileged-settings / dock so OTA install-all-ui
+# + agentos-ota-* + CC + OTA privileged-settings are the final on-disk product surface.
+APPLY_OTA_PKG="${APPLY_OTA_PKG:-$SELF_DIR/apply-ota-package-into-rootfs.sh}"
+if [ ! -f "$APPLY_OTA_PKG" ]; then
+  echo "ERR: missing $APPLY_OTA_PKG — dual-track apply script required" >&2
+  exit 1
+fi
+export AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.21}"
+# Prefer: explicit env → Yu ota-build → CDN download inside apply script
+if [ -z "${AGENTOS_OTA_PACKAGE:-}" ]; then
+  for _cand in \
+    "/srv/agentnet-data/dev/ota-build/agentx-${AGENTOS_RUNTIME_VERSION}.tar.gz" \
+    "/srv/agentnet-data/iso-bake/out/agentx-${AGENTOS_RUNTIME_VERSION}.tar.gz" \
+    "$HOME/iso-bake/out/agentx-${AGENTOS_RUNTIME_VERSION}.tar.gz"
+  do
+    if [ -f "$_cand" ]; then AGENTOS_OTA_PACKAGE="$_cand"; break; fi
+  done
+fi
+sudo -E env \
+  ROOTFS="$WORK_DIR/rootfs" \
+  AGENTOS_RUNTIME_VERSION="$AGENTOS_RUNTIME_VERSION" \
+  AGENTOS_OTA_PACKAGE="${AGENTOS_OTA_PACKAGE:-}" \
+  AGENTOS_OTA_CDN_BASE="${AGENTOS_OTA_CDN_BASE:-https://downloads.aiagentnet.cloud/ota/agentx-runtime/stable}" \
+  bash "$APPLY_OTA_PKG"
+# Re-assert version stamps (apply already writes; keep explicit)
+echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/runtime.version" >/dev/null
+echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/version" >/dev/null
+# Final dual-track gates (fail bake if missing)
+for _need in \
+  /usr/local/bin/agentos-ota-status \
+  /usr/local/bin/agentos-ota-check \
+  /usr/local/bin/agentos-ota-apply \
+  /usr/local/lib/agentos-x/privileged-settings \
+  /opt/agentos-control-center/bin/agentos-control-center \
+  /opt/agentx/version \
+  /etc/agentx/ota-package-meta.json
+do
+  if ! sudo test -e "$WORK_DIR/rootfs$_need" && ! sudo test -L "$WORK_DIR/rootfs$_need"; then
+    echo "ERR: dual-track final gate MISS: $_need" >&2
+    exit 1
+  fi
+done
+# settings-panel tree must exist (not only symlinks)
+if ! sudo test -d "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/bin"; then
+  echo "ERR: dual-track final gate MISS: settings-panel-system-ota/bin" >&2
+  exit 1
+fi
+if ! sudo test -x "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-apply.sh"; then
+  echo "ERR: dual-track final gate MISS: ota-apply.sh" >&2
+  exit 1
+fi
+echo "  [6d] dual-track OTA package final apply OK (version=$AGENTOS_RUNTIME_VERSION)"
+
+echo "=== [6e] setuid/sudoers 硬门禁（禁止 agentx 拥有 sudo/pkexec）==="
+# Linux chown of setuid binaries CLEARS the setuid bit. Agents that chown -R agentx
+# over iso-bake/work/*/rootfs destroy the image. Fail bake hard; optional REPAIR once.
+SETUID_ASSERT="${SETUID_ASSERT:-$SELF_DIR/assert-rootfs-setuid.sh}"
+if [ ! -f "$SETUID_ASSERT" ]; then
+  echo "ERR: missing $SETUID_ASSERT" >&2
+  exit 1
+fi
+# Repair if previous agent ops wrecked ownership, then assert (still fail if irreparable)
+sudo -E env ROOTFS="$WORK_DIR/rootfs" REPAIR=1 bash "$SETUID_ASSERT"
+sudo -E env ROOTFS="$WORK_DIR/rootfs" REPAIR=0 bash "$SETUID_ASSERT"
+# product data must remain agentx after repair
+if sudo test -d "$WORK_DIR/rootfs/opt/agentx"; then
+  sudo chown -R agentx:agentx "$WORK_DIR/rootfs/opt/agentx" 2>/dev/null || true
+fi
+if sudo test -d "$WORK_DIR/rootfs/home/agentx"; then
+  sudo chown -R agentx:agentx "$WORK_DIR/rootfs/home/agentx" 2>/dev/null || true
+fi
+echo "  [6e] setuid/sudoers PASS"
 
 echo "=== [6c] 装盘 seed：内核/initrd 写入 squashfs 内（mksquashfs -e boot 后装盘仍可取）==="
 # ISO live 用 iso/boot/vmlinuz；装盘 rsync 拿不到 -e boot 排除的 /boot，故 seed 进产品路径。
