@@ -651,7 +651,7 @@ for _root in \
   "/Users/kentlee/github-company/AgentOS-Sources/components/ui"
 do
   [ -n "$_root" ] && [ -d "$_root" ] || continue
-  for _comp in dock-ubuntu theme-yaru-agentos window-chrome-gtk app-entry-kit shell-chrome-gnome; do
+  for _comp in dock-ubuntu theme-yaru-agentos window-chrome-gtk app-entry-kit shell-chrome-gnome files-nautilus terminal-gnome; do
     _c="$_root/$_comp"
     [ -d "$_c" ] || continue
     sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/defaults"
