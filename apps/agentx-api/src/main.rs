@@ -1693,15 +1693,12 @@ async fn llm_oauth_login(
             }
             Json(v).into_response()
         }
-        Err(e) if e == "oauth_not_provisioned" => (
-            StatusCode::SERVICE_UNAVAILABLE,
+        Err(e) if e.contains("oauth_not_provisioned") => (
+            StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
                 "error": "oauth_not_provisioned",
                 "status": "oauth_not_provisioned",
-                "open_browser": true,
-                "login_url": "https://accounts.x.ai/oauth2/device",
-                "message": "OAuth client_id missing. Set AGENTX_*_OAUTH_CLIENT_ID or use API Key preset.",
-                "fallback_presets": ["openai_api", "xai_api", "anthropic_api"],
+                "message": e,
             })),
         )
             .into_response(),

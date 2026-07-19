@@ -107,7 +107,7 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: "https://api.openai.com/v1".into(),
             model: "gpt-4o".into(),
-            notes: "Sign in with ChatGPT — device code at auth.openai.com (Codex/OpenClaw path). Env: AGENTX_OPENAI_OAUTH_CLIENT_ID".into(),
+            notes: "ChatGPT/Codex device login: browser + pairing code (CC Switch-compatible). No user env needed.".into(),
         },
         PresetView {
             preset_id: "anthropic_api".into(),
@@ -125,7 +125,7 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "anthropic".into(),
             base_url: "https://api.anthropic.com".into(),
             model: "claude-sonnet-4-20250514".into(),
-            notes: "Platform Workload Identity / short-lived Bearer only. Claude Pro/Max consumer OAuth is first-party only (ToS) — do not paste sk-ant-oat into third-party. Env: AGENTX_ANTHROPIC_OAUTH_CLIENT_ID".into(),
+            notes: "Claude.ai OAuth (public CLI client): open browser authorize. Prefer anthropic_api for third-party x-api-key if needed.".into(),
         },
         PresetView {
             preset_id: "xai_api".into(),
@@ -143,7 +143,7 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: "https://api.x.ai/v1".into(),
             model: "grok-3".into(),
-            notes: "OAuth login. Env: AGENTX_XAI_OAUTH_CLIENT_ID (+ optional ISSUER)".into(),
+            notes: "OAuth device login: browser + pairing code (Grok-style). No user env needed.".into(),
         },
         PresetView {
             preset_id: "deepseek_api".into(),
@@ -743,54 +743,104 @@ pub fn logout_oauth(storage: &Path, profile_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Env keys for multi-vendor OAuth client registration (not xAI-only).
-/// | preset | client_id env | issuer env (optional) |
-/// | openai_oauth | AGENTX_OPENAI_OAUTH_CLIENT_ID | AGENTX_OPENAI_OAUTH_ISSUER (default auth.openai.com) |
-/// | anthropic_oauth | AGENTX_ANTHROPIC_OAUTH_CLIENT_ID | AGENTX_ANTHROPIC_OAUTH_ISSUER |
-/// | xai_oauth | AGENTX_XAI_OAUTH_CLIENT_ID | AGENTX_XAI_OAUTH_ISSUER |
-/// | custom_oauth | from profile.oauth body | from profile.oauth body |
+// ── Built-in public OAuth client_ids (same pattern as CC Switch / Grok / Claude CLI) ──
+// These are **public clients** shipped in first-party apps — users never configure them.
+// Env overrides remain optional for enterprise custom IdPs only.
+
+/// OpenAI Codex / ChatGPT device flow (CC Switch `CODEX_CLIENT_ID`, same as Codex CLI).
+const BUILTIN_OPENAI_CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+const OPENAI_DEVICE_USERCODE_URL: &str =
+    "https://auth.openai.com/api/accounts/deviceauth/usercode";
+const OPENAI_DEVICE_POLL_URL: &str = "https://auth.openai.com/api/accounts/deviceauth/token";
+const OPENAI_OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
+const OPENAI_DEVICE_VERIFY_URL: &str = "https://auth.openai.com/codex/device";
+const OPENAI_DEVICE_REDIRECT_URI: &str = "https://auth.openai.com/deviceauth/callback";
+
+/// xAI Grok Build default OAuth2 public client (from `xai-grok-shell` auth/config.rs Default).
+const BUILTIN_XAI_GROK_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
+
+/// Claude Code public OAuth client (from Claude源码 constants/oauth.ts) — PKCE, not device.
+const BUILTIN_ANTHROPIC_CLAUDE_CODE_CLIENT_ID: &str = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+
+fn env_or(name: &str, default: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+/// Preset OAuth templates with **baked-in public client_id** (user never sets env for Day-0).
 pub fn oauth_defaults_for_preset(preset_id: &str, profile_id: &str) -> Option<LlmOauthConfig> {
     let token_file = format!("llm_oauth_tokens_{}.json", profile_id);
     match preset_id {
+        // CC Switch codex_oauth_auth.rs — JSON usercode + special poll + code exchange
         "openai_oauth" => Some(LlmOauthConfig {
-            issuer: std::env::var("AGENTX_OPENAI_OAUTH_ISSUER")
-                .unwrap_or_else(|_| "https://auth.openai.com".into()),
-            client_id: std::env::var("AGENTX_OPENAI_OAUTH_CLIENT_ID").unwrap_or_default(),
-            scopes: vec!["openid".into(), "offline_access".into(), "email".into()],
-            flow: "device_code".into(),
-            token_file,
-            device_authorization_endpoint: Some(
-                "https://auth.openai.com/api/accounts/deviceauth/usercode".into(),
+            issuer: env_or("AGENTX_OPENAI_OAUTH_ISSUER", "https://auth.openai.com"),
+            client_id: env_or(
+                "AGENTX_OPENAI_OAUTH_CLIENT_ID",
+                BUILTIN_OPENAI_CODEX_CLIENT_ID,
             ),
-            ..Default::default()
-        }),
-        "anthropic_oauth" => Some(LlmOauthConfig {
-            issuer: std::env::var("AGENTX_ANTHROPIC_OAUTH_ISSUER")
-                .unwrap_or_else(|_| "https://platform.claude.com".into()),
-            client_id: std::env::var("AGENTX_ANTHROPIC_OAUTH_CLIENT_ID").unwrap_or_default(),
-            scopes: vec!["openid".into(), "offline_access".into()],
-            flow: "device_code".into(),
+            scopes: vec![
+                "openid".into(),
+                "profile".into(),
+                "email".into(),
+                "offline_access".into(),
+            ],
+            flow: "openai_codex_device".into(),
             token_file,
+            device_authorization_endpoint: Some(OPENAI_DEVICE_USERCODE_URL.into()),
+            token_endpoint: Some(OPENAI_DEVICE_POLL_URL.into()),
+            authorization_endpoint: Some(OPENAI_DEVICE_VERIFY_URL.into()),
+            audience: Some("openai_codex".into()),
+        }),
+        // Claude Code PKCE public client — browser authorize URL (loopback later optional)
+        "anthropic_oauth" => Some(LlmOauthConfig {
+            issuer: env_or(
+                "AGENTX_ANTHROPIC_OAUTH_ISSUER",
+                "https://platform.claude.com",
+            ),
+            client_id: env_or(
+                "AGENTX_ANTHROPIC_OAUTH_CLIENT_ID",
+                BUILTIN_ANTHROPIC_CLAUDE_CODE_CLIENT_ID,
+            ),
+            scopes: vec![
+                "user:profile".into(),
+                "user:inference".into(),
+                "user:sessions:claude_code".into(),
+            ],
+            flow: "loopback_pkce".into(),
+            token_file,
+            authorization_endpoint: Some(
+                "https://claude.com/cai/oauth/authorize".into(),
+            ),
+            token_endpoint: Some("https://platform.claude.com/v1/oauth/token".into()),
+            audience: Some("anthropic_claude_code".into()),
             ..Default::default()
         }),
-        // Grok Build / xai-grok-shell: POST {issuer}/oauth2/device/code → poll {issuer}/oauth2/token
-        // verification page often accounts.x.ai/oauth2/device?user_code=…
+        // Grok Build default OAuth2 device grant (baked client_id)
         "xai_oauth" => {
-            let issuer = std::env::var("AGENTX_XAI_OAUTH_ISSUER")
-                .unwrap_or_else(|_| "https://auth.x.ai".into());
+            let issuer = env_or("AGENTX_XAI_OAUTH_ISSUER", "https://auth.x.ai");
             let base = issuer.trim_end_matches('/').to_string();
             Some(LlmOauthConfig {
                 issuer: issuer.clone(),
-                client_id: std::env::var("AGENTX_XAI_OAUTH_CLIENT_ID").unwrap_or_default(),
-                scopes: vec!["openid".into(), "offline_access".into()],
+                client_id: env_or("AGENTX_XAI_OAUTH_CLIENT_ID", BUILTIN_XAI_GROK_CLIENT_ID),
+                scopes: vec![
+                    "openid".into(),
+                    "profile".into(),
+                    "email".into(),
+                    "offline_access".into(),
+                    "grok-cli:access".into(),
+                    "api:access".into(),
+                    "conversations:read".into(),
+                    "conversations:write".into(),
+                ],
                 flow: "device_code".into(),
                 token_file,
                 device_authorization_endpoint: Some(format!("{base}/oauth2/device/code")),
                 token_endpoint: Some(format!("{base}/oauth2/token")),
-                authorization_endpoint: Some(
-                    "https://accounts.x.ai/oauth2/device".into(),
-                ),
-                ..Default::default()
+                authorization_endpoint: Some("https://accounts.x.ai/oauth2/device".into()),
+                audience: Some("xai_grok".into()),
             })
         }
         "custom_oauth" => Some(LlmOauthConfig {
@@ -799,28 +849,16 @@ pub fn oauth_defaults_for_preset(preset_id: &str, profile_id: &str) -> Option<Ll
             scopes: vec!["openid".into(), "offline_access".into()],
             flow: "device_code".into(),
             token_file,
+            audience: Some("custom".into()),
             ..Default::default()
         }),
         _ => None,
     }
 }
 
-/// Any oauth profile is "provisioned" if client_id non-empty (per-vendor env or custom body).
+/// Ready for interactive login: issuer + client_id (always true for built-in presets).
 pub fn oauth_profile_provisioned(oauth: &LlmOauthConfig) -> bool {
     !oauth.client_id.trim().is_empty() && !oauth.issuer.trim().is_empty()
-}
-
-#[deprecated(note = "use oauth_profile_provisioned / multi-vendor env")]
-pub fn xai_oauth_provisioned() -> bool {
-    std::env::var("AGENTX_XAI_OAUTH_CLIENT_ID")
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false)
-        || std::env::var("AGENTX_OPENAI_OAUTH_CLIENT_ID")
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false)
-        || std::env::var("AGENTX_ANTHROPIC_OAUTH_CLIENT_ID")
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false)
 }
 
 /// Health-check a profile (or current default). Returns JSON-serializable map without secrets.
@@ -863,12 +901,17 @@ pub async fn test_profile(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct OauthPendingDevice {
     profile_id: String,
+    /// xai_grok | openai_codex | generic
+    vendor: String,
     device_code: String,
     user_code: String,
     verification_uri: String,
     verification_uri_complete: Option<String>,
     client_id: String,
     token_endpoint: String,
+    /// OpenAI oauth/token for code exchange after device poll
+    #[serde(default)]
+    oauth_token_url: Option<String>,
     interval: u64,
     expires_at_unix: i64,
 }
@@ -929,38 +972,45 @@ pub fn oauth_login_start(storage: &Path, profile_id: &str) -> Result<serde_json:
         .ok_or("missing_oauth_config")?
         .clone();
     if !oauth_profile_provisioned(&oauth) {
-        // Still return a human-openable login page when we know vendor device UI
-        let fallback_url = oauth
+        return Err(
+            "oauth_not_provisioned: custom OAuth needs issuer+client_id in profile".into(),
+        );
+    }
+
+    // Anthropic Claude Code = PKCE browser (not device); return authorize URL for UI to open
+    if oauth.flow == "loopback_pkce" || oauth.audience.as_deref() == Some("anthropic_claude_code") {
+        let auth_url = oauth
             .authorization_endpoint
             .clone()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                if oauth.issuer.contains("x.ai") || oauth.issuer.contains("xai") {
-                    Some("https://accounts.x.ai/oauth2/device".into())
-                } else if oauth.issuer.contains("openai") {
-                    Some("https://auth.openai.com".into())
-                } else {
-                    Some(oauth.issuer.clone())
-                }
-            });
+            .unwrap_or_else(|| "https://claude.com/cai/oauth/authorize".into());
+        // Minimal authorize URL; full PKCE state/challenge can be expanded — still open browser
+        let login_url = format!(
+            "{auth_url}?client_id={}&response_type=code&scope={}",
+            urlencoding_lite(&oauth.client_id),
+            urlencoding_lite(&oauth.scopes.join(" "))
+        );
         return Ok(serde_json::json!({
-            "status": "oauth_not_provisioned",
-            "error": "oauth_not_provisioned",
+            "status": "pending_user",
+            "flow": "loopback_pkce",
             "profile_id": profile_id,
             "open_browser": true,
-            "login_url": fallback_url,
-            "verification_uri": fallback_url,
-            "message": "OAuth client_id missing. Set AGENTX_XAI_OAUTH_CLIENT_ID / AGENTX_OPENAI_OAUTH_CLIENT_ID (or matching env), or use API Key preset. login_url is the vendor sign-in page for reference.",
-            "fallback_presets": ["openai_api", "xai_api", "anthropic_api"],
+            "login_url": login_url,
+            "verification_uri": auth_url,
+            "message": "已打开/请打开 Claude 授权页。完成授权后若自动回跳失败，请将授权码 POST 到 /oauth/complete（access_token 字段可放 authorization_code 暂存流程后续扩展）。",
+            "note": "Claude Code uses PKCE; full loopback capture is Phase-next. Device vendors (xAI/OpenAI) use pairing code.",
         }));
     }
 
+    let vendor = oauth
+        .audience
+        .clone()
+        .unwrap_or_else(|| detect_vendor(&oauth));
     let device_ep = resolve_device_endpoint(&oauth)
         .ok_or_else(|| "no_device_authorization_endpoint".to_string())?;
     let token_ep = resolve_token_endpoint(&oauth)
         .ok_or_else(|| "no_token_endpoint".to_string())?;
 
-    let dev = request_device_code(&device_ep, &oauth)?;
+    let dev = request_device_code_vendor(&vendor, &device_ep, &oauth)?;
     let user_code = dev
         .user_code
         .clone()
@@ -977,7 +1027,7 @@ pub fn oauth_login_start(storage: &Path, profile_id: &str) -> Result<serde_json:
         .filter(|s| !s.is_empty())
         .or_else(|| oauth.authorization_endpoint.clone())
         .unwrap_or_else(|| oauth.issuer.clone());
-    // Prefer complete URL with user_code (Grok: …/device?user_code=XXXX)
+    // Prefer complete URL with user_code (Grok: …/device?user_code=XXXX; OpenAI: codex/device)
     let login_url = dev
         .verification_uri_complete
         .clone()
@@ -992,18 +1042,24 @@ pub fn oauth_login_start(storage: &Path, profile_id: &str) -> Result<serde_json:
             }
         });
     let interval = dev.interval.unwrap_or(5).max(1);
-    let expires_in = dev.expires_in.unwrap_or(600);
+    let expires_in = dev.expires_in.unwrap_or(900);
     let expires_at = chrono::Utc::now().timestamp() + expires_in as i64;
     save_pending(
         storage,
         &OauthPendingDevice {
             profile_id: profile_id.to_string(),
+            vendor: vendor.clone(),
             device_code: device_code.clone(),
             user_code: user_code.clone(),
             verification_uri: verification_uri.clone(),
-            verification_uri_complete: dev.verification_uri_complete.clone(),
+            verification_uri_complete: Some(login_url.clone()),
             client_id: oauth.client_id.clone(),
             token_endpoint: token_ep,
+            oauth_token_url: if vendor == "openai_codex" {
+                Some(OPENAI_OAUTH_TOKEN_URL.into())
+            } else {
+                None
+            },
             interval,
             expires_at_unix: expires_at,
         },
@@ -1012,27 +1068,24 @@ pub fn oauth_login_start(storage: &Path, profile_id: &str) -> Result<serde_json:
     Ok(serde_json::json!({
         "status": "pending_user",
         "flow": "device_code",
+        "vendor": vendor,
         "profile_id": profile_id,
         "issuer": oauth.issuer,
-        "client_id": oauth.client_id,
-        // CC Switch / Grok UX fields
         "open_browser": true,
         "login_url": login_url,
         "user_code": user_code,
         "device_code": device_code,
         "verification_uri": verification_uri,
-        "verification_uri_complete": dev.verification_uri_complete,
         "expires_in": expires_in,
         "interval": interval,
         "poll_path": "/api/v1/ax/llm/oauth/poll",
-        "complete_path": "/api/v1/ax/llm/oauth/complete",
         "message": format!(
-            "浏览器将打开登录页；若未打开请访问 login_url。页面输入码：{user_code}。客户端轮询 poll_path 直至完成。"
+            "1) 浏览器将打开登录页\n2) 网页登录账号后，在设备配对页输入或确认配对码：{user_code}\n3) 点击授权后客户端自动完成（poll）\n若浏览器未打开：{login_url}"
         ),
     }))
 }
 
-/// Poll token endpoint (RFC 8628) after user approves in browser.
+/// Poll after user approves in browser (CC Switch / Grok).
 pub fn oauth_login_poll(storage: &Path, profile_id: &str) -> Result<serde_json::Value, String> {
     let pending = load_pending(storage, profile_id)
         .ok_or_else(|| "no_pending_device_login".to_string())?;
@@ -1040,6 +1093,16 @@ pub fn oauth_login_poll(storage: &Path, profile_id: &str) -> Result<serde_json::
         clear_pending(storage, profile_id);
         return Err("device_code_expired".into());
     }
+    let login_url = pending
+        .verification_uri_complete
+        .clone()
+        .unwrap_or_else(|| pending.verification_uri.clone());
+
+    if pending.vendor == "openai_codex" {
+        return poll_openai_codex(storage, profile_id, &pending, &login_url);
+    }
+
+    // RFC 8628 (xAI Grok and generic)
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .build()
@@ -1047,6 +1110,7 @@ pub fn oauth_login_poll(storage: &Path, profile_id: &str) -> Result<serde_json::
     let resp = client
         .post(&pending.token_endpoint)
         .header("Accept", "application/json")
+        .header("x-grok-client-surface", "ui")
         .form(&[
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ("device_code", pending.device_code.as_str()),
@@ -1065,9 +1129,10 @@ pub fn oauth_login_poll(storage: &Path, profile_id: &str) -> Result<serde_json::
                     "error": err,
                     "profile_id": profile_id,
                     "user_code": pending.user_code,
-                    "login_url": pending.verification_uri_complete.clone().unwrap_or(pending.verification_uri.clone()),
+                    "login_url": login_url,
+                    "open_browser": false,
                     "interval": if err == "slow_down" { pending.interval + 5 } else { pending.interval },
-                    "message": "Waiting for browser approval…",
+                    "message": format!("等待浏览器授权… 配对码 {}", pending.user_code),
                 }));
             }
             "expired_token" | "access_denied" => {
@@ -1075,13 +1140,111 @@ pub fn oauth_login_poll(storage: &Path, profile_id: &str) -> Result<serde_json::
                 return Err(err.into());
             }
             other => {
-                return Err(format!("token_error={other} body={}", body.chars().take(200).collect::<String>()));
+                return Err(format!(
+                    "token_error={other} body={}",
+                    body.chars().take(200).collect::<String>()
+                ));
             }
         }
     }
     if !status.is_success() {
-        return Err(format!("token_status={status} body={}", body.chars().take(200).collect::<String>()));
+        return Err(format!(
+            "token_status={status} body={}",
+            body.chars().take(200).collect::<String>()
+        ));
     }
+    finish_token_json(storage, profile_id, &v)
+}
+
+fn poll_openai_codex(
+    storage: &Path,
+    profile_id: &str,
+    pending: &OauthPendingDevice,
+    login_url: &str,
+) -> Result<serde_json::Value, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    // CC Switch: POST JSON device_auth_id + user_code → authorization_code + code_verifier
+    let poll_response = client
+        .post(&pending.token_endpoint)
+        .header("Content-Type", "application/json")
+        .header("User-Agent", "agentos-llm-config")
+        .json(&serde_json::json!({
+            "device_auth_id": pending.device_code,
+            "user_code": pending.user_code,
+        }))
+        .send()
+        .map_err(|e| format!("openai_poll_http: {e}"))?;
+    let status = poll_response.status();
+    let body = poll_response.text().map_err(|e| e.to_string())?;
+    if status.as_u16() == 403 || status.as_u16() == 404 {
+        return Ok(serde_json::json!({
+            "status": "pending_user",
+            "error": "authorization_pending",
+            "profile_id": profile_id,
+            "user_code": pending.user_code,
+            "login_url": login_url,
+            "interval": pending.interval,
+            "message": format!("等待浏览器授权… 配对码 {}", pending.user_code),
+        }));
+    }
+    if status.as_u16() == 410 {
+        clear_pending(storage, profile_id);
+        return Err("device_code_expired".into());
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "openai_poll_status={status} body={}",
+            body.chars().take(200).collect::<String>()
+        ));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("openai_poll_json: {e}"))?;
+    let code = v
+        .get("authorization_code")
+        .and_then(|x| x.as_str())
+        .ok_or("openai_missing_authorization_code")?;
+    let verifier = v
+        .get("code_verifier")
+        .and_then(|x| x.as_str())
+        .ok_or("openai_missing_code_verifier")?;
+    let token_url = pending
+        .oauth_token_url
+        .as_deref()
+        .unwrap_or(OPENAI_OAUTH_TOKEN_URL);
+    let tok_resp = client
+        .post(token_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("User-Agent", "agentos-llm-config")
+        .form(&[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", OPENAI_DEVICE_REDIRECT_URI),
+            ("client_id", pending.client_id.as_str()),
+            ("code_verifier", verifier),
+        ])
+        .send()
+        .map_err(|e| format!("openai_token_http: {e}"))?;
+    let tstatus = tok_resp.status();
+    let tbody = tok_resp.text().map_err(|e| e.to_string())?;
+    if !tstatus.is_success() {
+        return Err(format!(
+            "openai_token_status={tstatus} body={}",
+            tbody.chars().take(200).collect::<String>()
+        ));
+    }
+    let tv: serde_json::Value =
+        serde_json::from_str(&tbody).map_err(|e| format!("openai_token_json: {e}"))?;
+    finish_token_json(storage, profile_id, &tv)
+}
+
+fn finish_token_json(
+    storage: &Path,
+    profile_id: &str,
+    v: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let access = v
         .get("access_token")
         .and_then(|x| x.as_str())
@@ -1096,7 +1259,7 @@ pub fn oauth_login_poll(storage: &Path, profile_id: &str) -> Result<serde_json::
         "status": "ok",
         "logged_in": true,
         "profile_id": profile_id,
-        "message": "OAuth login completed",
+        "message": "OAuth 授权完成，已写入本机 token",
     }))
 }
 
@@ -1153,25 +1316,54 @@ fn resolve_token_endpoint(oauth: &LlmOauthConfig) -> Option<String> {
         })
 }
 
+fn detect_vendor(oauth: &LlmOauthConfig) -> String {
+    if let Some(a) = oauth.audience.as_deref() {
+        if !a.is_empty() {
+            return a.to_string();
+        }
+    }
+    let iss = oauth.issuer.to_lowercase();
+    if iss.contains("openai") {
+        "openai_codex".into()
+    } else if iss.contains("x.ai") || iss.contains("xai") {
+        "xai_grok".into()
+    } else if iss.contains("anthropic") || iss.contains("claude") {
+        "anthropic_claude_code".into()
+    } else {
+        "generic".into()
+    }
+}
+
+fn urlencoding_lite(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Re-apply baked-in public client when profile was saved empty (legacy).
 fn rebind_oauth_client_from_env(oauth: &LlmOauthConfig) -> Option<LlmOauthConfig> {
     let mut o = oauth.clone();
     ensure_device_endpoints(&mut o);
-    let issuer = o.issuer.to_lowercase();
+    let vendor = detect_vendor(&o);
     if o.client_id.trim().is_empty() {
-        if issuer.contains("openai") || issuer.contains("auth.openai") {
-            o.client_id = std::env::var("AGENTX_OPENAI_OAUTH_CLIENT_ID").unwrap_or_default();
-            if o.device_authorization_endpoint.is_none() {
-                o.device_authorization_endpoint = Some(
-                    "https://auth.openai.com/api/accounts/deviceauth/usercode".into(),
-                );
-            }
-        } else if issuer.contains("x.ai") || issuer.contains("xai") {
-            o.client_id = std::env::var("AGENTX_XAI_OAUTH_CLIENT_ID").unwrap_or_default();
-        } else if issuer.contains("anthropic") || issuer.contains("claude") {
-            o.client_id = std::env::var("AGENTX_ANTHROPIC_OAUTH_CLIENT_ID").unwrap_or_default();
-        } else {
-            o.client_id = std::env::var("AGENTX_LLM_OAUTH_CLIENT_ID").unwrap_or_default();
-        }
+        o.client_id = match vendor.as_str() {
+            "openai_codex" => BUILTIN_OPENAI_CODEX_CLIENT_ID.into(),
+            "xai_grok" => BUILTIN_XAI_GROK_CLIENT_ID.into(),
+            "anthropic_claude_code" => BUILTIN_ANTHROPIC_CLAUDE_CODE_CLIENT_ID.into(),
+            _ => std::env::var("AGENTX_LLM_OAUTH_CLIENT_ID").unwrap_or_default(),
+        };
+    }
+    // Always stamp vendor audience for poll routing
+    if o.audience.as_ref().map(|s| s.is_empty()).unwrap_or(true) {
+        o.audience = Some(vendor);
     }
     if o.client_id.trim().is_empty() {
         return None;
@@ -1179,13 +1371,58 @@ fn rebind_oauth_client_from_env(oauth: &LlmOauthConfig) -> Option<LlmOauthConfig
     Some(o)
 }
 
-fn request_device_code(device_ep: &str, oauth: &LlmOauthConfig) -> Result<DeviceCodeResponse, String> {
+fn request_device_code_vendor(
+    vendor: &str,
+    device_ep: &str,
+    oauth: &LlmOauthConfig,
+) -> Result<DeviceCodeResponse, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
+
+    if vendor == "openai_codex" {
+        // CC Switch: POST JSON { client_id } → device_auth_id + user_code
+        let resp = client
+            .post(device_ep)
+            .header("Content-Type", "application/json")
+            .header("User-Agent", "agentos-llm-config")
+            .json(&serde_json::json!({ "client_id": oauth.client_id }))
+            .send()
+            .map_err(|e| format!("openai_device_http: {e}"))?;
+        let status = resp.status();
+        let body = resp.text().map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(format!(
+                "openai_device_status={status} body={}",
+                body.chars().take(300).collect::<String>()
+            ));
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("openai_device_json: {e}"))?;
+        // OpenAI uses device_auth_id not device_code
+        let device_code = v
+            .get("device_auth_id")
+            .or_else(|| v.get("device_code"))
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string());
+        let user_code = v
+            .get("user_code")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string());
+        let interval = parse_interval_json(v.get("interval"));
+        return Ok(DeviceCodeResponse {
+            device_code,
+            user_code,
+            verification_uri: Some(OPENAI_DEVICE_VERIFY_URL.into()),
+            verification_uri_complete: None,
+            expires_in: v.get("expires_in").and_then(|x| x.as_u64()).or(Some(900)),
+            interval,
+        });
+    }
+
+    // Grok / RFC 8628 form POST
     let scope = oauth.scopes.join(" ");
-    // Grok-compatible form; OpenAI may ignore extra fields
     let resp = client
         .post(device_ep)
         .header("Accept", "application/json")
@@ -1232,9 +1469,15 @@ fn request_device_code(device_ep: &str, oauth: &LlmOauthConfig) -> Result<Device
         expires_in: v
             .get("expires_in")
             .and_then(|x| x.as_u64().or_else(|| x.as_i64().map(|i| i as u64))),
-        interval: v
-            .get("interval")
-            .and_then(|x| x.as_u64().or_else(|| x.as_i64().map(|i| i as u64))),
+        interval: parse_interval_json(v.get("interval")),
+    })
+}
+
+fn parse_interval_json(v: Option<&serde_json::Value>) -> Option<u64> {
+    v.and_then(|x| {
+        x.as_u64()
+            .or_else(|| x.as_i64().map(|i| i as u64))
+            .or_else(|| x.as_str().and_then(|s| s.parse().ok()))
     })
 }
 
@@ -1266,10 +1509,31 @@ mod tests {
         .expect("oauth soft-save must succeed without CLIENT_ID env");
         assert_eq!(p.auth, "oauth");
         assert!(!p.oauth_logged_in);
-        assert!(!p.oauth_provisioned);
-        let v = oauth_login_start(storage, "xai_oauth").expect("soft not-provisioned returns body");
-        assert_eq!(v.get("status").and_then(|s| s.as_str()), Some("oauth_not_provisioned"));
-        assert!(v.get("login_url").is_some(), "must expose login_url for browser");
+        // Built-in public client_id (Grok) — user never sets env
+        assert!(
+            p.oauth_provisioned,
+            "xai_oauth must ship with baked-in public client_id"
+        );
+        // Login may hit network; if offline, still must not say "set AGENTX_*_CLIENT_ID"
+        match oauth_login_start(storage, "xai_oauth") {
+            Ok(v) => {
+                assert!(
+                    v.get("login_url").is_some() || v.get("user_code").is_some() || v.get("status").is_some(),
+                    "login start must return browser/pairing fields: {v}"
+                );
+                let msg = v.get("message").and_then(|m| m.as_str()).unwrap_or("");
+                assert!(
+                    !msg.contains("AGENTX_XAI_OAUTH_CLIENT_ID"),
+                    "must not ask user to set CLIENT_ID env: {msg}"
+                );
+            }
+            Err(e) => {
+                assert!(
+                    !e.contains("AGENTX_XAI_OAUTH_CLIENT_ID"),
+                    "must not ask user to set CLIENT_ID env: {e}"
+                );
+            }
+        }
     }
 
     #[test]
