@@ -7,7 +7,12 @@ set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)"
 VERSION="${VERSION:-1.3.0}"
 BUILD="${BUILD:-2026071910}"
+# 真源钉死（kent 2026-07-19）：禁止换路径不报
 AGENTOS_SOURCES="${AGENTOS_SOURCES:-/Users/kentlee/github-company/AgentOS-Sources}"
+if [ ! -d "$AGENTOS_SOURCES/components/ui" ]; then
+  echo "ERR: AgentOS-Sources UI missing at $AGENTOS_SOURCES (must be /Users/kentlee/github-company/AgentOS-Sources)" >&2
+  exit 1
+fi
 MONOREPO_WEB="${MONOREPO_WEB:-}"
 AGENTX_WEB_DIR="${AGENTX_WEB_DIR:-$SELF/../../apps/agentx-api/src/web}"
 BROWSER_LAUNCH="${BROWSER_LAUNCH:-$SELF/../desktop-image/agentos-browser-launch.sh}"
@@ -33,6 +38,8 @@ rsync -a --delete \
   --exclude 'dist' \
   --exclude 'docs/surveys' \
   "$AGENTOS_SOURCES/" "$STAGE/system-ui/AgentOS-Sources/"
+# tarball-safe: force install scripts executable
+find "$STAGE/system-ui/AgentOS-Sources" -type f \( -name 'install.sh' -o -name '*.sh' \) -exec chmod 755 {} +
 install -m 755 "$SELF/system-ui-install.sh" "$STAGE/system-ui/install.sh"
 # privileged-settings helper (ota-apply) for dual-track with bake sudoers
 mkdir -p "$STAGE/system-ui/lib"
@@ -74,13 +81,14 @@ else
   echo "WARN: no agentx binary; UI-only package (apply needs existing binary or system-ui path)" >&2
 fi
 
+SOURCES_TIP_SHORT="$(cat "$STAGE/system-ui/SOURCES_REV.txt" 2>/dev/null || echo unknown)"
 cat >"$STAGE/META.json" <<EOF
 {
   "product": "agentx-runtime",
   "version": "$VERSION",
   "build": $BUILD,
   "kind": "runtime+system-ui",
-  "sources_tip": "AgentOS-Sources b162cc8 + monorepo web/browser",
+  "sources_tip": "AgentOS-Sources@${SOURCES_TIP_SHORT} path=${AGENTOS_SOURCES}",
   "includes": ["system-ui", "web", "browser-launch", "agentx-binary-if-present"]
 }
 EOF

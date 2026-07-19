@@ -108,7 +108,13 @@ done
 
 # Stamp versions
 mkdir -p /etc/agentx /opt/agentx
-echo "1.3.1" >/opt/agentx/runtime.version
-echo "1.3.1" >/opt/agentx/version
-echo "agentos-ui-sources=6a70998" >/etc/agentx/ui-ota.version
+echo "1.3.3" >/opt/agentx/runtime.version
+echo "1.3.3" >/opt/agentx/version
+if [ -f "$UI_ROOT/.git/HEAD" ] || [ -f "$HERE/SOURCES_REV.txt" ]; then
+  rev=$(cat "$HERE/SOURCES_REV.txt" 2>/dev/null || cat "$HERE/../system-ui/SOURCES_REV.txt" 2>/dev/null || echo unknown)
+else
+  rev=unknown
+fi
+echo "agentos-ui-sources=${rev}" >/etc/agentx/ui-ota.version
+# Ensure every component install.sh is executable then re-run install-all-ui already done above
 echo "system-ui-install: done"
