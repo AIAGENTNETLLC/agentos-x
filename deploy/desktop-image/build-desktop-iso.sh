@@ -670,14 +670,34 @@ do
     fi
     echo "  UI $_comp defaults/apply baked"
   done
-  # meta apply script
-  if [ -f "$_root/../../scripts/apply-system-ui-desktop.sh" ]; then
-    sudo install -m 755 "$_root/../../scripts/apply-system-ui-desktop.sh" \
-      "$WORK_DIR/rootfs/usr/local/bin/agentos-apply-system-ui" 2>/dev/null || true
-  elif [ -f "$HOME/github-company/AgentOS-Sources/scripts/apply-system-ui-desktop.sh" ]; then
-    sudo install -m 755 "$HOME/github-company/AgentOS-Sources/scripts/apply-system-ui-desktop.sh" \
-      "$WORK_DIR/rootfs/usr/local/bin/agentos-apply-system-ui"
+  # meta apply script + shell-chrome mask/autostart
+  for _meta in \
+    "$_root/shell-chrome-gnome/bin/apply-system-ui-desktop.sh" \
+    "$_root/../../scripts/apply-system-ui-desktop.sh" \
+    "$HOME/github-company/AgentOS-Sources/scripts/apply-system-ui-desktop.sh" \
+    "/Users/kentlee/github-company/AgentOS-Sources/scripts/apply-system-ui-desktop.sh"
+  do
+    if [ -f "$_meta" ]; then
+      sudo install -m 755 "$_meta" "$WORK_DIR/rootfs/usr/local/bin/agentos-apply-system-ui"
+      echo "  agentos-apply-system-ui baked"
+      break
+    fi
+  done
+  if [ -f "$_root/shell-chrome-gnome/mask-ubuntu-update-surfaces.sh" ]; then
+    sudo install -m 755 "$_root/shell-chrome-gnome/mask-ubuntu-update-surfaces.sh" \
+      "$WORK_DIR/rootfs/usr/local/bin/agentos-mask-ubuntu-update-surfaces"
   fi
+  sudo mkdir -p "$WORK_DIR/rootfs/etc/xdg/autostart"
+  sudo tee "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-apply-system-ui.desktop" >/dev/null <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=AgentOS System UI Apply
+Comment=Apply AgentOS UI meta-lib gsettings (theme/dock/window/shell)
+Exec=/usr/local/bin/agentos-apply-system-ui
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+OnlyShowIn=GNOME;Unity;
+EOF
   break
 done
 

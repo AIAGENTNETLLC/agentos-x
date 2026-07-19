@@ -128,6 +128,16 @@ else
   printf '%s\n' '[Desktop Entry]' 'Hidden=true' > "$HOME/.config/autostart/agentos-x-firstboot.desktop"
 fi
 
+
+# AgentOS UI meta-lib apply (theme/dock/window/shell) — dual-track with AgentOS-Sources
+if [ -x /usr/local/bin/agentos-apply-system-ui ]; then
+  /usr/local/bin/agentos-apply-system-ui || true
+elif [ -x /usr/share/agentos-x/ui/shell-chrome-gnome/apply.sh ]; then
+  for _a in theme-yaru-agentos window-chrome-gtk shell-chrome-gnome dock-ubuntu; do
+    [ -x "/usr/share/agentos-x/ui/$_a/apply.sh" ] && sh "/usr/share/agentos-x/ui/$_a/apply.sh" || true
+  done
+fi
+
 echo "PRODUCTIZE_OK favs=$(gsettings get org.gnome.shell favorite-apps 2>/dev/null)"
 echo "dock=$(gsettings get org.gnome.shell.extensions.dash-to-dock dock-position 2>/dev/null || echo n/a)"
 echo "browser_desktop=$BROWSER_DESKTOP"
