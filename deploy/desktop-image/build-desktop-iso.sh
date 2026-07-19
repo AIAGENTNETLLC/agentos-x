@@ -643,6 +643,23 @@ do
   fi
 done
 
+
+# Language pack meta (AgentOS-Sources lang-zh-CN) — optional on bake host
+_LANG_SRC="${AGENTOS_SOURCES_LANG_ZH:-}"
+for _cand in   "$_LANG_SRC"   "$HOME/github-company/AgentOS-Sources/lang/lang-zh-CN"   "/Users/kentlee/github-company/AgentOS-Sources/lang/lang-zh-CN"
+do
+  if [ -n "$_cand" ] && [ -f "$_cand/packages.list" ]; then
+    sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/lang/zh-CN"
+    sudo install -m 644 "$_cand/packages.list" "$WORK_DIR/rootfs/usr/share/agentos-x/lang/zh-CN/packages.list"
+    sudo install -m 644 "$_cand/AGPK_MANIFEST.json" "$WORK_DIR/rootfs/usr/share/agentos-x/lang/zh-CN/AGPK_MANIFEST.json"
+    [ -f "$_cand/install.sh" ] && sudo install -m 755 "$_cand/install.sh"       "$WORK_DIR/rootfs/usr/share/agentos-x/lang/zh-CN/install.sh"
+    [ -f "$_cand/apply-user.sh" ] && sudo install -m 755 "$_cand/apply-user.sh"       "$WORK_DIR/rootfs/usr/share/agentos-x/lang/zh-CN/apply-user.sh"
+    # seed language packs into rootfs apt stage if available (best-effort note)
+    echo "  lang-zh-CN meta baked → /usr/share/agentos-x/lang/zh-CN"
+    break
+  fi
+done
+
 # UI meta-lib: dock / theme / window-chrome / app-entry defaults (AgentOS-Sources)
 _UI_COMP_ROOT="${AGENTOS_SOURCES_UI_ROOT:-}"
 for _root in \
