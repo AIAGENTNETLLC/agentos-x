@@ -54,7 +54,7 @@ impl AgpkErrorCode {
             Self::UnsignedAckRequired => "unsigned_ack_required",
             Self::NotFound => "not_found",
             Self::Conflict => "conflict",
-            Self::VerifyFailed => "verify_failed",
+            Self::VerifyFailed => "verify_failed", // digest_mismatch maps here
             Self::SourceUnsupported => "source_unsupported",
             Self::PreinstallImmutable => "preinstall_immutable",
             Self::InvalidPackage => "invalid_package",
@@ -62,7 +62,22 @@ impl AgpkErrorCode {
             Self::CommandFailed => "command_failed",
             Self::GateExpired => "gate_expired",
             Self::GateFingerprintMismatch => "gate_fingerprint_mismatch",
-            Self::DownloadFailed => "download_failed",
+            Self::DownloadFailed => "download_failed", // network
+        }
+    }
+
+    /// Script-friendly process exit codes (SPEC 装新软件服务面).
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::NotFound => 2,
+            Self::DownloadFailed => 3,
+            Self::VerifyFailed => 4, // digest_mismatch
+            Self::ApprovalRequired | Self::ApprovalUnavailable => 5,
+            Self::UnsignedAckRequired => 6,
+            Self::Conflict | Self::PreinstallImmutable => 7,
+            Self::GateExpired | Self::GateFingerprintMismatch => 8,
+            Self::InvalidPackage | Self::SourceUnsupported => 9,
+            Self::Io | Self::CommandFailed => 10,
         }
     }
 }
@@ -94,6 +109,10 @@ impl AgpkError {
         match self {
             Self::Coded { code, .. } => code,
         }
+    }
+
+    pub fn exit_code(&self) -> i32 {
+        self.code().exit_code()
     }
 
     pub fn to_json(&self) -> serde_json::Value {

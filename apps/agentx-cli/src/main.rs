@@ -4078,13 +4078,20 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
         }
         Commands::Agpk { action } => {
             use product_agentx::agpk::{
-                apply_choice, list_options, make_choice, pack_dir, render_options_markdown,
-                render_unsigned_prompt, scaffold_sample, selected_option, validate_package_dir,
-                AgpkService, AgpkStore, ApprovalInput, GateStore,
+                apply_agentx_sources_env, apply_choice, list_options, make_choice, pack_dir,
+                render_options_markdown, render_unsigned_prompt, scaffold_sample, selected_option,
+                validate_package_dir, AgpkService, AgpkStore, ApprovalInput, GateStore,
             };
             use product_agentx::agpk::host::sdk::write_surface_scaffold;
             use std::io::{self, Write as IoWrite};
+            // Ensure AGPK sees same home as CLI + factory sources.env
+            std::env::set_var("AGENTX_HOME", &home);
+            apply_agentx_sources_env();
             let mut svc = AgpkService::from_env();
+            let agpk_err = |e: product_agentx::agpk::AgpkError| -> ! {
+                eprintln!("{}", serde_json::to_string(&e.to_json()).unwrap_or_else(|_| e.to_string()));
+                std::process::exit(e.exit_code());
+            };
             match action {
                 AgpkAction::List => {
                     let pkgs = svc.list()?;
@@ -4307,9 +4314,13 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 }
                 AgpkAction::Plan { target } => {
                     let plan = if std::path::Path::new(&target).is_dir() {
-                        svc.plan(std::path::Path::new(&target))?
+                        svc.plan(std::path::Path::new(&target))
                     } else {
-                        svc.plan_ref(&target)?
+                        svc.plan_ref(&target)
+                    };
+                    let plan = match plan {
+                        Ok(p) => p,
+                        Err(e) => agpk_err(e),
                     };
                     println!("{}", serde_json::to_string_pretty(&plan)?);
                 }
@@ -4677,7 +4688,12 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 println!("{}", serde_json::to_string_pretty(&report)?);
             }
         },
-        Commands::Market { action } => match action {
+        Commands::Market { action } => {
+            // Product path for 装新软件 = AGPK + share；capability market is optional/legacy.
+            eprintln!(
+                "{{\"warning\":\"agentx_market_deprecated_for_software_install\",\"message\":\"装新软件主路径 = agentx agpk (share AGPK sources). agentx market 为 capability 目录兼容面，需 AGENTOSX_MARKET_ENDPOINT。\",\"prefer\":\"agentx agpk list-options | plan | install\"}}"
+            );
+            match action {
             MarketAction::List { demo } => {
                 let client = build_market_client(demo)?;
                 let caps = client.list_capabilities()?;
@@ -4718,6 +4734,7 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 let _ = bootstrap.load_all();
                 let registered = client.discover_and_register_all(&mut bootstrap)?;
                 println!("{}", serde_json::to_string_pretty(&registered)?);
+            }
             }
         },
         Commands::Llm { action } => match action {

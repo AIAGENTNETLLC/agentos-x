@@ -1,7 +1,10 @@
 //! AGPK lifecycle engine: plan / install / upgrade / remove / list / show / verify.
 
 use super::approval::{unsigned_security_prompt, ApprovalRequest, Approver};
-use super::catalog::{load_catalogs, materialize_package_dir, parse_source_ref, SourceRef};
+use super::catalog::{
+    apply_agentx_sources_env, catalog_package_from_share, find_in_catalogs, find_share_source,
+    load_catalogs, materialize_package_dir, parse_source_ref, SourceRef,
+};
 use super::gate::{verify_fingerprint, GateStore};
 use super::host::AhcpHostRegistry;
 use super::pack::{load_manifest, validate_package_dir};
@@ -40,6 +43,8 @@ impl Default for AgpkService {
 
 impl AgpkService {
     pub fn from_env() -> Self {
+        // 出厂 sources.env → process env（缺键才写；与 list-options / plan 同一发现真源）
+        apply_agentx_sources_env();
         let store = AgpkStore::from_env();
         let host = AhcpHostRegistry::new(store.clone());
         Self {
@@ -79,13 +84,48 @@ impl AgpkService {
         if let Some(p) = self.store.get(id)? {
             return Ok(p);
         }
-        discover_preinstalls()
+        if let Some(pre) = discover_preinstalls()
             .into_iter()
             .find(|e| e.package_id == id || e.name == id)
-            .map(Into::into)
-            .ok_or_else(|| {
-                AgpkError::new(AgpkErrorCode::NotFound, format!("package not found: {id}"))
-            })
+        {
+            return Ok(pre.into());
+        }
+        // Catalog / share live metadata (not installed) — SPEC 4.1 show
+        let catalogs = load_catalogs(self.store.root());
+        if let Some((_cat, pkg)) = find_in_catalogs(&catalogs, id, None) {
+            return Ok(InstalledPackage {
+                package_id: pkg.package_id.clone(),
+                name: pkg.name.clone(),
+                version: pkg.version.clone(),
+                source: "agent_package".into(),
+                ahcp_signed: pkg.ahcp_signed,
+                install_path: None,
+                surface_path: None,
+                commands_path: None,
+                installed_at: String::new(),
+                replaceable: true,
+                immutable: false,
+            });
+        }
+        if let Some(src) = find_share_source(id, None)? {
+            return Ok(InstalledPackage {
+                package_id: src.package_id,
+                name: src.name,
+                version: src.version,
+                source: "agent_package".into(),
+                ahcp_signed: src.ahcp_signed,
+                install_path: None,
+                surface_path: None,
+                commands_path: None,
+                installed_at: String::new(),
+                replaceable: true,
+                immutable: false,
+            });
+        }
+        Err(AgpkError::new(
+            AgpkErrorCode::NotFound,
+            format!("package not found (installed/preinstall/catalog/share): {id}"),
+        ))
     }
 
     pub fn plan(&self, path: &Path) -> Result<PlanItem, AgpkError> {
@@ -145,8 +185,49 @@ impl AgpkService {
     }
 
     pub fn plan_ref(&self, source: &str) -> Result<PlanItem, AgpkError> {
+        // Prefer discovery metadata (no download) so list-options-visible packages always plan.
+        if let Some(item) = self.plan_from_discovery(source)? {
+            return Ok(item);
+        }
         let path = self.resolve_to_path(source)?;
         self.plan(&path)
+    }
+
+    /// Build PlanItem from local catalogs or share live index without downloading artifacts.
+    fn plan_from_discovery(&self, source: &str) -> Result<Option<PlanItem>, AgpkError> {
+        let refer = parse_source_ref(source);
+        match refer {
+            SourceRef::Path(_) => Ok(None),
+            SourceRef::Catalog {
+                catalog_id: _,
+                package_id,
+                version,
+            } => {
+                let catalogs = load_catalogs(self.store.root());
+                if let Some((_cat, pkg)) =
+                    find_in_catalogs(&catalogs, &package_id, version.as_deref())
+                {
+                    return Ok(Some(plan_item_from_catalog_pkg(pkg)));
+                }
+                if let Some(src) = find_share_source(&package_id, version.as_deref())? {
+                    return Ok(Some(plan_item_from_share(&src)));
+                }
+                Ok(None)
+            }
+            SourceRef::Share {
+                registration_id,
+                version,
+            } => {
+                let src = find_share_source(&registration_id, version.as_deref())?
+                    .ok_or_else(|| {
+                        AgpkError::new(
+                            AgpkErrorCode::NotFound,
+                            format!("share source not found: {registration_id}"),
+                        )
+                    })?;
+                Ok(Some(plan_item_from_share(&src)))
+            }
+        }
     }
 
     pub fn install(
@@ -332,6 +413,17 @@ impl AgpkService {
         };
         self.store.upsert(installed.clone())?;
         let _ = fs::remove_dir_all(&staging);
+
+        // FreeDesktop refresh if package shipped .desktop (best-effort · SPEC 4.4)
+        let _ = Command::new("update-desktop-database")
+            .arg(format!(
+                "{}/.local/share/applications",
+                std::env::var("HOME").unwrap_or_default()
+            ))
+            .status();
+        let _ = Command::new("update-desktop-database")
+            .arg("/usr/share/applications")
+            .status();
 
         let mut approval_rec = approved.to_record();
         approval_rec.gate_id = approval.gate_id.clone();
@@ -756,6 +848,38 @@ impl AgpkService {
             error: Some(err.to_json()),
         }
     }
+}
+
+fn plan_item_from_catalog_pkg(pkg: &super::types::CatalogPackage) -> PlanItem {
+    let unsigned = !pkg.ahcp_signed;
+    PlanItem {
+        package_id: pkg.package_id.clone(),
+        name: pkg.name.clone(),
+        version: pkg.version.clone(),
+        source: "agent_package".into(),
+        ahcp_signed: pkg.ahcp_signed,
+        requires_approval: true,
+        requires_unsigned_ack: unsigned,
+        security_prompt: if unsigned {
+            Some(unsigned_security_prompt(&pkg.package_id, &pkg.name))
+        } else {
+            None
+        },
+        actions: vec![
+            "validate".into(),
+            "download_if_needed".into(),
+            "copy_payload".into(),
+            "register_surface_if_any".into(),
+        ],
+    }
+}
+
+fn plan_item_from_share(src: &super::catalog::ShareAgpkSource) -> PlanItem {
+    let pkg = catalog_package_from_share(src);
+    let mut item = plan_item_from_catalog_pkg(&pkg);
+    // annotate share registration for clients
+    item.actions.insert(0, format!("share:{}", src.registration_id));
+    item
 }
 
 fn new_receipt_id() -> String {

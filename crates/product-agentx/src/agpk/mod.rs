@@ -22,8 +22,10 @@ pub mod types;
 
 pub use approval::{ApprovalChannel, ApprovalRequest, ApprovalResult, Approver};
 pub use catalog::{
-    discover_default_catalogs, file_sha256_hex, load_catalogs, materialize_package_dir,
-    parse_source_ref, rewrite_sample_uris, synthesize_catalog_from_samples, SourceRef,
+    apply_agentx_sources_env, discover_default_catalogs, fetch_share_sources_list,
+    fetch_share_sources_list_strict, file_sha256_hex, find_share_source, load_catalogs,
+    materialize_package_dir, parse_source_ref, rewrite_sample_uris, synthesize_catalog_from_samples,
+    SourceRef,
 };
 pub use gate::{
     ack_unsigned, apply_choice, create_options_gate, make_choice, parse_choice_text,

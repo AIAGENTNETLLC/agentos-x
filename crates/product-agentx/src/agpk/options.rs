@@ -15,6 +15,7 @@ pub fn list_options(
     locale: &str,
     include_installed: bool,
 ) -> Result<AgpkGate, AgpkError> {
+    super::catalog::apply_agentx_sources_env();
     store.ensure_layout()?;
     let mut options: Vec<AgpkOption> = Vec::new();
 
