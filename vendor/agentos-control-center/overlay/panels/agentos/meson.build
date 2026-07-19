@@ -2,6 +2,7 @@
 # after fetch-upstream (see vendor/agentos-control-center/README.md).
 
 cappletname = 'agentos'
+panels_list += cappletname
 
 resource_data = files('cc-agentos-panel.ui')
 

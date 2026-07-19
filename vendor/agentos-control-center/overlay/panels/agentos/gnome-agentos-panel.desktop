@@ -10,7 +10,7 @@ Type=Application
 NoDisplay=true
 StartupNotify=true
 # Personalization: keep as top-level sidebar entry (do not fold into System hub)
-Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;Personalization;
+Categories=GNOME;GTK;Settings;DesktopSettings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;
 OnlyShowIn=GNOME;Unity;
 X-GNOME-Settings-Panel=agentos
 # Translators: Do NOT translate or transliterate this text (this is an icon file name)!

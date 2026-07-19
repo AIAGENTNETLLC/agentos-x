@@ -26,6 +26,15 @@ vendor/agentos-control-center/
 └── _recovery/                ← 考古碎片（ui/desktop），不是构建真源
 ```
 
+## 一键 L1 产物（宇 · DESTDIR · 禁止装现机）
+
+```bash
+# 宇上（数据盘 work）：
+bash vendor/agentos-control-center/scripts/build-l1-payload.sh
+# → control-center-L1-payload.tar.gz + B7 sha256
+# CONTROL_CENTER_PAYLOAD=… VERSION=… bash deploy/ota/build_runtime_ui_ota.sh
+```
+
 ## 本地开发流程（强制）
 
 ```bash
