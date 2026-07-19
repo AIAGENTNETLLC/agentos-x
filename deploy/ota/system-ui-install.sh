@@ -42,6 +42,37 @@ fi
 echo "system-ui-install: UI_ROOT=$UI_ROOT"
 bash "$UI_ROOT/scripts/install-all-ui.sh"
 
+# --- control-center 定版设置壳（同包一体 · UI 交接 §3/§〇 U4）---
+CC_ROOT=""
+for cand in \
+  "$HERE/../control-center" \
+  "$(pwd)/control-center" \
+  "$HERE/control-center" \
+  "$(pwd)/../control-center"
+do
+  if [ -x "$cand/opt/agentos-control-center/bin/agentos-control-center" ] \
+    || [ -f "$cand/install.sh" ]; then
+    CC_ROOT="$cand"
+    break
+  fi
+done
+if [ -n "$CC_ROOT" ]; then
+  echo "system-ui-install: control-center ROOT=$CC_ROOT"
+  if [ -x "$CC_ROOT/install.sh" ]; then
+    bash "$CC_ROOT/install.sh"
+  elif [ -x "$HERE/../control-center/install.sh" ]; then
+    bash "$HERE/../control-center/install.sh"
+  else
+    mkdir -p /opt
+    rsync -a --delete "$CC_ROOT/opt/agentos-control-center/" /opt/agentos-control-center/
+    if [ -d "$CC_ROOT/usr/local/bin" ]; then
+      install -m 755 "$CC_ROOT/usr/local/bin/"* /usr/local/bin/ 2>/dev/null || true
+    fi
+  fi
+else
+  echo "system-ui-install: WARN no control-center in package (U4 may FAIL)" >&2
+fi
+
 # Web hot-update paths (agentx-api load_web_html)
 WEB_SRC=""
 for cand in \
@@ -108,13 +139,17 @@ done
 
 # Stamp versions
 mkdir -p /etc/agentx /opt/agentx
-echo "1.3.3" >/opt/agentx/runtime.version
-echo "1.3.3" >/opt/agentx/version
+_VER="${AGENTOS_OTA_VERSION:-1.3.4}"
+echo "$_VER" >/opt/agentx/runtime.version
+echo "$_VER" >/opt/agentx/version
 if [ -f "$UI_ROOT/.git/HEAD" ] || [ -f "$HERE/SOURCES_REV.txt" ]; then
   rev=$(cat "$HERE/SOURCES_REV.txt" 2>/dev/null || cat "$HERE/../system-ui/SOURCES_REV.txt" 2>/dev/null || echo unknown)
 else
   rev=unknown
 fi
 echo "agentos-ui-sources=${rev}" >/etc/agentx/ui-ota.version
-# Ensure every component install.sh is executable then re-run install-all-ui already done above
-echo "system-ui-install: done"
+if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
+  sha256sum /opt/agentos-control-center/bin/agentos-control-center \
+    | awk '{print $1}' >/etc/agentx/control-center.sha256 || true
+fi
+echo "system-ui-install: done version=$_VER sources=$rev"
