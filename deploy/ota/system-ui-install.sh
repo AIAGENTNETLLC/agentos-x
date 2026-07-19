@@ -73,7 +73,9 @@ else
   echo "system-ui-install: WARN no control-center in package (U4 may FAIL)" >&2
 fi
 
-# Web hot-update paths (agentx-api load_web_html)
+# Web assets (firstboot/ops only). FORBIDDEN as product Talk/IM/LLM UI:
+#   agentx.html · talk.html · WebKit→18086  (DECISION 2026-07-19)
+# LLM = agentos-llm-config AGPK UI · Talk/IM = native agentnet-im-app.
 WEB_SRC=""
 for cand in \
   "$HERE/web" \
@@ -81,22 +83,46 @@ for cand in \
   "$(pwd)/web" \
   "$(pwd)/system-ui/web"
 do
-  if [ -f "$cand/agentx.html" ]; then
+  if [ -d "$cand" ]; then
     WEB_SRC="$cand"
     break
   fi
 done
 if [ -n "$WEB_SRC" ]; then
   mkdir -p /usr/share/agentos-x/web /opt/agentx/web /opt/agentos-x/web
-  install -m 644 "$WEB_SRC/agentx.html" /usr/share/agentos-x/web/agentx.html
-  install -m 644 "$WEB_SRC/agentx.html" /opt/agentx/web/agentx.html 2>/dev/null || true
-  # optional companions
-  for f in index.html firstboot.html talk.html; do
+  # Allow non-product pages only
+  for f in index.html firstboot.html; do
     if [ -f "$WEB_SRC/$f" ]; then
       install -m 644 "$WEB_SRC/$f" "/usr/share/agentos-x/web/$f"
+      install -m 644 "$WEB_SRC/$f" "/opt/agentx/web/$f" 2>/dev/null || true
     fi
   done
-  echo "system-ui-install: web → /usr/share/agentos-x/web"
+  # Explicitly strip product HTML shells (even if older OTA left them)
+  for bad in agentx.html talk.html; do
+    for root in /usr/share/agentos-x/web /opt/agentx/web /opt/agentos-x/web; do
+      if [ -f "$root/$bad" ]; then
+        mv -f "$root/$bad" "$root/${bad}.forbidden-by-agentos" 2>/dev/null \
+          || rm -f "$root/$bad" 2>/dev/null || true
+      fi
+    done
+  done
+  echo "system-ui-install: web ops pages only · product HTML Talk/AgentX shells stripped"
+fi
+
+# Re-assert shell ban after web/control-center (install-all runs shell first)
+if [ -f "$UI_ROOT/components/ui/shell-chrome-gnome/install.sh" ]; then
+  echo "system-ui-install: re-run shell-chrome ban HTML + native launchers"
+  sh "$UI_ROOT/components/ui/shell-chrome-gnome/install.sh" || true
+fi
+# LLM preinstall must stay last among UI so desktop + dock pin land
+if [ -f "$UI_ROOT/components/ui/agentx-llm-config/install.sh" ]; then
+  sh "$UI_ROOT/components/ui/agentx-llm-config/install.sh" || true
+fi
+if [ -f "$UI_ROOT/components/ui/dock-ubuntu/install.sh" ]; then
+  sh "$UI_ROOT/components/ui/dock-ubuntu/install.sh" || true
+fi
+if [ -f "$UI_ROOT/components/ui/app-entry-kit/install.sh" ]; then
+  sh "$UI_ROOT/components/ui/app-entry-kit/install.sh" || true
 fi
 
 # Browser launcher (reject snap stub)
