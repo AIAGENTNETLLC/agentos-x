@@ -603,6 +603,46 @@ do
   fi
 done
 
+# UI meta-lib: settings-shell zh_CN desktop overlays + gettext .mo into control-center LOCALEDIR
+_SHELL_UI="${AGENTOS_SOURCES_SETTINGS_SHELL:-}"
+for _cand in \
+  "$_SHELL_UI" \
+  "$HOME/github-company/AgentOS-Sources/components/ui/settings-shell" \
+  "/Users/kentlee/github-company/AgentOS-Sources/components/ui/settings-shell"
+do
+  if [ -n "$_cand" ] && [ -f "$_cand/panel-registry.json" ]; then
+    # registry on rootfs
+    sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/ui/settings-shell/schemas"
+    sudo install -m 644 "$_cand/panel-registry.json" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/ui/settings-shell/panel-registry.json"
+    [ -f "$_cand/schemas/panel.schema.json" ] && sudo install -m 644 "$_cand/schemas/panel.schema.json" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/ui/settings-shell/schemas/panel.schema.json"
+    # desktop Name[zh_CN] → AgentOS control-center applications (if prefix exists in rootfs)
+    if [ -d "$_cand/i18n/zh_CN" ]; then
+      for _apps in \
+        "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications" \
+        "$WORK_DIR/rootfs/usr/share/applications"
+      do
+        if [ -d "$_apps" ] || mkdir -p "$_apps" 2>/dev/null; then
+          sudo mkdir -p "$_apps"
+          sudo cp -a "$_cand/i18n/zh_CN/." "$_apps/" 2>/dev/null || true
+          echo "  settings-shell zh_CN desktops → ${_apps#$WORK_DIR/rootfs}"
+          break
+        fi
+      done
+    fi
+    # gettext mo into control-center LOCALEDIR
+    _mo="$_cand/i18n/locale/zh_CN/LC_MESSAGES/gnome-control-center-2.0.mo"
+    if [ -f "$_mo" ]; then
+      sudo mkdir -p "$WORK_DIR/rootfs/opt/agentos-control-center/share/locale/zh_CN/LC_MESSAGES"
+      sudo install -m 644 "$_mo" \
+        "$WORK_DIR/rootfs/opt/agentos-control-center/share/locale/zh_CN/LC_MESSAGES/gnome-control-center-2.0.mo"
+      echo "  settings-shell gettext mo → opt/agentos-control-center/share/locale/"
+    fi
+    break
+  fi
+done
+
 echo "=== [4] systemd units (agent services · gdm · no cosmic session) ==="
 UNIT_DST="$WORK_DIR/rootfs/etc/systemd/system"
 sudo mkdir -p "$UNIT_DST"
