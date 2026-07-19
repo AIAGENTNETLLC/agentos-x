@@ -643,6 +643,44 @@ do
   fi
 done
 
+# UI meta-lib: dock / theme / window-chrome / app-entry defaults (AgentOS-Sources)
+_UI_COMP_ROOT="${AGENTOS_SOURCES_UI_ROOT:-}"
+for _root in \
+  "$_UI_COMP_ROOT" \
+  "$HOME/github-company/AgentOS-Sources/components/ui" \
+  "/Users/kentlee/github-company/AgentOS-Sources/components/ui"
+do
+  [ -n "$_root" ] && [ -d "$_root" ] || continue
+  for _comp in dock-ubuntu theme-yaru-agentos window-chrome-gtk app-entry-kit shell-chrome-gnome; do
+    _c="$_root/$_comp"
+    [ -d "$_c" ] || continue
+    sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/defaults"
+    if [ -d "$_c/defaults" ]; then
+      sudo cp -a "$_c/defaults/." "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/defaults/" 2>/dev/null || true
+    fi
+    [ -f "$_c/apply.sh" ] && sudo install -m 755 "$_c/apply.sh" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/apply.sh"
+    [ -f "$_c/favorites.json" ] && sudo install -m 644 "$_c/favorites.json" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/favorites.json" 2>/dev/null || true
+    if [ "$_comp" = "app-entry-kit" ] && [ -d "$_c/templates" ]; then
+      sudo mkdir -p "$WORK_DIR/rootfs/usr/share/applications" \
+        "$WORK_DIR/rootfs/usr/share/agentos-x/ui/app-entry-kit/templates"
+      sudo cp -a "$_c/templates/." "$WORK_DIR/rootfs/usr/share/agentos-x/ui/app-entry-kit/templates/"
+      sudo cp -a "$_c/templates/." "$WORK_DIR/rootfs/usr/share/applications/" 2>/dev/null || true
+    fi
+    echo "  UI $_comp defaults/apply baked"
+  done
+  # meta apply script
+  if [ -f "$_root/../../scripts/apply-system-ui-desktop.sh" ]; then
+    sudo install -m 755 "$_root/../../scripts/apply-system-ui-desktop.sh" \
+      "$WORK_DIR/rootfs/usr/local/bin/agentos-apply-system-ui" 2>/dev/null || true
+  elif [ -f "$HOME/github-company/AgentOS-Sources/scripts/apply-system-ui-desktop.sh" ]; then
+    sudo install -m 755 "$HOME/github-company/AgentOS-Sources/scripts/apply-system-ui-desktop.sh" \
+      "$WORK_DIR/rootfs/usr/local/bin/agentos-apply-system-ui"
+  fi
+  break
+done
+
 echo "=== [4] systemd units (agent services · gdm · no cosmic session) ==="
 UNIT_DST="$WORK_DIR/rootfs/etc/systemd/system"
 sudo mkdir -p "$UNIT_DST"
