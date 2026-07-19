@@ -111,6 +111,45 @@ p.write_text(t2)
 print("shell/meson.build: binary name agentos-control-center")
 PY
 
+echo "==> panel_order: put agentos near top (sidebar 系统更新 visible)"
+python3 - <<'PY' "$SRC/shell/cc-panel-list.c"
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+t = p.read_text()
+if '"agentos"' in t and "panel_order" in t:
+    # already patched?
+    if '  "agentos",\n' in t.split("panel_order")[1][:800]:
+        print("panel_order already has agentos")
+        raise SystemExit(0)
+needle = '''static const gchar * const panel_order[] = {
+  /* Main page */
+  "wifi",
+  "network",
+  "wwan",
+  "mobile-broadband",
+  "bluetooth",
+
+  "separator",
+'''
+insert = '''static const gchar * const panel_order[] = {
+  /* Main page */
+  "wifi",
+  "network",
+  "wwan",
+  "mobile-broadband",
+  "bluetooth",
+
+  "agentos",  /* AgentOS System Update — top-level, never fold into system hub */
+
+  "separator",
+'''
+if needle not in t:
+    raise SystemExit("panel_order block not found")
+p.write_text(t.replace(needle, insert, 1))
+print("cc-panel-list.c: agentos in panel_order")
+PY
+
 # Rewrite system panel C for AgentOS OTA group (replace Ubuntu software-updates group)
 echo "==> patch panels/system for AgentOS OTA embed"
 cat >"$SRC/panels/system/cc-system-panel.c" <<'CSC'

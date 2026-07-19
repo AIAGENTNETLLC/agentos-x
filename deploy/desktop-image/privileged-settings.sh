@@ -102,16 +102,37 @@ CONF
     PRODUCT="${AGENTOS_OTA_PRODUCT:-agentx-runtime}"
     CHANNEL="${AGENTOS_OTA_CHANNEL:-stable}"
     INDEX_URL="${BASE}/${PRODUCT}/${CHANNEL}/latest.json"
+    # Session owner for progress file (panel runs as user; we often run as root)
+    PROGRESS_OWNER="${AGENTOS_OTA_PROGRESS_OWNER:-${SUDO_USER:-}}"
+    if [[ -z "$PROGRESS_OWNER" && -n "${PKEXEC_UID:-}" ]]; then
+      PROGRESS_OWNER="$(getent passwd "$PKEXEC_UID" 2>/dev/null | cut -d: -f1 || true)"
+    fi
+    if [[ -z "$PROGRESS_OWNER" ]]; then
+      PROGRESS_OWNER="agentx"
+    fi
+    progress_fix_owner() {
+      # sticky /tmp: root-owned 0644 progress → user UI cannot replace → raw cp error in status
+      chmod 666 "$PROGRESS" 2>/dev/null || true
+      if [[ -n "${PROGRESS_OWNER:-}" ]] && id "$PROGRESS_OWNER" >/dev/null 2>&1; then
+        chown "${PROGRESS_OWNER}:" "$PROGRESS" 2>/dev/null || true
+        chmod 664 "$PROGRESS" 2>/dev/null || chmod 666 "$PROGRESS" 2>/dev/null || true
+      fi
+    }
     progress() {
       phase="$1"; msg="$2"; pct="${3:-0}"; ok="${4:-}"
       ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)
+      tmp="${PROGRESS}.tmp.$$"
       if [[ -n "$ok" ]]; then
         printf '{"phase":"%s","message":"%s","percent":%s,"updated_at":"%s","ok":%s}\n' \
-          "$phase" "$msg" "$pct" "$ts" "$ok" >"$PROGRESS"
+          "$phase" "$msg" "$pct" "$ts" "$ok" >"$tmp"
       else
         printf '{"phase":"%s","message":"%s","percent":%s,"updated_at":"%s"}\n' \
-          "$phase" "$msg" "$pct" "$ts" >"$PROGRESS"
+          "$phase" "$msg" "$pct" "$ts" >"$tmp"
       fi
+      rm -f "$PROGRESS" 2>/dev/null || true
+      mv -f "$tmp" "$PROGRESS" 2>/dev/null || cat "$tmp" >"$PROGRESS"
+      rm -f "$tmp" 2>/dev/null || true
+      progress_fix_owner
       echo "privileged-settings ota-apply: $phase — $msg" >&2
     }
     to_version=""
@@ -222,7 +243,22 @@ PY
     else
       progress completed "OTA $to_version completed" 100 true
     fi
+    progress_fix_owner
+    # Final reclaim: never leave root sticky progress for next UI check/apply
+    progress_fix_owner
     echo "{\"ok\":true,\"version\":\"$to_version\",\"path\":\"privileged-settings ota-apply\",\"ensure_ui_only\":$ensure_ui_only,\"agentx_upgrade_rc\":$up_rc,\"stamped\":\"$got\"}"
+    ;;
+  ota-reset-progress)
+    # Clear sticky root-owned progress so Settings panel can write again
+    PROGRESS="${AGENTOS_OTA_PROGRESS:-/tmp/agentos-ota-progress.json}"
+    OWNER="${AGENTOS_OTA_PROGRESS_OWNER:-${SUDO_USER:-agentx}}"
+    rm -f "$PROGRESS" "${PROGRESS}.tmp" "${PROGRESS}.tmp."* 2>/dev/null || true
+    printf '%s\n' '{"phase":"idle","message":"ready","percent":0,"updated_at":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' >"$PROGRESS"
+    chmod 666 "$PROGRESS" 2>/dev/null || true
+    if id "$OWNER" >/dev/null 2>&1; then
+      chown "$OWNER:" "$PROGRESS" 2>/dev/null || true
+    fi
+    echo "{\"ok\":true,\"progress\":\"$PROGRESS\",\"owner\":\"$OWNER\"}"
     ;;
   *)
     usage
