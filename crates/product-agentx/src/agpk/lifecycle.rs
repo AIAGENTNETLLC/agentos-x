@@ -160,26 +160,30 @@ impl AgpkService {
         self.store.ensure_layout()?;
         let catalogs = load_catalogs(self.store.root());
         let refer = parse_source_ref(source);
-        // preinstall: not installable as agent_package path
+        // Only block true preinstall refs / discovered preinstall rows — NOT all
+        // package_id prefixes under org.agentnet.agentos-x (share market packages).
+        if source.starts_with("preinstall:") {
+            return Err(AgpkError::new(
+                AgpkErrorCode::SourceUnsupported,
+                "cannot install preinstall: ref via package path; use replace flow",
+            ));
+        }
         if let SourceRef::Catalog {
             package_id,
             ..
         } = &refer
         {
-            if package_id.starts_with("org.agentnet.agentos-x")
-                || source.starts_with("preinstall:")
+            if discover_preinstalls()
+                .iter()
+                .any(|p| p.package_id == *package_id || p.name == *package_id)
             {
                 return Err(AgpkError::new(
                     AgpkErrorCode::SourceUnsupported,
-                    "preinstall entries are not installed via agent_package path; use replace flow",
+                    format!(
+                        "preinstall entry `{package_id}` is not installed via agent_package path; use replace flow"
+                    ),
                 ));
             }
-        }
-        if source.starts_with("preinstall:") {
-            return Err(AgpkError::new(
-                AgpkErrorCode::SourceUnsupported,
-                "cannot install preinstall: ref via package path",
-            ));
         }
         materialize_package_dir(self.store.root(), &catalogs, &refer)
     }
@@ -730,6 +734,21 @@ impl AgpkService {
                 let rest = &argv[1..];
                 let mut cmd_proc = std::process::Command::new(&program);
                 cmd_proc.args(rest);
+                // Optional extra argv from invoke args: { "argv": ["..."] } or { "args": ["..."] }
+                if let Some(extra) = args
+                    .get("argv")
+                    .or_else(|| args.get("args"))
+                    .and_then(|e| e.as_array())
+                {
+                    for x in extra {
+                        if let Some(s) = x.as_str() {
+                            cmd_proc.arg(s);
+                        }
+                    }
+                } else if let Some(path) = args.get("path").and_then(|p| p.as_str()) {
+                    // convenience for validate/scaffold style tools
+                    cmd_proc.arg(path);
+                }
                 cmd_proc.current_dir(&install_root);
                 // optional env from args.env object
                 if let Some(env_map) = args.get("env").and_then(|e| e.as_object()) {
