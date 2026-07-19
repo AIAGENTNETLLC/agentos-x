@@ -921,18 +921,22 @@ impl UpgradeExecutor {
                                 .into(),
                         ));
                     }
-                    let status = self.run_root_command(
-                        "bash",
-                        &[
-                            "-c",
-                            "set -e; mkdir -p /opt; rsync -a --delete \"$1/\" /opt/agentos-control-center/; \
+                    let status = self
+                        .run_root_command(
+                            "bash",
+                            &[
+                                "-c",
+                                "set -e; mkdir -p /opt; rsync -a --delete \"$1/\" /opt/agentos-control-center/; \
                              install -m 755 \"$1/bin/agentos-control-center\" /opt/agentos-control-center/bin/agentos-control-center 2>/dev/null || true",
-                            "cc-inline",
-                            prefix.to_str().unwrap_or(""),
-                        ],
-                        &staging_dir,
-                        &[],
-                    )?;
+                                "cc-inline",
+                                prefix.to_str().unwrap_or(""),
+                            ],
+                            &staging_dir,
+                            &[],
+                        )
+                        .map_err(|e| {
+                            UpgradeError::ApplyFailed(format!("control-center inline spawn: {e}"))
+                        })?;
                     if !status.success() {
                         return Err(UpgradeError::ApplyFailed(format!(
                             "control-center inline install failed (exit {:?})",
