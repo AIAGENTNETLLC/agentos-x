@@ -140,19 +140,55 @@ CONF
     fi
     [[ -n "$to_version" ]] || to_version=$(python3 -c 'import json;print(json.load(open("'"$ota_manifest"'"))["version"])')
     progress applying "agentx upgrade $to_version" 60
-    # Root: system-ui install.sh inside package can write /usr/share without further elevation
-    env AGENTX_HOME="$AGENTX_HOME" \
+    # Root: agentx upgrade 应齐套 apply；旧 binary 可能漏 control-center/system-ui → 下方强制补齐
+    set +e
+    env AGENTX_HOME="$AGENTX_HOME" AGENTOS_OTA_VERSION="$to_version" \
       "$AGENTX_BIN" upgrade \
       --to-version "$to_version" \
       --package "$package" \
       --ota-manifest "$ota_manifest"
+    up_rc=$?
+    set -e
+    # ── 强制齐套落盘（UI 交接 §〇；幂等；不依赖旧 UpgradeExecutor）──────────────
+    progress applying_ui "force control-center + system-ui from package" 75
+    STAGE="${WORKDIR}/ota-extract-${to_version}"
+    rm -rf "$STAGE"
+    mkdir -p "$STAGE"
+    tar -xzf "$package" -C "$STAGE"
+    if [[ -x "$STAGE/control-center/install.sh" ]]; then
+      env AGENTOS_OTA_VERSION="$to_version" bash "$STAGE/control-center/install.sh" \
+        || { progress failed "control-center install failed" 0 false; exit 1; }
+    elif [[ -x "$STAGE/control-center/opt/agentos-control-center/bin/agentos-control-center" ]]; then
+      mkdir -p /opt
+      rsync -a --delete "$STAGE/control-center/opt/agentos-control-center/" /opt/agentos-control-center/
+    fi
+    if [[ -x "$STAGE/system-ui/install.sh" ]]; then
+      env AGENTOS_OTA_VERSION="$to_version" bash "$STAGE/system-ui/install.sh" \
+        || { progress failed "system-ui install failed" 0 false; exit 1; }
+    fi
+    if [[ -x "$STAGE/bin/agentx" ]]; then
+      install -m 755 "$STAGE/bin/agentx" "${AGENTX_HOME}/bin/agentx"
+      install -m 755 "$STAGE/bin/agentx" /usr/local/bin/agentx 2>/dev/null || true
+    fi
+    printf '%s\n' "$to_version" >"${AGENTX_HOME}/runtime.version"
+    printf '%s\n' "$to_version" >"${AGENTX_HOME}/version"
+    # 验收：包内有 CC 则 live 必须在
+    if [[ -d "$STAGE/control-center" ]] && [[ ! -x /opt/agentos-control-center/bin/agentos-control-center ]]; then
+      progress failed "control-center in package but not installed" 0 false
+      exit 1
+    fi
     # Soft restart API/daemon so web/html and services pick up (do not kill control-center)
     progress restarting "restart agentx-api / agentx-daemon" 90
     systemctl restart agentx-api 2>/dev/null || true
     systemctl restart agentx-daemon 2>/dev/null || true
     systemctl restart agentnet-agentx 2>/dev/null || true
-    progress completed "OTA $to_version completed" 100 true
-    echo "{\"ok\":true,\"version\":\"$to_version\",\"path\":\"privileged-settings ota-apply\",\"ensure_ui_only\":$ensure_ui_only}"
+    if [[ "$up_rc" -ne 0 ]]; then
+      # agentx upgrade 失败但强制齐套成功 → 仍算 apply 成功（旧 executor 半包）
+      progress completed "OTA $to_version completed (force-ui path; agentx upgrade rc=$up_rc)" 100 true
+    else
+      progress completed "OTA $to_version completed" 100 true
+    fi
+    echo "{\"ok\":true,\"version\":\"$to_version\",\"path\":\"privileged-settings ota-apply\",\"ensure_ui_only\":$ensure_ui_only,\"agentx_upgrade_rc\":$up_rc}"
     ;;
   *)
     usage

@@ -878,39 +878,95 @@ impl UpgradeExecutor {
             }
         }
 
-        // system-ui OTA：含 system-ui/install.sh 时安装 Desktop UI 元库 / web / 启动器（需 root）
+        // ── 一体齐套 apply（UI 交接 §〇）：control-center → system-ui → agentx → version 戳 ──
+        // 禁止：只拷 binary / 只跑半包仍标 Completed；control-center 在包内则必须落盘成功。
+
+        let to_version = plan.to_version.clone();
+        let control_center_install = staging_dir.join("control-center").join("install.sh");
+        let control_center_bin = staging_dir
+            .join("control-center")
+            .join("opt")
+            .join("agentos-control-center")
+            .join("bin")
+            .join("agentos-control-center");
+        let has_control_center =
+            control_center_install.is_file() || control_center_bin.is_file();
         let system_ui_install = staging_dir.join("system-ui").join("install.sh");
         let has_system_ui = system_ui_install.is_file();
+
+        // 1) control-center 定版设置壳（先于 system-ui，便于 settings-shell 叠层）
+        if has_control_center {
+            #[cfg(unix)]
+            {
+                let script = if control_center_install.is_file() {
+                    control_center_install.clone()
+                } else {
+                    // payload without install.sh — use co-located helper if we embedded it
+                    staging_dir.join("control-center").join("install.sh")
+                };
+                if script.is_file() {
+                    self.run_root_bash_script(&script, &staging_dir, &[("AGENTOS_OTA_VERSION", &to_version)])
+                        .map_err(|e| {
+                            UpgradeError::ApplyFailed(format!("control-center install: {e}"))
+                        })?;
+                } else {
+                    // minimal inline: rsync prefix if present
+                    let prefix = staging_dir
+                        .join("control-center")
+                        .join("opt")
+                        .join("agentos-control-center");
+                    if !prefix.is_dir() {
+                        return Err(UpgradeError::ApplyFailed(
+                            "control-center present in package but no install.sh and no opt/ tree"
+                                .into(),
+                        ));
+                    }
+                    let status = self.run_root_command(
+                        "bash",
+                        &[
+                            "-c",
+                            "set -e; mkdir -p /opt; rsync -a --delete \"$1/\" /opt/agentos-control-center/; \
+                             install -m 755 \"$1/bin/agentos-control-center\" /opt/agentos-control-center/bin/agentos-control-center 2>/dev/null || true",
+                            "cc-inline",
+                            prefix.to_str().unwrap_or(""),
+                        ],
+                        &staging_dir,
+                        &[],
+                    )?;
+                    if !status.success() {
+                        return Err(UpgradeError::ApplyFailed(format!(
+                            "control-center inline install failed (exit {:?})",
+                            status.code()
+                        )));
+                    }
+                }
+                // 验收：包内声明 binary 必须落到 /opt
+                let live = Path::new("/opt/agentos-control-center/bin/agentos-control-center");
+                if !live.is_file() {
+                    return Err(UpgradeError::ApplyFailed(
+                        "control-center package present but /opt/agentos-control-center/bin/agentos-control-center missing after install"
+                            .into(),
+                    ));
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                return Err(UpgradeError::ApplyFailed(
+                    "control-center OTA only supported on unix".into(),
+                ));
+            }
+        }
+
+        // 2) system-ui 元库 + web + launcher + privileged-settings（install.sh 内也会再装 CC）
         if has_system_ui {
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(
+                self.run_root_bash_script(
                     &system_ui_install,
-                    std::fs::Permissions::from_mode(0o755),
-                );
-                let status = if unsafe { libc::geteuid() } == 0 {
-                    std::process::Command::new("bash")
-                        .arg(&system_ui_install)
-                        .current_dir(&staging_dir)
-                        .status()
-                } else {
-                    // passwordless sudo if available (Desktop agentx 升级)
-                    std::process::Command::new("sudo")
-                        .args(["-n", "bash"])
-                        .arg(&system_ui_install)
-                        .current_dir(&staging_dir)
-                        .status()
-                }
-                .map_err(|e| {
-                    UpgradeError::ApplyFailed(format!("system-ui install spawn: {e}"))
-                })?;
-                if !status.success() {
-                    return Err(UpgradeError::ApplyFailed(format!(
-                        "system-ui install failed (exit {:?}); need root or sudo -n for Desktop UI OTA",
-                        status.code()
-                    )));
-                }
+                    &staging_dir,
+                    &[("AGENTOS_OTA_VERSION", &to_version)],
+                )
+                .map_err(|e| UpgradeError::ApplyFailed(format!("system-ui install: {e}")))?;
             }
             #[cfg(not(unix))]
             {
@@ -920,17 +976,23 @@ impl UpgradeExecutor {
             }
         }
 
-        // base-security OTA：含 base/apply.sh 或 base/package-pins.json 时走底座应用（可无 agentx binary）
+        // 3) base-security：仅当真是底座包（有 pool/ 或 pins 且非 UI 双轨 marker）
         let base_apply = staging_dir.join("base").join("apply.sh");
         let base_pins = staging_dir.join("base").join("package-pins.json");
-        let is_base_security = base_apply.exists() || base_pins.exists();
-        if is_base_security {
+        let base_pool = staging_dir.join("base").join("pool");
+        let ui_dual_path_marker = base_pins.is_file()
+            && std::fs::read_to_string(&base_pins)
+                .map(|s| s.contains("UI dual-path") || s.contains("system-ui install"))
+                .unwrap_or(false);
+        let is_real_base_security =
+            base_pool.is_dir() || (base_pins.is_file() && !ui_dual_path_marker && !has_system_ui);
+        if is_real_base_security {
             #[cfg(unix)]
             {
                 let flavor = std::env::var("AGENTOS_BASE_OTA_FLAVOR").unwrap_or_else(|_| {
-                    // Desktop 启发式：有 ntfs 钉或 DISPLAY；默认 common+desktop pins via "all"
                     if Path::new("/usr/bin/gnome-shell").exists()
-                        || Path::new("/usr/bin/gnome-control-center").exists()
+                        || Path::new("/opt/agentos-control-center/bin/agentos-control-center")
+                            .exists()
                     {
                         "desktop".into()
                     } else {
@@ -940,7 +1002,6 @@ impl UpgradeExecutor {
                 let script = if base_apply.exists() {
                     base_apply.clone()
                 } else {
-                    // pins only — use system copy if present
                     PathBuf::from("/usr/local/lib/agentos-base-security/apply-base-security.sh")
                 };
                 if !script.exists() {
@@ -980,6 +1041,7 @@ impl UpgradeExecutor {
             }
         }
 
+        // 4) agentx binary → AGENTX_HOME/bin + 尽力同步 /usr/local/bin（root 时）
         let binary_name = runtime_binary_filename();
         let bin_src = [
             staging_dir.join("bin").join(binary_name),
@@ -998,11 +1060,35 @@ impl UpgradeExecutor {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&bin_dst, std::fs::Permissions::from_mode(0o755));
+                // root：同步公开路径，避免 CLI 仍跑旧 /usr/local/bin/agentx
+                if unsafe { libc::geteuid() } == 0 {
+                    let _ = std::fs::copy(&bin_src, Path::new("/usr/local/bin/agentx"));
+                    let _ = std::fs::set_permissions(
+                        Path::new("/usr/local/bin/agentx"),
+                        std::fs::Permissions::from_mode(0o755),
+                    );
+                }
             }
-        } else if !is_base_security && !has_system_ui {
+        } else if !is_real_base_security && !has_system_ui && !has_control_center {
             return Err(UpgradeError::ApplyFailed(
                 "agentx binary missing from upgrade archive".to_string(),
             ));
+        }
+
+        // 5) 强制 version 戳（禁止只 Completed 不改 version 文件）
+        {
+            let stamp = format!("{}\n", to_version);
+            for name in ["runtime.version", "version"] {
+                let path = self.storage_path.join(name);
+                std::fs::write(&path, &stamp).map_err(|e| {
+                    UpgradeError::ApplyFailed(format!("write {}: {e}", path.display()))
+                })?;
+            }
+            #[cfg(unix)]
+            if unsafe { libc::geteuid() } == 0 {
+                let _ = std::fs::write("/opt/agentx/runtime.version", &stamp);
+                let _ = std::fs::write("/opt/agentx/version", &stamp);
+            }
         }
 
         let new_config = staging_dir.join("config").join("agent.config.json");
@@ -1011,7 +1097,7 @@ impl UpgradeExecutor {
             let _ = std::fs::copy(&new_config, &config_dst);
         }
 
-        // Optional: copy web/ next to AGENTX_HOME for non-root hot HTML (API prefers /usr/share)
+        // web/ → AGENTX_HOME（API 亦装 /usr/share via system-ui-install）
         let web_src = staging_dir.join("web");
         if web_src.is_dir() {
             let web_dst = self.storage_path.join("web");
@@ -1019,6 +1105,81 @@ impl UpgradeExecutor {
         }
 
         Ok(())
+    }
+
+    /// 以 root（或 sudo -n）跑 bash 脚本；失败返回 ApplyFailed 文案。
+    #[cfg(unix)]
+    fn run_root_bash_script(
+        &self,
+        script: &Path,
+        cwd: &Path,
+        envs: &[(&str, &str)],
+    ) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755));
+        let status = self.run_root_command(
+            "bash",
+            &[script.to_str().unwrap_or("")],
+            cwd,
+            envs,
+        )?;
+        if !status.success() {
+            return Err(format!(
+                "{} failed (exit {:?}); need root or sudo -n",
+                script.display(),
+                status.code()
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn run_root_command(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: &Path,
+        envs: &[(&str, &str)],
+    ) -> Result<std::process::ExitStatus, String> {
+        let is_root = unsafe { libc::geteuid() } == 0;
+        let mut cmd = if is_root {
+            let mut c = std::process::Command::new(program);
+            c.args(args);
+            c
+        } else {
+            let mut c = std::process::Command::new("sudo");
+            c.arg("-n");
+            c.arg(program);
+            c.args(args);
+            c
+        };
+        cmd.current_dir(cwd);
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        cmd.status()
+            .map_err(|e| format!("spawn {program}: {e}"))
+    }
+
+    #[cfg(not(unix))]
+    fn run_root_bash_script(
+        &self,
+        _script: &Path,
+        _cwd: &Path,
+        _envs: &[(&str, &str)],
+    ) -> Result<(), String> {
+        Err("root bash only on unix".into())
+    }
+
+    #[cfg(not(unix))]
+    fn run_root_command(
+        &self,
+        _program: &str,
+        _args: &[&str],
+        _cwd: &Path,
+        _envs: &[(&str, &str)],
+    ) -> Result<std::process::ExitStatus, String> {
+        Err("root command only on unix".into())
     }
 
     fn run_migrations(&self) -> Result<(), UpgradeError> {
@@ -1079,6 +1240,10 @@ impl UpgradeExecutor {
     }
 
     fn post_upgrade_check(&self) -> Result<(), UpgradeError> {
+        let plan = self
+            .current_plan
+            .as_ref()
+            .ok_or(UpgradeError::NotInProgress)?;
         let config_path = self.storage_path.join("config").join("agent.config.json");
         if !config_path.exists() {
             return Err(UpgradeError::ApplyFailed(
@@ -1090,6 +1255,37 @@ impl UpgradeExecutor {
             return Err(UpgradeError::ApplyFailed(
                 "post-check: runtime binary missing after upgrade".to_string(),
             ));
+        }
+        // version 戳必须与 plan.to_version 一致（防假 Completed）
+        let version_path = self.storage_path.join("runtime.version");
+        if version_path.is_file() {
+            let v = std::fs::read_to_string(&version_path)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if v != plan.to_version {
+                return Err(UpgradeError::ApplyFailed(format!(
+                    "post-check: runtime.version={v:?} != plan.to_version={}",
+                    plan.to_version
+                )));
+            }
+        } else {
+            return Err(UpgradeError::ApplyFailed(
+                "post-check: runtime.version missing after upgrade".into(),
+            ));
+        }
+        // 若包内曾有 control-center，升后 /opt 必须有 binary
+        let staging_cc = self
+            .storage_path
+            .join("upgrade_staging")
+            .join("control-center");
+        if staging_cc.is_dir() {
+            let live = Path::new("/opt/agentos-control-center/bin/agentos-control-center");
+            if !live.is_file() {
+                return Err(UpgradeError::ApplyFailed(
+                    "post-check: package had control-center/ but live binary missing".into(),
+                ));
+            }
         }
         Ok(())
     }
