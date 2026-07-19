@@ -1689,8 +1689,8 @@ async fn llm_oauth_login(
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({
                 "error": "oauth_not_provisioned",
-                "message": "Set AGENTX_XAI_OAUTH_CLIENT_ID (and optional AGENTX_XAI_OAUTH_ISSUER) or use xai_api key track",
-                "fallback_preset": "xai_api",
+                "message": "OAuth client_id/issuer missing. Set AGENTX_OPENAI_OAUTH_CLIENT_ID / AGENTX_XAI_OAUTH_CLIENT_ID / AGENTX_ANTHROPIC_OAUTH_CLIENT_ID (per preset) or use matching *_api key track",
+                "fallback_presets": ["openai_api", "xai_api", "anthropic_api"],
             })),
         )
             .into_response(),

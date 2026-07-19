@@ -26,10 +26,14 @@ MONOREPO_WEB="${MONOREPO_WEB:-}"
 AGENTX_WEB_DIR="${AGENTX_WEB_DIR:-$SELF/../../apps/agentx-api/src/web}"
 BROWSER_LAUNCH="${BROWSER_LAUNCH:-$SELF/../desktop-image/agentos-browser-launch.sh}"
 AGENTX_BINARY="${AGENTX_BINARY:-}"
+# agentx-api (LLM multi-profile UI depends on /api/v1/ax/llm/*)
+AGENTX_API_BINARY="${AGENTX_API_BINARY:-}"
 # control-center: tar.gz of layout control-center/{opt/agentos-control-center,usr/local/bin,META.json}
 # or a directory with that layout
 CONTROL_CENTER_PAYLOAD="${CONTROL_CENTER_PAYLOAD:-}"
 REQUIRE_CONTROL_CENTER="${REQUIRE_CONTROL_CENTER:-1}"
+# HTML Talk shell forbidden: stub ok (DECISION 2026-07-19)
+ALLOW_FORBIDDEN_HTML_STUB="${ALLOW_FORBIDDEN_HTML_STUB:-1}"
 OUT="${OUT:-$(pwd)/agentx-${VERSION}.tar.gz}"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/agentos-runtime-ota.XXXXXX")"
 cleanup() { rm -rf "$STAGE"; }
@@ -108,11 +112,21 @@ else
   echo "WARN: no control-center in package (half-pack)" >&2
 fi
 
-# --- web HTML ---
+# --- web HTML (forbidden Talk shell = stub only) ---
 if [ -n "$MONOREPO_WEB" ] && [ -f "$MONOREPO_WEB/agentx.html" ]; then
   cp -a "$MONOREPO_WEB/." "$STAGE/web/"
 elif [ -f "$AGENTX_WEB_DIR/agentx.html" ]; then
   cp -a "$AGENTX_WEB_DIR/." "$STAGE/web/"
+elif [ "$ALLOW_FORBIDDEN_HTML_STUB" = "1" ]; then
+  cat >"$STAGE/web/agentx.html" <<'HTML'
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>Forbidden · HTML Talk shell</title></head>
+<body style="font-family:system-ui;background:#1D1D1F;color:#F5F5F7;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0">
+<div style="max-width:420px;border:1px solid #EF6F2C;border-radius:14px;padding:24px;background:#24272C">
+<h1 style="color:#EF6F2C;font-size:18px">禁止 HTML Talk 壳</h1>
+<p style="color:#A1A1A6;font-size:14px">agentx.html 不是产品 UI。模型配置 → agentos-llm-config · IM → agentnet-im</p>
+</div></body></html>
+HTML
+  echo "WARN: staged forbidden HTML stub (not product UI)"
 else
   echo "ERR: agentx.html not found" >&2
   exit 1
@@ -135,6 +149,21 @@ else
   exit 1
 fi
 
+# --- agentx-api (LLM multi-profile /api/v1/ax/llm/*) ---
+API_INCLUDED=0
+if [ -n "$AGENTX_API_BINARY" ] && [ -x "$AGENTX_API_BINARY" ]; then
+  install -m 755 "$AGENTX_API_BINARY" "$STAGE/bin/agentx-api"
+  API_INCLUDED=1
+elif [ -x /usr/local/bin/agentx-api ]; then
+  install -m 755 /usr/local/bin/agentx-api "$STAGE/bin/agentx-api"
+  API_INCLUDED=1
+elif [ -x /usr/bin/agentx-api ]; then
+  install -m 755 /usr/bin/agentx-api "$STAGE/bin/agentx-api"
+  API_INCLUDED=1
+else
+  echo "WARN: no agentx-api binary — LLM UI may 404 until API upgraded" >&2
+fi
+
 SOURCES_TIP_SHORT="$(cat "$STAGE/system-ui/SOURCES_REV.txt" 2>/dev/null || echo unknown)"
 SOURCES_TIP_FULL="$(cat "$STAGE/system-ui/SOURCES_REV_FULL.txt" 2>/dev/null || echo unknown)"
 CC_SHA=""
@@ -146,12 +175,14 @@ cat >"$STAGE/META.json" <<EOF
   "product": "agentx-runtime",
   "version": "$VERSION",
   "build": $BUILD,
-  "kind": "runtime+system-ui+control-center",
+  "kind": "runtime+system-ui+control-center+agentx-api",
   "sources_tip": "AgentOS-Sources@${SOURCES_TIP_SHORT}",
   "sources_sha_full": "${SOURCES_TIP_FULL}",
   "control_center_included": ${CC_INCLUDED},
   "control_center_sha256": "${CC_SHA}",
-  "includes": ["bin/agentx", "system-ui", "control-center", "web", "browser-launch"]
+  "agentx_api_included": ${API_INCLUDED},
+  "includes": ["bin/agentx", "bin/agentx-api", "system-ui", "control-center", "web", "browser-launch"],
+  "notes": "LLM multi-profile API; AGPK agentx-llm-config; shell-chrome masks Ubuntu apt UX; no HTML Talk product UI"
 }
 EOF
 

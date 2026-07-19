@@ -78,34 +78,51 @@ pub struct LlmStatusView {
 
 // ─── Presets ────────────────────────────────────────────────────────────────
 
+/// Built-in presets (CC Switch–style). OAuth rows = market-supported login tracks, not one vendor monopoly.
+///
+/// | Vendor | API Key | OAuth / Login |
+/// |--------|---------|----------------|
+/// | OpenAI | Platform key | ChatGPT/Codex device-code (auth.openai.com) — Codex/OpenClaw 同款 |
+/// | Anthropic | Console key | **不**用 Claude Pro 订阅 OAuth 进第三方（ToS 禁止）；企业可用 WIF Bearer（env 登记） |
+/// | xAI | Console key | OAuth device/loopback（client_id env） |
+/// | DeepSeek / Ollama | API key only | — |
 pub fn builtin_presets() -> Vec<PresetView> {
     vec![
         PresetView {
-            preset_id: "deepseek_api".into(),
-            name: "DeepSeek".into(),
-            auth: "api_key".into(),
-            protocol: "openai_chat".into(),
-            base_url: "https://api.deepseek.com/v1".into(),
-            model: "deepseek-chat".into(),
-            notes: "OpenAI-compatible".into(),
-        },
-        PresetView {
             preset_id: "openai_api".into(),
-            name: "OpenAI".into(),
+            name: "OpenAI (API Key)".into(),
             auth: "api_key".into(),
             protocol: "openai_chat".into(),
             base_url: "https://api.openai.com/v1".into(),
             model: "gpt-4o".into(),
-            notes: "".into(),
+            notes: "platform.openai.com API key".into(),
+        },
+        PresetView {
+            preset_id: "openai_oauth".into(),
+            name: "OpenAI (ChatGPT / Codex Login)".into(),
+            auth: "oauth".into(),
+            protocol: "openai_chat".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            model: "gpt-4o".into(),
+            notes: "Sign in with ChatGPT — device code at auth.openai.com (Codex/OpenClaw path). Env: AGENTX_OPENAI_OAUTH_CLIENT_ID".into(),
         },
         PresetView {
             preset_id: "anthropic_api".into(),
-            name: "Anthropic".into(),
+            name: "Anthropic (API Key)".into(),
             auth: "api_key".into(),
             protocol: "anthropic".into(),
             base_url: "https://api.anthropic.com".into(),
             model: "claude-sonnet-4-20250514".into(),
-            notes: "".into(),
+            notes: "console.anthropic.com key — recommended for third-party products".into(),
+        },
+        PresetView {
+            preset_id: "anthropic_oauth".into(),
+            name: "Anthropic (Enterprise OAuth / WIF)".into(),
+            auth: "oauth".into(),
+            protocol: "anthropic".into(),
+            base_url: "https://api.anthropic.com".into(),
+            model: "claude-sonnet-4-20250514".into(),
+            notes: "Platform Workload Identity / short-lived Bearer only. Claude Pro/Max consumer OAuth is first-party only (ToS) — do not paste sk-ant-oat into third-party. Env: AGENTX_ANTHROPIC_OAUTH_CLIENT_ID".into(),
         },
         PresetView {
             preset_id: "xai_api".into(),
@@ -114,16 +131,25 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: "https://api.x.ai/v1".into(),
             model: "grok-3".into(),
-            notes: "Console API key".into(),
+            notes: "console API key".into(),
         },
         PresetView {
             preset_id: "xai_oauth".into(),
-            name: "xAI (OAuth)".into(),
+            name: "xAI (OAuth Login)".into(),
             auth: "oauth".into(),
             protocol: "openai_chat".into(),
             base_url: "https://api.x.ai/v1".into(),
             model: "grok-3".into(),
-            notes: "Device code login; requires AGENTX_XAI_OAUTH_CLIENT_ID".into(),
+            notes: "OAuth login. Env: AGENTX_XAI_OAUTH_CLIENT_ID (+ optional ISSUER)".into(),
+        },
+        PresetView {
+            preset_id: "deepseek_api".into(),
+            name: "DeepSeek".into(),
+            auth: "api_key".into(),
+            protocol: "openai_chat".into(),
+            base_url: "https://api.deepseek.com/v1".into(),
+            model: "deepseek-chat".into(),
+            notes: "OpenAI-compatible; no public OAuth for third-party agents (key only)".into(),
         },
         PresetView {
             preset_id: "ollama_local".into(),
@@ -141,7 +167,16 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: String::new(),
             model: String::new(),
-            notes: "Fill base_url + model".into(),
+            notes: "Any OpenAI-compatible or anthropic protocol + key or custom oauth block".into(),
+        },
+        PresetView {
+            preset_id: "custom_oauth".into(),
+            name: "Custom (OAuth)".into(),
+            auth: "oauth".into(),
+            protocol: "openai_chat".into(),
+            base_url: String::new(),
+            model: String::new(),
+            notes: "Bring issuer/client_id/scopes via profile.oauth; not locked to one vendor".into(),
         },
     ]
 }
@@ -537,18 +572,10 @@ pub fn upsert_profile(storage: &Path, req: UpsertProfileRequest) -> Result<Profi
                 model = pre.model;
             }
             auth = parse_auth(&pre.auth)?;
-            if auth == LlmAuthKind::Oauth && pid == "xai_oauth" {
-                let client_id = std::env::var("AGENTX_XAI_OAUTH_CLIENT_ID").unwrap_or_default();
-                let issuer = std::env::var("AGENTX_XAI_OAUTH_ISSUER")
-                    .unwrap_or_else(|_| "https://auth.x.ai".into());
-                oauth = Some(LlmOauthConfig {
-                    issuer,
-                    client_id,
-                    scopes: vec!["openid".into(), "offline_access".into()],
-                    flow: "device_code".into(),
-                    token_file: format!("llm_oauth_tokens_{}.json", req.id),
-                    ..Default::default()
-                });
+            if auth == LlmAuthKind::Oauth {
+                if let Some(o) = oauth_defaults_for_preset(pid, &req.id) {
+                    oauth = Some(o);
+                }
             }
         }
     }
@@ -671,7 +698,7 @@ pub fn complete_oauth_login(
         .oauth
         .as_ref()
         .ok_or("missing_oauth_config")?;
-    if oauth.client_id.trim().is_empty() {
+    if !oauth_profile_provisioned(oauth) {
         return Err("oauth_not_provisioned".into());
     }
     let tok = OauthTokenFile {
@@ -703,10 +730,73 @@ pub fn logout_oauth(storage: &Path, profile_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Env keys for multi-vendor OAuth client registration (not xAI-only).
+/// | preset | client_id env | issuer env (optional) |
+/// | openai_oauth | AGENTX_OPENAI_OAUTH_CLIENT_ID | AGENTX_OPENAI_OAUTH_ISSUER (default auth.openai.com) |
+/// | anthropic_oauth | AGENTX_ANTHROPIC_OAUTH_CLIENT_ID | AGENTX_ANTHROPIC_OAUTH_ISSUER |
+/// | xai_oauth | AGENTX_XAI_OAUTH_CLIENT_ID | AGENTX_XAI_OAUTH_ISSUER |
+/// | custom_oauth | from profile.oauth body | from profile.oauth body |
+pub fn oauth_defaults_for_preset(preset_id: &str, profile_id: &str) -> Option<LlmOauthConfig> {
+    let token_file = format!("llm_oauth_tokens_{}.json", profile_id);
+    match preset_id {
+        "openai_oauth" => Some(LlmOauthConfig {
+            issuer: std::env::var("AGENTX_OPENAI_OAUTH_ISSUER")
+                .unwrap_or_else(|_| "https://auth.openai.com".into()),
+            client_id: std::env::var("AGENTX_OPENAI_OAUTH_CLIENT_ID").unwrap_or_default(),
+            scopes: vec!["openid".into(), "offline_access".into(), "email".into()],
+            flow: "device_code".into(),
+            token_file,
+            device_authorization_endpoint: Some(
+                "https://auth.openai.com/api/accounts/deviceauth/usercode".into(),
+            ),
+            ..Default::default()
+        }),
+        "anthropic_oauth" => Some(LlmOauthConfig {
+            issuer: std::env::var("AGENTX_ANTHROPIC_OAUTH_ISSUER")
+                .unwrap_or_else(|_| "https://platform.claude.com".into()),
+            client_id: std::env::var("AGENTX_ANTHROPIC_OAUTH_CLIENT_ID").unwrap_or_default(),
+            scopes: vec!["openid".into(), "offline_access".into()],
+            flow: "device_code".into(),
+            token_file,
+            ..Default::default()
+        }),
+        "xai_oauth" => Some(LlmOauthConfig {
+            issuer: std::env::var("AGENTX_XAI_OAUTH_ISSUER")
+                .unwrap_or_else(|_| "https://auth.x.ai".into()),
+            client_id: std::env::var("AGENTX_XAI_OAUTH_CLIENT_ID").unwrap_or_default(),
+            scopes: vec!["openid".into(), "offline_access".into()],
+            flow: "device_code".into(),
+            token_file,
+            ..Default::default()
+        }),
+        "custom_oauth" => Some(LlmOauthConfig {
+            issuer: String::new(),
+            client_id: String::new(),
+            scopes: vec!["openid".into(), "offline_access".into()],
+            flow: "device_code".into(),
+            token_file,
+            ..Default::default()
+        }),
+        _ => None,
+    }
+}
+
+/// Any oauth profile is "provisioned" if client_id non-empty (per-vendor env or custom body).
+pub fn oauth_profile_provisioned(oauth: &LlmOauthConfig) -> bool {
+    !oauth.client_id.trim().is_empty() && !oauth.issuer.trim().is_empty()
+}
+
+#[deprecated(note = "use oauth_profile_provisioned / multi-vendor env")]
 pub fn xai_oauth_provisioned() -> bool {
     std::env::var("AGENTX_XAI_OAUTH_CLIENT_ID")
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false)
+        || std::env::var("AGENTX_OPENAI_OAUTH_CLIENT_ID")
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+        || std::env::var("AGENTX_ANTHROPIC_OAUTH_CLIENT_ID")
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
 }
 
 /// Health-check a profile (or current default). Returns JSON-serializable map without secrets.
@@ -761,7 +851,7 @@ pub fn oauth_login_start(storage: &Path, profile_id: &str) -> Result<serde_json:
         .oauth
         .as_ref()
         .ok_or("missing_oauth_config")?;
-    if oauth.client_id.trim().is_empty() || !xai_oauth_provisioned() {
+    if !oauth_profile_provisioned(oauth) {
         return Err("oauth_not_provisioned".into());
     }
     Ok(serde_json::json!({

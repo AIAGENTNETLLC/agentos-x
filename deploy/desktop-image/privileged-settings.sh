@@ -221,6 +221,11 @@ PY
       install -m 755 "$STAGE/bin/agentx" "${AGENTX_HOME}/bin/agentx"
       install -m 755 "$STAGE/bin/agentx" /usr/local/bin/agentx 2>/dev/null || true
     fi
+    # agentx-api: multi-profile LLM routes for agentos-llm-config (UI handoff da726eb)
+    if [[ -x "$STAGE/bin/agentx-api" ]]; then
+      install -m 755 "$STAGE/bin/agentx-api" /usr/local/bin/agentx-api 2>/dev/null || true
+      install -m 755 "$STAGE/bin/agentx-api" "${AGENTX_HOME}/bin/agentx-api" 2>/dev/null || true
+    fi
     # 最终盖戳（U2）：必须在所有 install 之后，覆盖任何脚本误写
     printf '%s\n' "$to_version" >"${AGENTX_HOME}/runtime.version"
     printf '%s\n' "$to_version" >"${AGENTX_HOME}/version"
