@@ -27,6 +27,9 @@ pub struct ProfileView {
     pub has_api_key: bool,
     pub oauth_logged_in: bool,
     pub oauth_expires_at: Option<String>,
+    /// oauth only: client_id+issuer ready for login (env or profile)
+    #[serde(default)]
+    pub oauth_provisioned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -438,6 +441,15 @@ pub fn list_profiles(storage: &Path) -> Vec<ProfileView> {
                 LlmAuthKind::Oauth => oauth_in,
             };
             let _ = has_cred;
+            let oauth_provisioned = match p.endpoint.auth {
+                LlmAuthKind::Oauth => p
+                    .endpoint
+                    .oauth
+                    .as_ref()
+                    .map(oauth_profile_provisioned)
+                    .unwrap_or(false),
+                LlmAuthKind::ApiKey => false,
+            };
             ProfileView {
                 id: p.id.clone(),
                 name: p.name.clone(),
@@ -449,6 +461,7 @@ pub fn list_profiles(storage: &Path) -> Vec<ProfileView> {
                 has_api_key: !p.endpoint.api_key.trim().is_empty(),
                 oauth_logged_in: oauth_in,
                 oauth_expires_at: exp,
+                oauth_provisioned,
             }
         })
         .collect()
@@ -835,17 +848,33 @@ pub async fn test_profile(
     }))
 }
 
-/// OAuth login start payload for UI (device code handoff).
+/// OAuth login start for UI.
+///
+/// 1) Re-bind client_id from env if profile stored empty (after soft-save).
+/// 2) If device_authorization_endpoint known → RFC 8628 device code request.
+/// 3) Else return handoff so UI shows issuer + complete_path instructions.
 pub fn oauth_login_start(storage: &Path, profile_id: &str) -> Result<serde_json::Value, String> {
-    let routing = load_routing(storage);
-    let p = routing
+    // Refresh oauth block from env if client_id was empty at save time.
+    let mut routing = load_routing(storage);
+    let idx = routing
         .profiles
         .iter()
-        .find(|p| p.id == profile_id)
+        .position(|p| p.id == profile_id)
         .ok_or_else(|| format!("profile_not_found: {profile_id}"))?;
-    if p.endpoint.auth != LlmAuthKind::Oauth {
+    if routing.profiles[idx].endpoint.auth != LlmAuthKind::Oauth {
         return Err("profile_not_oauth".into());
     }
+    // Re-apply preset oauth defaults when client_id empty
+    if let Some(o) = routing.profiles[idx].endpoint.oauth.as_mut() {
+        if o.client_id.trim().is_empty() {
+            // try env for known issuers
+            if let Some(fresh) = rebind_oauth_client_from_env(o) {
+                *o = fresh;
+                let _ = save_routing(storage, &routing);
+            }
+        }
+    }
+    let p = &routing.profiles[idx];
     let oauth = p
         .endpoint
         .oauth
@@ -854,6 +883,52 @@ pub fn oauth_login_start(storage: &Path, profile_id: &str) -> Result<serde_json:
     if !oauth_profile_provisioned(oauth) {
         return Err("oauth_not_provisioned".into());
     }
+
+    // Device code when endpoint available
+    if let Some(device_ep) = oauth
+        .device_authorization_endpoint
+        .as_ref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        match request_device_code(device_ep, oauth) {
+            Ok(dev) => {
+                return Ok(serde_json::json!({
+                    "status": "pending_user",
+                    "flow": "device_code",
+                    "profile_id": profile_id,
+                    "issuer": oauth.issuer,
+                    "client_id": oauth.client_id,
+                    "device_code": dev.device_code,
+                    "user_code": dev.user_code,
+                    "verification_uri": dev.verification_uri,
+                    "verification_uri_complete": dev.verification_uri_complete,
+                    "expires_in": dev.expires_in,
+                    "interval": dev.interval,
+                    "token_endpoint": oauth.token_endpoint,
+                    "complete_path": "/api/v1/ax/llm/oauth/complete",
+                    "message": format!(
+                        "Open {} and enter code {} (or open verification_uri_complete). Then poll token_endpoint / complete_path.",
+                        dev.verification_uri.as_deref().unwrap_or(&oauth.issuer),
+                        dev.user_code.as_deref().unwrap_or("?")
+                    ),
+                }));
+            }
+            Err(e) => {
+                return Ok(serde_json::json!({
+                    "status": "device_code_failed",
+                    "error": e,
+                    "flow": oauth.flow,
+                    "issuer": oauth.issuer,
+                    "client_id": oauth.client_id,
+                    "profile_id": profile_id,
+                    "complete_path": "/api/v1/ax/llm/oauth/complete",
+                    "message": format!("Device code request failed: {e}. You can still complete via complete_path if you have a token."),
+                }));
+            }
+        }
+    }
+
     Ok(serde_json::json!({
         "status": "pending_user",
         "flow": oauth.flow,
@@ -861,15 +936,124 @@ pub fn oauth_login_start(storage: &Path, profile_id: &str) -> Result<serde_json:
         "client_id": oauth.client_id,
         "scopes": oauth.scopes,
         "profile_id": profile_id,
+        "authorization_endpoint": oauth.authorization_endpoint,
+        "token_endpoint": oauth.token_endpoint,
         "complete_path": "/api/v1/ax/llm/oauth/complete",
-        "message": "Complete device login with the issuer, then POST access_token to complete_path",
+        "message": "No device_authorization_endpoint on this profile. Complete login with issuer (browser/CLI), then POST access_token to complete_path.",
     }))
+}
+
+struct DeviceCodeResponse {
+    device_code: Option<String>,
+    user_code: Option<String>,
+    verification_uri: Option<String>,
+    verification_uri_complete: Option<String>,
+    expires_in: Option<u64>,
+    interval: Option<u64>,
+}
+
+fn rebind_oauth_client_from_env(oauth: &LlmOauthConfig) -> Option<LlmOauthConfig> {
+    let mut o = oauth.clone();
+    let issuer = o.issuer.to_lowercase();
+    if o.client_id.trim().is_empty() {
+        if issuer.contains("openai") || issuer.contains("auth.openai") {
+            o.client_id = std::env::var("AGENTX_OPENAI_OAUTH_CLIENT_ID").unwrap_or_default();
+            if o.device_authorization_endpoint.is_none() {
+                o.device_authorization_endpoint = Some(
+                    "https://auth.openai.com/api/accounts/deviceauth/usercode".into(),
+                );
+            }
+        } else if issuer.contains("x.ai") || issuer.contains("xai") {
+            o.client_id = std::env::var("AGENTX_XAI_OAUTH_CLIENT_ID").unwrap_or_default();
+        } else if issuer.contains("anthropic") || issuer.contains("claude") {
+            o.client_id = std::env::var("AGENTX_ANTHROPIC_OAUTH_CLIENT_ID").unwrap_or_default();
+        } else {
+            o.client_id = std::env::var("AGENTX_LLM_OAUTH_CLIENT_ID").unwrap_or_default();
+        }
+    }
+    if o.client_id.trim().is_empty() {
+        return None;
+    }
+    Some(o)
+}
+
+fn request_device_code(device_ep: &str, oauth: &LlmOauthConfig) -> Result<DeviceCodeResponse, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let scope = oauth.scopes.join(" ");
+    let resp = client
+        .post(device_ep)
+        .header("Accept", "application/json")
+        .form(&[
+            ("client_id", oauth.client_id.as_str()),
+            ("scope", scope.as_str()),
+        ])
+        .send()
+        .map_err(|e| format!("device_code_http: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("device_code_status={status} body={}", body.chars().take(300).collect::<String>()));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("device_code_json: {e} body={}", body.chars().take(200).collect::<String>()))?;
+    Ok(DeviceCodeResponse {
+        device_code: v
+            .get("device_code")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
+        user_code: v
+            .get("user_code")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
+        verification_uri: v
+            .get("verification_uri")
+            .or_else(|| v.get("verification_url"))
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
+        verification_uri_complete: v
+            .get("verification_uri_complete")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string()),
+        expires_in: v.get("expires_in").and_then(|x| x.as_u64()),
+        interval: v.get("interval").and_then(|x| x.as_u64()),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn oauth_profile_saves_without_client_id() {
+        // Regression: UI "保存并启用" must not fail with incomplete oauth when only env client missing.
+        let dir = tempdir().unwrap();
+        let storage = dir.path();
+        let p = upsert_profile(
+            storage,
+            UpsertProfileRequest {
+                id: "xai_oauth".into(),
+                name: "xAI OAuth".into(),
+                preset_id: Some("xai_oauth".into()),
+                protocol: None,
+                base_url: None,
+                model: Some("grok-4.5".into()),
+                auth: None,
+                api_key: None,
+                oauth: None,
+                enable: true,
+            },
+        )
+        .expect("oauth soft-save must succeed without CLIENT_ID env");
+        assert_eq!(p.auth, "oauth");
+        assert!(!p.oauth_logged_in);
+        assert!(!p.oauth_provisioned);
+        let err = oauth_login_start(storage, "xai_oauth").unwrap_err();
+        assert_eq!(err, "oauth_not_provisioned");
+    }
 
     #[test]
     fn upsert_enable_list_roundtrip() {

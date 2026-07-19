@@ -164,8 +164,11 @@ impl LlmEndpoint {
                 }
             }
             LlmAuthKind::Oauth => {
+                // Structure for storage: issuer + token_file required.
+                // client_id may be empty until env provision / login (CC Switch: save profile then login).
+                // Runtime materialize / oauth_login still require client_id + tokens.
                 let o = self.oauth.as_ref().ok_or(LlmError::MissingOauthConfig)?;
-                if o.issuer.trim().is_empty() || o.client_id.trim().is_empty() {
+                if o.issuer.trim().is_empty() {
                     return Err(LlmError::MissingOauthConfig);
                 }
                 if o.token_file.trim().is_empty() {
