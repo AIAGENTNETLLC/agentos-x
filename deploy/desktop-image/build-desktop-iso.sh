@@ -491,16 +491,39 @@ sudo tee "$WORK_DIR/rootfs/etc/dconf/db/local.d/locks/00-agentos-dock" >/dev/nul
 /org/gnome/shell/favorite-apps
 LOCK
 sudo mkdir -p "$WORK_DIR/rootfs/usr/local/share/applications"
-if [ -f "$WORK_DIR/rootfs/usr/share/applications/org.gnome.Settings.desktop" ]; then
-  sudo tee "$WORK_DIR/rootfs/usr/local/share/applications/org.gnome.Settings.desktop" >/dev/null <<'HID'
+# Product entry iron: 「设置」→ agentos-settings (not hide + not Ubuntu stock)
+sudo tee "$WORK_DIR/rootfs/usr/local/share/applications/org.gnome.Settings.desktop" >/dev/null <<'SETDESK'
 [Desktop Entry]
-Type=Application
 Name=Settings
-NoDisplay=true
-Hidden=true
-Exec=true
-HID
+Name[zh_CN]=设置
+Comment=AgentOS System Settings
+Comment[zh_CN]=AgentOS 系统设置
+Exec=agentos-settings
+Icon=org.gnome.Settings
+Terminal=false
+Type=Application
+StartupNotify=true
+Categories=GNOME;GTK;Settings;
+OnlyShowIn=GNOME;Unity;
+Keywords=Preferences;Settings;设置;系统设置;
+SETDESK
+if [ -f "$WORK_DIR/rootfs/usr/share/applications/org.gnome.Settings.desktop" ]; then
+  sudo sed -i \
+    -e 's|^Exec=.*|Exec=agentos-settings|' \
+    -e 's|^TryExec=.*|TryExec=agentos-settings|' \
+    "$WORK_DIR/rootfs/usr/share/applications/org.gnome.Settings.desktop" || true
 fi
+# PATH wrapper: stock Exec=gnome-control-center → AgentOS fork
+sudo tee "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center" >/dev/null <<'GCCWRAP'
+#!/bin/bash
+export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
+  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+fi
+[ -x /usr/bin/gnome-control-center ] && exec /usr/bin/gnome-control-center "$@"
+exit 127
+GCCWRAP
+sudo chmod 755 "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center"
 echo "  agentos-control-center fork + independent OTA surface baked (runtime $AGENTOS_RUNTIME_VERSION)"
 
 

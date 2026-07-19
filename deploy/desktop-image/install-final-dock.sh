@@ -64,11 +64,11 @@ cat > /tmp/agentos-settings.desktop <<'EOF'
 Type=Application
 Name=设置
 Name[zh_CN]=设置
-Comment=Settings
-Exec=gnome-control-center
-Icon=agentos-settings
+Comment=AgentOS System Settings
+Exec=agentos-settings
+Icon=org.gnome.Settings
 Terminal=false
-Categories=Settings;X-GNOME-Settings-Panel;
+Categories=Settings;GNOME;GTK;
 StartupNotify=true
 EOF
 
