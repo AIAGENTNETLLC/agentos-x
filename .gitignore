@@ -7,3 +7,6 @@ secrets/
 *.iso
 /work
 /tmp
+
+# agentos-control-center upstream fetch (reproducible via scripts/)
+/vendor/agentos-control-center/build/

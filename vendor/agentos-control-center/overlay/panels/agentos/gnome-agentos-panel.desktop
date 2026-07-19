@@ -1,0 +1,17 @@
+[Desktop Entry]
+Name=System Update
+Name[zh_CN]=系统更新
+Comment=AgentOS signed system OTA (not Ubuntu apt / Software Updater)
+Comment[zh_CN]=AgentOS 独立系统更新（签名 OTA）。不是 Ubuntu apt / Software Updater
+Exec=agentos-control-center agentos
+Icon=preferences-system
+Terminal=false
+Type=Application
+NoDisplay=true
+StartupNotify=true
+# Personalization: keep as top-level sidebar entry (do not fold into System hub)
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;Personalization;
+OnlyShowIn=GNOME;Unity;
+X-GNOME-Settings-Panel=agentos
+# Translators: Do NOT translate or transliterate this text (this is an icon file name)!
+X-GNOME-Keywords=AgentOS;OTA;Update;System;
