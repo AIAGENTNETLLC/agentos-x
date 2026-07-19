@@ -1149,18 +1149,23 @@ impl UpgradeExecutor {
         let mut cmd = if is_root {
             let mut c = std::process::Command::new(program);
             c.args(args);
+            for (k, v) in envs {
+                c.env(k, v);
+            }
             c
         } else {
+            // sudo 默认 env_reset，必须 env K=V 显式传入（否则 AGENTOS_OTA_VERSION 丢失）
             let mut c = std::process::Command::new("sudo");
             c.arg("-n");
+            c.arg("env");
+            for (k, v) in envs {
+                c.arg(format!("{k}={v}"));
+            }
             c.arg(program);
             c.args(args);
             c
         };
         cmd.current_dir(cwd);
-        for (k, v) in envs {
-            cmd.env(k, v);
-        }
         cmd.status()
             .map_err(|e| format!("spawn {program}: {e}"))
     }

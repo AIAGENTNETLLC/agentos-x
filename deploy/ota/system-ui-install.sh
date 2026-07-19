@@ -137,15 +137,47 @@ do
   fi
 done
 
-# Stamp versions
+# Stamp versions — 单源：AGENTOS_OTA_VERSION → 包根 META.json.version → 不写死假版本
+# 禁止默认 1.3.x：升到 N+1 时默认 N 会盖错戳（U2 FAIL）
 mkdir -p /etc/agentx /opt/agentx
-_VER="${AGENTOS_OTA_VERSION:-1.3.4}"
-echo "$_VER" >/opt/agentx/runtime.version
-echo "$_VER" >/opt/agentx/version
-if [ -f "$UI_ROOT/.git/HEAD" ] || [ -f "$HERE/SOURCES_REV.txt" ]; then
-  rev=$(cat "$HERE/SOURCES_REV.txt" 2>/dev/null || cat "$HERE/../system-ui/SOURCES_REV.txt" 2>/dev/null || echo unknown)
+_VER="${AGENTOS_OTA_VERSION:-}"
+if [ -z "$_VER" ]; then
+  for mf in \
+    "$HERE/../META.json" \
+    "$HERE/META.json" \
+    "$(pwd)/META.json" \
+    "$(pwd)/../META.json" \
+    "$HERE/../system-ui/../META.json"
+  do
+    if [ -f "$mf" ]; then
+      _VER=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("version") or "")' "$mf" 2>/dev/null || true)
+      [ -n "$_VER" ] && break
+    fi
+  done
+fi
+if [ -n "$_VER" ]; then
+  printf '%s\n' "$_VER" >/opt/agentx/runtime.version
+  printf '%s\n' "$_VER" >/opt/agentx/version
 else
-  rev=unknown
+  echo "system-ui-install: WARN no version (set AGENTOS_OTA_VERSION or META.json) — leave stamps to UpgradeExecutor" >&2
+  _VER="(unset)"
+fi
+
+rev=unknown
+for rf in \
+  "$HERE/SOURCES_REV.txt" \
+  "$HERE/../system-ui/SOURCES_REV.txt" \
+  "$(pwd)/system-ui/SOURCES_REV.txt" \
+  "$(pwd)/SOURCES_REV.txt" \
+  "$UI_ROOT/../SOURCES_REV.txt"
+do
+  if [ -f "$rf" ]; then
+    rev=$(tr -d ' \n' <"$rf")
+    break
+  fi
+done
+if [ -f "$UI_ROOT/.git/HEAD" ] && [ "$rev" = "unknown" ]; then
+  rev=$(git -C "$UI_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
 fi
 echo "agentos-ui-sources=${rev}" >/etc/agentx/ui-ota.version
 if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then

@@ -139,8 +139,28 @@ CONF
       curl -fsSL --max-time 900 -o "$package" "$url"
     fi
     [[ -n "$to_version" ]] || to_version=$(python3 -c 'import json;print(json.load(open("'"$ota_manifest"'"))["version"])')
+
+    # ── 鸡生蛋：盘上 privileged-settings 可能是旧版（无 force 盖戳）────────
+    # 从本发包抽出新 entry 并 re-exec 一次，保证走齐套+终态 version 逻辑
+    if [[ "${AGENTOS_OTA_REEXEC:-0}" != "1" ]]; then
+      BOOT_DIR="${WORKDIR}/ota-boot-${to_version}"
+      rm -rf "$BOOT_DIR"
+      mkdir -p "$BOOT_DIR"
+      if tar -xzf "$package" -C "$BOOT_DIR" ./system-ui/lib/privileged-settings 2>/dev/null \
+        && [[ -f "$BOOT_DIR/system-ui/lib/privileged-settings" ]]; then
+        chmod 755 "$BOOT_DIR/system-ui/lib/privileged-settings"
+        progress elevating "re-exec package privileged-settings (anti chicken-egg)" 50
+        exec env AGENTOS_OTA_REEXEC=1 AGENTX_HOME="$AGENTX_HOME" \
+          AGENTOS_OTA_PROGRESS="$PROGRESS" AGENTOS_OTA_WORKDIR="$WORKDIR" \
+          "$BOOT_DIR/system-ui/lib/privileged-settings" ota-apply \
+          --to-version "$to_version" \
+          --package "$package" \
+          --ota-manifest "$ota_manifest"
+      fi
+    fi
+
     progress applying "agentx upgrade $to_version" 60
-    # Root: agentx upgrade 应齐套 apply；旧 binary 可能漏 control-center/system-ui → 下方强制补齐
+    # 始终带 AGENTOS_OTA_VERSION：旧 agentx 不传 env 时，子进程 system-ui-install 仍可从继承拿到
     set +e
     env AGENTX_HOME="$AGENTX_HOME" AGENTOS_OTA_VERSION="$to_version" \
       "$AGENTX_BIN" upgrade \
@@ -149,12 +169,22 @@ CONF
       --ota-manifest "$ota_manifest"
     up_rc=$?
     set -e
-    # ── 强制齐套落盘（UI 交接 §〇；幂等；不依赖旧 UpgradeExecutor）──────────────
-    progress applying_ui "force control-center + system-ui from package" 75
+    # ── 强制齐套（标准做法 §2.5：不依赖「新 binary 已在跑」）────────────────
+    progress applying_ui "force control-center + system-ui + stamp $to_version" 75
     STAGE="${WORKDIR}/ota-extract-${to_version}"
     rm -rf "$STAGE"
     mkdir -p "$STAGE"
     tar -xzf "$package" -C "$STAGE"
+    # 保证包根 META.version 与 to_version 一致（install 单源回读）
+    if [[ -f "$STAGE/META.json" ]]; then
+      python3 - "$STAGE/META.json" "$to_version" <<'PY' || true
+import json,sys
+p,ver=sys.argv[1],sys.argv[2]
+d=json.load(open(p))
+d["version"]=ver
+open(p,"w").write(json.dumps(d,indent=2,ensure_ascii=False)+"\n")
+PY
+    fi
     if [[ -x "$STAGE/control-center/install.sh" ]]; then
       env AGENTOS_OTA_VERSION="$to_version" bash "$STAGE/control-center/install.sh" \
         || { progress failed "control-center install failed" 0 false; exit 1; }
@@ -170,25 +200,29 @@ CONF
       install -m 755 "$STAGE/bin/agentx" "${AGENTX_HOME}/bin/agentx"
       install -m 755 "$STAGE/bin/agentx" /usr/local/bin/agentx 2>/dev/null || true
     fi
+    # 最终盖戳（U2）：必须在所有 install 之后，覆盖任何脚本误写
     printf '%s\n' "$to_version" >"${AGENTX_HOME}/runtime.version"
     printf '%s\n' "$to_version" >"${AGENTX_HOME}/version"
-    # 验收：包内有 CC 则 live 必须在
+    # 硬验收
+    got=$(tr -d ' \n' <"${AGENTX_HOME}/version" 2>/dev/null || true)
+    if [[ "$got" != "$to_version" ]]; then
+      progress failed "version stamp mismatch got=$got want=$to_version" 0 false
+      exit 1
+    fi
     if [[ -d "$STAGE/control-center" ]] && [[ ! -x /opt/agentos-control-center/bin/agentos-control-center ]]; then
       progress failed "control-center in package but not installed" 0 false
       exit 1
     fi
-    # Soft restart API/daemon so web/html and services pick up (do not kill control-center)
     progress restarting "restart agentx-api / agentx-daemon" 90
     systemctl restart agentx-api 2>/dev/null || true
     systemctl restart agentx-daemon 2>/dev/null || true
     systemctl restart agentnet-agentx 2>/dev/null || true
     if [[ "$up_rc" -ne 0 ]]; then
-      # agentx upgrade 失败但强制齐套成功 → 仍算 apply 成功（旧 executor 半包）
-      progress completed "OTA $to_version completed (force-ui path; agentx upgrade rc=$up_rc)" 100 true
+      progress completed "OTA $to_version completed (force path; agentx upgrade rc=$up_rc)" 100 true
     else
       progress completed "OTA $to_version completed" 100 true
     fi
-    echo "{\"ok\":true,\"version\":\"$to_version\",\"path\":\"privileged-settings ota-apply\",\"ensure_ui_only\":$ensure_ui_only,\"agentx_upgrade_rc\":$up_rc}"
+    echo "{\"ok\":true,\"version\":\"$to_version\",\"path\":\"privileged-settings ota-apply\",\"ensure_ui_only\":$ensure_ui_only,\"agentx_upgrade_rc\":$up_rc,\"stamped\":\"$got\"}"
     ;;
   *)
     usage
