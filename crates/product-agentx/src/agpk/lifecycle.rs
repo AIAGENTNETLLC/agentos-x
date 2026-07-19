@@ -473,44 +473,51 @@ impl AgpkService {
         id: &str,
         approval: &ApprovalInput,
     ) -> Result<LifecycleResult, AgpkError> {
-        // Preinstall immutable guard
+        // Preinstall: never removed via agent_package path (immutable or bake-time)
         if let Some(pre) = discover_preinstalls()
             .into_iter()
             .find(|e| e.package_id == id || e.name == id)
         {
-            if pre.immutable {
-                let err = AgpkError::new(
+            let err = if pre.immutable {
+                AgpkError::new(
                     AgpkErrorCode::PreinstallImmutable,
                     format!("cannot remove immutable preinstall: {id}"),
-                );
-                return Ok(LifecycleResult {
-                    ok: false,
-                    receipt: AgpkReceipt {
-                        receipt_id: new_receipt_id(),
-                        op: "remove".into(),
-                        package_id: id.into(),
-                        version: pre.version,
-                        source: "preinstall".into(),
-                        ahcp_signed: true,
-                        approval: super::types::ApprovalRecord {
-                            channel: "none".into(),
-                            confirmed: false,
-                            ack_unsigned: false,
-                            actor: approval.actor.clone(),
-                            note: None,
-                            gate_id: approval.gate_id.clone(),
-                            options_fingerprint: approval.options_fingerprint.clone(),
-                        },
-                        at: chrono::Utc::now().to_rfc3339(),
+                )
+            } else {
+                AgpkError::new(
+                    AgpkErrorCode::SourceUnsupported,
+                    format!(
+                        "preinstall `{id}` is image-baked; not removed via agpk remove (use replace flow)"
+                    ),
+                )
+            };
+            return Ok(LifecycleResult {
+                ok: false,
+                receipt: AgpkReceipt {
+                    receipt_id: new_receipt_id(),
+                    op: "remove".into(),
+                    package_id: id.into(),
+                    version: pre.version,
+                    source: "preinstall".into(),
+                    ahcp_signed: true,
+                    approval: super::types::ApprovalRecord {
+                        channel: "none".into(),
+                        confirmed: false,
+                        ack_unsigned: false,
                         actor: approval.actor.clone(),
-                        ok: false,
-                        error: Some(err.code().as_str().into()),
-                        installed_path: None,
+                        note: None,
+                        gate_id: approval.gate_id.clone(),
+                        options_fingerprint: approval.options_fingerprint.clone(),
                     },
-                    package: None,
-                    error: Some(err.to_json()),
-                });
-            }
+                    at: chrono::Utc::now().to_rfc3339(),
+                    actor: approval.actor.clone(),
+                    ok: false,
+                    error: Some(err.code().as_str().into()),
+                    installed_path: None,
+                },
+                package: None,
+                error: Some(err.to_json()),
+            });
         }
 
         let existing = self.store.get(id)?.ok_or_else(|| {
