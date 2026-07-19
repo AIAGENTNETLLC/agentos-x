@@ -129,6 +129,15 @@ else
 fi
 
 
+# Locale so settings sidebar gettext uses zh_CN (pair AgentOS-Sources lang-zh-CN)
+mkdir -p "$HOME/.config/environment.d"
+cat > "$HOME/.config/environment.d/00-agentos-locale.conf" <<'EOF'
+LANG=zh_CN.UTF-8
+LANGUAGE=zh_CN:zh:en
+LC_MESSAGES=zh_CN.UTF-8
+LC_CTYPE=zh_CN.UTF-8
+EOF
+
 # AgentOS UI meta-lib apply (theme/dock/window/shell) — dual-track with AgentOS-Sources
 if [ -x /usr/local/bin/agentos-apply-system-ui ]; then
   /usr/local/bin/agentos-apply-system-ui || true
