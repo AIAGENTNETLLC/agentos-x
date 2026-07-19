@@ -1,5 +1,7 @@
 #!/bin/bash
 # AgentOS independent update path: hide Ubuntu apt update UX (product policy).
+# kent 2026-07-19: NO Ubuntu apt base-update UX; AgentOS sources only if apt remains.
+# DECISION_禁止Ubuntu_apt用户面更新_仅AgentOS源_2026-07-19.md
 # Does NOT remove apt packages (base tooling); removes user-facing "system update via apt".
 set -euo pipefail
 
