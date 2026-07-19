@@ -181,6 +181,7 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/llm/profiles/:id", delete(llm_profile_delete))
         .route("/api/v1/ax/llm/test", post(llm_test))
         .route("/api/v1/ax/llm/oauth/login", post(llm_oauth_login))
+        .route("/api/v1/ax/llm/oauth/poll", post(llm_oauth_poll))
         .route("/api/v1/ax/llm/oauth/logout", post(llm_oauth_logout))
         .route(
             "/api/v1/ax/llm/oauth/complete",
@@ -1678,18 +1679,28 @@ struct LlmOauthProfileReq {
     profile_id: String,
 }
 
-/// Start oauth login: returns device-code instructions or provision error.
+/// Start oauth login: device code + **login_url** for browser (CC Switch / Grok style).
 async fn llm_oauth_login(
     State(state): State<AppState>,
     Json(payload): Json<LlmOauthProfileReq>,
 ) -> impl IntoResponse {
     match llm_profiles::oauth_login_start(&state.storage_path, &payload.profile_id) {
-        Ok(v) => Json(v).into_response(),
+        Ok(v) => {
+            // soft not-provisioned still returns body with login_url for UI to open
+            let st = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
+            if st == "oauth_not_provisioned" {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(v)).into_response();
+            }
+            Json(v).into_response()
+        }
         Err(e) if e == "oauth_not_provisioned" => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({
                 "error": "oauth_not_provisioned",
-                "message": "OAuth client_id/issuer missing. Set AGENTX_OPENAI_OAUTH_CLIENT_ID / AGENTX_XAI_OAUTH_CLIENT_ID / AGENTX_ANTHROPIC_OAUTH_CLIENT_ID (per preset) or use matching *_api key track",
+                "status": "oauth_not_provisioned",
+                "open_browser": true,
+                "login_url": "https://accounts.x.ai/oauth2/device",
+                "message": "OAuth client_id missing. Set AGENTX_*_OAUTH_CLIENT_ID or use API Key preset.",
                 "fallback_presets": ["openai_api", "xai_api", "anthropic_api"],
             })),
         )
@@ -1697,6 +1708,26 @@ async fn llm_oauth_login(
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// Poll device-code token after browser approval.
+async fn llm_oauth_poll(
+    State(state): State<AppState>,
+    Json(payload): Json<LlmOauthProfileReq>,
+) -> impl IntoResponse {
+    match llm_profiles::oauth_login_poll(&state.storage_path, &payload.profile_id) {
+        Ok(v) => {
+            if v.get("logged_in").and_then(|x| x.as_bool()) == Some(true) {
+                state.shell.reload_llm();
+            }
+            Json(v).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e, "status": "error" })),
         )
             .into_response(),
     }
