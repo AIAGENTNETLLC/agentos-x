@@ -346,6 +346,24 @@ fn runtime_binary_filename() -> &'static str {
     }
 }
 
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &to)?;
+        } else if ty.is_file() {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
 fn file_sha256(path: &Path) -> Result<String, std::io::Error> {
     let bytes = std::fs::read(path)?;
     Ok(hex::encode(Sha256::digest(&bytes)))
@@ -860,6 +878,48 @@ impl UpgradeExecutor {
             }
         }
 
+        // system-ui OTA：含 system-ui/install.sh 时安装 Desktop UI 元库 / web / 启动器（需 root）
+        let system_ui_install = staging_dir.join("system-ui").join("install.sh");
+        let has_system_ui = system_ui_install.is_file();
+        if has_system_ui {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    &system_ui_install,
+                    std::fs::Permissions::from_mode(0o755),
+                );
+                let status = if unsafe { libc::geteuid() } == 0 {
+                    std::process::Command::new("bash")
+                        .arg(&system_ui_install)
+                        .current_dir(&staging_dir)
+                        .status()
+                } else {
+                    // passwordless sudo if available (Desktop agentx 升级)
+                    std::process::Command::new("sudo")
+                        .args(["-n", "bash"])
+                        .arg(&system_ui_install)
+                        .current_dir(&staging_dir)
+                        .status()
+                }
+                .map_err(|e| {
+                    UpgradeError::ApplyFailed(format!("system-ui install spawn: {e}"))
+                })?;
+                if !status.success() {
+                    return Err(UpgradeError::ApplyFailed(format!(
+                        "system-ui install failed (exit {:?}); need root or sudo -n for Desktop UI OTA",
+                        status.code()
+                    )));
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                return Err(UpgradeError::ApplyFailed(
+                    "system-ui OTA only supported on unix".into(),
+                ));
+            }
+        }
+
         // base-security OTA：含 base/apply.sh 或 base/package-pins.json 时走底座应用（可无 agentx binary）
         let base_apply = staging_dir.join("base").join("apply.sh");
         let base_pins = staging_dir.join("base").join("package-pins.json");
@@ -939,7 +999,7 @@ impl UpgradeExecutor {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&bin_dst, std::fs::Permissions::from_mode(0o755));
             }
-        } else if !is_base_security {
+        } else if !is_base_security && !has_system_ui {
             return Err(UpgradeError::ApplyFailed(
                 "agentx binary missing from upgrade archive".to_string(),
             ));
@@ -949,6 +1009,13 @@ impl UpgradeExecutor {
         if new_config.exists() {
             let config_dst = self.storage_path.join("config").join("agent.config.json");
             let _ = std::fs::copy(&new_config, &config_dst);
+        }
+
+        // Optional: copy web/ next to AGENTX_HOME for non-root hot HTML (API prefers /usr/share)
+        let web_src = staging_dir.join("web");
+        if web_src.is_dir() {
+            let web_dst = self.storage_path.join("web");
+            let _ = copy_dir_recursive(&web_src, &web_dst);
         }
 
         Ok(())

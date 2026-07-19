@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>AgentX · AgentOS X</title>
 <style>
-/* FINAL design tokens · 00-design-system */
+/* AgentOS design tokens · IA 2026-07-19: 对话 / 本机 / 模型 */
 :root {
   --bg0: #0C0B0A;
   --bg: #1D1D1F;
@@ -35,7 +35,6 @@ body {
   padding: 0;
   background: var(--bg);
 }
-/* FINAL 13 compact floating panel */
 #app {
   width: 100%;
   height: 100%;
@@ -53,7 +52,7 @@ header {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 16px 16px 10px;
+  padding: 14px 16px 10px;
   flex-shrink: 0;
 }
 header img.mark {
@@ -69,6 +68,12 @@ header h1 {
   color: var(--accent);
   letter-spacing: .02em;
   flex: 1;
+}
+header .sub {
+  font-size: 11px;
+  color: var(--dim);
+  font-weight: 500;
+  margin-top: 2px;
 }
 #banner {
   display: none;
@@ -160,8 +165,7 @@ button.btn:active { transform: translateY(1px); }
   flex-direction: column;
   gap: 8px;
   flex: 1;
-  min-height: 120px;
-  max-height: 240px;
+  min-height: 140px;
   overflow: auto;
   padding: 4px 0;
 }
@@ -172,26 +176,10 @@ button.btn:active { transform: translateY(1px); }
   font-size: 12px;
   color: var(--dim);
   border: 1px solid #3f4248;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 .card strong { color: var(--text); display: block; margin-bottom: 4px; font-size: 13px; }
-.card code { color: var(--accent); font-size: 12px; }
-.iface {
-  padding: 10px;
-  border-radius: 10px;
-  border: 1px solid #3f4248;
-  margin-bottom: 6px;
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--dim);
-}
-.iface.sel {
-  border-color: var(--accent);
-  background: rgba(61,245,154,.08);
-  color: var(--text);
-}
-.iface .up { color: var(--accent); }
-.iface .down { color: var(--danger); }
+.card code { color: var(--accent); font-size: 12px; word-break: break-all; }
 .seg {
   display: flex;
   gap: 6px;
@@ -221,81 +209,30 @@ button.btn:active { transform: translateY(1px); }
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--dim);
   margin-right: 6px;
+  background: #666;
+  vertical-align: middle;
 }
-.dot.on { background: var(--accent); box-shadow: 0 0 8px rgba(61,245,154,.7); }
-/* FINAL bottom tab bar */
-nav.tabs {
-  display: flex;
-  gap: 0;
-  padding: 6px 8px 10px;
-  border-top: 1px solid var(--line);
-  background: rgba(12,11,10,.55);
-  flex-shrink: 0;
-}
-nav.tabs button {
-  flex: 1;
-  border: 0;
-  background: transparent;
-  color: var(--dim);
-  font-size: 12px;
-  padding: 10px 4px 8px;
-  cursor: pointer;
-  font-family: inherit;
-  position: relative;
-  border-radius: 10px;
-}
-nav.tabs button.active {
-  color: var(--accent);
-  font-weight: 700;
-}
-nav.tabs button.active::after {
-  content: "";
-  position: absolute;
-  left: 22%;
-  right: 22%;
-  bottom: 4px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-}
+.dot.on { background: var(--accent); }
+.quick { display: flex; gap: 8px; flex-wrap: wrap; }
+.quick .btn { flex: 1; min-width: 100px; }
 .login-box {
-  display: flex;
+  display: none;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
+  padding: 12px;
   border-radius: 12px;
-  background: var(--bg);
   border: 1px solid #3f4248;
+  background: var(--bg);
 }
-.quick {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.quick .btn { flex: 1; min-width: 90px; }
-.status-bar {
-  margin-top: auto;
-  padding: 10px;
-  border-radius: 10px;
-  text-align: center;
-  font-size: 13px;
-  font-weight: 600;
-  background: rgba(61,245,154,.12);
-  color: var(--accent);
-  border: 1px solid rgba(61,245,154,.25);
-}
-.field-grid { display: grid; gap: 8px; }
-.field-grid .lbl { font-size: 12px; color: var(--accent); }
-/* always-visible LLM entry + CTA */
-header .hdr-actions { display: flex; gap: 6px; align-items: center; }
+.login-box.show { display: flex; }
+.link-list { display: flex; flex-direction: column; gap: 8px; }
 header .hdr-llm {
   border: 1px solid rgba(61,245,154,.45);
   background: rgba(61,245,154,.12);
   color: var(--accent);
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   padding: 6px 10px;
   border-radius: 999px;
   cursor: pointer;
@@ -315,6 +252,38 @@ header .hdr-llm:hover { background: rgba(61,245,154,.22); }
 #llm-cta.show { display: flex; }
 #llm-cta strong { color: var(--accent); font-size: 14px; }
 #llm-cta p { font-size: 12px; color: var(--dim); line-height: 1.45; }
+nav.tabs {
+  display: flex;
+  flex-shrink: 0;
+  border-top: 1px solid var(--line);
+  background: var(--bg0);
+  padding: 4px 6px calc(6px + env(safe-area-inset-bottom, 0));
+  gap: 2px;
+}
+nav.tabs button {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  padding: 10px 4px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  border-radius: 10px;
+  position: relative;
+}
+nav.tabs button.active { color: var(--accent); }
+nav.tabs button.active::after {
+  content: "";
+  position: absolute;
+  left: 22%;
+  right: 22%;
+  bottom: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
 </style>
 </head>
 <body>
@@ -322,28 +291,29 @@ header .hdr-llm:hover { background: rgba(61,245,154,.22); }
   <header>
     <img class="mark" id="brand-mark" alt="AgentNet" src="/agentx/mark.png"
          onerror="this.style.display='none'"/>
-    <h1>AgentX</h1>
+    <div style="flex:1;min-width:0">
+      <h1>AgentX</h1>
+      <div class="sub" id="session-line">会话…</div>
+    </div>
     <div class="hdr-actions">
-      <button type="button" class="hdr-llm" id="btn-hdr-llm" title="LLM 配置（底栏 LLM Tab 常驻）">配置 LLM</button>
+      <button type="button" class="hdr-llm" id="btn-hdr-llm" title="配置模型">配置模型</button>
     </div>
   </header>
   <div id="banner"><span id="banner-text"></span><button type="button" id="banner-close">关闭</button></div>
   <main>
-    <!-- 对话 · FINAL 08 / 13 -->
+    <!-- 对话 · 主路径 -->
     <section class="page active" id="page-chat">
-      <div class="hint" id="session-line">会话…</div>
       <div class="quick">
         <button class="btn" type="button" id="btn-term">打开终端</button>
         <button class="btn" type="button" id="btn-im">打开 IM</button>
-        <button class="btn ghost" type="button" id="btn-chat-llm">配置 LLM</button>
       </div>
       <div id="llm-cta" role="status">
-        <strong>尚未配置 LLM</strong>
-        <p>对话需要 API Key。随时可在底栏 <b>LLM</b> Tab（或右上「配置 LLM」）填写协议 / Base URL / Model / Key——首启之后仍可改，永久可发现。</p>
-        <button class="btn primary row" type="button" id="btn-cta-llm">去配置 LLM</button>
+        <strong>尚未配置模型</strong>
+        <p>对话需要 API Key。点右上「配置模型」或底栏 <b>模型</b> 填写协议 / Base URL / Model / Key。</p>
+        <button class="btn primary row" type="button" id="btn-cta-llm">去配置模型</button>
       </div>
       <div id="login-box" class="login-box">
-        <label>主账号登录（网站账号 · 与系统 SSH agentx 分离）</label>
+        <label>主账号登录（网站账号 · 与系统用户分离）</label>
         <input id="login-email" type="email" placeholder="邮箱" autocomplete="username"/>
         <input id="login-pass" type="password" placeholder="密码" autocomplete="current-password"/>
         <button class="btn primary row" type="button" id="btn-login">主账号登录</button>
@@ -356,85 +326,26 @@ header .hdr-llm:hover { background: rgba(61,245,154,.22); }
       </div>
     </section>
 
-    <!-- 系统 · FINAL 09 -->
-    <section class="page" id="page-system">
-      <h2>系统设置</h2>
-      <div class="card" id="sys-summary">加载中…</div>
-      <label>Hostname</label>
-      <div class="row">
-        <input id="sys-hostname" style="flex:2"/>
-        <button class="btn primary" type="button" id="btn-hostname" style="flex:1">保存</button>
+    <!-- 本机 · 摘要 + 深链（完整设置/OTA/网络在系统设置） -->
+    <section class="page" id="page-host">
+      <h2>本机摘要</h2>
+      <div class="card" id="host-summary">加载中…</div>
+      <div class="card" id="host-ssh">SSH …</div>
+      <p class="hint">完整网络、区域语言、系统更新（签名 OTA）请在系统设置中管理。</p>
+      <div class="link-list">
+        <button class="btn primary row" type="button" id="btn-open-settings">打开系统设置</button>
+        <button class="btn ghost row" type="button" id="btn-open-ota">打开系统更新（OTA）</button>
+        <button class="btn ghost row" type="button" id="btn-open-network">打开网络设置</button>
+        <button class="btn ghost row" type="button" id="btn-copy-ssh">复制 SSH 连接命令</button>
+        <button class="btn ghost row" type="button" id="btn-host-term">打开终端</button>
+        <button class="btn ghost row" type="button" id="btn-host-files">打开文件</button>
+        <button class="btn row" type="button" id="btn-host-refresh">刷新摘要</button>
       </div>
-      <label>Timezone</label>
-      <input id="sys-tz" placeholder="Asia/Shanghai"/>
-      <button class="btn primary row" type="button" id="btn-tz">保存时区</button>
-      <label>Locale</label>
-      <div class="seg" id="locale-seg">
-        <button type="button" id="btn-loc-zh" class="active">中文</button>
-        <button type="button" id="btn-loc-en">English</button>
-      </div>
-      <label>SSH</label>
-      <div class="row">
-        <button class="btn primary" type="button" id="btn-sys-ssh">状态</button>
-        <button class="btn ghost" type="button" id="btn-sys-term">打开终端</button>
-      </div>
-      <div class="row">
-        <button class="btn ghost" type="button" id="btn-settings">系统设置</button>
-        <button class="btn ghost" type="button" id="btn-files">文件</button>
-      </div>
-      <button class="btn ghost row" type="button" id="btn-fw">防火墙放行 22</button>
-      <button class="btn row" type="button" id="btn-sys-refresh">刷新</button>
-
-      <h2 style="margin-top:22px">系统更新（OTA）</h2>
-      <p class="hint">已装盘实例只走 OTA，不重装 ISO。签名源见发布目录 latest.json。</p>
-      <div class="card" id="ota-status">加载中…</div>
-      <div class="card" id="ota-check-result" style="display:none;margin-top:10px"></div>
-      <div class="row" style="margin-top:10px">
-        <button class="btn primary" type="button" id="btn-ota-check">检查更新</button>
-        <button class="btn ghost" type="button" id="btn-ota-apply" disabled>立即升级</button>
-      </div>
-      <div class="status-bar" id="ota-fb" style="display:none;margin-top:10px"></div>
     </section>
 
-    <!-- 网络 · FINAL 10 -->
-    <section class="page" id="page-network">
-      <h2>网络设置</h2>
-      <div class="card" id="net-status">加载中…</div>
-      <div id="net-ifaces"></div>
-      <div class="field-grid">
-        <span class="lbl">IPv4 Method</span>
-        <div class="seg">
-          <button type="button" class="active" data-mode="dhcp" id="mode-dhcp">DHCP</button>
-          <button type="button" data-mode="static" id="mode-static">Static</button>
-        </div>
-      </div>
-      <div id="static-fields" style="display:none" class="field-grid">
-        <label>IP Address</label><input id="net-ip" placeholder="例如 192.168.0.10"/>
-        <label>Prefix</label><input id="net-prefix" value="24"/>
-        <label>Gateway</label><input id="net-gw" placeholder="例如 192.168.0.1"/>
-        <label>DNS</label><input id="net-dns" value="1.1.1.1,8.8.8.8"/>
-        <p class="hint">默认 DHCP；仅在选 Static 并点应用后才写网卡。静态配错可能失联；Ctrl+Alt+F3 用 nmcli 恢复。</p>
-      </div>
-      <div class="row">
-        <button class="btn ghost" type="button" id="btn-net-refresh">还原/刷新</button>
-        <button class="btn primary" type="button" id="btn-net-apply">应用</button>
-      </div>
-      <div class="status-bar" id="net-apply-status" style="display:none"></div>
-    </section>
-
-    <!-- SSH · FINAL 11 -->
-    <section class="page" id="page-ssh">
-      <h2>SSH 远程访问</h2>
-      <div class="card" id="ssh-status">加载中…</div>
-      <button class="btn primary row" type="button" id="btn-ssh-enable">启用/重启 SSH</button>
-      <button class="btn ghost row" type="button" id="btn-ssh-copy">复制连接命令</button>
-      <button class="btn ghost row" type="button" id="btn-ssh-restart">仅重启</button>
-      <button class="btn ghost row" type="button" id="btn-ssh-term">打开终端</button>
-    </section>
-
-    <!-- LLM · FINAL 12 -->
+    <!-- 模型 · LLM -->
     <section class="page" id="page-llm">
-      <h2>LLM 配置</h2>
+      <h2>模型配置</h2>
       <label>协议</label>
       <div class="seg" id="llm-proto-seg">
         <button type="button" data-proto="openai_chat" class="active">OpenAI</button>
@@ -459,14 +370,14 @@ header .hdr-llm:hover { background: rgba(61,245,154,.22); }
 
   <nav class="tabs" id="tabs">
     <button type="button" data-tab="chat" class="active">对话</button>
-    <button type="button" data-tab="system">系统</button>
-    <button type="button" data-tab="network">网络</button>
-    <button type="button" data-tab="ssh">SSH</button>
-    <button type="button" data-tab="llm">LLM</button>
+    <button type="button" data-tab="host">本机</button>
+    <button type="button" data-tab="llm">模型</button>
   </nav>
 </div>
 <script>
 const API = "";
+let sshCmd = "ssh agentx@<IP>";
+
 function banner(msg, ok) {
   const el = document.getElementById("banner");
   document.getElementById("banner-text").textContent = msg;
@@ -491,15 +402,15 @@ async function api(method, path, body) {
 }
 
 function showTab(name) {
+  // map legacy tabs → host
+  if (name === "system" || name === "network" || name === "ssh") name = "host";
   document.querySelectorAll("#tabs button").forEach(b => {
     b.classList.toggle("active", b.dataset.tab === name);
   });
   document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
   const page = document.getElementById("page-" + name);
   if (page) page.classList.add("active");
-  if (name === "system") loadSystem();
-  if (name === "network") loadNetwork();
-  if (name === "ssh") loadSsh();
+  if (name === "host") loadHost();
   if (name === "llm") loadLlm();
 }
 
@@ -517,37 +428,31 @@ function addBubble(text, who) {
 
 async function loadSession() {
   try {
-    // P1：优先主链（人 + agent 注册 + office 锁态）
     let chain = null;
-    try {
-      chain = await api("GET", "/api/v1/ax/auth/chain-status");
-    } catch (_) {}
+    try { chain = await api("GET", "/api/v1/ax/auth/chain-status"); } catch (_) {}
     const s = chain?.human || (await api("GET", "/api/v1/ax/auth/session"));
     const role = s.role || "guest";
     const email = s.email || "";
     const office = chain?.office || {
       unlocked: !!s.office_unlocked,
       usable: !!s.office_unlocked,
-      lock_reason: s.office_unlocked ? null : "office_locked_purchase_required",
     };
-    const agent = chain?.agent || { registered: false, mode: "unknown" };
-    const officeLine = role === "main"
-      ? (office.unlocked || office.usable
-          ? "Office 已开权"
-          : ("Office 锁定" + (office.lock_reason ? " · " + office.lock_reason : "")))
-      : "Office 不可见（访客）";
-    const agentLine = agent.registered
-      ? ("Agent 已注册 · " + (agent.mode || "") + (agent.agin ? " · " + agent.agin.slice(0, 12) + "…" : ""))
-      : ("Agent " + (agent.mode || "未注册"));
-    const cons = chain && chain.consistent === false
-      ? " · ⚠ 主链不一致 " + (chain.inconsistency || "")
-      : "";
-    document.getElementById("session-line").textContent =
-      (role === "main" ? ("主账号 · " + email) : "访客 · 可配系统（非 IM 主账号）")
-      + " · " + officeLine + " · " + agentLine + cons;
-    document.getElementById("login-box").style.display = role === "main" ? "none" : "block";
+    const agent = chain?.agent;
+    let line =
+      role === "main"
+        ? ("主账号 · " + (email || "—"))
+        : "访客 · 可配系统";
+    if (role === "main") {
+      line += office.unlocked || office.usable ? " · Office 已开权" : " · Office 锁定";
+      if (agent && (agent.registered || agent.agin)) line += " · Agent 已注册";
+    }
+    document.getElementById("session-line").textContent = line;
+    const box = document.getElementById("login-box");
+    if (role === "main") box.classList.remove("show");
+    else box.classList.add("show");
   } catch (e) {
-    document.getElementById("session-line").textContent = "会话不可用：" + e.message;
+    document.getElementById("session-line").textContent = "会话不可用";
+    document.getElementById("login-box").classList.add("show");
   }
 }
 
@@ -555,12 +460,11 @@ document.getElementById("btn-send").onclick = async () => {
   const input = document.getElementById("chat-input");
   const text = input.value.trim();
   if (!text) return;
-  // Soft-check LLM key; still attempt chat so backend error remains authoritative.
   try {
     const st = await api("GET", "/api/v1/ax/llm-config");
     if (!(st.has_api_key || st.configured)) {
       setLlmCta(true);
-      banner("请先配置 LLM（底栏 LLM Tab 或右上「配置 LLM」）", false);
+      banner("请先配置模型（右上或底栏「模型」）", false);
     }
   } catch (_) {}
   input.value = "";
@@ -579,17 +483,14 @@ document.getElementById("btn-send").onclick = async () => {
 document.getElementById("chat-input").onkeydown = (e) => {
   if (e.key === "Enter") document.getElementById("btn-send").click();
 };
+
 document.getElementById("btn-login").onclick = async () => {
   try {
-    const j = await api("POST", "/api/v1/ax/auth/main-login", {
+    await api("POST", "/api/v1/ax/auth/main-login", {
       email: document.getElementById("login-email").value.trim(),
       password: document.getElementById("login-pass").value,
     });
-    const officeOk = j.chain?.office?.unlocked || j.session?.office_unlocked;
-    banner(
-      officeOk ? "主账号登录成功 · Office 已开权" : "主账号登录成功 · Office 仍锁定（需权益）",
-      true
-    );
+    banner("主账号登录成功", true);
     loadSession();
   } catch (e) { banner("登录失败：" + e.message, false); }
 };
@@ -611,244 +512,72 @@ async function launch(kind) {
 }
 document.getElementById("btn-term").onclick = () => launch("terminal");
 document.getElementById("btn-im").onclick = () => launch("im");
-document.getElementById("btn-settings").onclick = () => launch("settings");
-document.getElementById("btn-files").onclick = () => launch("files");
-document.getElementById("btn-sys-term").onclick = () => launch("terminal");
-document.getElementById("btn-ssh-term").onclick = () => launch("terminal");
-document.getElementById("btn-sys-ssh").onclick = () => showTab("ssh");
+document.getElementById("btn-host-term").onclick = () => launch("terminal");
+document.getElementById("btn-host-files").onclick = () => launch("files");
+document.getElementById("btn-open-settings").onclick = () => launch("settings");
+document.getElementById("btn-open-ota").onclick = async () => {
+  try {
+    // prefer OTA panel if launcher supports agentos panel id
+    const j = await api("POST", "/api/v1/ax/desktop/launch", { app: "settings", panel: "agentos" });
+    banner(j.message || "已打开系统更新", true);
+  } catch (_) {
+    try {
+      await api("POST", "/api/v1/ax/desktop/launch", { app: "settings" });
+      banner("已打开系统设置 · 请选「系统更新」", true);
+    } catch (e) {
+      banner("无法打开设置：" + e.message, false);
+    }
+  }
+};
+document.getElementById("btn-open-network").onclick = async () => {
+  try {
+    const j = await api("POST", "/api/v1/ax/desktop/launch", { app: "settings", panel: "network" });
+    banner(j.message || "已打开网络设置", true);
+  } catch (_) {
+    launch("settings");
+  }
+};
 
-async function loadSystem() {
+async function loadHost() {
+  const sum = document.getElementById("host-summary");
+  const sshEl = document.getElementById("host-ssh");
   try {
     const s = await api("GET", "/api/v1/ax/settings/summary");
-    document.getElementById("sys-summary").innerHTML =
+    let otaLine = "";
+    try {
+      const o = await api("GET", "/api/v1/ax/ota/status");
+      otaLine = "<br/>OTA 当前 " + (o.current_version || "—") +
+        (o.pubkeys_present ? " · 验签就绪" : " · 公钥缺失");
+    } catch (_) {
+      otaLine = "<br/>OTA 状态不可用（请用系统设置 · 系统更新）";
+    }
+    sum.innerHTML =
       "<strong>主机 " + (s.hostname || "—") + "</strong>" +
       "时区 " + (s.timezone || "—") + " · " + (s.time_local || "") + "<br/>" +
       "内核 " + (s.kernel || "—") + "<br/>" +
-      "SSH " + (s.ssh ? ((s.ssh.active ? "运行中" : "未运行") + " · " + (s.ssh.unit || "")) : "—") + "<br/>" +
-      "网络 " + (s.network ? s.network.overall : "—") + "<br/>" +
-      "<span style='margin-top:6px;display:block'>About · AgentOS X Desktop · Ubuntu base</span>";
-    document.getElementById("sys-hostname").value = s.hostname || "";
-    document.getElementById("sys-tz").value = s.timezone || "";
+      "网络 " + (s.network ? s.network.overall : "—") +
+      (s.network && s.network.primary_ip ? " · " + s.network.primary_ip : "") +
+      otaLine +
+      "<br/><span style='margin-top:6px;display:block;color:#86868B'>AgentOS X Desktop · 完整配置走系统设置</span>";
   } catch (e) {
-    document.getElementById("sys-summary").textContent = e.message;
-    banner(e.message, false);
+    sum.textContent = e.message;
   }
-  loadOtaStatus();
-}
-
-let _otaLatest = null;
-
-async function loadOtaStatus() {
-  const el = document.getElementById("ota-status");
-  if (!el) return;
   try {
-    const j = await api("GET", "/api/v1/ax/ota/status");
-    const src = j.source || {};
-    el.innerHTML =
-      "<strong>当前版本 " + (j.current_version || "—") + "</strong>" +
-      "发布源 " + (src.base_url || "—") + "<br/>" +
-      "产品 " + (src.product || "—") + " · 通道 " + (src.channel || "—") + "<br/>" +
-      "验签公钥 " + (j.pubkeys_present ? "已就绪" : "缺失") + "<br/>" +
-      "策略：已装盘只走 OTA（不重装 ISO）";
+    const sh = await api("GET", "/api/v1/ax/settings/ssh");
+    sshCmd = sh.connect_command || ("ssh agentx@" + (sh.primary_ip || "<IP>"));
+    sshEl.innerHTML =
+      "<strong><span class='dot " + (sh.active ? "on" : "") + "'></span>" +
+      (sh.active ? "SSH 运行中" : "SSH 未运行") + "</strong>" +
+      "用户 " + (sh.username || "agentx") +
+      " · IP " + (sh.primary_ip || "—") +
+      "<br/><code>" + sshCmd + "</code>" +
+      "<br/><span class='hint'>启停 SSH 请用系统设置 · 系统，或 CLI：agentx settings ssh-*</span>";
   } catch (e) {
-    el.textContent = "OTA 状态不可用：" + e.message;
+    sshEl.textContent = "SSH：" + e.message;
   }
 }
-
-document.getElementById("btn-ota-check").onclick = async () => {
-  const fb = document.getElementById("ota-fb");
-  const box = document.getElementById("ota-check-result");
-  const applyBtn = document.getElementById("btn-ota-apply");
-  fb.style.display = "block";
-  fb.textContent = "正在检查更新…";
-  applyBtn.disabled = true;
-  _otaLatest = null;
-  try {
-    const j = await api("GET", "/api/v1/ax/ota/check");
-    box.style.display = "block";
-    const latest = j.latest;
-    box.innerHTML = j.message +
-      (latest
-        ? ("<br/>远端 <strong>" + latest.version + "</strong> build " + latest.build +
-           "<br/><span class='hint'>" + (latest.download_url || "") + "</span>" +
-           (latest.notes ? "<br/>" + latest.notes : ""))
-        : "") +
-      (j.blocked ? ("<br/><span style='color:#f66'>阻塞：" + (j.blocked_reason || "") + "</span>") : "");
-    fb.textContent = j.update_available ? "有可用更新" : (j.blocked ? "检查完成（阻塞）" : "已是最新");
-    if (j.update_available && !j.blocked) {
-      applyBtn.disabled = false;
-      _otaLatest = latest;
-    }
-    banner(j.message, !!j.update_available && !j.blocked);
-  } catch (e) {
-    fb.textContent = "检查失败：" + e.message;
-    banner(e.message, false);
-  }
-};
-
-document.getElementById("btn-ota-apply").onclick = async () => {
-  if (!confirm("确认从签名发布源下载并升级？将替换本机 runtime（已装盘 OTA 路径）。")) return;
-  const fb = document.getElementById("ota-fb");
-  const applyBtn = document.getElementById("btn-ota-apply");
-  applyBtn.disabled = true;
-  fb.style.display = "block";
-  fb.textContent = "正在下载并验签升级…（可能需数分钟）";
-  try {
-    const j = await api("POST", "/api/v1/ax/ota/apply", { confirm: true, force_downgrade: false });
-    fb.textContent = j.message || (j.ok ? "升级完成" : "升级失败");
-    banner(j.message || "OTA 完成", !!j.ok);
-    loadOtaStatus();
-  } catch (e) {
-    fb.textContent = "升级失败：" + e.message;
-    banner(e.message, false);
-    applyBtn.disabled = false;
-  }
-};
-}
-document.getElementById("btn-hostname").onclick = async () => {
-  try {
-    await api("POST", "/api/v1/ax/settings/hostname", {
-      name: document.getElementById("sys-hostname").value.trim()
-    });
-    banner("主机名已设置", true); loadSystem();
-  } catch (e) { banner(e.message, false); }
-};
-document.getElementById("btn-tz").onclick = async () => {
-  try {
-    await api("POST", "/api/v1/ax/settings/timezone", {
-      tz: document.getElementById("sys-tz").value.trim()
-    });
-    banner("时区已设置", true); loadSystem();
-  } catch (e) { banner(e.message, false); }
-};
-document.getElementById("btn-loc-zh").onclick = async () => {
-  document.getElementById("btn-loc-zh").classList.add("active");
-  document.getElementById("btn-loc-en").classList.remove("active");
-  try { await api("POST", "/api/v1/ax/settings/locale", { language: "zh-CN" }); banner("区域 → 中文", true); }
-  catch (e) { banner(e.message, false); }
-};
-document.getElementById("btn-loc-en").onclick = async () => {
-  document.getElementById("btn-loc-en").classList.add("active");
-  document.getElementById("btn-loc-zh").classList.remove("active");
-  try { await api("POST", "/api/v1/ax/settings/locale", { language: "en" }); banner("区域 → English", true); }
-  catch (e) { banner(e.message, false); }
-};
-document.getElementById("btn-fw").onclick = async () => {
-  try { await api("POST", "/api/v1/ax/settings/firewall/apply", {}); banner("防火墙已应用（含 TCP/22）", true); }
-  catch (e) { banner(e.message, false); }
-};
-document.getElementById("btn-sys-refresh").onclick = loadSystem;
-
-let netMode = "dhcp";
-let selectedIface = null;
-document.getElementById("mode-dhcp").onclick = () => {
-  netMode = "dhcp";
-  document.getElementById("mode-dhcp").classList.add("active");
-  document.getElementById("mode-static").classList.remove("active");
-  document.getElementById("static-fields").style.display = "none";
-};
-document.getElementById("mode-static").onclick = () => {
-  netMode = "static";
-  document.getElementById("mode-static").classList.add("active");
-  document.getElementById("mode-dhcp").classList.remove("active");
-  document.getElementById("static-fields").style.display = "grid";
-};
-async function loadNetwork() {
-  try {
-    const n = await api("GET", "/api/v1/ax/settings/network");
-    document.getElementById("net-status").innerHTML =
-      "<strong>状态 " + (n.overall || "—") + "</strong>" +
-      "主 IP " + (n.primary_ip || "—") +
-      " · DNS " + (n.dns_ok ? "ok" : "fail") +
-      " · 外网 " + (n.internet_ok ? "ok" : "fail") +
-      (n.gateway ? "<br/>网关 " + n.gateway : "");
-    const box = document.getElementById("net-ifaces");
-    box.innerHTML = "";
-    (n.interfaces || []).forEach((iface, idx) => {
-      const d = document.createElement("div");
-      d.className = "iface" + (idx === 0 ? " sel" : "");
-      if (idx === 0) selectedIface = iface.name;
-      const up = String(iface.state || "").toLowerCase().includes("up") ||
-        String(iface.state || "").toLowerCase().includes("connected");
-      d.innerHTML =
-        "<span class='" + (up ? "up" : "down") + "'>●</span> " +
-        iface.name + " · " + (iface.iface_type || "") + " · " + (iface.state || "") +
-        "<br/>" + ((iface.addresses || []).join(", ") || "无地址");
-      d.onclick = () => {
-        box.querySelectorAll(".iface").forEach(x => x.classList.remove("sel"));
-        d.classList.add("sel");
-        selectedIface = iface.name;
-      };
-      box.appendChild(d);
-    });
-    if (n.primary_ip) document.getElementById("net-ip").value = n.primary_ip;
-    if (n.gateway) document.getElementById("net-gw").value = n.gateway;
-  } catch (e) {
-    document.getElementById("net-status").textContent = e.message;
-    banner(e.message, false);
-  }
-}
-document.getElementById("btn-net-apply").onclick = async () => {
-  const st = document.getElementById("net-apply-status");
-  try {
-    let body;
-    if (netMode === "dhcp") body = { mode: "dhcp" };
-    else {
-      const prefix = parseInt(document.getElementById("net-prefix").value, 10) || 0;
-      const dns = document.getElementById("net-dns").value.split(/[,\s;]+/).filter(Boolean);
-      body = {
-        mode: "static",
-        ip: document.getElementById("net-ip").value.trim(),
-        prefix_len: prefix,
-        gateway: document.getElementById("net-gw").value.trim(),
-        dns,
-      };
-    }
-    if (selectedIface) body.iface = selectedIface;
-    const j = await api("POST", "/api/v1/ax/settings/network/apply", body);
-    st.style.display = "block";
-    st.textContent = "状态：成功 · 已应用" + (j.path ? " (" + j.path + ")" : "");
-    banner("网络已应用", true);
-    loadNetwork();
-  } catch (e) {
-    st.style.display = "block";
-    st.style.color = "#EF6F2C";
-    st.textContent = "状态：失败 · " + e.message;
-    banner("网络应用失败：" + e.message, false);
-  }
-};
-document.getElementById("btn-net-refresh").onclick = loadNetwork;
-
-let sshCmd = "ssh agentx@<IP>";
-async function loadSsh() {
-  try {
-    const s = await api("GET", "/api/v1/ax/settings/ssh");
-    sshCmd = s.connect_command || ("ssh agentx@" + (s.primary_ip || "<IP>"));
-    document.getElementById("ssh-status").innerHTML =
-      "<strong><span class='dot " + (s.active ? "on" : "") + "'></span>" +
-      (s.active ? "服务运行中" : "服务未运行") + "</strong>" +
-      "Credentials: " + (s.username || "agentx") + " / " + (s.password_hint || "agentx") + "<br/>" +
-      "IP: " + (s.primary_ip || "—") + "<br/>" +
-      "Command: <code>" + sshCmd + "</code>";
-  } catch (e) {
-    document.getElementById("ssh-status").textContent = e.message;
-    banner(e.message, false);
-  }
-}
-document.getElementById("btn-ssh-enable").onclick = async () => {
-  try {
-    await api("POST", "/api/v1/ax/settings/ssh/enable", {});
-    try { await api("POST", "/api/v1/ax/settings/ssh/restart", {}); } catch (_) {}
-    banner("SSH 已启用/重启", true); loadSsh();
-  } catch (e) { banner(e.message, false); }
-};
-document.getElementById("btn-ssh-restart").onclick = async () => {
-  try {
-    await api("POST", "/api/v1/ax/settings/ssh/restart", {});
-    banner("SSH 已重启", true); loadSsh();
-  } catch (e) { banner(e.message, false); }
-};
-document.getElementById("btn-ssh-copy").onclick = async () => {
+document.getElementById("btn-host-refresh").onclick = loadHost;
+document.getElementById("btn-copy-ssh").onclick = async () => {
   try {
     await navigator.clipboard.writeText(sshCmd);
     banner("已复制：" + sshCmd, true);
@@ -857,19 +586,10 @@ document.getElementById("btn-ssh-copy").onclick = async () => {
   }
 };
 
-document.querySelectorAll("#llm-proto-seg button").forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll("#llm-proto-seg button").forEach(b => b.classList.remove("active"));
-    btn.classList.add("active");
-    document.getElementById("llm-proto").value = btn.dataset.proto;
-  };
-});
-
 function goLlmTab() { showTab("llm"); }
-
 document.getElementById("btn-hdr-llm").onclick = goLlmTab;
-document.getElementById("btn-chat-llm").onclick = goLlmTab;
-document.getElementById("btn-cta-llm").onclick = goLlmTab;
+const _btnCtaLlm = document.getElementById("btn-cta-llm");
+if (_btnCtaLlm) _btnCtaLlm.onclick = goLlmTab;
 
 function setLlmCta(show) {
   const el = document.getElementById("llm-cta");
@@ -889,6 +609,14 @@ async function refreshLlmPresence() {
   }
 }
 
+document.querySelectorAll("#llm-proto-seg button").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll("#llm-proto-seg button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("llm-proto").value = btn.dataset.proto;
+  };
+});
+
 async function loadLlm() {
   try {
     const j = (await refreshLlmPresence()) || await api("GET", "/api/v1/ax/llm-config");
@@ -902,10 +630,12 @@ async function loadLlm() {
       document.getElementById("llm-url").value = j.base_url || "";
       document.getElementById("llm-model").value = j.model || "";
       document.getElementById("llm-fb").textContent = j.has_api_key
-        ? "密钥已配置 · 留空保持 · 底栏 LLM Tab 随时可改"
-        : "未配置密钥 · 填好后点保存；之后仍可从底栏 LLM / 右上「配置 LLM」进入";
+        ? "密钥已配置 · 留空保持不变 · 可随时改"
+        : "未配置密钥 · 填好后点保存";
     }
-  } catch (e) { document.getElementById("llm-fb").textContent = e.message; }
+  } catch (e) {
+    document.getElementById("llm-fb").textContent = e.message;
+  }
 }
 document.getElementById("btn-llm-save").onclick = async () => {
   try {
@@ -916,19 +646,22 @@ document.getElementById("btn-llm-save").onclick = async () => {
       api_key: document.getElementById("llm-key").value || "",
     };
     await api("POST", "/api/v1/ax/llm-config", body);
-    banner("LLM 已保存", true);
+    banner("模型已保存", true);
     document.getElementById("llm-key").value = "";
     document.getElementById("llm-fb").textContent = "已保存";
     loadLlm();
     refreshLlmPresence();
-  } catch (e) { banner("LLM 保存失败：" + e.message, false); }
+  } catch (e) {
+    banner("保存失败：" + e.message, false);
+  }
 };
 
-addBubble("你好，我是 AgentX。有什么可以帮你？可随时点右上或底栏「LLM」配置模型。", "agent");
+addBubble("你好，我是 AgentX。需要改模型时点右上或底栏「模型」。", "agent");
 loadSession();
 refreshLlmPresence();
 const q = new URLSearchParams(location.search).get("tab");
 if (q) showTab(q);
+else showTab("chat");
 </script>
 </body>
 </html>
