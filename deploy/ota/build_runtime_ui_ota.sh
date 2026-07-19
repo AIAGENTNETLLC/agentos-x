@@ -7,10 +7,19 @@ set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)"
 VERSION="${VERSION:-1.3.0}"
 BUILD="${BUILD:-2026071910}"
-# 真源钉死（kent 2026-07-19）：禁止换路径不报
-AGENTOS_SOURCES="${AGENTOS_SOURCES:-/Users/kentlee/github-company/AgentOS-Sources}"
+# 真源钉死（kent 2026-07-19 · 补 monorepo clone 2026-07-19）：
+# 优先 monorepo 嵌套 clone（agent 工作区），否则 github-company 工作副本
+if [ -z "${AGENTOS_SOURCES:-}" ]; then
+  if [ -d "/Users/kentlee/project/AgentOS-Sources/components/ui" ]; then
+    AGENTOS_SOURCES="/Users/kentlee/project/AgentOS-Sources"
+  else
+    AGENTOS_SOURCES="/Users/kentlee/github-company/AgentOS-Sources"
+  fi
+fi
 if [ ! -d "$AGENTOS_SOURCES/components/ui" ]; then
-  echo "ERR: AgentOS-Sources UI missing at $AGENTOS_SOURCES (must be /Users/kentlee/github-company/AgentOS-Sources)" >&2
+  echo "ERR: AgentOS-Sources UI missing at $AGENTOS_SOURCES" >&2
+  echo "  expected monorepo clone: /Users/kentlee/project/AgentOS-Sources" >&2
+  echo "  or company worktree:    /Users/kentlee/github-company/AgentOS-Sources" >&2
   exit 1
 fi
 MONOREPO_WEB="${MONOREPO_WEB:-}"
