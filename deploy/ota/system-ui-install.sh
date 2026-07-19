@@ -93,9 +93,22 @@ WRAP
   echo "system-ui-install: browser launcher"
 fi
 
+# privileged-settings (ota-apply + other verbs; bake NOPASSWD target)
+for cand in \
+  "$HERE/lib/privileged-settings" \
+  "$HERE/../system-ui/lib/privileged-settings" \
+  "$(pwd)/system-ui/lib/privileged-settings"
+do
+  if [ -f "$cand" ]; then
+    install -D -m 755 "$cand" /usr/local/lib/agentos-x/privileged-settings
+    echo "system-ui-install: privileged-settings"
+    break
+  fi
+done
+
 # Stamp versions
 mkdir -p /etc/agentx /opt/agentx
-echo "1.3.0" >/opt/agentx/runtime.version
-echo "1.3.0" >/opt/agentx/version
-echo "agentos-ui-sources=b162cc8" >/etc/agentx/ui-ota.version
+echo "1.3.1" >/opt/agentx/runtime.version
+echo "1.3.1" >/opt/agentx/version
+echo "agentos-ui-sources=6a70998" >/etc/agentx/ui-ota.version
 echo "system-ui-install: done"

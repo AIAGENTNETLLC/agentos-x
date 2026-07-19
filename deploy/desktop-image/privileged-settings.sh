@@ -35,6 +35,8 @@ usage: privileged-settings <verb> [args]
   set-timezone --tz TZ
   firewall-apply
   set-language --language zh-CN|en
+  ota-apply [--to-version V --package PATH --ota-manifest PATH]
+             (root path for system OTA + UI; same as CLI agentx upgrade)
 EOF
   exit 2
 }
@@ -89,6 +91,68 @@ CONF
     ;;
   set-language)
     exec "$AGENTX_BIN" settings set-language "$@"
+    ;;
+  ota-apply)
+    # Unified system OTA (runtime package + system-ui install inside tar apply).
+    # Called via: sudo -n privileged-settings ota-apply [...]
+    # Does NOT pkill control-center. Writes progress if AGENTOS_OTA_PROGRESS set.
+    PROGRESS="${AGENTOS_OTA_PROGRESS:-/tmp/agentos-ota-progress.json}"
+    WORKDIR="${AGENTOS_OTA_WORKDIR:-/tmp/agentos-ota}"
+    BASE="${AGENTOS_OTA_BASE_URL:-https://downloads.aiagentnet.cloud/ota}"
+    PRODUCT="${AGENTOS_OTA_PRODUCT:-agentx-runtime}"
+    CHANNEL="${AGENTOS_OTA_CHANNEL:-stable}"
+    INDEX_URL="${BASE}/${PRODUCT}/${CHANNEL}/latest.json"
+    progress() {
+      phase="$1"; msg="$2"; pct="${3:-0}"; ok="${4:-}"
+      ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)
+      if [[ -n "$ok" ]]; then
+        printf '{"phase":"%s","message":"%s","percent":%s,"updated_at":"%s","ok":%s}\n' \
+          "$phase" "$msg" "$pct" "$ts" "$ok" >"$PROGRESS"
+      else
+        printf '{"phase":"%s","message":"%s","percent":%s,"updated_at":"%s"}\n' \
+          "$phase" "$msg" "$pct" "$ts" >"$PROGRESS"
+      fi
+      echo "privileged-settings ota-apply: $phase — $msg" >&2
+    }
+    to_version=""
+    package=""
+    ota_manifest=""
+    ensure_ui_only=0
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --to-version) to_version="${2:-}"; shift 2 ;;
+        --package) package="${2:-}"; shift 2 ;;
+        --ota-manifest) ota_manifest="${2:-}"; shift 2 ;;
+        --ensure-ui-only) ensure_ui_only=1; shift ;;
+        *) echo "privileged-settings ota-apply: unknown arg $1" >&2; shift ;;
+      esac
+    done
+    mkdir -p "$WORKDIR"
+    if [[ -z "$package" || -z "$ota_manifest" ]]; then
+      progress downloading "fetch CDN latest.json" 25
+      curl -fsSL --max-time 60 -o "$WORKDIR/latest.json" "$INDEX_URL"
+      ota_manifest="$WORKDIR/latest.json"
+      to_version=$(python3 -c 'import json;print(json.load(open("'"$WORKDIR"'/latest.json"))["version"])')
+      url=$(python3 -c 'import json;print(json.load(open("'"$WORKDIR"'/latest.json"))["download_url"])')
+      package="$WORKDIR/agentx-${to_version}.tar.gz"
+      progress downloading "fetch artifact $to_version" 40
+      curl -fsSL --max-time 900 -o "$package" "$url"
+    fi
+    [[ -n "$to_version" ]] || to_version=$(python3 -c 'import json;print(json.load(open("'"$ota_manifest"'"))["version"])')
+    progress applying "agentx upgrade $to_version" 60
+    # Root: system-ui install.sh inside package can write /usr/share without further elevation
+    env AGENTX_HOME="$AGENTX_HOME" \
+      "$AGENTX_BIN" upgrade \
+      --to-version "$to_version" \
+      --package "$package" \
+      --ota-manifest "$ota_manifest"
+    # Soft restart API/daemon so web/html and services pick up (do not kill control-center)
+    progress restarting "restart agentx-api / agentx-daemon" 90
+    systemctl restart agentx-api 2>/dev/null || true
+    systemctl restart agentx-daemon 2>/dev/null || true
+    systemctl restart agentnet-agentx 2>/dev/null || true
+    progress completed "OTA $to_version completed" 100 true
+    echo "{\"ok\":true,\"version\":\"$to_version\",\"path\":\"privileged-settings ota-apply\",\"ensure_ui_only\":$ensure_ui_only}"
     ;;
   *)
     usage

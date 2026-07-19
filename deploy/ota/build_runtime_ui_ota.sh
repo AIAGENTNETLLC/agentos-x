@@ -34,6 +34,12 @@ rsync -a --delete \
   --exclude 'docs/surveys' \
   "$AGENTOS_SOURCES/" "$STAGE/system-ui/AgentOS-Sources/"
 install -m 755 "$SELF/system-ui-install.sh" "$STAGE/system-ui/install.sh"
+# privileged-settings helper (ota-apply) for dual-track with bake sudoers
+mkdir -p "$STAGE/system-ui/lib"
+if [ -f "$SELF/../desktop-image/privileged-settings.sh" ]; then
+  install -m 755 "$SELF/../desktop-image/privileged-settings.sh" \
+    "$STAGE/system-ui/lib/privileged-settings"
+fi
 # Compat: pre-1.3 UpgradeExecutor only runs base/apply.sh (not system-ui/).
 # Dual-write same installer so 0.9/1.2 clients still apply UI on jump to 1.3.0.
 mkdir -p "$STAGE/base"
