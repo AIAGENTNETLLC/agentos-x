@@ -662,10 +662,10 @@ do
       "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/apply.sh"
     [ -f "$_c/favorites.json" ] && sudo install -m 644 "$_c/favorites.json" \
       "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/favorites.json" 2>/dev/null || true
-    if [ "$_comp" = "app-entry-kit" ] && [ -d "$_c/templates" ]; then
+    if [ -d "$_c/templates" ]; then
       sudo mkdir -p "$WORK_DIR/rootfs/usr/share/applications" \
-        "$WORK_DIR/rootfs/usr/share/agentos-x/ui/app-entry-kit/templates"
-      sudo cp -a "$_c/templates/." "$WORK_DIR/rootfs/usr/share/agentos-x/ui/app-entry-kit/templates/"
+        "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/templates"
+      sudo cp -a "$_c/templates/." "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/templates/" 2>/dev/null || true
       sudo cp -a "$_c/templates/." "$WORK_DIR/rootfs/usr/share/applications/" 2>/dev/null || true
     fi
     echo "  UI $_comp defaults/apply baked"
