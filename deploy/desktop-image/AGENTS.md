@@ -57,3 +57,13 @@ bash build-desktop-iso.sh /path/agentos-x-desktop-ISO_VER.iso  # 名/标签用 k
 ## setuid
 
 只 `chown` `/opt/agentx` · `/home/agentx`；bake 末 assert PASS。
+
+## 发版 commit（强制）
+
+ISO / OTA 发布相关提交必须 **subject+body** 写清版本与 tip（代码源唯一事实源）：
+
+- ISO：`release(iso): ISO_VER=…` + agentos-x@ · Sources@ · OTA_VER/包  
+- OTA：`release(ota): OTA_VER=…` + Sources@ · agentos-x@ · artifact  
+
+全文模板：技能 `agentnet-iso-bake` §0″ · `agentnet-ota-pack-publish` §0″。  
+禁止 `fix`/`wip` 空 body；禁止只写版本号不写 commit SHA。
