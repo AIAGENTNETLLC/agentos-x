@@ -75,6 +75,23 @@ PG_MAJOR="${PG_MAJOR:-16}"
 
 require_file() { [ -e "$1" ] || { echo "ERR: 缺少 $2 → $1" >&2; exit 1; }; }
 
+echo "=== [0-preflight] 烤盘前硬门禁（点火前检查 · fail-closed）==="
+# SpaceX 式：debootstrap / rm -rf WORK 之前必须全绿。禁止装完再查。
+_PREFLIGHT="${PREFLIGHT_DESKTOP_ISO:-$SELF_DIR/../gates/preflight-desktop-iso-bake.sh}"
+if [ ! -f "$_PREFLIGHT" ]; then
+  echo "ERR: missing preflight script $_PREFLIGHT — refuse bake" >&2
+  exit 1
+fi
+# shellcheck disable=SC1090
+export BUILD_DIR AGENTX_BINARY AGENTX_API_BINARY AGENTOS_OTA_PACKAGE AGENTOS_RUNTIME_VERSION
+export AGENTOS_SHELL_STACK_DEB_DIR AGENTOS_SOURCES IM_DESKTOP_APP_BINARY CONTROL_CENTER_PAYLOAD
+export AGENTOS_CC_BIN TMPDIR
+if ! bash "$_PREFLIGHT"; then
+  echo "ERR: PRE-FLIGHT FAILED — 禁止开烤（不是装后验收，是点火前检查）" >&2
+  exit 1
+fi
+echo "  PREFLIGHT_PASS → continue bake"
+
 echo "=== [0] 前置校验（无 COSMIC 产品依赖）==="
 require_file "$AGENTX_BINARY" "agentx daemon"
 # 显式拒绝把 COSMIC 当产品真源

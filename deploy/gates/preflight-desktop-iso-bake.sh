@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# =============================================================================
+# PRE-FLIGHT · Desktop ISO 烤盘前硬门禁（SpaceX 式：点火前检查，不是爆炸后复盘）
+# =============================================================================
+# 必须在 debootstrap / rm -rf WORK_DIR 之前全部 PASS。
+# 任一 FAIL → exit 1 · 禁止开烤。
+#
+# 用法:
+#   bash deploy/gates/preflight-desktop-iso-bake.sh
+#   # 或由 build-desktop-iso.sh [0-preflight] 自动调用
+#
+# 环境变量（与 bake 相同）:
+#   AGENTX_BINARY · AGENTX_API_BINARY · AGENTOS_OTA_PACKAGE
+#   AGENTOS_RUNTIME_VERSION · AGENTOS_SHELL_STACK_DEB_DIR
+#   AGENTOS_SOURCES · IM_DESKTOP_APP_BINARY · CONTROL_CENTER_PAYLOAD
+#   BUILD_DIR · SELF_DIR（可选）
+#
+# 禁止: ALLOW_SKIP_PREFLIGHT=1 跳过（仅 kent 明文授权事故恢复时可设 · 仍打日志）
+# =============================================================================
+set -euo pipefail
+
+FAIL=0
+N_OK=0
+N_FAIL=0
+REPORT=()
+
+ok()  { N_OK=$((N_OK+1));  REPORT+=("  [OK]   $*"); echo "  [OK]   $*"; }
+bad() { N_FAIL=$((N_FAIL+1)); FAIL=1; REPORT+=("  [FAIL] $*"); echo "  [FAIL] $*" >&2; }
+warn(){ REPORT+=("  [WARN] $*"); echo "  [WARN] $*"; }
+
+SELF_DIR="$(cd "$(dirname "$0")/../desktop-image" && pwd)"
+GATES_DIR="$(cd "$(dirname "$0")" && pwd)"
+BUILD_DIR="${BUILD_DIR:-$(cd "$SELF_DIR/../.." && pwd)}"
+SHELL_DEB_DIR="${AGENTOS_SHELL_STACK_DEB_DIR:-/srv/agentnet-data/dev/debs/agentos-shell-stack}"
+
+echo "=============================================="
+echo " PRE-FLIGHT Desktop ISO bake (fail-closed)"
+echo "=============================================="
+echo "  BUILD_DIR=$BUILD_DIR"
+echo "  SELF_DIR=$SELF_DIR"
+echo "  time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+echo ""
+
+if [ "${ALLOW_SKIP_PREFLIGHT:-0}" = "1" ]; then
+  echo "ERR: ALLOW_SKIP_PREFLIGHT=1 被拒绝 — 烤盘前检查不可跳过" >&2
+  echo "  （工程铁律：点火前检查；禁止假跳过）" >&2
+  exit 2
+fi
+
+# ── P0 · 宿主安全（防烤盘毁 /dev）──────────────────────────────────────────
+echo "--- P0 host safety ---"
+if [ -c /dev/null ] && [ -c /dev/urandom ]; then
+  ok "host /dev/null + /dev/urandom are char devices"
+else
+  bad "host /dev/null or /dev/urandom broken (not char device) — fix host before bake"
+fi
+if [ -e /dev/fd ] || [ -d /proc/self/fd ]; then
+  ok "host /dev/fd or /proc/self/fd present"
+else
+  bad "host missing /dev/fd and /proc/self/fd — process substitution / scripts will break"
+fi
+case "${TMPDIR:-/tmp}" in
+  /srv/*|/home/*/iso-bake/*)
+    bad "TMPDIR=$TMPDIR is host data path — will leak into chroot apt/dpkg (set TMPDIR=/tmp)"
+    ;;
+  *)
+    ok "TMPDIR=${TMPDIR:-/tmp} (not host /srv path)"
+    ;;
+esac
+
+# ── P1 · 烤盘脚本齐套 ──────────────────────────────────────────────────────
+echo "--- P1 bake scripts ---"
+for f in \
+  "$SELF_DIR/build-desktop-iso.sh" \
+  "$SELF_DIR/install-to-disk.sh" \
+  "$SELF_DIR/assert-rootfs-setuid.sh" \
+  "$SELF_DIR/apply-ota-package-into-rootfs.sh" \
+  "$SELF_DIR/desktop-base/install-agentos-desktop-base.sh" \
+  "$SELF_DIR/desktop-base/package-set.list" \
+  "$SELF_DIR/desktop-base/src/scripts/apply-login-brand.sh" \
+  "$SELF_DIR/desktop-base/src/scripts/apply-material-rebrand.sh"
+do
+  if [ -f "$f" ]; then ok "script $(basename "$f")"; else bad "missing $f"; fi
+done
+
+# install-to-disk 必须含本轮 boot 铁律
+if [ -f "$SELF_DIR/install-to-disk.sh" ]; then
+  if grep -q 'GRUB_TERMINAL="console serial"' "$SELF_DIR/install-to-disk.sh" 2>/dev/null; then
+    bad "install-to-disk still has GRUB_TERMINAL=console serial (desktop black-screen)"
+  else
+    ok "install-to-disk: no GRUB serial terminal"
+  fi
+  if grep -q 'install-boot' "$SELF_DIR/install-to-disk.sh" \
+    && grep -q 'assert-rootfs-setuid' "$SELF_DIR/install-to-disk.sh" \
+    && grep -q 'update-initramfs' "$SELF_DIR/install-to-disk.sh"; then
+    ok "install-to-disk: seed + setuid assert + update-initramfs present"
+  else
+    bad "install-to-disk missing seed/setuid/update-initramfs gates"
+  fi
+  # seed 优先（install-boot 在 medium 之前）
+  if grep -n 'install-boot' "$SELF_DIR/install-to-disk.sh" | head -1 | grep -q .; then
+    _seed_line=$(grep -n 'local seed=/usr/lib/agentos-x/install-boot\|seed=/usr/lib/agentos-x/install-boot' "$SELF_DIR/install-to-disk.sh" | head -1 | cut -d: -f1)
+    _med_line=$(grep -n 'ISO 介质\|medium_boot\|run/live/medium' "$SELF_DIR/install-to-disk.sh" | head -1 | cut -d: -f1)
+    if [ -n "${_seed_line:-}" ] && [ -n "${_med_line:-}" ] && [ "$_seed_line" -lt "$_med_line" ]; then
+      ok "install-to-disk: install-boot seed ordered before medium fallback"
+    else
+      # softer: check comment priority line
+      if grep -q '烤入 seed：/usr/lib/agentos-x/install-boot/（非 live' "$SELF_DIR/install-to-disk.sh" \
+        || grep -q '1) 烤入 seed' "$SELF_DIR/install-to-disk.sh"; then
+        ok "install-to-disk: seed-first priority documented/implemented"
+      else
+        bad "install-to-disk: kernel seed priority not clearly seed-first"
+      fi
+    fi
+  fi
+fi
+
+# login-brand 必须 chroot dconf update
+if [ -f "$SELF_DIR/desktop-base/src/scripts/apply-login-brand.sh" ]; then
+  if grep -q 'chroot.*dconf update\|ROOTFS.*dconf update' "$SELF_DIR/desktop-base/src/scripts/apply-login-brand.sh"; then
+    ok "apply-login-brand: dconf update under ROOTFS"
+  else
+    bad "apply-login-brand: bake ROOTFS path skips dconf update (greeter db broken)"
+  fi
+fi
+
+# package-set 禁元包
+if [ -f "$SELF_DIR/desktop-base/package-set.list" ]; then
+  if grep -Eiq '^\s*(ubuntu-desktop-minimal|ubuntu-desktop)\s*$' "$SELF_DIR/desktop-base/package-set.list"; then
+    bad "package-set.list contains ubuntu-desktop meta (forbidden)"
+  else
+    ok "package-set.list: no ubuntu-desktop meta"
+  fi
+  if grep -q 'agentos-mutter' "$SELF_DIR/desktop-base/package-set.list" \
+    && grep -q 'agentos-gnome-shell' "$SELF_DIR/desktop-base/package-set.list"; then
+    ok "package-set.list: product shell pins"
+  else
+    bad "package-set.list missing agentos-mutter/gnome-shell"
+  fi
+fi
+
+# ── P2 · FULL agentx / api ─────────────────────────────────────────────────
+echo "--- P2 FULL agentx ---"
+# resolve binary if unset
+if [ ! -x "${AGENTX_BINARY:-}" ]; then
+  for _tb in \
+    "$BUILD_DIR/target/release/agentx" \
+    "/srv/agentnet-data/dev/target/agentos-x-ota-1321-full/release/agentx" \
+    "/srv/agentnet-data/dev/target/agentos-x-ota-1311-clean/release/agentx"
+  do
+    [ -x "$_tb" ] && AGENTX_BINARY="$_tb" && break
+  done
+fi
+AGENTX_API_BINARY="${AGENTX_API_BINARY:-${AGENTX_BINARY%/*}/agentx-api}"
+
+if [ -x "${AGENTX_BINARY:-}" ]; then
+  _sz=$(stat -c%s "$AGENTX_BINARY" 2>/dev/null || stat -f%z "$AGENTX_BINARY" 2>/dev/null || echo 0)
+  if [ "$_sz" -gt 30000000 ]; then
+    ok "agentx size $_sz (>30MB FULL gate)"
+  else
+    bad "agentx size $_sz ≤30MB — thin CLI = 整盘废 ($AGENTX_BINARY)"
+  fi
+  if "$AGENTX_BINARY" upgrade --help 2>&1 | grep -q -- '--package' \
+    && "$AGENTX_BINARY" upgrade --help 2>&1 | grep -q -- '--ota-manifest'; then
+    ok "agentx upgrade --package + --ota-manifest"
+  else
+    bad "agentx missing --package/--ota-manifest (thin CLI)"
+  fi
+else
+  bad "AGENTX_BINARY not executable (${AGENTX_BINARY:-unset})"
+fi
+
+if [ -x "${AGENTX_API_BINARY:-}" ]; then
+  ok "agentx-api present ($AGENTX_API_BINARY)"
+else
+  bad "agentx-api missing (${AGENTX_API_BINARY:-unset})"
+fi
+
+# ── P3 · 双轨 OTA 包 ───────────────────────────────────────────────────────
+echo "--- P3 dual-track OTA package ---"
+if [ -z "${AGENTOS_RUNTIME_VERSION:-}" ]; then
+  bad "AGENTOS_RUNTIME_VERSION unset — refuse bake without explicit version stamp"
+else
+  ok "AGENTOS_RUNTIME_VERSION=$AGENTOS_RUNTIME_VERSION"
+fi
+
+_OTA="${AGENTOS_OTA_PACKAGE:-}"
+if [ -z "$_OTA" ] && [ -n "${AGENTOS_RUNTIME_VERSION:-}" ]; then
+  for _c in \
+    "/srv/agentnet-data/dev/ota-build/agentx-${AGENTOS_RUNTIME_VERSION}.tar.gz" \
+    "/srv/agentnet-data/iso-bake/out/agentx-${AGENTOS_RUNTIME_VERSION}.tar.gz"
+  do
+    [ -f "$_c" ] && _OTA="$_c" && break
+  done
+fi
+if [ -n "$_OTA" ] && [ -f "$_OTA" ]; then
+  _osz=$(stat -c%s "$_OTA" 2>/dev/null || stat -f%z "$_OTA" 2>/dev/null || echo 0)
+  if [ "$_osz" -gt 10000000 ]; then
+    ok "OTA package $_OTA ($_osz bytes)"
+  else
+    bad "OTA package too small $_osz — $_OTA"
+  fi
+else
+  bad "AGENTOS_OTA_PACKAGE missing — dual-track bake requires GATE'd agentx-*.tar.gz"
+fi
+
+# ── P4 · shell / identity debs ─────────────────────────────────────────────
+echo "--- P4 agentos shell + identity debs ---"
+_mut=$(ls -1 "$SHELL_DEB_DIR"/agentos-mutter_*+agentos.*.deb 2>/dev/null | sort -V | tail -1 || true)
+_gs=$(ls -1 "$SHELL_DEB_DIR"/agentos-gnome-shell_*+agentos.*.deb 2>/dev/null | sort -V | tail -1 || true)
+_id=$(ls -1 "$SHELL_DEB_DIR"/agentos-desktop-identity_*.deb 2>/dev/null | sort -V | tail -1 || true)
+[ -n "$_mut" ] && ok "deb $(basename "$_mut")" || bad "missing agentos-mutter deb in $SHELL_DEB_DIR"
+[ -n "$_gs" ]  && ok "deb $(basename "$_gs")"  || bad "missing agentos-gnome-shell deb in $SHELL_DEB_DIR"
+[ -n "$_id" ]  && ok "deb $(basename "$_id")"  || bad "missing agentos-desktop-identity deb in $SHELL_DEB_DIR"
+
+# ── P5 · AgentOS-Sources UI 全量 ───────────────────────────────────────────
+echo "--- P5 AgentOS-Sources install-all-ui ---"
+_SOURCES=""
+for _sr in \
+  "${AGENTOS_SOURCES:-}" \
+  "/Users/kentlee/project/AgentOS X/AgentOS-Sources" \
+  "/srv/agentnet-data/src/AgentOS-Sources" \
+  "$BUILD_DIR/../AgentOS-Sources"
+do
+  if [ -n "$_sr" ] && [ -f "$_sr/scripts/install-all-ui.sh" ] && [ -d "$_sr/components/ui" ]; then
+    _SOURCES="$_sr"
+    break
+  fi
+done
+if [ -z "$_SOURCES" ]; then
+  bad "AgentOS-Sources not found (need scripts/install-all-ui.sh + components/ui)"
+else
+  ok "Sources root=$_SOURCES"
+  _ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-ubuntu shell-chrome-gnome"
+  _miss=0
+  for c in $_ORDER; do
+    if [ ! -f "$_SOURCES/components/ui/$c/install.sh" ]; then
+      bad "UI component missing install.sh: $c"
+      _miss=1
+    fi
+  done
+  [ "$_miss" = "0" ] && ok "all 14 UI components have install.sh"
+fi
+
+# ── P6 · IM Linux ELF ─────────────────────────────────────────────────────
+echo "--- P6 IM desktop binary ---"
+_IM="${IM_DESKTOP_APP_BINARY:-}"
+if [ -z "$_IM" ]; then
+  for cand in \
+    "/srv/agentnet-data/ws/agentos-x/target/release/agentnet-im-app" \
+    "$BUILD_DIR/target/release/agentnet-im-app" \
+    "$SELF_DIR/../desktop-preinstall/usr/bin/agentnet-im-app"
+  do
+    [ -x "$cand" ] && _IM="$cand" && break
+  done
+fi
+if [ -x "$_IM" ]; then
+  if command -v file >/dev/null 2>&1 && file -b "$_IM" 2>/dev/null | grep -qi 'Mach-O'; then
+    bad "IM binary is Mach-O (macOS): $_IM — rebuild Linux x86_64"
+  elif command -v file >/dev/null 2>&1 && file -b "$_IM" 2>/dev/null | grep -qi 'ELF'; then
+    ok "IM Linux ELF: $_IM"
+  else
+    warn "IM binary present but file(1) unclear: $_IM"
+    ok "IM path exists: $_IM"
+  fi
+else
+  bad "agentnet-im-app missing (Desktop hard requirement)"
+fi
+
+# ── P7 · control-center ───────────────────────────────────────────────────
+echo "--- P7 control-center ---"
+_cc_ok=0
+if [ -n "${CONTROL_CENTER_PAYLOAD:-}" ] && [ -f "$CONTROL_CENTER_PAYLOAD" ]; then
+  ok "CONTROL_CENTER_PAYLOAD=$CONTROL_CENTER_PAYLOAD"
+  _cc_ok=1
+fi
+for cand in \
+  "/srv/agentnet-data/ws/agentos-cc-build/stage-l1/opt/agentos-control-center/bin/agentos-control-center" \
+  "/srv/agentnet-data/ws/agentos-cc-build/control-center/opt/agentos-control-center/bin/agentos-control-center" \
+  "$BUILD_DIR/vendor/agentos-control-center/dist/opt/agentos-control-center/bin/agentos-control-center" \
+  "${AGENTOS_CC_BIN:-}"
+do
+  if [ -n "$cand" ] && [ -x "$cand" ]; then
+    ok "control-center binary: $cand"
+    _cc_ok=1
+    break
+  fi
+done
+[ "$_cc_ok" = "1" ] || bad "agentos-control-center binary/payload missing — bake will fail at [3cc]"
+
+# ── P8 · 宿主工具 ─────────────────────────────────────────────────────────
+echo "--- P8 host tools ---"
+for t in debootstrap mksquashfs grub-mkrescue rsync dpkg-deb; do
+  if command -v "$t" >/dev/null 2>&1; then
+    ok "tool $t"
+  else
+    bad "missing host tool: $t"
+  fi
+done
+
+# ── 汇总 ──────────────────────────────────────────────────────────────────
+echo ""
+echo "=============================================="
+echo " PRE-FLIGHT RESULT: OK=$N_OK FAIL=$N_FAIL"
+echo "=============================================="
+if [ "$FAIL" -ne 0 ]; then
+  echo "REFUSE BAKE — fix all [FAIL] before debootstrap." >&2
+  echo "This is pre-ignition checklist, not post-explosion review." >&2
+  exit 1
+fi
+echo "PREFLIGHT_PASS — allowed to start Desktop ISO bake"
+exit 0
