@@ -18,3 +18,4 @@
 | 日期 | 说明 |
 |------|------|
 | 2026-07-20 | 决策落盘；仓骨架；尚未 vendoring 完整源码树 |
+| 2026-07-20 | 首包/补齐：`46.2-1ubuntu0.24.04.16+agentos.3` fat deb · versioned Provides · 宇 `apt-get source mutter` bootstrap |

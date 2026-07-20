@@ -86,6 +86,21 @@ install -m 644 "$BASE_SEC/package-pins.env" "$STAGE/base/package-pins.env" 2>/de
 if [ -d "$BASE_SEC/pool" ]; then
   rsync -a "$BASE_SEC/pool/" "$STAGE/base/pool/" 2>/dev/null || true
 fi
+# W3: stage agentos shell-stack debs into base/pool (product compositor/shell)
+SHELL_DEB_DIR="${AGENTOS_SHELL_STACK_DEB_DIR:-/srv/agentnet-data/dev/debs/agentos-shell-stack}"
+SHELL_STAGED=0
+if [ -d "$SHELL_DEB_DIR" ]; then
+  for deb in "$SHELL_DEB_DIR"/agentos-mutter_*.deb "$SHELL_DEB_DIR"/agentos-gnome-shell_*.deb; do
+    [ -f "$deb" ] || continue
+    cp -a "$deb" "$STAGE/base/pool/"
+    SHELL_STAGED=$((SHELL_STAGED + 1))
+  done
+fi
+if [ "$SHELL_STAGED" -gt 0 ]; then
+  echo "OK: staged $SHELL_STAGED agentos shell-stack debs into base/pool"
+else
+  echo "WARN: no agentos shell-stack debs in $SHELL_DEB_DIR (product pin needs Yu pack)" >&2
+fi
 # desktop-base manufacture/adapt scripts (same as bake [2b])
 DB_SRC="$SELF/../desktop-image/desktop-base"
 if [ ! -d "$DB_SRC" ]; then
@@ -112,7 +127,14 @@ if n < 1:
     sys.exit(1)
 print(f"OK: base pins packages count={n} version={p.get('version')}")
 PY
-echo "OK: base penetrate staged (base-security + desktop-base)"
+# GATE: if package-set product mode, pool must include agentos shell debs when REQUIRE_SHELL_POOL=1
+REQUIRE_SHELL_POOL="${REQUIRE_SHELL_POOL:-0}"
+if [ "$REQUIRE_SHELL_POOL" = "1" ]; then
+  ls "$STAGE/base/pool"/agentos-mutter_*.deb >/dev/null 2>&1 \
+    && ls "$STAGE/base/pool"/agentos-gnome-shell_*.deb >/dev/null 2>&1 \
+    || { echo "ERR: REQUIRE_SHELL_POOL=1 but shell debs missing in stage pool" >&2; exit 1; }
+fi
+echo "OK: base penetrate staged (base-security + desktop-base + shell pool if present)"
 
 # --- control-center 定版设置壳（UI 交接 §3 必含）---
 CC_INCLUDED=0

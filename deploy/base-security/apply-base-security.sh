@@ -59,10 +59,12 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 if [[ "$DRY_RUN" == "1" ]]; then
-  log "DRY_RUN=1 · skip package install · still stamp version for penetrate evidence"
+  # Explicit dry-run only — never the default path for OTA Completed.
+  log "DRY_RUN=1 · skip package install · stamp version (NOT a penetrate PASS for delivery)"
   mkdir -p "$(dirname "$VERSION_STAMP_ETC")"
   printf '%s\n' "$VERSION" >"$VERSION_STAMP_ETC"
-  printf 'build=%s\nflavor=%s\napplied_at=%s\ndry_run=1\n' "$BUILD" "$FLAVOR" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  printf 'build=%s\nflavor=%s\napplied_at=%s\ndry_run=1\npenetrate_complete=0\n' \
+    "$BUILD" "$FLAVOR" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     >"${VERSION_STAMP_ETC}.meta"
   exit 0
 fi

@@ -149,6 +149,21 @@ if [ -f "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh" ]; then
 else
   echo "WARN: base-security install script missing at $BASE_SECURITY_DIR" >&2
 fi
+# [2d] AgentOS server-base manufacture stamps (explicit list + assert · no desktop meta)
+echo "=== [2d] agentos server-base adapt/assert (L0-06) ==="
+SERVER_BASE_DIR="${SERVER_BASE_DIR:-$SELF_DIR/server-base}"
+if [ -f "$SERVER_BASE_DIR/adapt-agentos-server-base.sh" ]; then
+  ROOTFS="$WORK_DIR/rootfs" bash "$SERVER_BASE_DIR/adapt-agentos-server-base.sh"
+  ROOTFS="$WORK_DIR/rootfs" bash "$SERVER_BASE_DIR/assert-server-base.sh"
+else
+  echo "ERR: missing server-base adapt at $SERVER_BASE_DIR" >&2
+  exit 1
+fi
+# hard ban desktop meta on server rootfs
+if sudo chroot "$WORK_DIR/rootfs" dpkg -l ubuntu-desktop-minimal 2>/dev/null | grep -q '^ii'; then
+  echo "ERR: ubuntu-desktop-minimal on Server ISO rootfs" >&2
+  exit 1
+fi
 sudo umount -lf "$WORK_DIR/rootfs/host-playwright-browsers" 2>/dev/null || true
 for m in dev/pts dev sys proc; do sudo umount -lf "$WORK_DIR/rootfs/$m" 2>/dev/null || true; done
 sudo rm -f "$WORK_DIR/rootfs/usr/sbin/policy-rc.d"

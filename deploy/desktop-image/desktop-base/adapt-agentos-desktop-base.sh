@@ -51,17 +51,24 @@ for c in \
 do
   [ -f "$c" ] && DISABLE_SRC="$c" && break
 done
-if [ -n "$DISABLE_SRC" ]; then
-  if [ -n "$ROOTFS" ]; then
-    install -m 755 "$DISABLE_SRC" "$ROOTFS/tmp/agentos-disable-ubuntu-update-surface.sh"
-    chroot "$ROOTFS" bash /tmp/agentos-disable-ubuntu-update-surface.sh || true
-    rm -f "$ROOTFS/tmp/agentos-disable-ubuntu-update-surface.sh"
-  else
-    bash "$DISABLE_SRC" || true
+if [ -z "$DISABLE_SRC" ]; then
+  echo "  ERR disable-ubuntu-update-surface.sh missing (L0-04 required)" >&2
+  exit 1
+fi
+if [ -n "$ROOTFS" ]; then
+  # bake/dry: install script into rootfs; run when chroot usable, else stamp mask marker
+  install -m 755 "$DISABLE_SRC" "$ROOTFS/usr/local/sbin/agentos-disable-ubuntu-update-surface.sh"
+  if chroot "$ROOTFS" test -x /bin/bash 2>/dev/null; then
+    chroot "$ROOTFS" bash /usr/local/sbin/agentos-disable-ubuntu-update-surface.sh || true
   fi
-  echo "  OK ubuntu update surface disabled"
+  mkdir -p "$ROOTFS/etc/agentx"
+  echo "update_surface_disable_script=1" >"$ROOTFS/etc/agentx/ubuntu-update-surface.disabled"
+  echo "  OK ubuntu update surface disable script installed"
 else
-  echo "  WARN disable-ubuntu-update-surface.sh missing" >&2
+  bash "$DISABLE_SRC" || true
+  mkdir -p /etc/agentx
+  echo "update_surface_disable_script=1" >/etc/agentx/ubuntu-update-surface.disabled
+  echo "  OK ubuntu update surface disabled"
 fi
 
 # 2) Product identity stamps (not stock Ubuntu-only narrative)

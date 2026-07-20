@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # AgentOS Desktop Base manufacture entry — bake [2b] / OTA re-apply
 # FORBIDDEN: apt install ubuntu-desktop-minimal | ubuntu-desktop as product path
+# W3: shell stack product mode installs agentos-* debs from DEB_DIR (not Ubuntu mutter/gnome-shell)
 set -euo pipefail
 
 SELF="$(cd "$(dirname "$0")" && pwd)"
 ROOTFS="${ROOTFS:?ROOTFS required for bake install}"
 PKG_LIST="${AGENTOS_DESKTOP_BASE_PKG_LIST:-$SELF/package-set.list}"
 ALLOW_META="${AGENTOS_ALLOW_UBUNTU_DESKTOP_META:-0}"
+# shell stack env
+# shellcheck source=/dev/null
+[ -f "$SELF/agentos-shell-stack.env" ] && . "$SELF/agentos-shell-stack.env"
+SHELL_MODE="${AGENTOS_SHELL_STACK_MODE:-product}"
+DEB_DIR="${AGENTOS_SHELL_STACK_DEB_DIR:-/srv/agentnet-data/dev/debs/agentos-shell-stack}"
 
 [ -d "$ROOTFS" ] || { echo "ERR: ROOTFS not dir: $ROOTFS" >&2; exit 1; }
 [ -f "$PKG_LIST" ] || { echo "ERR: missing package list $PKG_LIST" >&2; exit 1; }
@@ -21,6 +27,7 @@ fi
 echo "=== [desktop-base] install explicit package set (no ubuntu-desktop meta) ==="
 echo "  ROOTFS=$ROOTFS"
 echo "  PKG_LIST=$PKG_LIST"
+echo "  SHELL_MODE=$SHELL_MODE"
 
 # policy-rc.d already expected from bake; ensure present
 if [ ! -x "$ROOTFS/usr/sbin/policy-rc.d" ]; then
@@ -37,8 +44,9 @@ for m in proc sys dev dev/pts; do
   mountpoint -q "$ROOTFS/$m" 2>/dev/null || mount --bind "/$m" "$ROOTFS/$m" 2>/dev/null || true
 done
 
-# Build package line from list
+# Build package line from list — filter agentos-* for separate dpkg path
 PKGS=()
+AGENTOS_PKGS=()
 while IFS= read -r line || [ -n "$line" ]; do
   line="${line%%#*}"
   line="$(echo "$line" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -50,62 +58,125 @@ while IFS= read -r line || [ -n "$line" ]; do
         exit 1
       fi
       ;;
+    agentos-mutter|agentos-gnome-shell)
+      if [ "$SHELL_MODE" = "product" ]; then
+        AGENTOS_PKGS+=("$line")
+      else
+        echo "WARN: list has $line but SHELL_MODE=$SHELL_MODE — skip agentos pin" >&2
+      fi
+      ;;
+    mutter|gnome-shell|gnome-shell-common)
+      if [ "$SHELL_MODE" = "product" ]; then
+        echo "ERR: product mode forbids Ubuntu shell package in list: $line" >&2
+        exit 1
+      fi
+      PKGS+=("$line")
+      ;;
+    *)
+      PKGS+=("$line")
+      ;;
   esac
-  PKGS+=("$line")
 done <"$PKG_LIST"
 
-[ "${#PKGS[@]}" -gt 0 ] || { echo "ERR: empty package set" >&2; exit 1; }
+[ "${#PKGS[@]}" -gt 0 ] || { echo "ERR: empty apt package set after filter" >&2; exit 1; }
 
-# Install inside chroot — never call ubuntu-desktop-minimal
+# Product shell: stage debs into rootfs for dpkg
+if [ "$SHELL_MODE" = "product" ]; then
+  if [ "${#AGENTOS_PKGS[@]}" -lt 2 ]; then
+    echo "ERR: product mode requires agentos-mutter + agentos-gnome-shell in package-set.list" >&2
+    exit 1
+  fi
+  MUT_DEB=$(ls "$DEB_DIR"/agentos-mutter_*+agentos.*.deb 2>/dev/null | sort -V | tail -1 || true)
+  GS_DEB=$(ls "$DEB_DIR"/agentos-gnome-shell_*+agentos.*.deb 2>/dev/null | sort -V | tail -1 || true)
+  if [ -z "${MUT_DEB:-}" ] || [ -z "${GS_DEB:-}" ]; then
+    echo "ERR: product mode missing agentos debs in $DEB_DIR" >&2
+    echo "     build with vendor/agentos-shell-stack/scripts/pack-agentos-shell-stack.sh on Yu" >&2
+    exit 1
+  fi
+  mkdir -p "$ROOTFS/var/cache/agentos-shell-stack"
+  cp -a "$MUT_DEB" "$GS_DEB" "$ROOTFS/var/cache/agentos-shell-stack/"
+  echo "  staged shell debs: $(basename "$MUT_DEB") $(basename "$GS_DEB")"
+fi
+
+# Install inside chroot — never call ubuntu-desktop-minimal; never product-fallback to Ubuntu mutter/shell
 chroot "$ROOTFS" /bin/bash -eux -c '
   export DEBIAN_FRONTEND=noninteractive
+  SHELL_MODE="'"$SHELL_MODE"'"
   printf "Acquire::Retries \"6\";\n" >/etc/apt/apt.conf.d/80-retries
   apt-get update
-  # logind first
   apt-get install -y --no-install-recommends systemd libpam-systemd dbus-user-session sudo || true
-  # shell-expanded package list from host
+
+  if [ "$SHELL_MODE" = "product" ]; then
+    # Pin so apt will not pull Ubuntu mutter/gnome-shell over Provides
+    cat >/etc/apt/preferences.d/99-agentos-shell-stack.pref <<'\''PREF'\''
+Package: gnome-shell gnome-shell-common mutter mutter-common mutter-common-bin libmutter-14-0 libmutter-14-dev libmutter-test-14 mutter-14-tests gir1.2-mutter-14
+Pin: release *
+Pin-Priority: -1
+PREF
+    apt-get remove -y --purge \
+      mutter libmutter-14-0 libmutter-14-dev libmutter-test-14 \
+      mutter-common mutter-common-bin mutter-14-tests gir1.2-mutter-14 \
+      gnome-shell gnome-shell-common 2>/dev/null || true
+    dpkg -i /var/cache/agentos-shell-stack/agentos-mutter_*.deb \
+            /var/cache/agentos-shell-stack/agentos-gnome-shell_*.deb
+  fi
+
   apt-get install -y --no-install-recommends '"${PKGS[*]}"' || {
-    echo "[desktop-base][WARN] full set failed · retry core subset" >&2
-    apt-get install -y --no-install-recommends \
-      gdm3 gnome-shell gnome-session gnome-terminal nautilus \
-      gnome-control-center gnome-settings-daemon \
-      fonts-noto-core fonts-noto-cjk locales \
-      network-manager network-manager-gnome \
-      pipewire pipewire-pulse wireplumber \
-      xdg-utils desktop-file-utils libnotify-bin \
-      fcitx5 fcitx5-chinese-addons \
-      zenity sudo passwd login ca-certificates || true
+    echo "[desktop-base][ERR] package-set install failed — refuse silent meta fallback" >&2
+    exit 1
   }
+
   # locale
   sed -i "s/^# *zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/" /etc/locale.gen || true
   sed -i "s/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/" /etc/locale.gen || true
   locale-gen zh_CN.UTF-8 en_US.UTF-8 || locale-gen
   printf "LANG=zh_CN.UTF-8\n" >/etc/default/locale
   update-locale LANG=zh_CN.UTF-8 || true
-  # browser soft
-  apt-get install -y --no-install-recommends firefox epiphany-browser chromium-browser chromium 2>/dev/null || true
-  if ! command -v firefox >/dev/null 2>&1 \
-     && ! command -v firefox-esr >/dev/null 2>&1 \
+
+  # browser soft (no snap firefox required)
+  apt-get install -y --no-install-recommends epiphany-browser chromium-browser chromium 2>/dev/null || true
+  if ! command -v epiphany >/dev/null 2>&1 \
+     && ! command -v epiphany-browser >/dev/null 2>&1 \
      && ! command -v chromium-browser >/dev/null 2>&1 \
-     && ! command -v chromium >/dev/null 2>&1 \
-     && ! command -v epiphany >/dev/null 2>&1 \
-     && ! command -v epiphany-browser >/dev/null 2>&1; then
+     && ! command -v chromium >/dev/null 2>&1; then
     echo "[desktop-base][WARN] no browser from apt; product path = AGPK" >&2
   fi
-  # base tools for later pins
+
   apt-get install -y --no-install-recommends tar ntfs-3g || true
   apt-get clean
   rm -rf /var/lib/apt/lists/*
 '
 
-# Hard ban: if someone reintroduced meta install via hook, detect
+# Hard ban: meta packages
 if chroot "$ROOTFS" dpkg -l ubuntu-desktop-minimal 2>/dev/null | grep -q '^ii'; then
   if [ "$ALLOW_META" != "1" ]; then
-    echo "ERR: ubuntu-desktop-minimal is installed — forbidden for AgentOS desktop base manufacture" >&2
-    echo "     Remove meta package path; use package-set.list only." >&2
+    echo "ERR: ubuntu-desktop-minimal is installed — forbidden" >&2
     exit 1
   fi
 fi
+
+# Product: Ubuntu compositor/shell must not be ii owners
+if [ "$SHELL_MODE" = "product" ]; then
+  if chroot "$ROOTFS" dpkg -l gnome-shell 2>/dev/null | grep -q '^ii'; then
+    echo "ERR: Ubuntu gnome-shell still ii in product mode" >&2
+    exit 1
+  fi
+  if chroot "$ROOTFS" dpkg -l mutter 2>/dev/null | grep -q '^ii'; then
+    echo "ERR: Ubuntu mutter still ii in product mode" >&2
+    exit 1
+  fi
+  chroot "$ROOTFS" dpkg -l agentos-mutter agentos-gnome-shell | grep -q '^ii' \
+    || { echo "ERR: agentos shell packages not ii" >&2; exit 1; }
+fi
+
+# Write package manifest from list (L0-02)
+mkdir -p "$ROOTFS/etc/agentx"
+{
+  echo "# installed package-set snapshot"
+  echo "shell_mode=$SHELL_MODE"
+  echo "generated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  grep -v '^\s*#' "$PKG_LIST" | sed '/^\s*$/d'
+} >"$ROOTFS/etc/agentx/desktop-base.package-set.installed"
 
 # Adapt immediately (same step — not deferred)
 export ROOTFS

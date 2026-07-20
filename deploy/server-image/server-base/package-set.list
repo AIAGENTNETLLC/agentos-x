@@ -1,0 +1,51 @@
+# AgentOS Server Base · 显式包清单（禁止任何 desktop meta / GNOME 桌面栈）
+# Server = headless service OS；无 gdm / gnome-shell / mutter
+# 格式: 一行一个 apt 包名
+
+# core system
+systemd
+dbus
+openssh-server
+sudo
+ca-certificates
+gnupg
+gpgv
+apt-utils
+libpam-modules
+libpam-modules-bin
+libpam-runtime
+passwd
+login
+locales
+
+# network
+network-manager
+wpasupplicant
+iproute2
+iptables
+curl
+wget
+rsync
+
+# tools / agent host
+tar
+jq
+python3
+util-linux
+coreutils
+findutils
+grep
+sed
+gawk
+
+# firmware (optional helpers)
+linux-firmware
+ca-certificates
+
+# FORBIDDEN (must never appear):
+# ubuntu-desktop
+# ubuntu-desktop-minimal
+# gdm3
+# gnome-shell
+# mutter
+# gnome-session

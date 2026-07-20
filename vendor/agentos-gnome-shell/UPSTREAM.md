@@ -13,3 +13,4 @@
 | 日期 | 说明 |
 |------|------|
 | 2026-07-20 | 决策落盘；仓骨架 |
+| 2026-07-20 | `46.0-0ubuntu6~24.04.14+agentos.3` fat deb · versioned Provides · gdm 无 force 解析已验 |

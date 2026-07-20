@@ -1,27 +1,35 @@
 # AgentOS Desktop Base · 显式包清单（禁止 meta: ubuntu-desktop / ubuntu-desktop-minimal）
-# 原材料来自 noble 池；装配后必须跑 adapt + source overlays
+# 原材料可来自 noble 池；装配后必须跑 adapt + source overlays
 # 格式: 一行一个 apt 包名；# 注释
 #
-# Shell stack policy (DECISION 自建 mutter/gnome-shell 2026-07-20):
-#   长期产品态: agentos-mutter + agentos-gnome-shell（不跟 Ubuntu deb）
-#   过渡 bootstrap: 下方 gnome-shell/mutter 仅 BOOTSTRAP_ONLY，首包就绪后删除并改 pin 我方 deb
+# Shell stack (DECISION 自建 mutter/gnome-shell 2026-07-20 · W3 product mode):
+#   产品态默认: agentos-mutter + agentos-gnome-shell（DEB 来自 shell-stack pool）
+#   过渡: AGENTOS_SHELL_STACK_MODE=bootstrap 才允许 apt 装 Ubuntu mutter/gnome-shell
 
 # session / display
 gdm3
-# --- shell stack: BOOTSTRAP_ONLY until agentos-* debs exist ---
-gnome-shell
-mutter
-# product target (uncomment when debs in pool):
-# agentos-mutter
-# agentos-gnome-shell
+# --- shell stack PRODUCT (W3) ---
+# Ubuntu compositor/shell 禁止作为产品路径（勿取消注释除非 bootstrap 模式）
+# gnome-shell
+# mutter
+agentos-mutter
+agentos-gnome-shell
 # --- end shell stack ---
 gnome-session
+ubuntu-session
 gnome-settings-daemon
+# stock settings still present for panels; product entry redirects via agentos-control-center
 gnome-control-center
 dbus-user-session
 libpam-systemd
 policykit-1
 polkitd
+
+# extensions (Depends: gnome-shell version window — satisfied by versioned Provides on agentos-gnome-shell)
+gnome-shell-extension-appindicator
+gnome-shell-extension-desktop-icons-ng
+gnome-shell-extension-ubuntu-dock
+gnome-shell-extension-ubuntu-tiling-assistant
 
 # desktop apps (minimal product set · 非 Ubuntu 全家桶元包)
 gnome-terminal
@@ -56,7 +64,7 @@ linux-firmware
 ubuntu-drivers-common
 
 # browser candidates (任选可用；失败不阻断整装 · install 脚本再探)
-firefox
+# firefox snap 不可靠 — 优先 epiphany；产品浏览器见 AGPK
 epiphany-browser
 
 # keys / trust (bake 前置也会装；此处幂等)
