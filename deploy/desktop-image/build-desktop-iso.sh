@@ -7,6 +7,9 @@
 # 用法：
 #   BUILD_DIR=... bash build-desktop-iso.sh [/path/out.iso]
 set -euo pipefail
+# Host agents sometimes export TMPDIR under /srv/... — breaks chroot apt/dpkg (ispell etc.)
+unset TMPDIR TEMP TMP 2>/dev/null || true
+export TMPDIR=/tmp TEMP=/tmp TMP=/tmp
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 ISO_OUT="${1:-${ISO_OUT:-$SELF_DIR/../../out/agentos-x-desktop.iso}}"

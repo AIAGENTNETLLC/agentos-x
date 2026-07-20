@@ -115,6 +115,10 @@ fi
 # Install inside chroot — never call ubuntu-desktop-minimal; never product-fallback to Ubuntu mutter/shell
 chroot "$ROOTFS" /bin/bash -eux -c '
   export DEBIAN_FRONTEND=noninteractive
+  # Host bake may export TMPDIR under /srv/... — that path does not exist in chroot
+  unset TMPDIR TEMP TMP || true
+  export TMPDIR=/tmp TEMP=/tmp TMP=/tmp
+  mkdir -p /tmp
   SHELL_MODE="'"$SHELL_MODE"'"
   printf "Acquire::Retries \"6\";\n" >/etc/apt/apt.conf.d/80-retries
   apt-get update
