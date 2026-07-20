@@ -136,14 +136,27 @@ PREF
       mutter-common mutter-common-bin mutter-14-tests gir1.2-mutter-14 \
       gnome-shell gnome-shell-common 2>/dev/null || true
     # Hard-install runtime Depends of fat agentos debs BEFORE dpkg -i
-    # (agentos.4: mutter → glib/gtk3/wayland/x11/graphene/json-glib;
-    #  gnome-shell → agentos-mutter + glib/gtk4/gjs/gir)
-    echo "[desktop-base] pre-install shell runtime deps"
+    # (agentos.5+: full shell/mutter shared libs + GIR; see pack-agentos-shell-stack.sh)
+    echo "[desktop-base] pre-install shell runtime deps (complete)"
     apt-get install -y --no-install-recommends \
-      libglib2.0-0t64 libgtk-3-0t64 libgtk-4-1 libwayland-server0 libx11-6 \
-      libgraphene-1.0-0 libjson-glib-1.0-0 libgjs0g gir1.2-glib-2.0 \
-      libgirepository-1.0-1 || {
-        echo "[desktop-base][ERR] shell runtime deps install failed" >&2
+      libglib2.0-0t64 libgtk-3-0t64 libgtk-4-1 libwayland-server0 libwayland-client0 \
+      libx11-6 libxext6 libxi6 libxkbcommon0 libxkbcommon-x11-0 libxkbfile1 \
+      libgraphene-1.0-0 libjson-glib-1.0-0 libgjs0g gir1.2-glib-2.0 libgirepository-1.0-1 \
+      libeis1 libei1 libdisplay-info1 libinput10 libstartup-notification0 libxcb-res0 \
+      libudev1 libgbm1 libdrm2 libgles2 libcairo2 libpango-1.0-0 libpangocairo-1.0-0 \
+      libpipewire-0.3-0t64 libpulse0 libpulse-mainloop-glib0 libsecret-1-0 \
+      libpolkit-agent-1-0 libpolkit-gobject-1-0 libnm0 libgcr-4-4 \
+      gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-accountsservice-1.0 gir1.2-gdm-1.0 \
+      gir1.2-gnomedesktop-4.0 gir1.2-polkit-1.0 gir1.2-upowerglib-1.0 \
+      gir1.2-nm-1.0 gir1.2-nma4-1.0 gir1.2-soup-3.0 gir1.2-webkit-6.0 \
+      gir1.2-gcr-4 gir1.2-gdesktopenums-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-pango-1.0 \
+      gir1.2-atk-1.0 gir1.2-atspi-2.0 gir1.2-ibus-1.0 gir1.2-gstreamer-1.0 \
+      gir1.2-graphene-1.0 gir1.2-rsvg-2.0 gir1.2-geoclue-2.0 gir1.2-gnomebg-4.0 \
+      gir1.2-gnomebluetooth-3.0 gir1.2-gweather-4.0 gir1.2-freedesktop \
+      gsettings-desktop-schemas gstreamer1.0-pipewire gnome-settings-daemon \
+      libecal-2.0-3 libedataserver-1.2-27t64 libgnome-autoar-0-0 libgnome-desktop-4-2t64 \
+      libical3t64 libglib2.0-bin python3 dconf-gsettings-backend || {
+        echo "[desktop-base][ERR] shell runtime deps install failed (network/mirror?)" >&2
         exit 1
       }
     # Unpack local fat debs (config may fail until -f install), then fix
@@ -151,11 +164,20 @@ PREF
     dpkg -i /var/cache/agentos-shell-stack/agentos-mutter_*.deb \
             /var/cache/agentos-shell-stack/agentos-gnome-shell_*.deb || true
     apt-get -y -f install
+    dpkg --configure -a || true
     dpkg -l agentos-mutter agentos-gnome-shell | grep -q '^ii' || {
       echo "[desktop-base][ERR] agentos shell packages not configured (ii)" >&2
       dpkg -l agentos-mutter agentos-gnome-shell || true
       exit 1
     }
+    if [ -x /usr/bin/gnome-shell ] && command -v ldd >/dev/null 2>&1; then
+      if ldd /usr/bin/gnome-shell 2>/dev/null | grep -q 'not found'; then
+        echo "[desktop-base][ERR] gnome-shell ldd still missing after shell debs + apt -f:" >&2
+        ldd /usr/bin/gnome-shell 2>/dev/null | grep 'not found' >&2 || true
+        exit 1
+      fi
+      echo "[desktop-base] gnome-shell ldd OK after shell install"
+    fi
     if ls /var/cache/agentos-shell-stack/agentos-desktop-identity_*.deb >/dev/null 2>&1; then
       dpkg -i /var/cache/agentos-shell-stack/agentos-desktop-identity_*.deb || true
       apt-get -y -f install || true

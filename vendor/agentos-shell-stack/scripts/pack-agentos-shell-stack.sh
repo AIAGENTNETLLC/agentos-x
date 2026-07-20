@@ -17,10 +17,11 @@ GNOME_SHELL_CONFLICTS="gnome-shell,gnome-shell-common"
 
 # Runtime Depends must cover ldd of fat binaries (shlibs alone was incomplete in early packs).
 # agentos-mutter Provides libmutter-14-0; do NOT also Depend on Ubuntu libmutter-14-0.
-MUTTER_RUNTIME_DEPENDS="libc6,libglib2.0-0t64,libgtk-3-0t64,libwayland-server0,libwayland-client0,libx11-6,libxext6,libxi6,libxkbcommon0,libgraphene-1.0-0,libjson-glib-1.0-0,libeis1,libei1,libdisplay-info1,libinput10,libudev1,libgbm1,libdrm2,libgles2,libcairo2,libpango-1.0-0,libpangocairo-1.0-0,libgudev-1.0-0,libwacom9,libcanberra0,libpipewire-0.3-0t64,libsystemd0,libcolord2,liblcms2-2,libxfixes3,libxrandr2,libxcomposite1,libxdamage1,libxcursor1,libxinerama1,libstartup-notification0,libxcb1,libxcb-randr0,libxcb-res0,libxcb-xfixes0,libx11-xcb1,libatk1.0-0t64,libatk-bridge2.0-0t64"
+MUTTER_RUNTIME_DEPENDS="libc6,libglib2.0-0t64,libgtk-3-0t64,libwayland-server0,libwayland-client0,libx11-6,libxext6,libxi6,libxkbcommon0,libxkbcommon-x11-0,libxkbfile1,libgraphene-1.0-0,libjson-glib-1.0-0,libeis1,libei1,libdisplay-info1,libinput10,libudev1,libgbm1,libdrm2,libgles2,libcairo2,libpango-1.0-0,libpangocairo-1.0-0,libgudev-1.0-0,libwacom9,libcanberra0,libpipewire-0.3-0t64,libsystemd0,libcolord2,liblcms2-2,libxfixes3,libxrandr2,libxcomposite1,libxdamage1,libxcursor1,libxinerama1,libstartup-notification0,libxcb1,libxcb-randr0,libxcb-res0,libxcb-xfixes0,libx11-xcb1,libatk1.0-0t64,libatk-bridge2.0-0t64"
 
 # Align with Ubuntu gnome-shell 46 Depends (noble), substitute agentos-mutter for libmutter-14-0 / gir1.2-mutter-14.
-GNOME_SHELL_RUNTIME_DEPENDS="agentos-mutter,libc6,libglib2.0-0t64,libgtk-4-1,libgjs0g,gir1.2-glib-2.0,gir1.2-gtk-4.0,gir1.2-adw-1,gir1.2-accountsservice-1.0,gir1.2-atk-1.0,gir1.2-atspi-2.0,gir1.2-gcr-4,gir1.2-gdesktopenums-3.0,gir1.2-gdkpixbuf-2.0,gir1.2-gdm-1.0,gir1.2-geoclue-2.0,gir1.2-gnomebg-4.0,gir1.2-gnomebluetooth-3.0,gir1.2-gnomedesktop-4.0,gir1.2-graphene-1.0,gir1.2-gstreamer-1.0,gir1.2-gweather-4.0,gir1.2-freedesktop,gir1.2-ibus-1.0,gir1.2-nm-1.0,gir1.2-nma4-1.0,gir1.2-pango-1.0,gir1.2-polkit-1.0,gir1.2-rsvg-2.0,gir1.2-soup-3.0,gir1.2-upowerglib-1.0,gir1.2-webkit-6.0,gnome-settings-daemon,gsettings-desktop-schemas,gstreamer1.0-pipewire,libglib2.0-bin,python3,dconf-gsettings-backend,libatk-bridge2.0-0t64,libatk1.0-0t64,libcairo2,libecal-2.0-3,libedataserver-1.2-27t64,libgcr-4-4,libgdk-pixbuf-2.0-0,libgirepository-1.0-1,libgles2,libgnome-autoar-0-0,libgnome-desktop-4-2t64,libgraphene-1.0-0,libical3t64,libjson-glib-1.0-0,libnm0,libpango-1.0-0,libpipewire-0.3-0t64,libpolkit-agent-1-0,libpolkit-gobject-1-0,libpulse-mainloop-glib0,libpulse0,libsecret-1-0,libsystemd0,libx11-6,libxfixes3,libeis1,libei1,libdisplay-info1,libinput10,libstartup-notification0,libxcb-res0"
+# Include libxkbfile1 + libxkbcommon-x11-0 (bake fail 2026-07-20T22: postinst ldd after .5).
+GNOME_SHELL_RUNTIME_DEPENDS="agentos-mutter,libc6,libglib2.0-0t64,libgtk-4-1,libgjs0g,gir1.2-glib-2.0,gir1.2-gtk-4.0,gir1.2-adw-1,gir1.2-accountsservice-1.0,gir1.2-atk-1.0,gir1.2-atspi-2.0,gir1.2-gcr-4,gir1.2-gdesktopenums-3.0,gir1.2-gdkpixbuf-2.0,gir1.2-gdm-1.0,gir1.2-geoclue-2.0,gir1.2-gnomebg-4.0,gir1.2-gnomebluetooth-3.0,gir1.2-gnomedesktop-4.0,gir1.2-graphene-1.0,gir1.2-gstreamer-1.0,gir1.2-gweather-4.0,gir1.2-freedesktop,gir1.2-ibus-1.0,gir1.2-nm-1.0,gir1.2-nma4-1.0,gir1.2-pango-1.0,gir1.2-polkit-1.0,gir1.2-rsvg-2.0,gir1.2-soup-3.0,gir1.2-upowerglib-1.0,gir1.2-webkit-6.0,gnome-settings-daemon,gsettings-desktop-schemas,gstreamer1.0-pipewire,libglib2.0-bin,python3,dconf-gsettings-backend,libatk-bridge2.0-0t64,libatk1.0-0t64,libcairo2,libecal-2.0-3,libedataserver-1.2-27t64,libgcr-4-4,libgdk-pixbuf-2.0-0,libgirepository-1.0-1,libgles2,libgnome-autoar-0-0,libgnome-desktop-4-2t64,libgraphene-1.0-0,libical3t64,libjson-glib-1.0-0,libnm0,libpango-1.0-0,libpipewire-0.3-0t64,libpolkit-agent-1-0,libpolkit-gobject-1-0,libpulse-mainloop-glib0,libpulse0,libsecret-1-0,libsystemd0,libx11-6,libxfixes3,libeis1,libei1,libdisplay-info1,libinput10,libstartup-notification0,libxcb-res0,libxkbfile1,libxkbcommon0,libxkbcommon-x11-0"
 
 mkdir -p "$OUT" "$WORK"
 cd "$WORK"
@@ -162,10 +163,11 @@ if [ "$1" = configure ]; then
   if command -v glib-compile-schemas >/dev/null 2>&1; then
     glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true
   fi
-  # hard smoke: product shell must resolve dynamic libs
-  if [ -x /usr/bin/gnome-shell ]; then
+  # Never exit 1 on ldd here — configure-time deps may still be resolved by apt -f.
+  # Hard gate: assert-desktop-base after full package-set (accident: postinst exit blocked bake).
+  if [ -x /usr/bin/gnome-shell ] && command -v ldd >/dev/null 2>&1; then
     if ldd /usr/bin/gnome-shell 2>/dev/null | grep -q 'not found'; then
-      echo "agentos-gnome-shell postinst: WARN ldd not found libs present" >&2
+      echo "agentos-gnome-shell postinst: WARN ldd missing (apt -f / package-set should fix):" >&2
       ldd /usr/bin/gnome-shell 2>/dev/null | grep 'not found' >&2 || true
     fi
   fi
