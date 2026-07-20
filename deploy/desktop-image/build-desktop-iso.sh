@@ -1361,8 +1361,23 @@ echo "=== [7] squashfs ==="
 # 再次钉死顶层 owner（install-boot 等步骤后）
 sudo chown root:root "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
 sudo chmod 755 "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
+# 压缩：默认 xz（live 兼容）· -b 1M + 全核；可用 SQUASHFS_COMP=zstd 加速测试盘
+# 禁止裸 -comp xz 无 -b/-processors（宇 sda 上曾 ~2h+）
+_SQUASH_COMP="${SQUASHFS_COMP:-xz}"
+_SQUASH_PROCS="${SQUASHFS_PROCESSORS:-$(nproc 2>/dev/null || echo 4)}"
+_SQUASH_EXTRA=()
+case "$_SQUASH_COMP" in
+  xz)   _SQUASH_EXTRA=(-comp xz -b 1M -Xdict-size 1M) ;;
+  zstd) _SQUASH_EXTRA=(-comp zstd -Xcompression-level "${SQUASHFS_ZSTD_LEVEL:-15}" -b 1M) ;;
+  gzip) _SQUASH_EXTRA=(-comp gzip -b 1M) ;;
+  *)
+    echo "ERR: SQUASHFS_COMP=$_SQUASH_COMP unsupported (xz|zstd|gzip)" >&2
+    exit 1
+    ;;
+esac
+echo "  mksquashfs comp=$_SQUASH_COMP processors=$_SQUASH_PROCS"
 sudo mksquashfs "$WORK_DIR/rootfs" "$WORK_DIR/iso/live/filesystem.squashfs" \
-  -comp xz -e boot -noappend
+  "${_SQUASH_EXTRA[@]}" -processors "$_SQUASH_PROCS" -e boot -noappend
 
 echo "=== [8] kernel + initrd（ISO 介质侧 · live / GRUB 安装菜单）==="
 # 铁律：GRUB 必须能从 ISO9660 读到内核。hybrid ISO 的 EFI 小分区上没有 vmlinuz，
@@ -1405,6 +1420,13 @@ if [ "${_isz:-0}" -lt 1000000 ]; then
 fi
 
 echo "=== [9] grub（live + 安装模式 · search root 才能读 kernel）==="
+# 硬闸：缺 mformat/xorriso 禁止进入 mkrescue（事故 2026-07-20 白烧 squash）
+for _need in grub-mkrescue mformat mcopy xorriso; do
+  if ! command -v "$_need" >/dev/null 2>&1; then
+    echo "ERR: missing $_need for [9] grub-mkrescue — run deploy/gates/ensure-iso-bake-host-deps.sh" >&2
+    exit 1
+  fi
+done
 # 每个 menuentry 内 search：hybrid EFI 启动时 root 常在小 FAT，不含 /boot/vmlinuz
 sudo tee "$WORK_DIR/iso/boot/grub/grub.cfg" >/dev/null <<'EOF'
 # AgentOS X Desktop · ISO GRUB
@@ -1481,7 +1503,20 @@ if ! grep -q 'search --no-floppy --set=root --file /boot/vmlinuz' "$WORK_DIR/iso
   echo "ERR: iso/boot/grub/grub.cfg missing kernel search — refuse mkrescue" >&2
   exit 1
 fi
-sudo grub-mkrescue --output="$ISO_OUT" "$WORK_DIR/iso" 2>&1
+if ! sudo grub-mkrescue --output="$ISO_OUT" "$WORK_DIR/iso" 2>&1; then
+  echo "ERR: grub-mkrescue failed — ISO not written (check mtools/mformat/xorriso)" >&2
+  exit 1
+fi
+if [ ! -s "$ISO_OUT" ]; then
+  echo "ERR: ISO_OUT missing or empty after grub-mkrescue: $ISO_OUT" >&2
+  exit 1
+fi
+_iso_sz=$(stat -c%s "$ISO_OUT" 2>/dev/null || stat -f%z "$ISO_OUT")
+if [ "${_iso_sz:-0}" -lt 100000000 ]; then
+  echo "ERR: ISO too small (${_iso_sz}B) — refuse" >&2
+  exit 1
+fi
+echo "  [OK]   grub-mkrescue → $ISO_OUT (${_iso_sz}B)"
 # ── 出盘后：ISO 内必须真有 kernel + 保留 search 配置 ──
 echo "=== [9b] ISO 介质 GRUB/kernel 硬闸 ==="
 _iso_chk_fail=0

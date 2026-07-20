@@ -37,21 +37,25 @@ ISO_VER=1 ── OTA 多次 ──► ISO_VER=2（kent 批才烤）
 
 | 脚本 | 职责 |
 |------|------|
-| `../gates/preflight-desktop-iso-bake.sh` | 烤前 P0–P11；P3=合入 OTA_VER 包 |
-| `build-desktop-iso.sh` | Desktop ISO |
+| **`../gates/ensure-iso-bake-host-deps.sh`** | **宇宿主一键装齐 mtools/xorriso/grub…**（禁缺件开烤） |
+| `../gates/preflight-desktop-iso-bake.sh` | 烤前 P0–P11；**P8 含 mformat/xorriso 硬闸** |
+| `build-desktop-iso.sh` | Desktop ISO；[7] squash `-b 1M`+全核；[9] 缺 mformat 拒烤 |
 | `apply-ota-package-into-rootfs.sh` | 合入 GATE OTA 包 |
 | `../ota/build_runtime_ui_ota.sh` | tip → OTA 包（OTA_VER++） |
 
 ## 开烤（仅 kent 已批 ISO_VER）
 
 ```bash
+# 0) 宿主依赖（宇 root · 只做一次 / 变更后重跑）
+sudo bash ../gates/ensure-iso-bake-host-deps.sh
 # 日常不要跑下面 — 只打 OTA
 export AGENTOS_RUNTIME_VERSION=OTA_VER   # 合入包 version
 export AGENTOS_OTA_PACKAGE=…/agentx-OTA_VER.tar.gz
 export AGENTX_BINARY=… AGENTX_API_BINARY=…  # FULL
 export AGENTOS_SOURCES=…  # tip clean
-bash ../gates/preflight-desktop-iso-bake.sh
-bash build-desktop-iso.sh /path/agentos-x-desktop-ISO_VER.iso  # 名/标签用 kent 批的 ISO_VER
+bash ../gates/preflight-desktop-iso-bake.sh   # P8 必须含 mformat
+bash build-desktop-iso.sh /path/agentos-x-desktop-ISO_VER.iso
+# 可选加速测试盘: SQUASHFS_COMP=zstd
 ```
 
 ## setuid

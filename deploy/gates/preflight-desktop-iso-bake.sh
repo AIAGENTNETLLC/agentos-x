@@ -412,22 +412,39 @@ do
 done
 [ "$_cc_ok" = "1" ] || bad "agentos-control-center binary/payload missing — bake will fail at [3cc]"
 
-# ── P8 · 宿主工具 ─────────────────────────────────────────────────────────
-echo "--- P8 host tools ---"
-for t in debootstrap mksquashfs grub-mkrescue rsync dpkg-deb; do
+# ── P8 · 宿主工具（与 ensure-iso-bake-host-deps.sh 同源 · 缺一禁烤）────────
+# 事故 2026-07-20：旧 P8 未查 mformat → squash 2.5h 后 grub-mkrescue 炸
+echo "--- P8 host tools (hard · grub-mkrescue chain complete) ---"
+# 硬命令：含 mtools(mformat) · xorriso · mkfs.vfat · unsquashfs
+_P8_CMDS=(
+  debootstrap mksquashfs unsquashfs grub-mkrescue xorriso
+  mformat mcopy mmd rsync dpkg-deb file python3 cpio gzip xz mkfs.vfat
+)
+for t in "${_P8_CMDS[@]}"; do
   if command -v "$t" >/dev/null 2>&1; then
     ok "tool $t"
   else
-    bad "missing host tool: $t"
+    bad "missing host tool: $t — run: bash deploy/gates/ensure-iso-bake-host-deps.sh"
   fi
 done
-# ISO 验 kernel 路径（烤后 [9b] 用；烤前至少有其一）
-if command -v xorriso >/dev/null 2>&1; then
-  ok "tool xorriso (post-ISO kernel path gate)"
-elif command -v isoinfo >/dev/null 2>&1; then
-  ok "tool isoinfo (post-ISO list fallback)"
+# 包层双闸（命令存在但包半装的防呆）
+_P8_PKGS=(
+  debootstrap squashfs-tools grub-common grub-pc-bin grub-efi-amd64-bin
+  xorriso mtools rsync dpkg-dev dosfstools
+)
+for p in "${_P8_PKGS[@]}"; do
+  if dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed'; then
+    ok "pkg $p"
+  else
+    bad "missing host package: $p — run ensure-iso-bake-host-deps.sh"
+  fi
+done
+# 联动：有 ensure 脚本则建议先 ensure（不在 preflight 里 apt，只指路径）
+_ENSURE="$GATES_DIR/ensure-iso-bake-host-deps.sh"
+if [ -x "$_ENSURE" ] || [ -f "$_ENSURE" ]; then
+  ok "ensure-iso-bake-host-deps.sh present (host bootstrap)"
 else
-  warn "no xorriso/isoinfo — post-ISO path probe limited (size gate still in bake)"
+  warn "ensure-iso-bake-host-deps.sh missing next to preflight — add it to gates/"
 fi
 
 # ── P9 · 预装软件原料矩阵（烤前有料 · 非烤后验收）────────────────────────

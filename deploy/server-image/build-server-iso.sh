@@ -753,6 +753,12 @@ if ! grep -q 'search --no-floppy --set=root --file /boot/vmlinuz' "$WORK_DIR/iso
 fi
 
 echo "=== [8/8] grub-mkrescue 烤 ISO ==="
+for _need in grub-mkrescue mformat mcopy xorriso; do
+  if ! command -v "$_need" >/dev/null 2>&1; then
+    echo "ERR: missing $_need — run deploy/gates/ensure-iso-bake-host-deps.sh" >&2
+    exit 1
+  fi
+done
 sudo grub-mkrescue \
   --output="$ISO_OUT" \
   "$WORK_DIR/iso" \
