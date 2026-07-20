@@ -466,18 +466,51 @@ fn apply_update_with_source(
     let plan_id = plan.plan_id.clone();
     let result: UpgradePlan = executor.execute()?;
 
-    let _ = std::fs::write(version_stamp, format!("{}\n", release.version));
-
-    Ok(OtaApplyResult {
-        ok: true,
-        from_version: from,
-        to_version: release.version,
-        plan_id: Some(plan_id),
-        message: format!(
-            "OTA 升级完成：{} → {}（plan {} · product {}）",
-            result.from_version, result.to_version, result.plan_id, source.product
-        ),
-    })
+    use crate::upgrade::UpgradeStatus;
+    match result.status {
+        UpgradeStatus::Completed => {
+            let _ = std::fs::write(version_stamp, format!("{}\n", release.version));
+            Ok(OtaApplyResult {
+                ok: true,
+                from_version: from,
+                to_version: release.version,
+                plan_id: Some(plan_id),
+                message: format!(
+                    "OTA 升级完成：{} → {}（plan {} · product {}）",
+                    result.from_version, result.to_version, result.plan_id, source.product
+                ),
+            })
+        }
+        UpgradeStatus::RolledBack => Ok(OtaApplyResult {
+            ok: false,
+            from_version: from,
+            to_version: release.version,
+            plan_id: Some(plan_id),
+            message: format!(
+                "OTA 升级失败已自动回滚：{} ↺ {}（plan {} · {}）",
+                result.to_version,
+                result.from_version,
+                result.plan_id,
+                result
+                    .error
+                    .unwrap_or_else(|| "step failed; checkpoint restored".into())
+            ),
+        }),
+        other => Ok(OtaApplyResult {
+            ok: false,
+            from_version: from,
+            to_version: release.version,
+            plan_id: Some(plan_id),
+            message: format!(
+                "OTA 升级未完成 status={:?}：{}（plan {}）",
+                other,
+                result
+                    .error
+                    .unwrap_or_else(|| "unknown upgrade failure".into()),
+                result.plan_id
+            ),
+        }),
+    }
 }
 
 /// 完整应用：check → download → OtaUpgradeContext → UpgradeExecutor::execute。

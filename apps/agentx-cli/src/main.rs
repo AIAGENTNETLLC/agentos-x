@@ -3026,12 +3026,30 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             );
 
             let result = executor.execute()?;
-            println!("Upgrade completed: {:?}", result.status);
-            // T0: Failed must be non-zero process exit (UI/priv look at $?)
+            // T0: Completed=0 · RolledBack=2（失败已自动回滚）· Failed=1
             let code = product_agentx::upgrade::upgrade_process_exit_code(&result.status);
-            if code != 0 {
-                eprintln!("upgrade: status={:?} — exiting {}", result.status, code);
-                std::process::exit(code);
+            match result.status {
+                product_agentx::upgrade::UpgradeStatus::Completed => {
+                    println!("Upgrade completed: {:?}", result.status);
+                }
+                product_agentx::upgrade::UpgradeStatus::RolledBack => {
+                    eprintln!(
+                        "upgrade: FAILED then AUTO-ROLLED BACK to {} (from attempted {})",
+                        result.from_version, result.to_version
+                    );
+                    if let Some(ref e) = result.error {
+                        eprintln!("upgrade: detail: {e}");
+                    }
+                    eprintln!("upgrade: status=RolledBack — exiting {code}");
+                    std::process::exit(code);
+                }
+                other => {
+                    eprintln!("upgrade: status={other:?} — exiting {code}");
+                    if let Some(ref e) = result.error {
+                        eprintln!("upgrade: error: {e}");
+                    }
+                    std::process::exit(code);
+                }
             }
         }
         Commands::Rollback => {

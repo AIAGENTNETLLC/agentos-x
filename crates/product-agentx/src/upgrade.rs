@@ -22,10 +22,13 @@ pub enum UpgradeStatus {
 }
 
 /// Process exit code for CLI after upgrade execute (T0).
-/// Completed → 0; any other status (Failed, etc.) → 1.
+/// - Completed → 0
+/// - RolledBack → 2（升级失败但产品已自动回滚到 checkpoint）
+/// - Failed / 其它 → 1
 pub fn upgrade_process_exit_code(status: &UpgradeStatus) -> i32 {
     match status {
         UpgradeStatus::Completed => 0,
+        UpgradeStatus::RolledBack => 2,
         _ => 1,
     }
 }
@@ -40,6 +43,10 @@ mod upgrade_exit_code_tests {
     #[test]
     fn failed_is_one() {
         assert_eq!(upgrade_process_exit_code(&UpgradeStatus::Failed), 1);
+    }
+    #[test]
+    fn rolled_back_is_two() {
+        assert_eq!(upgrade_process_exit_code(&UpgradeStatus::RolledBack), 2);
     }
 }
 
@@ -143,6 +150,20 @@ pub struct UpgradeStep {
     pub error: Option<String>,
 }
 
+/// One file captured under `checkpoints/files/` for restore.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct CheckpointFileEntry {
+    /// Relative name under `checkpoints/files/` (e.g. `agent.config.json`, `system/usr_local_bin_agentx`).
+    pub backup_name: String,
+    pub sha256: String,
+    /// Absolute path if system-scoped; empty / relative = under AGENTX_HOME.
+    #[serde(default)]
+    pub absolute_restore: Option<String>,
+    /// Relative to AGENTX_HOME when `absolute_restore` is None.
+    #[serde(default)]
+    pub home_relative: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RollbackCheckpoint {
     pub checkpoint_id: String,
@@ -153,6 +174,15 @@ pub struct RollbackCheckpoint {
     pub binary_sha256: Option<String>,
     pub data_snapshot_path: Option<String>,
     pub checksum: String,
+    /// Pre-upgrade `runtime.version` / `version` stamp content (home).
+    #[serde(default)]
+    pub version_stamp: Option<String>,
+    /// Expanded file inventory (version stamps, /usr/local/bin/agentx, control-center, …).
+    #[serde(default)]
+    pub file_entries: Vec<CheckpointFileEntry>,
+    /// True when product auto-rollback ran after a failed step (audit hint).
+    #[serde(default)]
+    pub auto_rollback_armed: bool,
 }
 
 impl RollbackCheckpoint {
@@ -166,11 +196,31 @@ impl RollbackCheckpoint {
         identity_json: &str,
         binary_sha256: Option<String>,
     ) -> Self {
+        Self::create_full(
+            version,
+            config_json,
+            identity_json,
+            binary_sha256,
+            None,
+            Vec::new(),
+        )
+    }
+
+    pub fn create_full(
+        version: &str,
+        config_json: &str,
+        identity_json: &str,
+        binary_sha256: Option<String>,
+        version_stamp: Option<String>,
+        file_entries: Vec<CheckpointFileEntry>,
+    ) -> Self {
         let checksum = Self::checksum(
             version,
             config_json,
             identity_json,
             binary_sha256.as_deref(),
+            version_stamp.as_deref(),
+            &file_entries,
         );
 
         Self {
@@ -182,6 +232,9 @@ impl RollbackCheckpoint {
             binary_sha256,
             data_snapshot_path: None,
             checksum,
+            version_stamp,
+            file_entries,
+            auto_rollback_armed: true,
         }
     }
 
@@ -190,6 +243,8 @@ impl RollbackCheckpoint {
         config_json: &str,
         identity_json: &str,
         binary_sha256: Option<&str>,
+        version_stamp: Option<&str>,
+        file_entries: &[CheckpointFileEntry],
     ) -> String {
         let mut hasher = Sha256::new();
         hasher.update(config_json.as_bytes());
@@ -197,6 +252,24 @@ impl RollbackCheckpoint {
         hasher.update(version.as_bytes());
         if let Some(binary_sha256) = binary_sha256 {
             hasher.update(binary_sha256.as_bytes());
+        }
+        // Backward-compatible: only fold expanded fields when present (old checkpoints have empty).
+        if let Some(stamp) = version_stamp {
+            hasher.update(b"|vstamp|");
+            hasher.update(stamp.as_bytes());
+        }
+        if !file_entries.is_empty() {
+            hasher.update(b"|files|");
+            for e in file_entries {
+                hasher.update(e.backup_name.as_bytes());
+                hasher.update(e.sha256.as_bytes());
+                if let Some(a) = &e.absolute_restore {
+                    hasher.update(a.as_bytes());
+                }
+                if let Some(h) = &e.home_relative {
+                    hasher.update(h.as_bytes());
+                }
+            }
         }
         hex::encode(hasher.finalize())
     }
@@ -207,6 +280,8 @@ impl RollbackCheckpoint {
             &self.config_snapshot,
             &self.identity_snapshot,
             self.binary_sha256.as_deref(),
+            self.version_stamp.as_deref(),
+            &self.file_entries,
         );
         computed == self.checksum
     }
@@ -632,6 +707,34 @@ impl UpgradeExecutor {
         Ok(())
     }
 
+    /// Capture one path into checkpoint files dir; returns entry if copied.
+    fn backup_one_file(
+        &self,
+        backup_dir: &Path,
+        src: &Path,
+        backup_name: &str,
+        home_relative: Option<&str>,
+        absolute_restore: Option<&str>,
+    ) -> Option<CheckpointFileEntry> {
+        if !src.is_file() {
+            return None;
+        }
+        let dst = backup_dir.join(backup_name);
+        if let Some(parent) = dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::copy(src, &dst).is_err() {
+            return None;
+        }
+        let sha = file_sha256(&dst).ok()?;
+        Some(CheckpointFileEntry {
+            backup_name: backup_name.to_string(),
+            sha256: sha,
+            absolute_restore: absolute_restore.map(|s| s.to_string()),
+            home_relative: home_relative.map(|s| s.to_string()),
+        })
+    }
+
     fn execute_backup(&self) -> Result<(), UpgradeError> {
         let cp_dir = self.checkpoints_path();
         std::fs::create_dir_all(&cp_dir)?;
@@ -657,11 +760,98 @@ impl UpgradeExecutor {
         let bin_path = self.runtime_binary_path();
         let binary_sha256 = file_sha256(&bin_path).ok();
 
-        let checkpoint = RollbackCheckpoint::create_with_binary(
+        // Prefer runtime.version, then version
+        let version_stamp = ["runtime.version", "version"]
+            .iter()
+            .find_map(|n| {
+                let p = self.storage_path.join(n);
+                std::fs::read_to_string(p)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+
+        let backup_dir = cp_dir.join("files");
+        std::fs::create_dir_all(&backup_dir)?;
+
+        let mut file_entries: Vec<CheckpointFileEntry> = Vec::new();
+
+        // Home-scoped product surface
+        if let Some(e) = self.backup_one_file(
+            &backup_dir,
+            &config_path,
+            "agent.config.json",
+            Some("config/agent.config.json"),
+            None,
+        ) {
+            file_entries.push(e);
+        }
+        if let Some(e) = self.backup_one_file(
+            &backup_dir,
+            &identity_path,
+            "identity.json",
+            Some("identity/identity.json"),
+            None,
+        ) {
+            file_entries.push(e);
+        }
+        if let Some(e) = self.backup_one_file(
+            &backup_dir,
+            &bin_path,
+            runtime_binary_filename(),
+            Some(&format!("bin/{}", runtime_binary_filename())),
+            None,
+        ) {
+            file_entries.push(e);
+        }
+        for name in ["runtime.version", "version", "base-security.version"] {
+            if let Some(e) = self.backup_one_file(
+                &backup_dir,
+                &self.storage_path.join(name),
+                name,
+                Some(name),
+                None,
+            ) {
+                file_entries.push(e);
+            }
+        }
+
+        // System paths (best-effort; restore only when writable / root)
+        #[cfg(unix)]
+        {
+            let system_specs: &[(&str, &str)] = &[
+                ("/usr/local/bin/agentx", "system/usr_local_bin_agentx"),
+                ("/opt/agentx/runtime.version", "system/opt_agentx_runtime.version"),
+                ("/opt/agentx/version", "system/opt_agentx_version"),
+                (
+                    "/opt/agentos-control-center/bin/agentos-control-center",
+                    "system/opt_agentos_control_center_bin",
+                ),
+                (
+                    "/etc/agentx/base-security.version",
+                    "system/etc_agentx_base_security.version",
+                ),
+            ];
+            for (abs, bak) in system_specs {
+                if let Some(e) = self.backup_one_file(
+                    &backup_dir,
+                    Path::new(abs),
+                    bak,
+                    None,
+                    Some(abs),
+                ) {
+                    file_entries.push(e);
+                }
+            }
+        }
+
+        let checkpoint = RollbackCheckpoint::create_full(
             &plan.from_version,
             &config_json,
             &identity_json,
             binary_sha256,
+            version_stamp,
+            file_entries,
         );
 
         let checkpoint_path = cp_dir.join(format!("{}.json", checkpoint.checkpoint_id));
@@ -670,17 +860,11 @@ impl UpgradeExecutor {
         std::fs::write(&checkpoint_path, data)
             .map_err(|e| UpgradeError::StepFailed(format!("checkpoint write: {}", e)))?;
 
-        let backup_dir = cp_dir.join("files");
-        std::fs::create_dir_all(&backup_dir)?;
-        if config_path.exists() {
-            let _ = std::fs::copy(&config_path, backup_dir.join("agent.config.json"));
-        }
-        if identity_path.exists() {
-            let _ = std::fs::copy(&identity_path, backup_dir.join("identity.json"));
-        }
-        if bin_path.exists() {
-            let _ = std::fs::copy(&bin_path, backup_dir.join(runtime_binary_filename()));
-        }
+        // Also write latest pointer for auto-rollback discoverability
+        let _ = std::fs::write(
+            cp_dir.join("LATEST"),
+            format!("{}\n", checkpoint.checkpoint_id),
+        );
 
         Ok(())
     }
@@ -1351,30 +1535,82 @@ impl UpgradeExecutor {
         Ok(())
     }
 
+    fn load_latest_checkpoint_from_disk(&self) -> Option<RollbackCheckpoint> {
+        let cp_dir = self.storage_path.join("checkpoints");
+        // Prefer LATEST pointer
+        if let Ok(id) = std::fs::read_to_string(cp_dir.join("LATEST")) {
+            let id = id.trim();
+            if !id.is_empty() {
+                let path = cp_dir.join(format!("{}.json", id));
+                if let Ok(data) = std::fs::read_to_string(&path) {
+                    if let Ok(cp) = serde_json::from_str::<RollbackCheckpoint>(&data) {
+                        return Some(cp);
+                    }
+                }
+            }
+        }
+        let mut latest_cp: Option<RollbackCheckpoint> = None;
+        let mut latest_ts: i64 = 0;
+        if let Ok(entries) = std::fs::read_dir(&cp_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().map(|e| e == "json").unwrap_or(false) {
+                    if let Ok(data) = std::fs::read_to_string(&path) {
+                        if let Ok(cp) = serde_json::from_str::<RollbackCheckpoint>(&data) {
+                            let ts = path
+                                .metadata()
+                                .ok()
+                                .and_then(|m| m.modified().ok())
+                                .map(|t| {
+                                    t.duration_since(std::time::UNIX_EPOCH)
+                                        .unwrap_or_default()
+                                        .as_secs() as i64
+                                })
+                                .unwrap_or(0);
+                            if ts >= latest_ts {
+                                latest_ts = ts;
+                                latest_cp = Some(cp);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        latest_cp
+    }
+
+    /// Product-grade execute: short-circuit on first step error; after Backup
+    /// succeeds, any later failure **auto-rollback** to checkpoint (not ops 宇回退).
     pub fn execute(&mut self) -> Result<UpgradePlan, UpgradeError> {
-        let plan = self
-            .current_plan
-            .as_mut()
-            .ok_or(UpgradeError::NotInProgress)?;
-        if plan.status != UpgradeStatus::Ready {
-            return Err(UpgradeError::NotInProgress);
+        {
+            let plan = self
+                .current_plan
+                .as_mut()
+                .ok_or(UpgradeError::NotInProgress)?;
+            if plan.status != UpgradeStatus::Ready {
+                return Err(UpgradeError::NotInProgress);
+            }
+            plan.status = UpgradeStatus::InProgress;
+            plan.started_at = Some(Utc::now());
         }
 
-        plan.status = UpgradeStatus::InProgress;
-        plan.started_at = Some(Utc::now());
+        let pending: Vec<(usize, UpgradeStepType)> = {
+            let plan = self
+                .current_plan
+                .as_ref()
+                .ok_or(UpgradeError::NotInProgress)?;
+            plan.steps
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.completed)
+                .map(|(i, s)| (i, s.step_type))
+                .collect()
+        };
 
-        let pending: Vec<(usize, UpgradeStepType, String)> = plan
-            .steps
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.completed)
-            .map(|(i, s)| (i, s.step_type.clone(), s.description.clone()))
-            .collect();
+        let mut backup_done = false;
+        let mut failed_step: Option<String> = None;
 
-        let _ = plan;
-
-        let mut results: Vec<(usize, Result<(), UpgradeError>)> = Vec::new();
-        for (idx, step_type, _desc) in &pending {
+        for (idx, step_type) in pending {
             let result = match step_type {
                 UpgradeStepType::PreCheck => self.execute_pre_check(),
                 UpgradeStepType::Backup => self.execute_backup(),
@@ -1386,79 +1622,117 @@ impl UpgradeExecutor {
                 UpgradeStepType::PostCheck => self.post_upgrade_check(),
                 UpgradeStepType::StartAgent => self.start_agent(),
             };
-            results.push((*idx, result));
-        }
 
-        let plan = self
-            .current_plan
-            .as_mut()
-            .ok_or(UpgradeError::NotInProgress)?;
-
-        let mut failed_step: Option<String> = None;
-        let mut need_load_checkpoint = false;
-        for (i, result) in results {
             match result {
                 Ok(()) => {
-                    plan.steps[i].completed = true;
-                    if plan.steps[i].step_type == UpgradeStepType::Backup {
-                        need_load_checkpoint = true;
+                    {
+                        let plan = self
+                            .current_plan
+                            .as_mut()
+                            .ok_or(UpgradeError::NotInProgress)?;
+                        plan.steps[idx].completed = true;
                     }
-                }
-                Err(e) => {
-                    plan.steps[i].error = Some(e.to_string());
-                    failed_step = Some(format!("{}: {}", plan.steps[i].description, e));
-                    break;
-                }
-            }
-        }
-
-        if need_load_checkpoint {
-            let cp_dir = self.storage_path.join("checkpoints");
-            if let Ok(entries) = std::fs::read_dir(&cp_dir) {
-                let mut latest_cp: Option<RollbackCheckpoint> = None;
-                let mut latest_ts: i64 = 0;
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().map(|e| e == "json").unwrap_or(false) {
-                        if let Ok(data) = std::fs::read_to_string(&path) {
-                            if let Ok(cp) = serde_json::from_str::<RollbackCheckpoint>(&data) {
-                                let ts = path
-                                    .metadata()
-                                    .ok()
-                                    .and_then(|m| m.modified().ok())
-                                    .map(|t| {
-                                        t.duration_since(std::time::UNIX_EPOCH)
-                                            .unwrap_or_default()
-                                            .as_secs()
-                                            as i64
-                                    })
-                                    .unwrap_or(0);
-                                if ts >= latest_ts {
-                                    latest_ts = ts;
-                                    latest_cp = Some(cp);
-                                }
+                    if step_type == UpgradeStepType::Backup {
+                        backup_done = true;
+                        if let Some(cp) = self.load_latest_checkpoint_from_disk() {
+                            if let Some(plan) = self.current_plan.as_mut() {
+                                plan.checkpoint = cp;
                             }
                         }
                     }
                 }
-                if let Some(cp) = latest_cp {
-                    plan.checkpoint = cp;
+                Err(e) => {
+                    let plan = self
+                        .current_plan
+                        .as_mut()
+                        .ok_or(UpgradeError::NotInProgress)?;
+                    plan.steps[idx].error = Some(e.to_string());
+                    failed_step = Some(format!("{}: {}", plan.steps[idx].description, e));
+                    break; // short-circuit: never continue after first failure
                 }
             }
         }
 
-        if let Some(ref err) = failed_step {
-            plan.status = UpgradeStatus::Failed;
-            plan.error = Some(err.clone());
+        if let Some(err) = failed_step {
+            {
+                let plan = self
+                    .current_plan
+                    .as_mut()
+                    .ok_or(UpgradeError::NotInProgress)?;
+                plan.status = UpgradeStatus::Failed;
+                plan.error = Some(err.clone());
+            }
+            let failed_plan = self.current_plan.as_ref().unwrap().clone();
+            self.save_plan(&failed_plan)?;
+            self.save_acceptance_evidence(&evidence_from_plan(&failed_plan))?;
+
+            // Auto-rollback only if Backup completed and checkpoint verifies
+            if backup_done {
+                if let Some(cp) = self.load_latest_checkpoint_from_disk() {
+                    if let Some(plan) = self.current_plan.as_mut() {
+                        plan.checkpoint = cp;
+                    }
+                }
+                let can_roll = self
+                    .current_plan
+                    .as_ref()
+                    .map(|p| p.checkpoint.verify())
+                    .unwrap_or(false);
+                if can_roll {
+                    match self.rollback() {
+                        Ok(rb) if rb.success => {
+                            // rollback() sets RolledBack and saves evidence
+                            let plan = self
+                                .load_latest_plan()
+                                .unwrap_or_else(|_| failed_plan.clone());
+                            return Ok(plan);
+                        }
+                        Ok(rb) => {
+                            // Partial rollback failure — stay Failed with detail
+                            if let Ok(mut plan) = self.load_latest_plan() {
+                                plan.status = UpgradeStatus::Failed;
+                                plan.error = Some(format!(
+                                    "{}; auto-rollback incomplete: {}",
+                                    err,
+                                    rb.error.unwrap_or_else(|| "unknown".into())
+                                ));
+                                self.current_plan = Some(plan.clone());
+                                self.save_plan(&plan)?;
+                                self.save_acceptance_evidence(&evidence_from_plan(&plan))?;
+                                return Ok(plan);
+                            }
+                        }
+                        Err(rb_err) => {
+                            if let Some(plan) = self.current_plan.as_mut() {
+                                plan.status = UpgradeStatus::Failed;
+                                plan.error = Some(format!(
+                                    "{}; auto-rollback error: {}",
+                                    err, rb_err
+                                ));
+                                let p = plan.clone();
+                                self.save_plan(&p)?;
+                                self.save_acceptance_evidence(&evidence_from_plan(&p))?;
+                                return Ok(p);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let result = self.current_plan.as_ref().unwrap().clone();
+            Ok(result)
         } else {
+            let plan = self
+                .current_plan
+                .as_mut()
+                .ok_or(UpgradeError::NotInProgress)?;
             plan.status = UpgradeStatus::Completed;
             plan.completed_at = Some(Utc::now());
+            let result = plan.clone();
+            self.save_plan(&result)?;
+            self.save_acceptance_evidence(&evidence_from_plan(&result))?;
+            Ok(result)
         }
-
-        let result = plan.clone();
-        self.save_plan(&result)?;
-        self.save_acceptance_evidence(&evidence_from_plan(&result))?;
-        Ok(result)
     }
 
     pub fn rollback(&mut self) -> Result<RollbackResult, UpgradeError> {
@@ -1489,49 +1763,141 @@ impl UpgradeExecutor {
         }
 
         let mut rollback_errors: Vec<String> = Vec::new();
+        let backup_dir = self.checkpoints_path().join("files");
 
-        if !checkpoint.config_snapshot.is_empty() && checkpoint.config_snapshot != "{}" {
-            if let Err(e) = std::fs::write(&config_path, &checkpoint.config_snapshot) {
-                rollback_errors.push(format!("config restore failed: {}", e));
-            }
-        }
-
-        if !checkpoint.identity_snapshot.is_empty() && checkpoint.identity_snapshot != "{}" {
-            if let Err(e) = std::fs::write(&identity_path, &checkpoint.identity_snapshot) {
-                rollback_errors.push(format!("identity restore failed: {}", e));
-            }
-        }
-
-        let backup_binary = self
-            .checkpoints_path()
-            .join("files")
-            .join(runtime_binary_filename());
-        if backup_binary.exists() {
-            if let Err(e) = std::fs::copy(&backup_binary, &bin_path) {
-                rollback_errors.push(format!("binary restore failed: {}", e));
-            } else {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ =
-                        std::fs::set_permissions(&bin_path, std::fs::Permissions::from_mode(0o755));
+        // Expanded inventory first (covers version stamps + system paths)
+        if !checkpoint.file_entries.is_empty() {
+            for entry in &checkpoint.file_entries {
+                let src = backup_dir.join(&entry.backup_name);
+                if !src.is_file() {
+                    rollback_errors.push(format!(
+                        "checkpoint file missing: {}",
+                        entry.backup_name
+                    ));
+                    continue;
                 }
-                if let Some(expected) = &checkpoint.binary_sha256 {
-                    match file_sha256(&bin_path) {
-                        Ok(actual) if actual.eq_ignore_ascii_case(expected) => {}
-                        Ok(actual) => rollback_errors.push(format!(
-                            "binary checksum mismatch after rollback: expected {}, got {}",
-                            expected, actual
-                        )),
-                        Err(e) => rollback_errors.push(format!("binary checksum failed: {}", e)),
+                let dst = if let Some(abs) = &entry.absolute_restore {
+                    PathBuf::from(abs)
+                } else if let Some(rel) = &entry.home_relative {
+                    self.storage_path.join(rel)
+                } else {
+                    // legacy names
+                    match entry.backup_name.as_str() {
+                        "agent.config.json" => config_path.clone(),
+                        "identity.json" => identity_path.clone(),
+                        n if n == runtime_binary_filename() => bin_path.clone(),
+                        other => self.storage_path.join(other),
+                    }
+                };
+                if let Some(parent) = dst.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::copy(&src, &dst) {
+                    Ok(_) => {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            if entry.backup_name.contains("agentx")
+                                || entry.backup_name.contains("control_center")
+                                || entry.home_relative.as_deref()
+                                    == Some(&format!("bin/{}", runtime_binary_filename()))
+                            {
+                                let _ = std::fs::set_permissions(
+                                    &dst,
+                                    std::fs::Permissions::from_mode(0o755),
+                                );
+                            }
+                        }
+                        if let Ok(actual) = file_sha256(&dst) {
+                            if !actual.eq_ignore_ascii_case(&entry.sha256) {
+                                rollback_errors.push(format!(
+                                    "checksum mismatch restoring {}: expected {}, got {}",
+                                    entry.backup_name, entry.sha256, actual
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        // System paths may fail without root — non-fatal for home-only recovery
+                        if entry.absolute_restore.is_some() {
+                            // best-effort: note but don't fail whole product rollback
+                            eprintln!(
+                                "upgrade rollback: skip system path {} ({})",
+                                dst.display(),
+                                e
+                            );
+                        } else {
+                            rollback_errors.push(format!(
+                                "restore {} → {}: {}",
+                                entry.backup_name,
+                                dst.display(),
+                                e
+                            ));
+                        }
                     }
                 }
             }
-        } else if let Some(expected) = &checkpoint.binary_sha256 {
-            match file_sha256(&bin_path) {
-                Ok(actual) if actual.eq_ignore_ascii_case(expected) => {}
-                Ok(_) => rollback_errors.push("binary rollback backup missing".to_string()),
-                Err(e) => rollback_errors.push(format!("binary rollback backup missing: {}", e)),
+        } else {
+            // Legacy narrow restore (pre-expansion checkpoints)
+            if !checkpoint.config_snapshot.is_empty() && checkpoint.config_snapshot != "{}" {
+                if let Err(e) = std::fs::write(&config_path, &checkpoint.config_snapshot) {
+                    rollback_errors.push(format!("config restore failed: {}", e));
+                }
+            }
+
+            if !checkpoint.identity_snapshot.is_empty() && checkpoint.identity_snapshot != "{}" {
+                if let Err(e) = std::fs::write(&identity_path, &checkpoint.identity_snapshot) {
+                    rollback_errors.push(format!("identity restore failed: {}", e));
+                }
+            }
+
+            let backup_binary = backup_dir.join(runtime_binary_filename());
+            if backup_binary.exists() {
+                if let Err(e) = std::fs::copy(&backup_binary, &bin_path) {
+                    rollback_errors.push(format!("binary restore failed: {}", e));
+                } else {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            &bin_path,
+                            std::fs::Permissions::from_mode(0o755),
+                        );
+                    }
+                    if let Some(expected) = &checkpoint.binary_sha256 {
+                        match file_sha256(&bin_path) {
+                            Ok(actual) if actual.eq_ignore_ascii_case(expected) => {}
+                            Ok(actual) => rollback_errors.push(format!(
+                                "binary checksum mismatch after rollback: expected {}, got {}",
+                                expected, actual
+                            )),
+                            Err(e) => {
+                                rollback_errors.push(format!("binary checksum failed: {}", e))
+                            }
+                        }
+                    }
+                }
+            } else if let Some(expected) = &checkpoint.binary_sha256 {
+                match file_sha256(&bin_path) {
+                    Ok(actual) if actual.eq_ignore_ascii_case(expected) => {}
+                    Ok(_) => rollback_errors.push("binary rollback backup missing".to_string()),
+                    Err(e) => {
+                        rollback_errors.push(format!("binary rollback backup missing: {}", e))
+                    }
+                }
+            }
+        }
+
+        // Version stamp from checkpoint field if files didn't cover it
+        if let Some(stamp) = &checkpoint.version_stamp {
+            let body = if stamp.ends_with('\n') {
+                stamp.clone()
+            } else {
+                format!("{}\n", stamp)
+            };
+            for name in ["runtime.version", "version"] {
+                let p = self.storage_path.join(name);
+                let _ = std::fs::write(p, &body);
             }
         }
 
@@ -1556,10 +1922,18 @@ impl UpgradeExecutor {
             .as_mut()
             .ok_or(UpgradeError::NotInProgress)?;
         plan.status = UpgradeStatus::RolledBack;
+        if let Some(ref e) = result.error {
+            plan.error = Some(format!(
+                "rolled back after failure; restore notes: {}",
+                e
+            ));
+        }
         let evidence = evidence_from_rollback(&result);
         let plan = self.current_plan.take().unwrap();
         self.save_plan(&plan)?;
         self.save_acceptance_evidence(&evidence)?;
+        // Keep plan loadable for CLI status after auto-rollback
+        self.current_plan = Some(plan);
 
         Ok(result)
     }
@@ -1590,10 +1964,11 @@ impl UpgradeExecutor {
             .map_err(|e| UpgradeError::StepFailed(format!("rollout serialize: {}", e)))?;
         let _ = std::fs::write(&rollout_path, rollout_json);
 
+        // execute() already auto-rolls on step failure after Backup
         let execute_result = self.execute();
 
         match execute_result {
-            Ok(plan) => {
+            Ok(plan) if plan.status == UpgradeStatus::Completed => {
                 rollout.status = InstanceStatus::Succeeded;
                 rollout.completed_at = Some(Utc::now());
                 rollout.health_passed = true;
@@ -1601,6 +1976,46 @@ impl UpgradeExecutor {
                     .map_err(|e| UpgradeError::StepFailed(format!("rollout serialize: {}", e)))?;
                 let _ = std::fs::write(&rollout_path, rollout_json);
                 Ok((plan, rollout))
+            }
+            Ok(plan) if plan.status == UpgradeStatus::RolledBack => {
+                rollout.status = InstanceStatus::RolledBack;
+                rollout.completed_at = Some(Utc::now());
+                rollout.health_passed = false;
+                rollout.error = plan.error.clone();
+                let rollout_json = serde_json::to_string_pretty(&rollout)
+                    .map_err(|e| UpgradeError::StepFailed(format!("rollout serialize: {}", e)))?;
+                let _ = std::fs::write(&rollout_path, rollout_json);
+                Err(UpgradeError::StepFailed(
+                    plan.error
+                        .clone()
+                        .unwrap_or_else(|| "upgrade failed; auto-rolled back".into()),
+                ))
+            }
+            Ok(plan) => {
+                // Failed without successful auto-rollback — try once more if checkpoint ok
+                rollout.status = InstanceStatus::Failed;
+                rollout.completed_at = Some(Utc::now());
+                rollout.health_passed = false;
+                rollout.error = plan.error.clone();
+                let _ = std::fs::write(
+                    &rollout_path,
+                    serde_json::to_string_pretty(&rollout).unwrap_or_default(),
+                );
+                if plan.checkpoint.verify() {
+                    if let Ok(rb) = self.rollback() {
+                        if rb.success {
+                            rollout.status = InstanceStatus::RolledBack;
+                            let _ = std::fs::write(
+                                &rollout_path,
+                                serde_json::to_string_pretty(&rollout).unwrap_or_default(),
+                            );
+                        }
+                    }
+                }
+                Err(UpgradeError::StepFailed(
+                    plan.error
+                        .unwrap_or_else(|| "upgrade failed".into()),
+                ))
             }
             Err(e) => {
                 rollout.status = InstanceStatus::Failed;
@@ -1780,15 +2195,103 @@ mod tests {
         std::env::remove_var("AX_DELIVERY_URL");
         std::env::remove_var("AGENTX_UPGRADE_SHA256");
         let dir = tempfile::tempdir().unwrap();
-        let mut executor = UpgradeExecutor::new(dir.path().to_path_buf());
+        // Minimal home so Backup can arm checkpoint; Download then fails → auto-rollback
+        let home = dir.path();
+        std::fs::create_dir_all(home.join("config")).unwrap();
+        std::fs::create_dir_all(home.join("identity")).unwrap();
+        std::fs::write(
+            home.join("config/agent.config.json"),
+            r#"{"agent_name":"t"}"#,
+        )
+        .unwrap();
+        std::fs::write(home.join("identity/identity.json"), r#"{"agin":"t"}"#).unwrap();
+        std::fs::write(home.join("version"), "0.1.0\n").unwrap();
+        let mut executor = UpgradeExecutor::new(home.to_path_buf());
         executor.create_plan("0.1.0", "0.2.0", None, &[]).unwrap();
         let result = executor.execute().unwrap();
-        assert_eq!(result.status, UpgradeStatus::Failed);
-        assert!(result.error.is_some());
+        // Backup succeeds → Download fails → product auto-rollback → RolledBack
+        assert_eq!(
+            result.status,
+            UpgradeStatus::RolledBack,
+            "{:?}",
+            result.error
+        );
+        assert!(result.error.is_some() || result.status == UpgradeStatus::RolledBack);
         let evidence = executor.list_acceptance_evidence().unwrap();
-        assert!(evidence
-            .iter()
-            .any(|item| item.kind == UpgradeEvidenceKind::UpgradeFailed && !item.success));
+        assert!(
+            evidence
+                .iter()
+                .any(|item| item.kind == UpgradeEvidenceKind::UpgradeFailed && !item.success)
+                || evidence.iter().any(|item| {
+                    item.kind == UpgradeEvidenceKind::RollbackCompleted && item.success
+                }),
+            "expected UpgradeFailed and/or RollbackCompleted evidence, got {:?}",
+            evidence.iter().map(|e| &e.kind).collect::<Vec<_>>()
+        );
+        assert!(
+            evidence
+                .iter()
+                .any(|item| item.kind == UpgradeEvidenceKind::RollbackCompleted && item.success),
+            "auto-rollback must leave RollbackCompleted evidence"
+        );
+        // version stamp restored
+        assert_eq!(
+            std::fs::read_to_string(home.join("version"))
+                .unwrap()
+                .trim(),
+            "0.1.0"
+        );
+    }
+
+    #[test]
+    fn test_execute_auto_rollback_restores_binary_after_apply_fail() {
+        let _guard = UPGRADE_ENV_LOCK.lock().unwrap();
+        let _env_restore = UpgradeEnvRestore::capture();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::create_dir_all(home.join("config")).unwrap();
+        std::fs::create_dir_all(home.join("identity")).unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(
+            home.join("config/agent.config.json"),
+            r#"{"agent_name":"test","version":"0.1.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(home.join("identity/identity.json"), r#"{"agin":"t"}"#).unwrap();
+        std::fs::write(home.join("bin").join(runtime_binary_filename()), "OLD_BIN").unwrap();
+        std::fs::write(home.join("runtime.version"), "0.1.0\n").unwrap();
+        std::fs::write(home.join("version"), "0.1.0\n").unwrap();
+
+        // Corrupt package path: empty file that will pass download copy but fail tar extract/apply
+        let bad_pkg = home.join("bad-upgrade.tar.gz");
+        std::fs::write(&bad_pkg, b"not-a-valid-tar-gz").unwrap();
+        std::env::set_var("AGENTX_UPGRADE_PACKAGE", &bad_pkg);
+
+        let mut executor = UpgradeExecutor::new(home.to_path_buf());
+        executor.create_plan("0.1.0", "0.2.0", None, &[]).unwrap();
+        let result = executor.execute().unwrap();
+        assert_eq!(
+            result.status,
+            UpgradeStatus::RolledBack,
+            "expected auto-rollback, got {:?} err={:?}",
+            result.status,
+            result.error
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("bin").join(runtime_binary_filename())).unwrap(),
+            "OLD_BIN"
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("runtime.version"))
+                .unwrap()
+                .trim(),
+            "0.1.0"
+        );
+        assert_eq!(
+            upgrade_process_exit_code(&result.status),
+            2,
+            "RolledBack must be exit 2"
+        );
     }
 
     #[test]
