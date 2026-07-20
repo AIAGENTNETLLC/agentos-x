@@ -71,11 +71,48 @@ if [ -f "$SELF/../desktop-image/privileged-settings.sh" ]; then
   install -m 755 "$SELF/../desktop-image/privileged-settings.sh" \
     "$STAGE/system-ui/lib/privileged-settings"
 fi
-# Compat: pre-1.3 UpgradeExecutor only runs base/apply.sh
-mkdir -p "$STAGE/base"
-install -m 755 "$SELF/system-ui-install.sh" "$STAGE/base/apply.sh"
-printf '%s\n' "{\"schema\":\"agentos.base_security.pins/v1\",\"version\":\"$VERSION\",\"build\":$BUILD,\"packages\":{\"common\":[],\"desktop\":[],\"server\":[]},\"notes\":\"UI+CC dual-path; apply is system-ui-install\"}" \
-  >"$STAGE/base/package-pins.json"
+# --- base penetrate (security pins + desktop-base adapt) · NOT empty stub ---
+# DECISION 2026-07-20: OTA must penetrate OS base; forbid base/apply.sh = system-ui-only
+mkdir -p "$STAGE/base/pool" "$STAGE/base/desktop-base"
+BASE_SEC="$SELF/../base-security"
+if [ ! -d "$BASE_SEC" ]; then
+  echo "ERR: base-security dir missing at $BASE_SEC" >&2
+  exit 1
+fi
+install -m 755 "$BASE_SEC/apply-base-security.sh" "$STAGE/base/apply-base-security.sh"
+install -m 644 "$BASE_SEC/package-pins.json" "$STAGE/base/package-pins.json"
+install -m 644 "$BASE_SEC/package-pins.env" "$STAGE/base/package-pins.env" 2>/dev/null || true
+# offline pool if present (bake/OTA offline)
+if [ -d "$BASE_SEC/pool" ]; then
+  rsync -a "$BASE_SEC/pool/" "$STAGE/base/pool/" 2>/dev/null || true
+fi
+# desktop-base manufacture/adapt scripts (same as bake [2b])
+DB_SRC="$SELF/../desktop-image/desktop-base"
+if [ ! -d "$DB_SRC" ]; then
+  echo "ERR: desktop-base missing at $DB_SRC" >&2
+  exit 1
+fi
+rsync -a --delete \
+  --exclude '.git' \
+  "$DB_SRC/" "$STAGE/base/desktop-base/"
+# product disable ubuntu update surface helper for adapt
+if [ -f "$SELF/../desktop-image/agentos-disable-ubuntu-update-surface.sh" ]; then
+  install -m 755 "$SELF/../desktop-image/agentos-disable-ubuntu-update-surface.sh" \
+    "$STAGE/base/desktop-base/agentos-disable-ubuntu-update-surface.sh"
+fi
+install -m 755 "$SELF/base-apply.sh" "$STAGE/base/apply.sh"
+# GATE: pins must not be empty common/desktop for penetrate claim
+python3 - "$STAGE/base/package-pins.json" <<'PY'
+import json, sys
+p = json.load(open(sys.argv[1]))
+pkgs = p.get("packages") or {}
+n = len(pkgs.get("common") or []) + len(pkgs.get("desktop") or [])
+if n < 1:
+    print("ERR: base package-pins empty — refuse empty base OTA", file=sys.stderr)
+    sys.exit(1)
+print(f"OK: base pins packages count={n} version={p.get('version')}")
+PY
+echo "OK: base penetrate staged (base-security + desktop-base)"
 
 # --- control-center 定版设置壳（UI 交接 §3 必含）---
 CC_INCLUDED=0

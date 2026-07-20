@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# AgentOS X Desktop ISO — Ubuntu 桌面系统产品（废 COSMIC）
+# AgentOS X Desktop ISO — AgentOS 桌面底座自造（废 COSMIC）
 #
-# 真源：delivery/PLAN_AgentOS_X_Desktop_Ubuntu桌面系统_全量交付_2026-07-18.md
-# Desktop = Ubuntu noble 根 + 桌面元包任务 + AgentNet 产品化（不是壳、不是 COSMIC）
+# 决策：delivery/DECISION_AgentOS_X_桌面底座自造与OTA穿透底座_2026-07-20.md
+# Desktop = noble 原材料根 + [2b] 显式包清单制造/改造 + 产品层 + OTA 穿透（禁原装 ubuntu-desktop meta）
 #
 # 用法：
 #   BUILD_DIR=... bash build-desktop-iso.sh [/path/out.iso]
@@ -90,79 +90,16 @@ sudo debootstrap \
   "$SUITE" "$WORK_DIR/rootfs" \
   "$MIRROR"
 
-echo "=== [2b] 安装 Ubuntu 桌面系统（元包任务 / 等价集合）==="
-# 完整桌面系统：优先 ubuntu-desktop-minimal；失败则钉死 GNOME 核心集合（仍是桌面系统，不是 applet）
-sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
-#!/bin/sh
-exit 101
-POLICYEOF
-sudo chmod 755 "$WORK_DIR/rootfs/usr/sbin/policy-rc.d"
-sudo mount --bind /proc "$WORK_DIR/rootfs/proc"
-sudo mount --bind /sys "$WORK_DIR/rootfs/sys"
-sudo mount --bind /dev "$WORK_DIR/rootfs/dev"
-sudo mount --bind /dev/pts "$WORK_DIR/rootfs/dev/pts"
-sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
-  export DEBIAN_FRONTEND=noninteractive
-  printf "Acquire::Retries \"6\";\n" > /etc/apt/apt.conf.d/80-retries
-  apt-get update
-  # 键环/PAM/apt 验签：强制进 ISO（装完再 apt 拉这些 = 质量失败）
-  apt-get install -y --no-install-recommends \
-    ubuntu-keyring gnupg gpgv ca-certificates apt-utils \
-    libpam-modules libpam-modules-bin libpam-runtime libpam-systemd \
-    passwd login sudo || true
-  # logind first (polkitd dependency) then desktop meta
-  apt-get install -y --no-install-recommends systemd libpam-systemd dbus-user-session sudo || true
-  if ! apt-get install -y --no-install-recommends ubuntu-desktop-minimal; then
-    echo "[WARN] ubuntu-desktop-minimal failed · fallback GNOME desktop package set"
-    apt-get install -y --no-install-recommends \
-      gdm3 gnome-shell gnome-session gnome-terminal nautilus \
-      gnome-control-center gnome-settings-daemon \
-      fonts-noto-core fonts-noto-cjk \
-      network-manager network-manager-gnome \
-      pipewire pipewire-pulse wireplumber \
-      wl-clipboard xclip libnotify-bin \
-      desktop-file-utils xdg-utils || true
-    apt-get install -y --no-install-recommends \
-      gdm3 gnome-shell gnome-session gnome-terminal nautilus \
-      gnome-control-center fonts-noto-cjk network-manager \
-      xdg-utils desktop-file-utils || true
-  fi
-  apt-get install -y --no-install-recommends \
-    zenity fcitx5 fcitx5-chinese-addons \
-    fonts-noto-cjk fonts-noto-core locales \
-    xdg-utils desktop-file-utils \
-    linux-firmware ubuntu-drivers-common \
-    wpasupplicant wireless-tools iw network-manager || true
-  # 浏览器（硬需求 · 失败则再试多路径，最后自检 FAIL）
-  apt-get install -y --no-install-recommends \
-    firefox firefox-esr epiphany-browser \
-    wmctrl xdotool \
-    || true
-  apt-get install -y --no-install-recommends chromium-browser chromium || true
-  # 独立定制：产品应用/浏览器不走 Snap Store（AGPK / AgentOS-Sources）。
-  # 禁止 snap install 作为 bake 产品路径。
-  # 仍无浏览器：apt 已失败则记 WARN；后续优先 AGPK Chromium 官方样板，不默认拉 Mozilla CDN。
-  if ! command -v firefox >/dev/null 2>&1 \
-     && ! command -v firefox-esr >/dev/null 2>&1 \
-     && ! command -v chromium-browser >/dev/null 2>&1 \
-     && ! command -v chromium >/dev/null 2>&1 \
-     && ! command -v epiphany >/dev/null 2>&1 \
-     && ! command -v epiphany-browser >/dev/null 2>&1; then
-    echo "[browser][WARN] no browser from apt; product path = AGPK (not snap/mozilla CDN)" >&2
-  fi
-  # 中文 locale（避免乱码/tofu）
-  # NOTE: this whole block is single-quoted for chroot — no nested single quotes
-  sed -i "s/^# *zh_CN.UTF-8 UTF-8/zh_CN.UTF-8 UTF-8/" /etc/locale.gen || true
-  sed -i "s/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/" /etc/locale.gen || true
-  locale-gen zh_CN.UTF-8 en_US.UTF-8 || locale-gen
-  printf "LANG=zh_CN.UTF-8\\n" > /etc/default/locale
-  update-locale LANG=zh_CN.UTF-8 || true
-  # base-security 预装：tar + ntfs-3g（版本在 chroot 外 install-pinned 再钉死）
-  apt-get install -y --no-install-recommends tar ntfs-3g || true
-  apt-get clean
-  rm -rf /var/lib/apt/lists/*
-'
-echo "=== [2c] base-security 钉包（内核/tar/ntfs · OTA 同源）==="
+echo "=== [2b] AgentOS 桌面底座制造（显式包清单 + 改造 · 禁 ubuntu-desktop meta）==="
+# DECISION 2026-07-20: 禁止原封不动 apt install ubuntu-desktop-minimal
+DESKTOP_BASE_DIR="${DESKTOP_BASE_DIR:-$SELF_DIR/desktop-base}"
+if [ ! -f "$DESKTOP_BASE_DIR/install-agentos-desktop-base.sh" ]; then
+  echo "ERR: missing $DESKTOP_BASE_DIR/install-agentos-desktop-base.sh" >&2
+  exit 1
+fi
+sudo -E env ROOTFS="$WORK_DIR/rootfs" \
+  bash "$DESKTOP_BASE_DIR/install-agentos-desktop-base.sh"
+echo "=== [2c] base-security 钉包（内核/tar/ntfs · OTA 穿透同源）==="
 if [ -x "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh" ] || [ -f "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh" ]; then
   ROOTFS="$WORK_DIR/rootfs" FLAVOR=desktop bash "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh"
 else
@@ -1095,7 +1032,7 @@ EOF
 
 echo "=== [6] MOTD ==="
 sudo tee "$WORK_DIR/rootfs/etc/motd" >/dev/null <<'MOTD'
-AgentOS X Desktop (Ubuntu desktop system product)
+AgentOS X Desktop (AgentOS-manufactured desktop base)
 
 SSH (product default · change after first login):
   ssh agentx@<this-host-ip>   password: agentx
@@ -1425,7 +1362,7 @@ fi
 ls -lah "$ISO_OUT"
 file "$ISO_OUT" || true
 if [ "$CHECK_OK" -eq 1 ]; then
-  echo "✅ AgentOS X Desktop ISO ready (Ubuntu desktop system · no COSMIC product path)"
+  echo "✅ AgentOS X Desktop ISO ready (AgentOS desktop-base manufacture · no COSMIC · no stock ubuntu-desktop meta)"
 else
   echo "❌ self-check failed" >&2
   exit 1

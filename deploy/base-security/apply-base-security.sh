@@ -54,13 +54,17 @@ BUILD="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding=
 log "flavor=$FLAVOR version=$VERSION build=$BUILD packages=${#PKGS[@]}"
 for p in "${PKGS[@]}"; do log "  pin $p"; done
 
-if [[ "$DRY_RUN" == "1" ]]; then
-  log "DRY_RUN=1 · skip install"
-  exit 0
-fi
-
 if [[ "$(id -u)" -ne 0 ]]; then
   die "must run as root (OTA apply / bake chroot)"
+fi
+
+if [[ "$DRY_RUN" == "1" ]]; then
+  log "DRY_RUN=1 · skip package install · still stamp version for penetrate evidence"
+  mkdir -p "$(dirname "$VERSION_STAMP_ETC")"
+  printf '%s\n' "$VERSION" >"$VERSION_STAMP_ETC"
+  printf 'build=%s\nflavor=%s\napplied_at=%s\ndry_run=1\n' "$BUILD" "$FLAVOR" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    >"${VERSION_STAMP_ETC}.meta"
+  exit 0
 fi
 
 export DEBIAN_FRONTEND=noninteractive

@@ -20,13 +20,17 @@
 
 | 脚本 | 职责 |
 |------|------|
-| `build-desktop-iso.sh` | Desktop ISO；**[6d] 双轨 OTA 合包** · **[6e] setuid** |
+| `build-desktop-iso.sh` | Desktop ISO；**[2b] AgentOS 桌面底座制造** · **[6d] 双轨 OTA** · **[6e] setuid** |
+| `desktop-base/install-agentos-desktop-base.sh` | **[2b] 入口**：显式包清单 + adapt（**禁** ubuntu-desktop meta） |
 | `assert-rootfs-setuid.sh` | setuid/sudoers assert+repair |
-| `apply-ota-package-into-rootfs.sh` | 双轨 OTA 合进 rootfs |
+| `apply-ota-package-into-rootfs.sh` | 双轨 OTA 合进 rootfs（**先 base 穿透再 UI**） |
 | `install-to-disk.sh` | live→裸盘 |
 | `privileged-settings.sh` | 本机特权（含 ota-apply） |
-| `../ota/build_runtime_ui_ota.sh` | 打 agentx-runtime tar |
+| `../ota/build_runtime_ui_ota.sh` | 打 agentx-runtime tar（**含真 base/**） |
+| `../ota/base-apply.sh` | OTA 底座穿透：base-security + desktop-base |
 | `../server-image/build-server-iso.sh` | Server；**[4s] setuid** |
+
+**决策：** monorepo `delivery/DECISION_AgentOS_X_桌面底座自造与OTA穿透底座_2026-07-20.md`
 
 ## 铁律：setuid / chown
 

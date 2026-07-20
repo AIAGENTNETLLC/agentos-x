@@ -136,29 +136,42 @@ mount --bind /sys "$ROOTFS/sys" 2>/dev/null || true
 mount --bind /dev "$ROOTFS/dev" 2>/dev/null || true
 mount --bind /dev/pts "$ROOTFS/dev/pts" 2>/dev/null || true
 
-# chroot: run OTA system-ui install (install-all-ui + control-center)
+# chroot: base penetrate FIRST, then system-ui + control-center
 chroot "$ROOTFS" /bin/bash -eux -c "
   export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   export DEBIAN_FRONTEND=noninteractive
-  # ensure rsync/install available
   command -v rsync >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq rsync) || true
+  # ── base OS penetrate (security + desktop-base) ──
+  if [ -f '$PKG_IN/base/apply.sh' ]; then
+    chmod +x '$PKG_IN/base/apply.sh' '$PKG_IN/base/apply-base-security.sh' 2>/dev/null || true
+    chmod +x '$PKG_IN/base/desktop-base/'*.sh 2>/dev/null || true
+    # bake rootfs may allow apt pin when pool empty
+    export AGENTOS_BASE_ALLOW_APT=\"\${AGENTOS_BASE_ALLOW_APT:-1}\"
+    export BASE_SECURITY_DRY_RUN=\"\${BASE_SECURITY_DRY_RUN:-0}\"
+    cd '$PKG_IN'
+    bash '$PKG_IN/base/apply.sh' desktop
+    test -f /etc/agentx/desktop-base.manifest
+    test -f /etc/agentos-release
+  else
+    echo 'ERR: base/apply.sh missing — dual-track OTA must penetrate OS base' >&2
+    exit 1
+  fi
   if [ -f '$PKG_IN/system-ui/install.sh' ]; then
     chmod +x '$PKG_IN/system-ui/install.sh' '$PKG_IN/control-center/install.sh' 2>/dev/null || true
-    # install-all-ui must find Sources
     cd '$PKG_IN'
+    # system-ui-install will re-run base-apply (idempotent) then UI
     bash '$PKG_IN/system-ui/install.sh' desktop
   else
     echo 'ERR: system-ui/install.sh missing in staged package' >&2
     exit 1
   fi
-  # OTA helpers must exist after settings-panel-system-ota install
   test -x /usr/local/bin/agentos-ota-status || test -L /usr/local/bin/agentos-ota-status
   test -x /usr/local/bin/agentos-ota-check || test -L /usr/local/bin/agentos-ota-check
   test -x /usr/local/bin/agentos-ota-apply || test -L /usr/local/bin/agentos-ota-apply
   test -x /opt/agentos-control-center/bin/agentos-control-center
   test -x /usr/local/bin/agentos-llm-config || test -L /usr/local/bin/agentos-llm-config || \
     test -x /usr/share/agentos-x/ui/agentx-llm-config/bin/agentos-llm-config
-  echo 'chroot OTA package apply: OK'
+  echo 'chroot OTA package apply: OK (base+ui)'
 "
 
 # cleanup staged package inside rootfs

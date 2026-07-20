@@ -40,6 +40,26 @@ if [ -z "$UI_ROOT" ]; then
 fi
 
 echo "system-ui-install: UI_ROOT=$UI_ROOT"
+
+# ── OS base penetrate FIRST (security + desktop-base) ─────────────────
+# DECISION 2026-07-20: OTA must not skip base layer
+BASE_APPLY=""
+for cand in \
+  "$HERE/../base/apply.sh" \
+  "$(pwd)/base/apply.sh" \
+  "$HERE/base/apply.sh" \
+  "$(pwd)/../base/apply.sh"
+do
+  if [ -f "$cand" ]; then BASE_APPLY="$cand"; break; fi
+done
+if [ -n "$BASE_APPLY" ]; then
+  echo "system-ui-install: base-apply FIRST → $BASE_APPLY"
+  bash "$BASE_APPLY" desktop
+else
+  echo "system-ui-install: ERR base/apply.sh missing — OTA must penetrate OS base" >&2
+  exit 1
+fi
+
 bash "$UI_ROOT/scripts/install-all-ui.sh"
 
 # --- control-center 定版设置壳（同包一体 · UI 交接 §3/§〇 U4）---

@@ -1,0 +1,65 @@
+# AgentOS Desktop Base · 显式包清单（禁止 meta: ubuntu-desktop / ubuntu-desktop-minimal）
+# 原材料来自 noble 池；装配后必须跑 adapt-agentos-desktop-base.sh
+# 格式: 一行一个 apt 包名；# 注释
+
+# session / display
+gdm3
+gnome-shell
+gnome-session
+gnome-settings-daemon
+mutter
+gnome-control-center
+dbus-user-session
+libpam-systemd
+policykit-1
+polkitd
+
+# desktop apps (minimal product set · 非 Ubuntu 全家桶元包)
+gnome-terminal
+nautilus
+xdg-utils
+desktop-file-utils
+libnotify-bin
+wl-clipboard
+xclip
+wmctrl
+xdotool
+
+# fonts / i18n
+fonts-noto-core
+fonts-noto-cjk
+locales
+fcitx5
+fcitx5-chinese-addons
+
+# network / audio
+network-manager
+network-manager-gnome
+pipewire
+pipewire-pulse
+wireplumber
+wpasupplicant
+wireless-tools
+iw
+
+# firmware / drivers helpers
+linux-firmware
+ubuntu-drivers-common
+
+# browser candidates (任选可用；失败不阻断整装 · install 脚本再探)
+firefox
+epiphany-browser
+
+# keys / trust (bake 前置也会装；此处幂等)
+ubuntu-keyring
+ca-certificates
+gnupg
+gpgv
+apt-utils
+libpam-modules
+libpam-modules-bin
+libpam-runtime
+passwd
+login
+sudo
+zenity
