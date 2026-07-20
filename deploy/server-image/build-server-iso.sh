@@ -328,7 +328,7 @@ echo "=== [4b/8] systemd units（server-image 专用·无 GUI）==="
 UNIT_SRC="$SELF_DIR/systemd"
 UNIT_DST="$WORK_DIR/rootfs/etc/systemd/system"
 sudo mkdir -p "$UNIT_DST"
-for unit in agentx-daemon.service agentx-pg-init.service agentx-firewall.service office-suite-api.service agentx-api.service agentx-housekeep.service agentx-housekeep.timer; do
+for unit in agentx-daemon.service agentx-pg-init.service agentx-firewall.service office-suite-api.service agentx-api.service agentx-housekeep.service agentx-housekeep.timer agentx-notify-poll.service agentx-notify-poll.timer; do
   require_file "$UNIT_SRC/$unit" "systemd 单元 ($unit)"
   sudo install -D -m 644 "$UNIT_SRC/$unit" "$UNIT_DST/$unit"
 done
@@ -400,6 +400,8 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   systemctl enable agentx-api.service
   # OS 系统维生闭环（timer 备份路径；daemon 内亦有周期）
   systemctl enable agentx-housekeep.timer
+  # 系统通知总线：CDN poll → inbox（agentx notify poll）
+  systemctl enable agentx-notify-poll.timer
   systemctl enable ssh.service 2>/dev/null || systemctl enable sshd.service 2>/dev/null || true
 
   # headless：default.target = multi-user.target（不是 agentx.target）
@@ -840,7 +842,7 @@ check "autoinstall-guard.sh" "$ROOTFS/usr/local/lib/agentx/autoinstall-guard.sh"
 check "autoinstall unit"     "$ROOTFS/etc/systemd/system/agentx-autoinstall.service"
 
 echo "-- 4. systemd units + enable --"
-for unit in agentx-daemon.service agentx-pg-init.service agentx-firewall.service office-suite-api.service agentx-api.service agentx-housekeep.service agentx-housekeep.timer; do
+for unit in agentx-daemon.service agentx-pg-init.service agentx-firewall.service office-suite-api.service agentx-api.service agentx-housekeep.service agentx-housekeep.timer agentx-notify-poll.service agentx-notify-poll.timer; do
   check "unit $unit" "$ROOTFS/etc/systemd/system/$unit"
 done
 # 检查 multi-user.target.wants 下的 enable 符号链接
@@ -858,6 +860,14 @@ if sudo test -L "$ROOTFS/etc/systemd/system/timers.target.wants/agentx-housekeep
   printf '  [OK]   %-44s\n' "enabled agentx-housekeep.timer"
 else
   printf '  [MISS] %-44s (未 enable timer)\n' "enabled agentx-housekeep.timer"
+  CHECK_OK=0
+fi
+# notify-poll timer（系统通知总线）
+if sudo test -L "$ROOTFS/etc/systemd/system/timers.target.wants/agentx-notify-poll.timer" \
+  || sudo test -L "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentx-notify-poll.timer"; then
+  printf '  [OK]   %-44s\n' "enabled agentx-notify-poll.timer"
+else
+  printf '  [MISS] %-44s (未 enable timer)\n' "enabled agentx-notify-poll.timer"
   CHECK_OK=0
 fi
 # default.target 指向 multi-user.target

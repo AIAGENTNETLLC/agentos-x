@@ -113,6 +113,7 @@ pub mod os_init;
 /// 成熟 OS 设置汇总门面（网络/会话/防火墙/用户/驱动/Office 状态）
 pub mod os_settings;
 pub mod ota_product;
+pub mod ota_notify;
 pub mod ota_verify;
 pub mod runtime;
 pub mod self_drive;

@@ -169,7 +169,8 @@ UNITS_SRC="$SCRIPT_DIR/systemd"
 if [[ ! -d "$UNITS_SRC" ]]; then
     warn "systemd units 目录不存在：$UNITS_SRC，跳过"
 else
-    for unit in "$UNITS_SRC"/*.service; do
+    for unit in "$UNITS_SRC"/*.service "$UNITS_SRC"/*.timer; do
+        [[ -f "$unit" ]] || continue
         unit_name="$(basename "$unit")"
         install -m 644 "$unit" "$SYSTEMD_DIR/$unit_name"
         log "  已安装 $unit_name"
@@ -213,6 +214,8 @@ systemctl enable agentx-pg-init.service  2>/dev/null || true
 systemctl enable agentx-firewall.service 2>/dev/null || true
 systemctl enable agentx-daemon.service   2>/dev/null || true
 systemctl enable office-suite-api.service 2>/dev/null || true
+systemctl enable agentx-housekeep.timer 2>/dev/null || true
+systemctl enable agentx-notify-poll.timer 2>/dev/null || true
 
 # ── 9. 首配 (agentx server-setup) ────────────────────────────────────────────
 log ""

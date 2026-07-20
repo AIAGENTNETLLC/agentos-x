@@ -1,0 +1,13 @@
+[Unit]
+Description=AgentOS system notify bus poll timer (boot + every 6h)
+Requires=agentx-notify-poll.service
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=6h
+AccuracySec=1min
+Persistent=true
+Unit=agentx-notify-poll.service
+
+[Install]
+WantedBy=timers.target

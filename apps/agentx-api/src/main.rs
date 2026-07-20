@@ -146,6 +146,13 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/ota/base/status", get(agentx_ota_base_status))
         .route("/api/v1/ax/ota/base/check", get(agentx_ota_base_check))
         .route("/api/v1/ax/ota/base/apply", post(agentx_ota_base_apply))
+        // 系统通知总线（云端→本机 · UI 只订阅）
+        .route("/api/v1/ax/notify", get(agentx_notify_list))
+        .route("/api/v1/ax/notify/unread-count", get(agentx_notify_unread))
+        .route("/api/v1/ax/notify/poll", post(agentx_notify_poll))
+        .route("/api/v1/ax/notify/push", post(agentx_notify_push))
+        .route("/api/v1/ax/notify/:id", get(agentx_notify_get))
+        .route("/api/v1/ax/notify/:id/ack", post(agentx_notify_ack))
         .route("/api/v1/ax/agents", post(create_agent))
         .route("/api/v1/ax/agents/:agent_id/bind", post(bind_agent))
         .route(
@@ -1359,6 +1366,182 @@ async fn agentx_ota_base_apply(
             .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ── 系统通知总线（Windows/macOS Action Center 同级 · 系统层）──────────────
+
+#[derive(Debug, Deserialize)]
+struct NotifyListQuery {
+    #[serde(default)]
+    unread_only: bool,
+    #[serde(default)]
+    include_dismissed: bool,
+    category: Option<String>,
+    limit: Option<usize>,
+}
+
+fn parse_notify_category(s: &str) -> Option<product_agentx::ota_notify::NotifyCategory> {
+    use product_agentx::ota_notify::NotifyCategory;
+    match s {
+        "system_update" => Some(NotifyCategory::SystemUpdate),
+        "security" => Some(NotifyCategory::Security),
+        "agent" => Some(NotifyCategory::Agent),
+        "system" => Some(NotifyCategory::System),
+        "info" => Some(NotifyCategory::Info),
+        _ => None,
+    }
+}
+
+/// GET /api/v1/ax/notify — 列出本机系统通知中心
+async fn agentx_notify_list(
+    State(state): State<AppState>,
+    Query(q): Query<NotifyListQuery>,
+) -> impl IntoResponse {
+    let home = state.storage_path.clone();
+    let filter = product_agentx::ota_notify::ListFilter {
+        unread_only: q.unread_only,
+        include_dismissed: q.include_dismissed,
+        category: q.category.as_deref().and_then(parse_notify_category),
+        limit: q.limit,
+    };
+    match product_agentx::ota_notify::list_notifications(&home, &filter) {
+        Ok(items) => {
+            let summary = product_agentx::ota_notify::unread_summary(&home).ok();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "schema_version": "agentnet.system_notify.v1",
+                    "items": items,
+                    "unread_count": summary.as_ref().map(|s| s.unread_count).unwrap_or(0),
+                    "has_system_update": summary.as_ref().map(|s| s.has_system_update).unwrap_or(false),
+                    "ui": {
+                        "toast": "show primary action for severity>=important",
+                        "center": "GET /api/v1/ax/notify",
+                        "ack": "POST /api/v1/ax/notify/{id}/ack",
+                        "apply_runtime": "POST /api/v1/ax/ota/apply {\"confirm\":true}",
+                        "apply_base": "POST /api/v1/ax/ota/base/apply {\"confirm\":true}"
+                    }
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/v1/ax/notify/unread-count — 角标
+async fn agentx_notify_unread(State(state): State<AppState>) -> impl IntoResponse {
+    match product_agentx::ota_notify::unread_summary(&state.storage_path) {
+        Ok(s) => (StatusCode::OK, Json(serde_json::to_value(s).unwrap_or_default())).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/v1/ax/notify/poll — 立即探测 CDN 并入队（timer / UI「检查更新」可调）
+async fn agentx_notify_poll(State(state): State<AppState>) -> impl IntoResponse {
+    let home = state.storage_path.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        product_agentx::ota_notify::poll_cloud_and_enqueue(&home)
+    })
+    .await;
+    match result {
+        Ok(Ok(v)) => (StatusCode::OK, Json(serde_json::to_value(v).unwrap_or_default())).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct NotifyPushBody {
+    #[serde(flatten)]
+    notification: product_agentx::ota_notify::SystemNotification,
+}
+
+/// POST /api/v1/ax/notify/push — 云端/agent 注入（v1 本机信任；后续加签名）
+async fn agentx_notify_push(
+    State(state): State<AppState>,
+    Json(body): Json<NotifyPushBody>,
+) -> impl IntoResponse {
+    let home = state.storage_path.clone();
+    let mut n = body.notification;
+    if n.source.is_empty() {
+        n.source = "push".into();
+    }
+    match product_agentx::ota_notify::ingest_push(&home, n) {
+        Ok(item) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "ok": true, "item": item })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/v1/ax/notify/:id
+async fn agentx_notify_get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match product_agentx::ota_notify::get_notification(&state.storage_path, &id) {
+        Ok(item) => (StatusCode::OK, Json(serde_json::to_value(item).unwrap_or_default())).into_response(),
+        Err(product_agentx::ota_notify::NotifyError::NotFound(_)) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "not_found", "id": id })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct NotifyAckBody {
+    /// read | dismiss | later | acted
+    action: String,
+}
+
+/// POST /api/v1/ax/notify/:id/ack
+async fn agentx_notify_ack(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<NotifyAckBody>,
+) -> impl IntoResponse {
+    match product_agentx::ota_notify::ack_notification(&state.storage_path, &id, &body.action) {
+        Ok(item) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "item": item }))).into_response(),
+        Err(product_agentx::ota_notify::NotifyError::NotFound(_)) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "not_found", "id": id })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
         )
             .into_response(),

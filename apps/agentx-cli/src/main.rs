@@ -291,6 +291,36 @@ enum Commands {
         #[command(subcommand)]
         action: SettingsAction,
     },
+    /// 系统通知总线（云端→本机 · Windows/macOS 同级模型；UI 只订阅）
+    Notify {
+        #[command(subcommand)]
+        action: NotifyAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum NotifyAction {
+    /// 探测 CDN latest.json 并入队更新通知（timer / 手动）
+    Poll,
+    /// 列出通知中心
+    List {
+        #[arg(long, default_value_t = false)]
+        unread_only: bool,
+        #[arg(long, default_value_t = false)]
+        include_dismissed: bool,
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 未读角标 JSON
+    Unread,
+    /// 确认/忽略/稍后：read|dismiss|later|acted
+    Ack {
+        id: String,
+        #[arg(long, default_value = "read")]
+        action: String,
+    },
+    /// 清理过期项
+    Prune,
 }
 
 #[derive(Subcommand)]
@@ -3397,6 +3427,40 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 }
             }
         }
+        Commands::Notify { action } => match action {
+            NotifyAction::Poll => {
+                let r = product_agentx::ota_notify::poll_cloud_and_enqueue(&home)?;
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            }
+            NotifyAction::List {
+                unread_only,
+                include_dismissed,
+                limit,
+            } => {
+                let items = product_agentx::ota_notify::list_notifications(
+                    &home,
+                    &product_agentx::ota_notify::ListFilter {
+                        unread_only,
+                        include_dismissed,
+                        category: None,
+                        limit,
+                    },
+                )?;
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            }
+            NotifyAction::Unread => {
+                let s = product_agentx::ota_notify::unread_summary(&home)?;
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            }
+            NotifyAction::Ack { id, action } => {
+                let item = product_agentx::ota_notify::ack_notification(&home, &id, &action)?;
+                println!("{}", serde_json::to_string_pretty(&item)?);
+            }
+            NotifyAction::Prune => {
+                let n = product_agentx::ota_notify::prune_expired(&home)?;
+                println!("{{\"ok\":true,\"removed\":{n}}}");
+            }
+        },
         Commands::Housekeep { action } => {
             let agin = std::env::var("AGENTX_AGIN").unwrap_or_else(|_| "local".into());
             match action {

@@ -1,0 +1,20 @@
+# AgentOS X · 系统通知总线 poll（云端 CDN → 本机 inbox）
+# 对标 Windows Update / macOS softwareupdate 后台检查；UI 只订阅 API。
+[Unit]
+Description=AgentOS system notify bus — poll signed CDN and enqueue inbox
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=agentx
+Group=agentx
+Environment=AGENTX_HOME=/opt/agentx
+EnvironmentFile=-/etc/agentx/root.env
+EnvironmentFile=-/etc/agentx/ota.env
+# 写入 $AGENTX_HOME/notify/inbox.json；UI: GET /api/v1/ax/notify
+ExecStart=/usr/local/bin/agentx notify poll
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

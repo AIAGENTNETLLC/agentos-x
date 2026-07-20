@@ -908,6 +908,16 @@ EOF
 echo "=== [4] systemd units (agent services · gdm · no cosmic session) ==="
 UNIT_DST="$WORK_DIR/rootfs/etc/systemd/system"
 sudo mkdir -p "$UNIT_DST"
+# 系统通知总线 poll timer（CDN → $AGENTX_HOME/notify/inbox.json）
+NOTIFY_UNIT_SRC="$(cd "$(dirname "$0")" && pwd)/systemd"
+for _nu in agentx-notify-poll.service agentx-notify-poll.timer; do
+  if [ -f "$NOTIFY_UNIT_SRC/$_nu" ]; then
+    sudo install -D -m 644 "$NOTIFY_UNIT_SRC/$_nu" "$UNIT_DST/$_nu"
+    echo "  installed $_nu"
+  else
+    echo "  WARN: missing $NOTIFY_UNIT_SRC/$_nu" >&2
+  fi
+done
 
 sudo tee "$UNIT_DST/agentx-api.service" >/dev/null <<'EOF'
 [Unit]
@@ -1030,6 +1040,7 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   systemctl enable agentx-daemon.service || true
   systemctl enable agentx-autoinstall.service || true
   systemctl enable office-suite-api.service 2>/dev/null || true
+  systemctl enable agentx-notify-poll.timer 2>/dev/null || true
   # 不默认 deny-all 防火墙（保证 :22）
   systemctl disable agentx-firewall.service 2>/dev/null || true
   systemctl mask agentx-firewall.service 2>/dev/null || true
