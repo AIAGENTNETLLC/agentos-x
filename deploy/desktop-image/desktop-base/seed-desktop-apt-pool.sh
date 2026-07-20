@@ -63,7 +63,16 @@ log "archives=$AGENTOS_APT_ARCHIVES"
 # 独立 sourcelist：强制国内镜像，不依赖宿主 /etc/apt（避免 archive.ubuntu.com）
 _SEED_WORKDIR="${TMPDIR:-/tmp}/agentos-apt-seed-$$"
 mkdir -p "$_SEED_WORKDIR/etc/apt/apt.conf.d" "$_SEED_WORKDIR/etc/apt/sources.list.d" \
-  "$_SEED_WORKDIR/var/lib/apt/lists/partial" "$_SEED_WORKDIR/var/cache/apt/archives/partial"
+  "$_SEED_WORKDIR/var/lib/apt/lists/partial" \
+  "$_SEED_WORKDIR/var/cache/apt/archives/partial" \
+  "$_SEED_WORKDIR/var/lib/dpkg" \
+  "$_SEED_WORKDIR/etc/apt/trusted.gpg.d"
+# dpkg/apt lock stubs (isolated Dir= workdir)
+: >"$_SEED_WORKDIR/var/lib/dpkg/status"
+: >"$_SEED_WORKDIR/var/lib/dpkg/available"
+: >"$_SEED_WORKDIR/var/lib/dpkg/lock"
+: >"$_SEED_WORKDIR/var/lib/dpkg/lock-frontend"
+: >"$_SEED_WORKDIR/var/lib/dpkg/lock-frontend.lock" 2>/dev/null || true
 trap 'rm -rf "$_SEED_WORKDIR"' EXIT
 
 cat >"$_SEED_WORKDIR/etc/apt/sources.list" <<EOF
@@ -76,15 +85,28 @@ agentos_apt_write_direct_conf "$_SEED_WORKDIR/etc/apt/apt.conf.d/82-agentos-dire
 printf 'APT::Get::AllowUnauthenticated "false";\nAcquire::Retries "6";\n' \
   >"$_SEED_WORKDIR/etc/apt/apt.conf.d/80-agentos-seed"
 
-# 复用宿主 keyring（noble）
+# 复用宿主 keyring（noble）— 隔离 Dir= 时必须显式指向宿主 trusted
+if [ -d /etc/apt/trusted.gpg.d ]; then
+  cp -a /etc/apt/trusted.gpg.d/. "$_SEED_WORKDIR/etc/apt/trusted.gpg.d/" 2>/dev/null || true
+fi
+if [ -f /etc/apt/trusted.gpg ]; then
+  cp -a /etc/apt/trusted.gpg "$_SEED_WORKDIR/etc/apt/trusted.gpg" 2>/dev/null || true
+fi
+# keyring packages also install under /usr/share/keyrings
+_TRUSTED_PARTS="$_SEED_WORKDIR/etc/apt/trusted.gpg.d"
+[ -d /usr/share/keyrings ] && _TRUSTED_PARTS="$_TRUSTED_PARTS,/usr/share/keyrings"
+
 _APT_OPTS=(
   -o "Dir=$_SEED_WORKDIR"
   -o "Dir::State=$_SEED_WORKDIR/var/lib/apt"
+  -o "Dir::State::status=$_SEED_WORKDIR/var/lib/dpkg/status"
   -o "Dir::Cache=$_SEED_WORKDIR/var/cache/apt"
   -o "Dir::Etc=$_SEED_WORKDIR/etc/apt"
   -o "Dir::Etc::sourcelist=$_SEED_WORKDIR/etc/apt/sources.list"
   -o "Dir::Etc::sourceparts=-"
   -o "Dir::Etc::parts=$_SEED_WORKDIR/etc/apt/apt.conf.d"
+  -o "Dir::Etc::trustedparts=/etc/apt/trusted.gpg.d"
+  -o "Dir::Etc::trusted=/etc/apt/trusted.gpg"
   -o "Dir::Cache::Archives=$AGENTOS_APT_OFFLINE_POOL"
   -o "Dir::Cache::archives::partial=$AGENTOS_APT_OFFLINE_POOL/partial"
   -o "APT::Keep-Downloaded-Packages=true"
