@@ -170,10 +170,11 @@ PREF
       dpkg -l agentos-mutter agentos-gnome-shell || true
       exit 1
     }
+    # Note: this block runs inside chroot bash -c '\''...'\'' — never use nested single quotes
     if [ -x /usr/bin/gnome-shell ] && command -v ldd >/dev/null 2>&1; then
-      if ldd /usr/bin/gnome-shell 2>/dev/null | grep -q 'not found'; then
+      if ldd /usr/bin/gnome-shell 2>/dev/null | grep -q "not found"; then
         echo "[desktop-base][ERR] gnome-shell ldd still missing after shell debs + apt -f:" >&2
-        ldd /usr/bin/gnome-shell 2>/dev/null | grep 'not found' >&2 || true
+        ldd /usr/bin/gnome-shell 2>/dev/null | grep "not found" >&2 || true
         exit 1
       fi
       echo "[desktop-base] gnome-shell ldd OK after shell install"
