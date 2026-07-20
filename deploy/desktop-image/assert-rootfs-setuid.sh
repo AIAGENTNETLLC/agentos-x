@@ -162,13 +162,17 @@ if [ -d "$ROOTFS/etc/sudoers.d" ]; then
   else
     echo "  [OK] /etc/sudoers.d root-owned"
   fi
+  # Avoid process substitution (/dev/fd) — host may lack /dev/fd after chroot bind damage
+  _sudoers_list=$(mktemp)
+  find -P "$ROOTFS/etc/sudoers.d" -type f -print0 2>/dev/null >"$_sudoers_list" || true
   while IFS= read -r -d '' f; do
     u="$(stat -c '%u' "$f" 2>/dev/null || echo 1)"
     if [ "$u" != "0" ]; then
       echo "  [BAD] sudoers.d file not root: $f" >&2
       FAIL=1
     fi
-  done < <(find -P "$ROOTFS/etc/sudoers.d" -type f -print0 2>/dev/null)
+  done <"$_sudoers_list"
+  rm -f "$_sudoers_list"
 fi
 
 # Hard ban: any setuid binary owned by non-root
