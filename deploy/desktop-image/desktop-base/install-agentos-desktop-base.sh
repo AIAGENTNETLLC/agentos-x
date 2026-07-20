@@ -131,30 +131,30 @@ PREF
       mutter libmutter-14-0 libmutter-14-dev libmutter-test-14 \
       mutter-common mutter-common-bin mutter-14-tests gir1.2-mutter-14 \
       gnome-shell gnome-shell-common 2>/dev/null || true
-    # Runtime deps for fat agentos debs (must resolve BEFORE/with dpkg)
+    # Hard-install runtime Depends of fat agentos debs BEFORE dpkg -i
+    # (agentos.4: mutter → glib/gtk3/wayland/x11/graphene/json-glib;
+    #  gnome-shell → agentos-mutter + glib/gtk4/gjs/gir)
+    echo "[desktop-base] pre-install shell runtime deps"
     apt-get install -y --no-install-recommends \
-      libc6 libglib2.0-0t64 libgtk-3-0t64 libgtk-4-1 libwayland-server0 libx11-6 \
+      libglib2.0-0t64 libgtk-3-0t64 libgtk-4-1 libwayland-server0 libx11-6 \
       libgraphene-1.0-0 libjson-glib-1.0-0 libgjs0g gir1.2-glib-2.0 \
-      libgirepository-1.0-1 libmozjs-115-0t64 2>/dev/null || \
-    apt-get install -y --no-install-recommends \
-      libglib2.0-0t64 libgtk-3-0t64 libgtk-4-1 libgjs0g gir1.2-glib-2.0 || true
-    # apt install local debs resolves remaining Depends
-    apt-get install -y --no-install-recommends \
-      /var/cache/agentos-shell-stack/agentos-mutter_*.deb \
-      /var/cache/agentos-shell-stack/agentos-gnome-shell_*.deb \
-      || {
-        dpkg -i /var/cache/agentos-shell-stack/agentos-mutter_*.deb \
-                /var/cache/agentos-shell-stack/agentos-gnome-shell_*.deb || true
-        apt-get -y -f install
+      libgirepository-1.0-1 || {
+        echo "[desktop-base][ERR] shell runtime deps install failed" >&2
+        exit 1
       }
+    # Unpack local fat debs (config may fail until -f install), then fix
+    echo "[desktop-base] dpkg agentos shell debs + apt -f"
+    dpkg -i /var/cache/agentos-shell-stack/agentos-mutter_*.deb \
+            /var/cache/agentos-shell-stack/agentos-gnome-shell_*.deb || true
+    apt-get -y -f install
     dpkg -l agentos-mutter agentos-gnome-shell | grep -q '^ii' || {
-      echo "[desktop-base][ERR] agentos shell packages not configured" >&2
+      echo "[desktop-base][ERR] agentos shell packages not configured (ii)" >&2
+      dpkg -l agentos-mutter agentos-gnome-shell || true
       exit 1
     }
     if ls /var/cache/agentos-shell-stack/agentos-desktop-identity_*.deb >/dev/null 2>&1; then
-      apt-get install -y --no-install-recommends \
-        /var/cache/agentos-shell-stack/agentos-desktop-identity_*.deb \
-        || dpkg -i /var/cache/agentos-shell-stack/agentos-desktop-identity_*.deb || true
+      dpkg -i /var/cache/agentos-shell-stack/agentos-desktop-identity_*.deb || true
+      apt-get -y -f install || true
       if [ -x /usr/share/agentos-x/desktop-base/src/scripts/apply-material-rebrand.sh ]; then
         bash /usr/share/agentos-x/desktop-base/src/scripts/apply-material-rebrand.sh || true
       fi
