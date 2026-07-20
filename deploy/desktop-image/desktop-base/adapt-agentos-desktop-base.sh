@@ -57,11 +57,11 @@ if [ -z "$DISABLE_SRC" ]; then
 fi
 if [ -n "$ROOTFS" ]; then
   # bake/dry: install script into rootfs; run when chroot usable, else stamp mask marker
+  mkdir -p "$ROOTFS/usr/local/sbin" "$ROOTFS/etc/agentx"
   install -m 755 "$DISABLE_SRC" "$ROOTFS/usr/local/sbin/agentos-disable-ubuntu-update-surface.sh"
-  if chroot "$ROOTFS" test -x /bin/bash 2>/dev/null; then
-    chroot "$ROOTFS" bash /usr/local/sbin/agentos-disable-ubuntu-update-surface.sh || true
+  if [ -x "$ROOTFS/bin/bash" ] || [ -x "$ROOTFS/usr/bin/bash" ]; then
+    chroot "$ROOTFS" bash /usr/local/sbin/agentos-disable-ubuntu-update-surface.sh 2>/dev/null || true
   fi
-  mkdir -p "$ROOTFS/etc/agentx"
   echo "update_surface_disable_script=1" >"$ROOTFS/etc/agentx/ubuntu-update-surface.disabled"
   echo "  OK ubuntu update surface disable script installed"
 else

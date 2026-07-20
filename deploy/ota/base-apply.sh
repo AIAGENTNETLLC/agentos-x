@@ -4,14 +4,6 @@
 # FORBIDDEN: empty no-op that only re-runs system-ui-install.
 set -euo pipefail
 
-if [ "$(id -u)" -ne 0 ]; then
-  if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-    exec sudo -n bash "$0" "$@"
-  fi
-  echo "base-apply: need root" >&2
-  exit 1
-fi
-
 HERE="$(cd "$(dirname "$0")" && pwd)"
 FLAVOR="${1:-desktop}"
 # package layout: base/ next to system-ui/ or cwd is package root
@@ -34,39 +26,62 @@ done
 
 echo "base-apply: BASE_DIR=$BASE_DIR flavor=$FLAVOR"
 
+# ── 0) FAIL-CLOSED preflight BEFORE root (so gates can drive this script) ──
+# missing pool + no ALLOW_APT + no explicit DRY_RUN → hard FAIL (L1-02 / W2)
+export BASE_SECURITY_PINS_JSON="${BASE_SECURITY_PINS_JSON:-$BASE_DIR/package-pins.json}"
+export BASE_SECURITY_POOL_DIR="${BASE_SECURITY_POOL_DIR:-$BASE_DIR/pool}"
+export AGENTOS_BASE_ALLOW_APT="${AGENTOS_BASE_ALLOW_APT:-0}"
+export BASE_SECURITY_DRY_RUN="${BASE_SECURITY_DRY_RUN:-0}"
+
+if [ ! -f "$BASE_DIR/apply-base-security.sh" ] && [ ! -f "$BASE_DIR/package-pins.json" ]; then
+  echo "base-apply: ERR no base-security materials in package" >&2
+  exit 1
+fi
+if [ -f "$BASE_DIR/package-pins.json" ] && [ ! -f "$BASE_DIR/apply-base-security.sh" ]; then
+  echo "base-apply: ERR package-pins.json present but apply-base-security.sh missing — refuse stamp-only" >&2
+  exit 1
+fi
+
+POOL_HAS_DEB=0
+if [ -d "$BASE_SECURITY_POOL_DIR" ] && ls "$BASE_SECURITY_POOL_DIR"/*.deb >/dev/null 2>&1; then
+  POOL_HAS_DEB=1
+fi
+if [ "$POOL_HAS_DEB" -eq 0 ]; then
+  if [ "$BASE_SECURITY_DRY_RUN" = "1" ]; then
+    echo "base-apply: DRY_RUN=1 · pool empty · stamp-only (explicit)" >&2
+  elif [ "$AGENTOS_BASE_ALLOW_APT" = "1" ]; then
+    echo "base-apply: pool empty · AGENTOS_BASE_ALLOW_APT=1 · will apt-pin" >&2
+  else
+    echo "base-apply: ERR no offline pool debs in $BASE_SECURITY_POOL_DIR" >&2
+    echo "  and AGENTOS_BASE_ALLOW_APT!=1 and BASE_SECURITY_DRY_RUN!=1 — refuse stamp-only" >&2
+    exit 1
+  fi
+fi
+
+# Root required only after preflight (install/mutate)
+if [ "$(id -u)" -ne 0 ]; then
+  if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    exec sudo -n env \
+      BASE_SECURITY_PINS_JSON="$BASE_SECURITY_PINS_JSON" \
+      BASE_SECURITY_POOL_DIR="$BASE_SECURITY_POOL_DIR" \
+      AGENTOS_BASE_ALLOW_APT="$AGENTOS_BASE_ALLOW_APT" \
+      BASE_SECURITY_DRY_RUN="$BASE_SECURITY_DRY_RUN" \
+      bash "$0" "$@"
+  fi
+  # Preflight already passed material checks; non-root cannot apply packages
+  echo "base-apply: need root to apply packages (preflight OK)" >&2
+  exit 1
+fi
+
 # ── 1) base-security pins (kernel/tar/ntfs …) ─────────────────────────
-# FAIL-CLOSED (L1-02 / W2): missing pool + no ALLOW_APT + no explicit DRY_RUN → hard FAIL.
-# Forbidden: silent stamp-only success that claims base penetrate Completed.
 if [ -f "$BASE_DIR/apply-base-security.sh" ]; then
-  export BASE_SECURITY_PINS_JSON="${BASE_SECURITY_PINS_JSON:-$BASE_DIR/package-pins.json}"
-  export BASE_SECURITY_POOL_DIR="${BASE_SECURITY_POOL_DIR:-$BASE_DIR/pool}"
-  POOL_HAS_DEB=0
-  if [ -d "$BASE_SECURITY_POOL_DIR" ] && ls "$BASE_SECURITY_POOL_DIR"/*.deb >/dev/null 2>&1; then
-    POOL_HAS_DEB=1
-  fi
-  export AGENTOS_BASE_ALLOW_APT="${AGENTOS_BASE_ALLOW_APT:-0}"
-  export BASE_SECURITY_DRY_RUN="${BASE_SECURITY_DRY_RUN:-0}"
-  if [ "$POOL_HAS_DEB" -eq 0 ]; then
-    if [ "$BASE_SECURITY_DRY_RUN" = "1" ]; then
-      echo "base-apply: DRY_RUN=1 · pool empty · stamp-only (explicit)" >&2
-    elif [ "$AGENTOS_BASE_ALLOW_APT" = "1" ]; then
-      echo "base-apply: pool empty · AGENTOS_BASE_ALLOW_APT=1 · will apt-pin" >&2
-    else
-      echo "base-apply: ERR no offline pool debs in $BASE_SECURITY_POOL_DIR" >&2
-      echo "  and AGENTOS_BASE_ALLOW_APT!=1 and BASE_SECURITY_DRY_RUN!=1 — refuse stamp-only" >&2
-      exit 1
-    fi
-  fi
   bash "$BASE_DIR/apply-base-security.sh" "$FLAVOR" || {
     echo "base-apply: ERR apply-base-security failed" >&2
     exit 1
   }
   echo "base-apply: base-security OK"
-elif [ -f "$BASE_DIR/package-pins.json" ]; then
-  echo "base-apply: ERR package-pins.json present but apply-base-security.sh missing — refuse stamp-only" >&2
-  exit 1
 else
-  echo "base-apply: ERR no base-security materials in package" >&2
+  echo "base-apply: ERR no apply-base-security.sh" >&2
   exit 1
 fi
 

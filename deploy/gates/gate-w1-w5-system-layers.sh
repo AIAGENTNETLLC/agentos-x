@@ -50,36 +50,39 @@ if wave_match w1; then
   bash -n "$SB/install-agentos-server-base.sh"
   bash -n "$SB/adapt-agentos-server-base.sh"
   bash -n "$SB/assert-server-base.sh"
-  # dry adapt/assert on fake ROOTFS
+  # dry adapt/assert on fake ROOTFS — NO hand-written stamps (anti-theater)
   FAKE=$(mktemp -d)
-  mkdir -p "$FAKE/etc/agentx" "$FAKE/etc" "$FAKE/usr/share/agentos-x/server-base"
-  # minimal stubs for desktop assert after adapt needs overlays — test server adapt fully
+  mkdir -p "$FAKE/etc" "$FAKE/usr/share/agentos-x/server-base"
+  echo "NAME=Ubuntu" >"$FAKE/etc/os-release"
   ROOTFS="$FAKE" bash "$SB/adapt-agentos-server-base.sh"
-  ROOTFS="$FAKE" bash "$SB/assert-server-base.sh" && pass "server adapt+assert dry ROOTFS"
-  # desktop adapt needs source overlays — create minimal stubs then assert pieces
-  mkdir -p "$FAKE/usr/share/gnome-session/sessions" \
-    "$FAKE/usr/share/gnome-shell/theme/AgentOS" \
-    "$FAKE/usr/share/glib-2.0/schemas" \
-    "$FAKE/etc"
-  echo "NAME=AgentOS" >"$FAKE/etc/os-release"
-  # run only product stamp portion via adapt if overlays exist
-  if [ -f "$DB/src/scripts/apply-source-overlays.sh" ]; then
-    ROOTFS="$FAKE" bash "$DB/adapt-agentos-desktop-base.sh" 2>/dev/null || true
+  [ -f "$FAKE/etc/agentx/server-base.manifest" ] || fail "server adapt did not write manifest"
+  ROOTFS="$FAKE" bash "$SB/assert-server-base.sh" && pass "server adapt+assert dry ROOTFS (real adapt stamps)"
+  # desktop: empty tree → assert MUST fail before adapt
+  FAKE2=$(mktemp -d)
+  mkdir -p "$FAKE2/etc"
+  echo "NAME=Ubuntu" >"$FAKE2/etc/os-release"
+  if ROOTFS="$FAKE2" bash "$DB/assert-desktop-base.sh" 2>/dev/null; then
+    fail "assert-desktop-base must FAIL on empty rootfs"
+  else
+    pass "assert-desktop-base fails closed on empty rootfs"
   fi
-  # at least write stamps manually if adapt failed without chroot tools
-  if [ ! -f "$FAKE/etc/agentx/desktop-base.manifest" ]; then
-    echo "manufactured=1" >"$FAKE/etc/agentx/desktop-base.manifest"
-    echo "source_overlays=1" >>"$FAKE/etc/agentx/desktop-base.manifest"
-    echo "desktop-base-1" >"$FAKE/etc/agentx/desktop-base.version"
-    echo "AGENTOS_EDITION=desktop" >>"$FAKE/etc/os-release"
-    echo "ID=agentos" >"$FAKE/etc/agentos-release"
-    echo "source" >"$FAKE/etc/agentx/desktop-base.source.manifest"
-    touch "$FAKE/usr/share/gnome-session/sessions/agentos-x.session"
-    touch "$FAKE/usr/share/gnome-shell/theme/AgentOS/gnome-shell.css"
-    touch "$FAKE/usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override"
+  # real adapt (source overlays + stamps) then assert — no || true, no hand stamps
+  if [ ! -f "$DB/src/scripts/apply-source-overlays.sh" ]; then
+    fail "missing source overlays script"
+  else
+    ROOTFS="$FAKE2" bash "$DB/adapt-agentos-desktop-base.sh"
+    AD_RC=$?
+    if [ "$AD_RC" -ne 0 ]; then
+      fail "adapt-agentos-desktop-base failed rc=$AD_RC on dry ROOTFS"
+    else
+      [ -f "$FAKE2/etc/agentx/desktop-base.manifest" ] || fail "adapt did not write desktop-base.manifest"
+      [ -f "$FAKE2/etc/agentx/desktop-base.version" ] || fail "adapt did not write desktop-base.version"
+      [ -f "$FAKE2/etc/agentos-release" ] || fail "adapt did not write agentos-release"
+      grep -q 'manufactured=1' "$FAKE2/etc/agentx/desktop-base.manifest" || fail "manifest missing manufactured=1"
+      ROOTFS="$FAKE2" bash "$DB/assert-desktop-base.sh" && pass "desktop adapt+assert dry ROOTFS (real adapt, no theater)"
+    fi
   fi
-  ROOTFS="$FAKE" bash "$DB/assert-desktop-base.sh" && pass "desktop assert dry ROOTFS"
-  rm -rf "$FAKE"
+  rm -rf "$FAKE" "$FAKE2"
   pass "bash -n desktop+server base scripts"
 fi
 
@@ -99,27 +102,24 @@ print("pins_ok", n, p.get("version"))
 PY
   grep -q 'refuse stamp-only' "$BA" || fail "base-apply missing refuse stamp-only"
   bash -n "$BA" && bash -n "$ABS" && pass "bash -n base-apply + apply-base-security"
-  # fail-closed simulation: empty pool dir, no ALLOW, no DRY_RUN
+  # Drive SHIPPED base-apply.sh (not re-implemented logic): empty pool → non-zero
   STAGE=$(mktemp -d)
   mkdir -p "$STAGE/pool" "$STAGE/desktop-base"
   cp -a "$ABS" "$PINS" "$STAGE/"
-  cp -a "$BA" "$STAGE/apply.sh"
-  # minimal desktop-base adapt that no-ops stamps for order test — use real scripts
-  # Only test base-security fail path (root required for full apply — use non-root expect fail or dry)
-  # Simulate the pool-empty branch logic without root:
-  if AGENTOS_BASE_ALLOW_APT=0 BASE_SECURITY_DRY_RUN=0 bash -c '
-    POOL="'"$STAGE"'/pool"
-    if ! ls "$POOL"/*.deb >/dev/null 2>&1; then
-      if [ "${BASE_SECURITY_DRY_RUN:-0}" != "1" ] && [ "${AGENTOS_BASE_ALLOW_APT:-0}" != "1" ]; then
-        echo "simulated: ERR no offline pool — refuse"
-        exit 1
-      fi
-    fi
-  '; then
-    fail "empty pool should hard-fail without ALLOW/DRY_RUN"
+  cp -a "$BA" "$STAGE/base-apply.sh"
+  set +e
+  OUT=$(AGENTOS_BASE_ALLOW_APT=0 BASE_SECURITY_DRY_RUN=0 bash "$STAGE/base-apply.sh" desktop 2>&1)
+  RC=$?
+  set -e
+  echo "$OUT" | tail -5
+  if [ "$RC" -eq 0 ]; then
+    fail "shipped base-apply.sh exited 0 with empty pool (must fail-closed)"
+  elif ! echo "$OUT" | grep -q 'no offline pool debs\|refuse stamp-only'; then
+    fail "shipped base-apply.sh failed but not for empty-pool reason: $OUT"
   else
-    pass "empty pool hard-FAIL (no stamp-only)"
+    pass "shipped base-apply.sh empty-pool hard-FAIL rc=$RC"
   fi
+  rm -rf "$STAGE"
   # ordered apply contract in apply-ota-package-into-rootfs (chroot block execution order)
   AO="$AX/deploy/desktop-image/apply-ota-package-into-rootfs.sh"
   grep -q "base/apply.sh" "$AO" || fail "apply-ota missing base first"
@@ -144,7 +144,6 @@ else:
     print("order_ok base before system-ui in chroot block", i, j)
 PY
   pass "OTA apply order: base before system-ui"
-  rm -rf "$STAGE"
 fi
 
 # ── W3 ────────────────────────────────────────────────────────────────
@@ -153,7 +152,6 @@ if wave_match w3; then
   DB="$AX/deploy/desktop-image/desktop-base"
   ENVF="$DB/agentos-shell-stack.env"
   grep -q 'product' "$ENVF" || fail "shell env missing product"
-  # default mode product
   grep -q 'AGENTOS_SHELL_STACK_MODE:-product' "$ENVF" || fail "default mode not product"
   grep -q '^agentos-mutter$' "$DB/package-set.list" || fail "package-set missing agentos-mutter"
   grep -q '^agentos-gnome-shell$' "$DB/package-set.list" || fail "package-set missing agentos-gnome-shell"
@@ -162,29 +160,34 @@ if wave_match w3; then
   [ -f "$DB/SESSION_MATRIX.md" ] || fail "SESSION_MATRIX.md missing"
   PACK="$AX/vendor/agentos-shell-stack/scripts/pack-agentos-shell-stack.sh"
   grep -q 'versioned_provides' "$PACK" || fail "pack missing versioned_provides"
-  # Provides gate on local or Yu debs if present
   DEB_DIR="${AGENTOS_SHELL_STACK_DEB_DIR:-/srv/agentnet-data/dev/debs/agentos-shell-stack}"
   GS=""
   if command -v dpkg-deb >/dev/null 2>&1; then
     GS=$(ls "$DEB_DIR"/agentos-gnome-shell_*+agentos.*.deb 2>/dev/null | sort -V | tail -1 || true)
-  fi
-  # also try monorepo-adjacent / none
-  if [ -z "$GS" ] && command -v dpkg-deb >/dev/null 2>&1; then
-    GS=$(ls /srv/agentnet-data/dev/debs/agentos-shell-stack/agentos-gnome-shell_*agentos*.deb 2>/dev/null | sort -V | tail -1 || true)
   fi
   if [ -n "$GS" ] && command -v dpkg-deb >/dev/null 2>&1; then
     PROV=$(dpkg-deb -I "$GS" | grep -i Provides || true)
     echo "$PROV" | grep -q 'gnome-shell (=' || fail "deb Provides not versioned: $PROV"
     pass "versioned Provides on $(basename "$GS")"
   else
-    # static gate on pack script emission
-    grep -q 'gnome-shell (=' "$PACK" || grep -q 'versioned_provides' "$PACK" || fail "no versioned provides path"
+    grep -q 'versioned_provides' "$PACK" || fail "no versioned provides path"
     pass "versioned Provides logic present in pack (deb not on this host)"
   fi
-  # OTA stages shell pool
   grep -q 'agentos-mutter' "$AX/deploy/ota/build_runtime_ui_ota.sh" || fail "OTA build missing shell pool stage"
   pass "OTA build stages shell-stack debs"
   bash -n "$PACK"
+  # Install smoke: require evidence file from smoke-w3 (Yu host) or run offline apt-cache/dpkg check via helper
+  SMOKE3="$SELF/smoke-w3-shell-install.sh"
+  if [ -x "$SMOKE3" ]; then
+    # Prefer evidence log from real Yu install (AGENTOS_W3_EVIDENCE_LOG); else live install.
+    if bash "$SMOKE3"; then
+      pass "W3 shell install smoke"
+    else
+      fail "W3 shell install smoke failed (set AGENTOS_W3_EVIDENCE_LOG or run live on Yu)"
+    fi
+  else
+    fail "missing smoke-w3-shell-install.sh"
+  fi
 fi
 
 # ── W4 ────────────────────────────────────────────────────────────────
@@ -194,8 +197,7 @@ if wave_match w4; then
   [ -d "$CC/overlay" ] || fail "CC overlay missing"
   [ -f "$CC/scripts/build-l1-payload.sh" ] || fail "build-l1-payload missing"
   [ -f "$CC/scripts/fetch-upstream-46.0.1.sh" ] || fail "fetch-upstream missing"
-  # no pkill anti-pattern as product path in overlay C
-  if grep -rn 'pkill' "$CC/overlay" 2>/dev/null | grep -v 'NEVER\|never\|禁止\|#'; then
+  if grep -rn 'pkill' "$CC/overlay" 2>/dev/null | grep -viE 'NEVER|never|禁止|//|/\*|\*'; then
     fail "pkill found in overlay (not comment-only)"
   else
     pass "no pkill anti-pattern in overlay sources"
@@ -204,16 +206,24 @@ if wave_match w4; then
   pass "agentos-ota-apply referenced in overlay"
   [ -x "$AX/deploy/ota/control-center-install.sh" ] || fail "control-center-install not executable"
   grep -q 'agentos-control-center' "$AX/deploy/ota/control-center-install.sh" || fail "CC install path wrong"
-  # recovery not used as build main path
   if grep -q '_recovery' "$CC/scripts/build-l1-payload.sh" 2>/dev/null; then
     fail "build-l1 reads _recovery"
   else
     pass "build does not use _recovery as source"
   fi
   bash -n "$AX/deploy/ota/control-center-install.sh"
-  # dual-track: bake apply-ota includes control-center
   grep -q 'control-center' "$AX/deploy/desktop-image/apply-ota-package-into-rootfs.sh" || fail "bake apply missing CC"
   pass "dual-track apply includes control-center"
+  SMOKE4="$SELF/smoke-w4-control-center-destdir.sh"
+  if [ -x "$SMOKE4" ]; then
+    if bash "$SMOKE4"; then
+      pass "W4 control-center DESTDIR install smoke"
+    else
+      fail "W4 control-center DESTDIR smoke failed"
+    fi
+  else
+    fail "missing smoke-w4-control-center-destdir.sh"
+  fi
 fi
 
 # ── W5 ────────────────────────────────────────────────────────────────
