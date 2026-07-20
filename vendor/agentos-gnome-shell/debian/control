@@ -1,0 +1,18 @@
+Source: agentos-gnome-shell
+Section: gnome
+Priority: optional
+Maintainer: AgentNet <dev@aiagentnet.cloud>
+Build-Depends: debhelper-compat (= 13), meson, ninja-build, pkg-config
+Standards-Version: 4.6.2
+Homepage: https://www.aiagentnet.cloud
+Rules-Requires-Root: no
+
+Package: agentos-gnome-shell
+Architecture: any
+Depends: agentos-mutter, ${shlibs:Depends}, ${misc:Depends}
+Conflicts: gnome-shell
+Replaces: gnome-shell
+Provides: gnome-shell
+Description: AgentOS desktop shell (fork of gnome-shell)
+ AgentOS X GNOME Shell. Product package agentos-gnome-shell; long-term not
+ the Ubuntu gnome-shell deb. Depends on agentos-mutter.

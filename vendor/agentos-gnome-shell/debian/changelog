@@ -1,0 +1,6 @@
+agentos-gnome-shell (0.0.0-agentos.0) UNRELEASED; urgency=medium
+
+  * Skeleton packaging only. First real upstream pin after Yu bootstrap.
+  * Requires agentos-mutter. System OTA version needs kent approval.
+
+ -- AgentNet <dev@aiagentnet.cloud>  Sun, 20 Jul 2026 12:00:00 +0000

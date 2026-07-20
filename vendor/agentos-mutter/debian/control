@@ -1,0 +1,19 @@
+Source: agentos-mutter
+Section: x11
+Priority: optional
+Maintainer: AgentNet <dev@aiagentnet.cloud>
+Build-Depends: debhelper-compat (= 13), meson, ninja-build, pkg-config
+Standards-Version: 4.6.2
+Homepage: https://www.aiagentnet.cloud
+Rules-Requires-Root: no
+
+Package: agentos-mutter
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Conflicts: mutter, libmutter-14-0
+Replaces: mutter, libmutter-14-0
+Provides: mutter
+Description: AgentOS compositor (fork of mutter)
+ AgentOS X window and Wayland compositor. Product package is agentos-mutter;
+ long-term not the Ubuntu mutter deb. Built from vendored upstream + AgentOS
+ patches under vendor/agentos-mutter.

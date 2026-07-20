@@ -1,13 +1,22 @@
 # AgentOS Desktop Base · 显式包清单（禁止 meta: ubuntu-desktop / ubuntu-desktop-minimal）
-# 原材料来自 noble 池；装配后必须跑 adapt-agentos-desktop-base.sh
+# 原材料来自 noble 池；装配后必须跑 adapt + source overlays
 # 格式: 一行一个 apt 包名；# 注释
+#
+# Shell stack policy (DECISION 自建 mutter/gnome-shell 2026-07-20):
+#   长期产品态: agentos-mutter + agentos-gnome-shell（不跟 Ubuntu deb）
+#   过渡 bootstrap: 下方 gnome-shell/mutter 仅 BOOTSTRAP_ONLY，首包就绪后删除并改 pin 我方 deb
 
 # session / display
 gdm3
+# --- shell stack: BOOTSTRAP_ONLY until agentos-* debs exist ---
 gnome-shell
+mutter
+# product target (uncomment when debs in pool):
+# agentos-mutter
+# agentos-gnome-shell
+# --- end shell stack ---
 gnome-session
 gnome-settings-daemon
-mutter
 gnome-control-center
 dbus-user-session
 libpam-systemd

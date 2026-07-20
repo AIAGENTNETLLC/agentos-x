@@ -27,18 +27,22 @@
 | 3 | 产品 os-release | `/etc/agentos-release` + `AGENTOS_*` |
 | 4 | OTA 穿透 | `base-apply` + base-security pins |
 
-## C. 诚实边界（本迭代仍未做）
+## C. Shell 栈自建（kent 2026-07-20 钉死 · 长期）
 
 | 项 | 状态 |
 |----|------|
-| mutter / gnome-shell **C 源码** fork 全量 meson 重编 | **未做**（仍用 noble 二进制） |
-| gdm greeter **gresource 重打包** 内嵌 CSS | **未做**（CSS 源已落盘，dconf greeter 已生效） |
-| 全量替换 libgnome 等 | **未做** |
+| 决策 | **长期不跟** Ubuntu `mutter`/`gnome-shell` deb；产品包 **`agentos-mutter` / `agentos-gnome-shell`** |
+| 仓 | `vendor/agentos-mutter` · `vendor/agentos-gnome-shell`（骨架+debian 模板） |
+| 首包 deb 编出 | **待宇 bootstrap** |
+| package-set | 过渡仍列 noble `mutter`/`gnome-shell` 并标 **BOOTSTRAP_ONLY** |
+| gdm greeter gresource 重打包 | 未做（dconf+CSS 源已有） |
 
-下步若 kent 指定：对 gnome-shell / gdm 做 **debian 源码包 patch + 重编**（宇数据盘），本树 `src/patches/` 扩 unified diff。
+真源：`delivery/DECISION_AgentOS_X_自建mutter与gnome-shell包_2026-07-20.md`  
+Spec：`delivery/SPEC_AgentOS_X_agentos-mutter与gnome-shell自建包_2026-07-20.md`
 
 ## 禁止
 
-- 宣称「已改 GNOME 全栈 C 源码」而只有 apt 清单  
+- 宣称「已自建 agentos-mutter/shell」而只有 apt 装 Ubuntu 包  
 - 装完不跑 `apply-source-overlays`  
 - OTA 空 base 冒充穿透  
+- 长期跟 Ubuntu deb 当产品 shell 更新  
