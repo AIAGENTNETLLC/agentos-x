@@ -130,9 +130,14 @@ if [ -f "$(R /etc/gdm3/greeter.dconf-defaults)" ]; then
   fi
 fi
 
-if [ -z "$ROOTFS" ]; then
+# 必须编译 gdm system-db：ROOTFS bake 时以前跳过 → greeter 无二进制 db → 登录面异常
+if [ -n "$ROOTFS" ] && [ -d "$ROOTFS" ]; then
+  chroot "$ROOTFS" dconf update 2>/dev/null \
+    || chroot "$ROOTFS" /usr/bin/dconf update 2>/dev/null \
+    || echo "apply-login-brand: WARN dconf update in chroot failed" >&2
+  chroot "$ROOTFS" glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true
+else
   dconf update 2>/dev/null || true
-  # force gdm user session pick up
   if command -v glib-compile-schemas >/dev/null 2>&1; then
     glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true
   fi

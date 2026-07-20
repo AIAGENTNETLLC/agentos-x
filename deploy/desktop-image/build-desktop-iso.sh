@@ -10,6 +10,16 @@ set -euo pipefail
 # Host agents sometimes export TMPDIR under /srv/... — breaks chroot apt/dpkg (ispell etc.)
 unset TMPDIR TEMP TMP 2>/dev/null || true
 export TMPDIR=/tmp TEMP=/tmp TMP=/tmp
+# Never leave host /dev nodes broken by failed chroot bind+rm -rf (null/urandom/fd)
+# Cleanup trap: umount work rootfs binds on exit
+_ax_umount_work() {
+  local w="${WORK_DIR:-}"
+  [ -n "$w" ] || return 0
+  for m in rootfs/dev/pts rootfs/dev rootfs/sys rootfs/proc; do
+    umount -lf "$w/$m" 2>/dev/null || true
+  done
+}
+trap '_ax_umount_work' EXIT INT TERM
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 ISO_OUT="${1:-${ISO_OUT:-$SELF_DIR/../../out/agentos-x-desktop.iso}}"

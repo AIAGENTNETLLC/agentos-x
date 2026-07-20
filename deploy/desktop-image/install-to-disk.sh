@@ -98,10 +98,10 @@ chown root:root "$TARGET" "$TARGET/etc" 2>/dev/null || true
 chmod 755 "$TARGET" "$TARGET/etc" 2>/dev/null || true
 
 # ── 3b. 内核/initrd → 目标 /boot（强制 · 禁止靠「碰巧 rsync 到」）────────────
-# 烤盘 mksquashfs -e boot：内核不在 squashfs 内。来源优先级：
-#   1) live 合并根 /boot（少数环境有）
-#   2) ISO 介质 /boot（grub 真源）
-#   3) 烤入 seed：/usr/lib/agentos-x/install-boot/
+# 烤盘 mksquashfs -e boot：内核不在 squashfs 内。来源优先级（装盘铁律）：
+#   1) 烤入 seed：/usr/lib/agentos-x/install-boot/（非 live 钩子污染的版本化镜像 · 首选）
+#   2) live 合并根 /boot 版本化文件 vmlinuz-KVER
+#   3) ISO 介质 /boot（扁平名多为 live 用 initrd · 仅作 fallback）
 #   4) 失败则 die（不得 silent 留下无内核盘）
 seed_kernel_to_target() {
   local dest_boot="$1"
@@ -109,6 +109,7 @@ seed_kernel_to_target() {
 
   local kver="" vmlinuz="" initrd=""
   local medium_boot="" cand
+  local seed=/usr/lib/agentos-x/install-boot
 
   # 探测 ISO 介质挂载点
   for cand in \
@@ -125,8 +126,29 @@ seed_kernel_to_target() {
     fi
   done
 
-  # (1) live /boot 版本化文件
-  if ls /boot/vmlinuz-* >/dev/null 2>&1; then
+  # (1) 烤盘 seed（始终在 squashfs 内 · 优先于 live 介质扁平 initrd）
+  if [[ -d "$seed" ]]; then
+    if [[ -f "$seed/KVER" ]]; then
+      kver="$(tr -d ' \n' < "$seed/KVER")"
+    fi
+    if [[ -n "$kver" && -f "$seed/vmlinuz-$kver" ]]; then
+      vmlinuz="$seed/vmlinuz-$kver"
+    elif [[ -f "$seed/vmlinuz" ]]; then
+      vmlinuz="$seed/vmlinuz"
+    elif ls "$seed"/vmlinuz-* >/dev/null 2>&1; then
+      vmlinuz="$(ls -1 "$seed"/vmlinuz-* 2>/dev/null | head -1)"
+    fi
+    if [[ -n "$kver" && -f "$seed/initrd.img-$kver" ]]; then
+      initrd="$seed/initrd.img-$kver"
+    elif [[ -f "$seed/initrd.img" ]]; then
+      initrd="$seed/initrd.img"
+    elif ls "$seed"/initrd.img* >/dev/null 2>&1; then
+      initrd="$(ls -1 "$seed"/initrd.img* 2>/dev/null | head -1)"
+    fi
+  fi
+
+  # (2) live /boot 版本化文件
+  if [[ -z "$vmlinuz" ]] && ls /boot/vmlinuz-* >/dev/null 2>&1; then
     vmlinuz="$(ls -1 /boot/vmlinuz-* 2>/dev/null | head -1)"
     kver="${vmlinuz##*/vmlinuz-}"
     if [[ -f "/boot/initrd.img-$kver" ]]; then
@@ -136,15 +158,18 @@ seed_kernel_to_target() {
     fi
   fi
 
-  # (2) ISO 介质扁平名 vmlinuz / initrd.img
+  # (3) ISO 介质扁平名（live 启动用 · 装盘后必须 update-initramfs 重建）
   if [[ -z "$vmlinuz" && -n "$medium_boot" ]]; then
     if [[ -f "$medium_boot/vmlinuz" ]]; then
       vmlinuz="$medium_boot/vmlinuz"
     elif ls "$medium_boot"/vmlinuz-* >/dev/null 2>&1; then
       vmlinuz="$(ls -1 "$medium_boot"/vmlinuz-* 2>/dev/null | head -1)"
     fi
+  fi
+  if [[ -z "$initrd" && -n "$medium_boot" ]]; then
     if [[ -f "$medium_boot/initrd.img" ]]; then
       initrd="$medium_boot/initrd.img"
+      log "WARN: initrd 来自 ISO 介质扁平名（可能含 live 钩子）— 后续必须 update-initramfs 重建"
     elif [[ -n "$kver" && -f "$medium_boot/initrd.img-$kver" ]]; then
       initrd="$medium_boot/initrd.img-$kver"
     elif ls "$medium_boot"/initrd.img* >/dev/null 2>&1; then
@@ -152,26 +177,8 @@ seed_kernel_to_target() {
     fi
   fi
 
-  # (3) 烤盘 seed（始终在 squashfs 内）
-  local seed=/usr/lib/agentos-x/install-boot
-  if [[ -z "$vmlinuz" && -d "$seed" ]]; then
-    if [[ -f "$seed/vmlinuz" ]]; then
-      vmlinuz="$seed/vmlinuz"
-    elif ls "$seed"/vmlinuz-* >/dev/null 2>&1; then
-      vmlinuz="$(ls -1 "$seed"/vmlinuz-* 2>/dev/null | head -1)"
-    fi
-    if [[ -f "$seed/initrd.img" ]]; then
-      initrd="$seed/initrd.img"
-    elif ls "$seed"/initrd.img* >/dev/null 2>&1; then
-      initrd="$(ls -1 "$seed"/initrd.img* 2>/dev/null | head -1)"
-    fi
-    if [[ -f "$seed/KVER" ]]; then
-      kver="$(tr -d ' \n' < "$seed/KVER")"
-    fi
-  fi
-
-  [[ -n "$vmlinuz" && -f "$vmlinuz" ]] || die "找不到内核镜像（live /boot · ISO medium · install-boot seed 皆空）"
-  [[ -n "$initrd" && -f "$initrd" ]] || die "找不到 initrd（live /boot · ISO medium · install-boot seed 皆空）"
+  [[ -n "$vmlinuz" && -f "$vmlinuz" ]] || die "找不到内核镜像（install-boot seed · live /boot · ISO medium 皆空）"
+  [[ -n "$initrd" && -f "$initrd" ]] || die "找不到 initrd（install-boot seed · live /boot · ISO medium 皆空）"
 
   # 解析 kver：优先 seed/KVER、路径后缀、或 modules 目录
   if [[ -z "$kver" ]]; then
@@ -240,26 +247,43 @@ if [[ -f /etc/resolv.conf ]]; then
   cp -a /etc/resolv.conf "$TARGET/etc/resolv.conf" 2>/dev/null || true
 fi
 
+# Desktop 铁律：禁止 GRUB_TERMINAL=serial（无串口机器黑屏/卡死，表现为「装完进不了系统」）
 cat > "$TARGET/etc/default/grub" <<'GRUBDEF'
 GRUB_DEFAULT=0
-GRUB_TIMEOUT=2
+GRUB_TIMEOUT=3
 GRUB_DISTRIBUTOR="AgentOS X Desktop"
-GRUB_CMDLINE_LINUX_DEFAULT=""
-GRUB_CMDLINE_LINUX="quiet splash console=tty0"
-GRUB_TERMINAL="console serial"
-GRUB_SERIAL_COMMAND="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1"
+GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
+GRUB_CMDLINE_LINUX=""
+GRUB_TERMINAL_OUTPUT="console"
 GRUB_DISABLE_OS_PROBER=true
 GRUBDEF
+
+# setuid 硬门禁（装盘后必须可 sudo/pkexec；缺则拒绝装盘完成）
+if [[ -x /usr/local/lib/agentx/assert-rootfs-setuid.sh ]]; then
+  log "assert-rootfs-setuid on target..."
+  ROOTFS="$TARGET" REPAIR=1 bash /usr/local/lib/agentx/assert-rootfs-setuid.sh \
+    || die "assert-rootfs-setuid REPAIR 失败"
+  ROOTFS="$TARGET" REPAIR=0 bash /usr/local/lib/agentx/assert-rootfs-setuid.sh \
+    || die "assert-rootfs-setuid 失败 — 拒绝交付坏 sudo 盘"
+else
+  log "WARN: assert-rootfs-setuid.sh 不在 live 根 — 跳过（bake 必须烤入）"
+fi
+
+# BIOS grub-install 需要目标盘名（chroot 内可读）
+mkdir -p "$TARGET/tmp"
+echo "$DISK" > "$TARGET/tmp/agentos-install-disk"
 
 log "chroot: purge live-boot* → update-initramfs → grub-install → grub-mkconfig..."
 chroot "$TARGET" /bin/bash -eu <<'CHROOT'
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C
+unset TMPDIR TEMP TMP 2>/dev/null || true
+export TMPDIR=/tmp TEMP=/tmp TMP=/tmp
+mkdir -p /tmp
 
 # 5a) 去掉 live 行为：purge live-boot 全家 + 清残留配置
 # 禁止装完仍像 live（boot=live / live-boot hooks / casper）
 if command -v dpkg >/dev/null 2>&1; then
-  # 列出并 purge（包不存在不算失败）
   pkgs="$(dpkg-query -W -f='${Package}\n' 'live-boot*' 'live-tools*' 'live-config*' 'casper*' 2>/dev/null || true)"
   if [[ -n "${pkgs// }" ]]; then
     echo "[install-to-disk] purge live packages:"
@@ -271,37 +295,60 @@ if command -v dpkg >/dev/null 2>&1; then
     echo "[install-to-disk] no live-boot* packages registered (still scrub files)"
   fi
 fi
-# 文件级清扫（防止残留 hook 把 initramfs 做成 live）
 rm -rf /lib/live /var/lib/live /etc/live 2>/dev/null || true
 rm -f /etc/initramfs-tools/conf.d/live* 2>/dev/null || true
 rm -f /usr/share/initramfs-tools/hooks/live* 2>/dev/null || true
 rm -f /usr/share/initramfs-tools/scripts/live* 2>/dev/null || true
 rm -f /usr/share/initramfs-tools/scripts/boot-live* 2>/dev/null || true
-# casper 残留
 rm -rf /etc/casper.conf /usr/share/casper 2>/dev/null || true
 
-# 5b) 确认 /boot 有版本化内核
+# 5b) 确认 /boot 有版本化内核 + modules
 kcount="$(ls -1 /boot/vmlinuz-* 2>/dev/null | wc -l | tr -d ' ')"
 [[ "${kcount:-0}" -ge 1 ]] || { echo "[install-to-disk][ERR] chroot 内 /boot 无 vmlinuz-*" >&2; exit 1; }
-echo "[install-to-disk] /boot kernels:"
+KVER="$(ls -1 /boot/vmlinuz-* 2>/dev/null | head -1 | sed 's|.*/vmlinuz-||')"
+[[ -d "/lib/modules/$KVER" ]] || { echo "[install-to-disk][ERR] 无 /lib/modules/$KVER — 内核模块缺失，装盘后必无法启动" >&2; exit 1; }
+echo "[install-to-disk] /boot kernels + modules/$KVER OK"
 ls -la /boot/vmlinuz-* /boot/initrd.img-* 2>/dev/null || ls -la /boot/
 
-# 5c) 重建非 live initramfs（purge 之后 · 按 fstab 本地根）
-if command -v update-initramfs >/dev/null 2>&1; then
-  update-initramfs -c -k all 2>/dev/null \
-    || update-initramfs -u -k all 2>/dev/null \
-    || update-initramfs -c -k "$(ls /boot/vmlinuz-* | head -1 | sed 's|.*/vmlinuz-||')" \
-    || { echo "[install-to-disk][ERR] update-initramfs 失败" >&2; exit 1; }
-else
+# 5c) 重建非 live initramfs（硬失败 · 禁止沿用 live 介质 initrd）
+if ! command -v update-initramfs >/dev/null 2>&1; then
   echo "[install-to-disk][ERR] 无 update-initramfs" >&2
   exit 1
 fi
+rm -f "/boot/initrd.img-$KVER" /boot/initrd.img 2>/dev/null || true
+update-initramfs -c -k "$KVER" \
+  || { echo "[install-to-disk][ERR] update-initramfs -c -k $KVER 失败" >&2; exit 1; }
+[[ -s "/boot/initrd.img-$KVER" ]] || { echo "[install-to-disk][ERR] 重建后 initrd 为空/缺失" >&2; exit 1; }
+ln -sfn "initrd.img-$KVER" /boot/initrd.img
+# 拒绝 initrd 仍含 live-boot 脚本
+if command -v lsinitramfs >/dev/null 2>&1; then
+  if lsinitramfs "/boot/initrd.img-$KVER" 2>/dev/null | grep -Eiq 'scripts/live|live-boot|casper'; then
+    echo "[install-to-disk][ERR] 重建 initrd 仍含 live/casper 钩子" >&2
+    exit 1
+  fi
+fi
+echo "[install-to-disk] initramfs rebuilt (non-live) ✓"
 
-# 5d) GRUB EFI（removable · 免 NVRAM）
-grub-install --target=x86_64-efi --efi-directory=/boot/efi \
-  --boot-directory=/boot --bootloader-id=AgentOS --removable --no-nvram
+# 5d) GRUB：UEFI removable + 尝试 BIOS（桌面机不全是 EFI）
+GRUB_OK=0
+if [[ -d /sys/firmware/efi ]]; then
+  if grub-install --target=x86_64-efi --efi-directory=/boot/efi \
+    --boot-directory=/boot --bootloader-id=AgentOS --removable --no-nvram; then
+    GRUB_OK=1
+    echo "[install-to-disk] grub-install EFI OK"
+  fi
+fi
+# BIOS/CSM fallback（目标盘由外层注入 /tmp/agentos-install-disk）
+DISK_FOR_BIOS="$(cat /tmp/agentos-install-disk 2>/dev/null || true)"
+if [[ -n "$DISK_FOR_BIOS" ]] && command -v grub-install >/dev/null 2>&1; then
+  if grub-install --target=i386-pc --boot-directory=/boot "$DISK_FOR_BIOS" 2>/dev/null; then
+    GRUB_OK=1
+    echo "[install-to-disk] grub-install BIOS (i386-pc) OK → $DISK_FOR_BIOS"
+  fi
+fi
+[[ "$GRUB_OK" -eq 1 ]] || { echo "[install-to-disk][ERR] grub-install 全部失败（EFI+BIOS）" >&2; exit 1; }
 
-# 5e) grub.cfg · 必须 Found linux image
+# 5e) grub.cfg · 必须 Found linux image · 禁止 boot=live
 GRUB_OUT="$(grub-mkconfig -o /boot/grub/grub.cfg 2>&1)" || {
   echo "$GRUB_OUT"
   echo "[install-to-disk][ERR] grub-mkconfig 失败" >&2
@@ -312,7 +359,7 @@ echo "$GRUB_OUT" | grep -Eiq 'Found linux image' \
   || { echo "[install-to-disk][ERR] grub-mkconfig 未 Found linux image — /boot 内核未进 GRUB" >&2; exit 1; }
 echo "[install-to-disk] GRUB: Found linux image ✓"
 
-# 5f) 终态断言：无 live-boot 包、grub.cfg 无 boot=live
+# 5f) 终态断言
 if dpkg-query -W -f='${Package}\n' 'live-boot*' 2>/dev/null | grep -q .; then
   echo "[install-to-disk][ERR] purge 后仍有 live-boot* 包" >&2
   dpkg-query -W 'live-boot*' >&2 || true
@@ -322,7 +369,13 @@ if grep -Eiq 'boot=live|boot=casper' /boot/grub/grub.cfg 2>/dev/null; then
   echo "[install-to-disk][ERR] grub.cfg 仍含 boot=live/casper — 装完仍像 live" >&2
   exit 1
 fi
-echo "[install-to-disk] post-install: not-live ✓"
+# 装盘完成后禁用无人值守装盘 unit（装到磁盘后不应再可被误触发）
+systemctl disable agentx-autoinstall.service 2>/dev/null || true
+rm -f /etc/systemd/system/multi-user.target.wants/agentx-autoinstall.service 2>/dev/null || true
+mkdir -p /etc/agentx
+echo "installed=1" > /etc/agentx/install-to-disk.done
+date -u +%Y-%m-%dT%H:%M:%SZ >> /etc/agentx/install-to-disk.done
+echo "[install-to-disk] post-install: not-live · autoinstall disabled ✓"
 CHROOT
 
 # ── 6. 收尾 ────────────────────────────────────────────────────────────────────
@@ -330,5 +383,5 @@ sync
 for m in dev/pts dev proc sys run; do umount -lf "$TARGET/$m" 2>/dev/null || true; done
 umount -lf "$TARGET/boot/efi" 2>/dev/null || true
 umount -lf "$TARGET" 2>/dev/null || true
-log "完成：AgentOS X 桌面已装到 $DISK（内核已写入 /boot · live-boot 已 purge · GRUB Found linux）。"
-log "移除 ISO 后从磁盘 UEFI 启动即可。"
+log "完成：AgentOS X 桌面已装到 $DISK（seed 内核 · 非 live initrd · GRUB Found linux · setuid 过闸）。"
+log "移除 ISO 后从磁盘启动（UEFI 或 BIOS）。"
