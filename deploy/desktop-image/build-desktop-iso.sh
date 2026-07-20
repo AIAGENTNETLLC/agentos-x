@@ -479,6 +479,8 @@ do
   fi
 done
 AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.21}"
+# /opt/agentx must exist even when talk.html/web overlay skipped (mkdir was only in that branch)
+sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx/bin" "$WORK_DIR/rootfs/opt/agentx/web"
 echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/runtime.version" >/dev/null
 echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/version" >/dev/null
 sudo install -D -m 755 "$SELF_DIR/agentos-disable-ubuntu-update-surface.sh" \
