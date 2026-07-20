@@ -14,6 +14,26 @@ agentos-mutter
 agentos-gnome-shell
 # 材料/身份品牌包（os-release · greeter · 隐藏 Ubuntu 产品面）
 agentos-desktop-identity
+# shell/mutter 运行时共享库 + GIR（事故 2026-07-20：fat deb Depends 过瘦 → 装后 ldd 缺库）
+libeis1
+libei1
+libdisplay-info1
+libinput10
+libstartup-notification0
+libxcb-res0
+gir1.2-adw-1
+gir1.2-gtk-4.0
+gir1.2-accountsservice-1.0
+gir1.2-gdm-1.0
+gir1.2-gnomedesktop-4.0
+gir1.2-polkit-1.0
+gir1.2-upowerglib-1.0
+gir1.2-nm-1.0
+gir1.2-nma4-1.0
+gir1.2-soup-3.0
+gir1.2-webkit-6.0
+gsettings-desktop-schemas
+gstreamer1.0-pipewire
 # --- end shell stack ---
 gnome-session
 # ubuntu-session: 技术依赖可装；会话入口由 material-rebrand 隐藏 Ubuntu 名
@@ -28,6 +48,8 @@ policykit-1
 polkitd
 # accountsservice: GDM 读 Session= 钉死 agentos-x
 accountsservice
+# PAM modules used by gdm/login (accident: pam_gnome_keyring missing)
+libpam-gnome-keyring
 
 # extensions
 gnome-shell-extension-appindicator

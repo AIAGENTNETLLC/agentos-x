@@ -42,6 +42,20 @@ else
   echo "assert-desktop-base WARN: update surface paths not found (may be pre-adapt)" >&2
 fi
 
+# Product shell must resolve dynamic libs (2026-07-20: thin Depends → install boots but shell dead)
+_gs="$(P /usr/bin/gnome-shell)"
+if [ -x "$_gs" ]; then
+  if command -v ldd >/dev/null 2>&1 || [ -x /usr/bin/ldd ]; then
+    _miss=$(ldd "$_gs" 2>/dev/null | grep 'not found' || true)
+    if [ -n "$_miss" ]; then
+      fail "gnome-shell ldd missing libs (agentos-gnome-shell Depends/package-set incomplete):"
+      echo "$_miss" >&2
+    fi
+  fi
+else
+  fail "missing /usr/bin/gnome-shell (agentos-gnome-shell not installed in rootfs)"
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   exit 1
 fi
