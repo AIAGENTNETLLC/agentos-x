@@ -3,9 +3,28 @@
 > **真源 = 本仓** `AgentOS X/agentos-x`（独立 git · REPO_NAV）。  
 > monorepo `产品线/AGENT X/代码/deploy` 仅为历史镜像，**不要**再当烤盘主改点。  
 > 宇上 iso-bake 是 **执行工作区**，禁止热改副本当完成。  
-> **技能：** `agentnet-iso-bake`（含 **§0′ 烤前 PRE-FLIGHT**）+ 合盘前 `agentnet-ota-pack-publish`。  
+> **技能：** `agentnet-iso-bake`（烤前 PRE-FLIGHT）+ **`agentnet-ota-pack-publish`（先 tip 打 OTA）**。  
 > **薄 agentx（~23MB、无 `--package`）进 ISO = 整盘废**。  
-> **无 PRE-FLIGHT 开烤 = 工程违规 / 禁止 PASS**（点火前检查，不是炸后验收）。
+> **无 PRE-FLIGHT 开烤 = 工程违规 / 禁止 PASS**。
+
+## 同源三角（强制 · 2026-07-20）
+
+> monorepo 真源：`delivery/DECISION_源码_OTA_ISO_同源三角_口径统一_2026-07-20.md`  
+> + `delivery/SOP_AgentOS_X_OTA与ISO同源同步_2026-07-18.md`
+
+```text
+源码 tip（本仓 agentos-x + AgentOS-Sources）  ← 父
+        │
+        ├─► 本发 OTA：从 tip 打 agentx-{V}.tar.gz（GATE · 签 · 可选 CDN）
+        │
+        └─► 本发 ISO：合入 同一 tip + 同一 agentx-{V}.tar.gz
+```
+
+| 禁止 | 正确 |
+|------|------|
+| 扫宇 `agentx-*.tar.gz` 取文件名最新 | 先 tip 打本发 V 包，再 bake |
+| OTA 与 ISO 用不同 tip | 同一交付窗口同一 SHA 坐标 |
+| CDN latest 当「本发 tip」 | latest = 公网已发；本发可先本地打包装盘 |
 
 ## 路径（本机 · REPO_NAV）
 
@@ -15,39 +34,36 @@
 | Sources UI 元库 | `/Users/kentlee/project/AgentOS X/AgentOS-Sources` |
 | monorepo brand / IM 产物 | `/Users/kentlee/project/brand` · `产品线/IM产品/...` |
 | 宇 agentos-x | `/srv/agentnet-data/src/agentos-x` |
-| 宇 OTA 包 | `/srv/agentnet-data/dev/ota-build/agentx-{V}.tar.gz` |
+| 宇 **本发** OTA 包 | `/srv/agentnet-data/dev/ota-build/agentx-{V}.tar.gz`（**V=本发**） |
 
 ## 关键脚本
 
 | 脚本 | 职责 |
 |------|------|
-| **`../gates/preflight-desktop-iso-bake.sh`** | **烤前硬门禁 P0–P11 · 缺一禁烤**（`build-desktop-iso` **[0-preflight]** 强制调用） |
-| `build-desktop-iso.sh` | Desktop ISO；**[0-preflight]** · **[2b] 桌面底座** · **[6d] 双轨 OTA** · **[6e] setuid** |
-| `desktop-base/install-agentos-desktop-base.sh` | **[2b] 入口**：显式包清单 + adapt（**禁** ubuntu-desktop meta） |
-| `assert-rootfs-setuid.sh` | setuid/sudoers assert+repair |
-| `apply-ota-package-into-rootfs.sh` | 双轨 OTA 合进 rootfs（**先 base 穿透再 UI**） |
-| `install-to-disk.sh` | live→裸盘（seed 优先 · 禁 GRUB serial · setuid · 非 live initrd） |
-| `privileged-settings.sh` | 本机特权（含 ota-apply） |
-| `../ota/build_runtime_ui_ota.sh` | 打 agentx-runtime tar（**含真 base/**） |
-| `../ota/base-apply.sh` | OTA 底座穿透：base-security + desktop-base |
-| `../server-image/build-server-iso.sh` | Server；**[4s] setuid** |
+| **`../gates/preflight-desktop-iso-bake.sh`** | **烤前硬门禁 P0–P11**；P3=**本发** OTA 包 |
+| `build-desktop-iso.sh` | Desktop ISO；**[0-preflight]** · **[6d] 合本发 OTA** · **[6e] setuid** |
+| `desktop-base/install-agentos-desktop-base.sh` | 显式包清单 + adapt（禁 ubuntu-desktop meta） |
+| `assert-rootfs-setuid.sh` | setuid/sudoers |
+| `apply-ota-package-into-rootfs.sh` | **本发** OTA 合进 rootfs |
+| `install-to-disk.sh` | live→裸盘（seed 优先 · 禁 GRUB serial · setuid） |
+| `../ota/build_runtime_ui_ota.sh` | **从 tip 打** agentx-runtime tar |
 
-**决策：** monorepo `delivery/DECISION_AgentOS_X_桌面底座自造与OTA穿透底座_2026-07-20.md`  
-**技能全文 P0–P11 模块表：** `agentnet-iso-bake` §0′.2  
-**GRUB 铁律：** ISO `grub.cfg` 必须 `search --file /boot/vmlinuz`（hybrid EFI 小分区无内核）；烤后 [9b] 验 ISO 内文件。
+**技能全文：** `agentnet-iso-bake` §0′ · 同源三角。  
+**GRUB：** ISO `grub.cfg` 必须 `search --file /boot/vmlinuz`（hybrid EFI）。
 
 ## 开烤顺序（强制）
 
 ```bash
-# 0) Sources 必须远端 tip（preflight 会 fetch 校验）
-#    git -C AgentOS-Sources fetch origin && git -C AgentOS-Sources checkout main && git -C AgentOS-Sources reset --hard origin/main
-# 1) 烤前预检 — FAIL 则禁止 debootstrap
-export AGENTOS_RUNTIME_VERSION=… AGENTOS_OTA_PACKAGE=…/agentx-….tar.gz
-export AGENTX_BINARY=… AGENTX_API_BINARY=… IM_DESKTOP_APP_BINARY=…  # Linux ELF
-export AGENTOS_SOURCES=…/AgentOS-Sources   # HEAD 必须 = origin/main tip · 工作树 clean
+# 0) 钉 tip：agentos-x + AgentOS-Sources（远端 tip · clean）
+# 1) 从 tip 打 本发 OTA（agentnet-ota-pack-publish）→ agentx-{V}.tar.gz GATE
+# 2) preflight — 只认本发 V + 本发包
+export AGENTOS_RUNTIME_VERSION=V
+export AGENTOS_OTA_PACKAGE=/srv/agentnet-data/dev/ota-build/agentx-V.tar.gz
+export AGENTX_BINARY=… AGENTX_API_BINARY=… IM_DESKTOP_APP_BINARY=…  # FULL / Linux ELF
+export AGENTOS_SOURCES=…/AgentOS-Sources   # HEAD = 远端 tip
 bash ../gates/preflight-desktop-iso-bake.sh   # 必须 PREFLIGHT_PASS
 
-# 2) bake（内含第二次 [0-preflight]）
+# 3) bake（内含第二次 [0-preflight] · 合入同一 OTA 包）
 bash build-desktop-iso.sh /path/out.iso
 ```
 
@@ -56,13 +72,6 @@ bash build-desktop-iso.sh /path/out.iso
 - **禁止** `chown -R agentx` 整棵 rootfs / iso-bake/work/*
 - **允许** 仅 `/opt/agentx` · `/home/agentx`
 - bake 末：`REPAIR=1` 再 `REPAIR=0` assert，失败 **exit 1**
-
-## 双轨
-
-1. 先用 `deploy/ota/build_runtime_ui_ota.sh` 打 **FULL** agentx OTA 包（Sources 默认新路径）  
-2. **preflight PASS**  
-3. `AGENTOS_OTA_PACKAGE=... AGENTOS_RUNTIME_VERSION=…` 再 bake  
-4. [6d] 必须 PASS：ota helpers + CC + settings-panel-system-ota  
 
 ## 验证
 

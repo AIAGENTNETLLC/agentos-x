@@ -5,14 +5,25 @@
 # 必须在 debootstrap / rm -rf WORK_DIR 之前全部 PASS。
 # 任一 FAIL → exit 1 · 禁止开烤。
 #
+# ── 同源三角（强制 · 2026-07-20）────────────────────────────────────────────
+#   源码 tip 是父；OTA 与 ISO 是同一交付的两个孩子。
+#   AGENTOS_OTA_PACKAGE = 本发从 tip 打出的 agentx-{V}.tar.gz
+#   AGENTOS_RUNTIME_VERSION = 本发 V（与包名/META 一致）
+#   禁止：扫盘取「文件名最新 tar」当本发；禁止 OTA 与 bake tip 脱节。
+#   真源：monorepo delivery/DECISION_源码_OTA_ISO_同源三角_口径统一_2026-07-20.md
+#         + SOP_AgentOS_X_OTA与ISO同源同步_2026-07-18.md
+#
 # 用法:
+#   # 先 tip 打 OTA，再：
+#   export AGENTOS_RUNTIME_VERSION=V
+#   export AGENTOS_OTA_PACKAGE=/path/to/agentx-V.tar.gz   # 本发包
 #   bash deploy/gates/preflight-desktop-iso-bake.sh
 #   # 或由 build-desktop-iso.sh [0-preflight] 自动调用
 #
 # 环境变量（与 bake 相同）:
-#   AGENTX_BINARY · AGENTX_API_BINARY · AGENTOS_OTA_PACKAGE
-#   AGENTOS_RUNTIME_VERSION · AGENTOS_SHELL_STACK_DEB_DIR
-#   AGENTOS_SOURCES · IM_DESKTOP_APP_BINARY · CONTROL_CENTER_PAYLOAD
+#   AGENTX_BINARY · AGENTX_API_BINARY · AGENTOS_OTA_PACKAGE（本发）
+#   AGENTOS_RUNTIME_VERSION（本发 V）· AGENTOS_SHELL_STACK_DEB_DIR
+#   AGENTOS_SOURCES（远端 tip · clean）· IM · CONTROL_CENTER_PAYLOAD
 #   BUILD_DIR · SELF_DIR（可选）
 #
 # 禁止: ALLOW_SKIP_PREFLIGHT=1 跳过（仅 kent 明文授权事故恢复时可设 · 仍打日志）
@@ -176,15 +187,16 @@ else
   bad "agentx-api missing (${AGENTX_API_BINARY:-unset})"
 fi
 
-# ── P3 · 双轨 OTA 包 ───────────────────────────────────────────────────────
-echo "--- P3 dual-track OTA package ---"
+# ── P3 · 本发双轨 OTA 包（同源三角 · 非盘上随便一个 tar）──────────────────
+echo "--- P3 dual-track OTA package (this-release only) ---"
 if [ -z "${AGENTOS_RUNTIME_VERSION:-}" ]; then
-  bad "AGENTOS_RUNTIME_VERSION unset — refuse bake without explicit version stamp"
+  bad "AGENTOS_RUNTIME_VERSION unset — 必须显式本发 version（禁止猜盘上最新 tar）"
 else
-  ok "AGENTOS_RUNTIME_VERSION=$AGENTOS_RUNTIME_VERSION"
+  ok "AGENTOS_RUNTIME_VERSION=$AGENTOS_RUNTIME_VERSION（本发 V）"
 fi
 
 _OTA="${AGENTOS_OTA_PACKAGE:-}"
+# 仅允许按 本发 V 解析固定路径 — 禁止 ls 目录取 max 文件名
 if [ -z "$_OTA" ] && [ -n "${AGENTOS_RUNTIME_VERSION:-}" ]; then
   for _c in \
     "/srv/agentnet-data/dev/ota-build/agentx-${AGENTOS_RUNTIME_VERSION}.tar.gz" \
@@ -194,14 +206,37 @@ if [ -z "$_OTA" ] && [ -n "${AGENTOS_RUNTIME_VERSION:-}" ]; then
   done
 fi
 if [ -n "$_OTA" ] && [ -f "$_OTA" ]; then
-  _osz=$(stat -c%s "$_OTA" 2>/dev/null || stat -f%z "$_OTA" 2>/dev/null || echo 0)
-  if [ "$_osz" -gt 10000000 ]; then
-    ok "OTA package $_OTA ($_osz bytes)"
+  _base=$(basename "$_OTA")
+  # 包名必须含本发 version（防指错库存包）
+  if [ -n "${AGENTOS_RUNTIME_VERSION:-}" ] && [[ "$_base" != *"${AGENTOS_RUNTIME_VERSION}"* ]]; then
+    bad "OTA basename $_base 不含 AGENTOS_RUNTIME_VERSION=$AGENTOS_RUNTIME_VERSION — 必须本发同源包"
   else
-    bad "OTA package too small $_osz — $_OTA"
+    _osz=$(stat -c%s "$_OTA" 2>/dev/null || stat -f%z "$_OTA" 2>/dev/null || echo 0)
+    if [ "$_osz" -gt 10000000 ]; then
+      ok "本发 OTA package $_OTA ($_osz bytes)"
+      # 若包内有 META.json，version 必须 = 本发 V
+      _meta_ver=""
+      if command -v tar >/dev/null 2>&1; then
+        _meta_ver=$(tar -xOf "$_OTA" META.json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+        if [ -z "$_meta_ver" ]; then
+          _meta_ver=$(tar -xOf "$_OTA" ./META.json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+        fi
+      fi
+      if [ -n "$_meta_ver" ]; then
+        if [ "$_meta_ver" = "${AGENTOS_RUNTIME_VERSION}" ]; then
+          ok "OTA META.json version=$_meta_ver == 本发 V"
+        else
+          bad "OTA META version=$_meta_ver != AGENTOS_RUNTIME_VERSION=$AGENTOS_RUNTIME_VERSION（非本发同源）"
+        fi
+      else
+        warn "OTA 包内无 META.json version 可读 — 请确认该包确由本发 tip 打出"
+      fi
+    else
+      bad "OTA package too small $_osz — $_OTA"
+    fi
   fi
 else
-  bad "AGENTOS_OTA_PACKAGE missing — dual-track bake requires GATE'd agentx-*.tar.gz"
+  bad "本发 OTA 包缺失 — 须先 tip 打 agentx-\${AGENTOS_RUNTIME_VERSION}.tar.gz，再设 AGENTOS_OTA_PACKAGE（禁止用无关库存 tar）"
 fi
 
 # ── P4 · shell / identity debs ─────────────────────────────────────────────
