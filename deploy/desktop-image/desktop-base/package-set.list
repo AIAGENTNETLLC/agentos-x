@@ -8,28 +8,32 @@
 
 # session / display
 gdm3
-# --- shell stack PRODUCT (W3) ---
-# Ubuntu compositor/shell 禁止作为产品路径（勿取消注释除非 bootstrap 模式）
-# gnome-shell
-# mutter
+# --- shell stack PRODUCT ---
+# Ubuntu compositor/shell 禁止作为产品路径
 agentos-mutter
 agentos-gnome-shell
+# 材料/身份品牌包（os-release · greeter · 隐藏 Ubuntu 产品面）
+agentos-desktop-identity
 # --- end shell stack ---
 gnome-session
+# ubuntu-session: 技术依赖可装；会话入口由 material-rebrand 隐藏 Ubuntu 名
 ubuntu-session
 gnome-settings-daemon
-# stock settings still present for panels; product entry redirects via agentos-control-center
+# stock settings panels; product entry redirects via agentos-control-center
 gnome-control-center
 dbus-user-session
 libpam-systemd
 policykit-1
 polkitd
 
-# extensions (Depends: gnome-shell version window — satisfied by versioned Provides on agentos-gnome-shell)
+# extensions
 gnome-shell-extension-appindicator
 gnome-shell-extension-desktop-icons-ng
 gnome-shell-extension-ubuntu-dock
 gnome-shell-extension-ubuntu-tiling-assistant
+
+# 明确不装（若被推荐带入，adapt 会隐藏）：
+# ubuntu-docs ubuntu-wallpapers ubuntu-report update-manager
 
 # desktop apps (minimal product set · 非 Ubuntu 全家桶元包)
 gnome-terminal

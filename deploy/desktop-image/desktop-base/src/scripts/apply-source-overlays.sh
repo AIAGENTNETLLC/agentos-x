@@ -111,13 +111,17 @@ else
   echo "  WARN dconf update skipped" >&2
 fi
 
-# ── 6) Login brand: AgentOS logo (replace Ubuntu greeter / pixmaps / plymouth) ─
-if [ -f "$SRC/scripts/apply-login-brand.sh" ]; then
+# ── 6) 材料包/依赖面自主品牌化（os-release · session · docs · login logo）──
+if [ -f "$SRC/scripts/apply-material-rebrand.sh" ]; then
+  export ROOTFS="${ROOTFS:-}"
+  bash "$SRC/scripts/apply-material-rebrand.sh"
+  echo "  OK material rebrand (identity + login + hide Ubuntu product surface)"
+elif [ -f "$SRC/scripts/apply-login-brand.sh" ]; then
   export ROOTFS="${ROOTFS:-}"
   bash "$SRC/scripts/apply-login-brand.sh"
-  echo "  OK login brand AgentOS (not Ubuntu)"
+  echo "  OK login brand only (WARN: full material rebrand script missing)"
 else
-  echo "  ERR missing apply-login-brand.sh" >&2
+  echo "  ERR missing apply-material-rebrand / apply-login-brand" >&2
   exit 1
 fi
 
