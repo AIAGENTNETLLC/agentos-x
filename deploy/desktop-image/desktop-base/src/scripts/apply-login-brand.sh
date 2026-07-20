@@ -62,38 +62,29 @@ banner-message-enable=true
 banner-message-text='AgentOS X'
 EOF
 
-# gdm dconf profile — system-db:gdm MUST be last (highest priority).
-# Ubuntu default puts file-db greeter-dconf-defaults last → overrides AgentOS logo.
-mkdir -p "$(R /etc/dconf/profile)"
+# gdm dconf profile: ONLY system-db:gdm (compiled from /etc/dconf/db/gdm.d/*).
+# Do NOT list file-db greeter-dconf-defaults as text (must be gvdb binary; text breaks greeter).
+mkdir -p "$(R /etc/dconf/profile)" "$(R /etc/dconf/db/gdm.d/locks)"
 cat >"$(R /etc/dconf/profile/gdm)" <<'EOF'
 user-db:user
-file-db:/usr/share/gdm/greeter-dconf-defaults
 system-db:gdm
 EOF
 
-# Also rewrite stock greeter-dconf-defaults so any reader of that file sees AgentOS
-GREETER_DEF="$(R /usr/share/gdm/greeter-dconf-defaults)"
-if [ -f "$GREETER_DEF" ] || [ -d "$(dirname "$GREETER_DEF")" ]; then
-  if [ -f "$GREETER_DEF" ] && [ ! -f "${GREETER_DEF}.ubuntu-bak" ]; then
-    cp -a "$GREETER_DEF" "${GREETER_DEF}.ubuntu-bak" 2>/dev/null || true
-  fi
-  cat >"$GREETER_DEF" <<'EOF'
-# AgentOS X greeter defaults (replaces Ubuntu stock)
-[org/gnome/login-screen]
-logo='/usr/share/agentos-x/desktop-base/brand/mark-flat-512.png'
-banner-message-enable=true
-banner-message-text='AgentOS X'
-
-[org/gnome/desktop/interface]
-color-scheme='prefer-dark'
-gtk-theme='Yaru-dark'
-icon-theme='Yaru'
-
-[org/gnome/desktop/background]
-picture-options='none'
-primary-color='#0C0B0A'
-secondary-color='#0C0B0A'
+# Lock logo keys so session cannot override back to Ubuntu
+cat >"$(R /etc/dconf/db/gdm.d/locks/00-agentos-logo)" <<'EOF'
+/org/gnome/login-screen/logo
+/org/gnome/login-screen/banner-message-enable
+/org/gnome/login-screen/banner-message-text
 EOF
+
+# Neutralize stock greeter-dconf-defaults if present (backup binary, don't write text as gvdb)
+GREETER_DEF="$(R /usr/share/gdm/greeter-dconf-defaults)"
+if [ -f "$GREETER_DEF" ] && [ ! -f "${GREETER_DEF}.ubuntu-bak" ]; then
+  cp -a "$GREETER_DEF" "${GREETER_DEF}.ubuntu-bak" 2>/dev/null || true
+fi
+# remove broken text file if we wrote one earlier; greeter uses system-db:gdm only
+if [ -f "$GREETER_DEF" ] && ! file "$GREETER_DEF" 2>/dev/null | grep -qi 'GVariant\|data'; then
+  rm -f "$GREETER_DEF"
 fi
 
 # Replace well-known Ubuntu / vendor logo paths (divert style overwrite for product)
