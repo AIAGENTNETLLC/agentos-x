@@ -8,6 +8,8 @@ OUT="${AGENTOS_SHELL_STACK_OUT:-/srv/agentnet-data/dev/debs/agentos-shell-stack}
 WORK="${AGENTOS_SHELL_STACK_WORK:-$OUT/work}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 8)}"
 SUITE="${SUITE:-noble}"
+# Packaging revision suffix: +agentos.N (bump when control/Provides change)
+AGENTOS_REV="${AGENTOS_SHELL_STACK_REV:-3}"
 
 MUTTER_CONFLICTS="mutter,libmutter-14-0,libmutter-14-dev,libmutter-test-14,mutter-common,mutter-common-bin,mutter-14-tests,gir1.2-mutter-14"
 GNOME_SHELL_CONFLICTS="gnome-shell,gnome-shell-common"
@@ -69,6 +71,23 @@ build_meson() {
   )
 }
 
+# Build versioned Provides list: "name (= ver), name2 (= ver)"
+# Required so reverse-deps like gdm3 (Depends: gnome-shell (>= 3.37.90)) resolve.
+versioned_provides() {
+  local ver="$1"
+  shift
+  local first=1 p
+  for p in "$@"; do
+    if [ "$first" -eq 1 ]; then
+      printf '%s (= %s)' "$p" "$ver"
+      first=0
+    else
+      printf ', %s (= %s)' "$p" "$ver"
+    fi
+  done
+  printf '\n'
+}
+
 pack_deb() {
   local name="$1" version="$2" conflicts="$3" provides="$4" depends="$5" destdir="$6" desc="$7"
   local pkgdir="$OUT/pkg-$name"
@@ -78,6 +97,7 @@ pack_deb() {
   # product stamp
   mkdir -p "$pkgdir/usr/share/doc/$name"
   printf '%s\n' "$desc" >"$pkgdir/usr/share/doc/$name/README.AgentOS"
+  # provides already versioned by caller (versioned_provides)
   cat >"$pkgdir/DEBIAN/control" <<EOF
 Package: $name
 Version: $version
@@ -92,6 +112,7 @@ Provides: $provides
 Description: $desc
  AgentOS X self-built package. Long-term product does not follow Ubuntu
  deb names for compositor/shell. Built on Yu from forked upstream sources.
+ Versioned Provides so gdm3/ubuntu-session (Depends: gnome-shell (>= …)) resolve.
 EOF
   # postinst: compile schemas if present
   cat >"$pkgdir/DEBIAN/postinst" <<'EOF'
@@ -107,6 +128,7 @@ EOF
   chmod 755 "$pkgdir/DEBIAN/postinst"
   dpkg-deb --build "$pkgdir" "$OUT/${name}_${version}_amd64.deb"
   log "built $OUT/${name}_${version}_amd64.deb"
+  log "  Provides: $provides"
 }
 
 # --- mutter ---
@@ -117,15 +139,16 @@ build_meson "$MUT_SRC"
 # install product stamp into destdir
 mkdir -p "$MUT_SRC/destdir/usr/share/agentos-x/shell-stack"
 echo "agentos-mutter" >"$MUT_SRC/destdir/usr/share/agentos-x/shell-stack/product"
-MUT_VER="46.2-1ubuntu0.24.04.16+agentos.2"
+MUT_VER="46.2-1ubuntu0.24.04.16+agentos.${AGENTOS_REV}"
 if [ -f "$MUT_SRC/debian/changelog" ]; then
   U=$(cd "$MUT_SRC" && dpkg-parsechangelog -S Version 2>/dev/null || true)
   # strip any prior +agentos.* then append once
   U="${U%%+agentos*}"
-  [ -n "$U" ] && MUT_VER="${U}+agentos.2"
+  [ -n "$U" ] && MUT_VER="${U}+agentos.${AGENTOS_REV}"
 fi
+MUT_PROVIDES=$(versioned_provides "$MUT_VER" mutter libmutter-14-0 mutter-common mutter-common-bin)
 pack_deb "agentos-mutter" "$MUT_VER" "$MUTTER_CONFLICTS" \
-  "mutter,libmutter-14-0,mutter-common,mutter-common-bin" \
+  "$MUT_PROVIDES" \
   "libc6,libglib2.0-0t64,libgtk-3-0t64,libwayland-server0,libx11-6,libgraphene-1.0-0,libjson-glib-1.0-0" \
   "$MUT_SRC/destdir" \
   "AgentOS compositor (fork of mutter)"
@@ -137,14 +160,16 @@ log "building $GS_SRC"
 build_meson "$GS_SRC"
 mkdir -p "$GS_SRC/destdir/usr/share/agentos-x/shell-stack"
 echo "agentos-gnome-shell" >"$GS_SRC/destdir/usr/share/agentos-x/shell-stack/product-shell"
-GS_VER="46.0-0ubuntu6~24.04.14+agentos.2"
+GS_VER="46.0-0ubuntu6~24.04.14+agentos.${AGENTOS_REV}"
 if [ -f "$GS_SRC/debian/changelog" ]; then
   U=$(cd "$GS_SRC" && dpkg-parsechangelog -S Version 2>/dev/null || true)
   U="${U%%+agentos*}"
-  [ -n "$U" ] && GS_VER="${U}+agentos.2"
+  [ -n "$U" ] && GS_VER="${U}+agentos.${AGENTOS_REV}"
 fi
+# Versioned Provides: satisfies gdm3 Depends: gnome-shell (>= 3.37.90)
+GS_PROVIDES=$(versioned_provides "$GS_VER" gnome-shell gnome-shell-common)
 pack_deb "agentos-gnome-shell" "$GS_VER" "$GNOME_SHELL_CONFLICTS" \
-  "gnome-shell,gnome-shell-common" \
+  "$GS_PROVIDES" \
   "agentos-mutter,libc6,libglib2.0-0t64,libgtk-4-1,libgjs0g,gir1.2-glib-2.0" \
   "$GS_SRC/destdir" \
   "AgentOS desktop shell (fork of gnome-shell)"
@@ -153,7 +178,7 @@ pack_deb "agentos-gnome-shell" "$GS_VER" "$GNOME_SHELL_CONFLICTS" \
 cat >"$OUT/install-agentos-shell-stack.sh" <<'EOF'
 #!/usr/bin/env bash
 # Install agentos-mutter + agentos-gnome-shell replacing Ubuntu packages cleanly.
-# Then reinstall reverse-deps (gdm3/session/extensions) that were removed with Ubuntu shell.
+# Requires versioned Provides on agentos-gnome-shell so gdm3 apt-resolves without force.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 export DEBIAN_FRONTEND=noninteractive
@@ -161,6 +186,12 @@ MUT=$(ls "$DIR"/agentos-mutter_*+agentos.*.deb 2>/dev/null | sort -V | tail -1)
 GS=$(ls "$DIR"/agentos-gnome-shell_*+agentos.*.deb 2>/dev/null | sort -V | tail -1)
 [ -n "$MUT" ] && [ -n "$GS" ] || { echo "missing agentos debs in $DIR"; exit 1; }
 echo "Installing $MUT + $GS"
+# Prefer agentos Provides over reinstalling Ubuntu gnome-shell/mutter
+cat >/etc/apt/preferences.d/99-agentos-shell-stack.pref <<'PREF'
+Package: gnome-shell gnome-shell-common mutter mutter-common mutter-common-bin libmutter-14-0 libmutter-14-dev libmutter-test-14 mutter-14-tests gir1.2-mutter-14
+Pin: release *
+Pin-Priority: -1
+PREF
 apt-get remove -y --purge \
   mutter libmutter-14-0 libmutter-14-dev libmutter-test-14 \
   mutter-common mutter-common-bin mutter-14-tests gir1.2-mutter-14 \
@@ -168,16 +199,17 @@ apt-get remove -y --purge \
   2>/dev/null || true
 dpkg -i "$MUT" "$GS"
 apt-get -f install -y || true
-# Restore login stack (depends on Provides: gnome-shell)
+# gdm3 / session should resolve via versioned Provides: gnome-shell (= …)
 apt-get install -y --no-install-recommends \
   gdm3 ubuntu-session \
   gnome-shell-extension-appindicator \
   gnome-shell-extension-desktop-icons-ng \
   gnome-shell-extension-ubuntu-dock \
-  gnome-shell-extension-ubuntu-tiling-assistant \
-  2>/dev/null || true
+  gnome-shell-extension-ubuntu-tiling-assistant
 systemctl enable gdm3 2>/dev/null || true
 dpkg -l agentos-mutter agentos-gnome-shell gdm3 ubuntu-session
+# show Provides satisfied
+apt-cache show agentos-gnome-shell 2>/dev/null | grep -E '^Provides:' || dpkg-deb -I "$GS" | grep Provides
 echo "install-agentos-shell-stack: done"
 EOF
 chmod 755 "$OUT/install-agentos-shell-stack.sh"

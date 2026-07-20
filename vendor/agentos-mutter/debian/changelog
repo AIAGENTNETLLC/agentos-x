@@ -1,3 +1,10 @@
+agentos-mutter (46.2-1ubuntu0.24.04.16+agentos.3) UNRELEASED; urgency=medium
+
+  * +agentos.3: versioned Provides for mutter stack virtual packages.
+  * Full Conflicts/Replaces Ubuntu mutter/lib/common/gir packages.
+
+ -- AgentNet <dev@aiagentnet.cloud>  Sun, 20 Jul 2026 10:00:00 +0000
+
 agentos-mutter (0.0.0-agentos.0) UNRELEASED; urgency=medium
 
   * Skeleton packaging only. First real upstream pin after Yu bootstrap.

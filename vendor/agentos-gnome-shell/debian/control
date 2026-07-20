@@ -12,8 +12,11 @@ Architecture: any
 Depends: agentos-mutter, ${shlibs:Depends}, ${misc:Depends}
 Conflicts: gnome-shell, gnome-shell-common
 Replaces: gnome-shell, gnome-shell-common
-Provides: gnome-shell, gnome-shell-common
+# Versioned Provides required: gdm3 Depends: gnome-shell (>= 3.37.90)
+# Fat pack script substitutes concrete Version; template shows shape:
+Provides: gnome-shell (= ${binary:Version}), gnome-shell-common (= ${binary:Version})
 Description: AgentOS desktop shell (fork of gnome-shell)
  AgentOS X GNOME Shell. Product package agentos-gnome-shell; long-term not
  the Ubuntu gnome-shell deb. Fat package replaces shell + shell-common for
- clean install. Depends on agentos-mutter.
+ clean install. Depends on agentos-mutter. Versioned Provides for gdm3.
+
