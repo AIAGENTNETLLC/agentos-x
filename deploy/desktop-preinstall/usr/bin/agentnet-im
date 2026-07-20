@@ -99,12 +99,12 @@ if full="$(find_full_client)"; then
   exec "${full}" "$@"
 fi
 
-# Fallback only: transitional HTML (not formal DoD)
-SURFACE="/usr/share/agentnet-im/avatar-field.html"
-if [[ -f "${SURFACE}" ]] && command -v xdg-open >/dev/null 2>&1; then
-  echo "warning: agentnet-im-app missing; opening HTML fallback" >&2
-  exec xdg-open "file://${SURFACE}"
+# HTML fallback FORBIDDEN as product path (DECISION 2026-07-19).
+MSG="未安装原生 IM（Linux x86_64 agentnet-im-app）。禁止 HTML 壳顶替。"
+if command -v zenity >/dev/null 2>&1; then
+  zenity --error --width=420 --title="IM" --text="${MSG}" 2>/dev/null || true
+elif command -v notify-send >/dev/null 2>&1; then
+  notify-send -u critical "IM" "${MSG}"
 fi
-
-echo "agentnet-im-app not installed; bake requires Linux x86_64 agentnet-im-app" >&2
+echo "agentnet-im-app not installed; bake requires Linux x86_64 ELF agentnet-im-app" >&2
 exit 127

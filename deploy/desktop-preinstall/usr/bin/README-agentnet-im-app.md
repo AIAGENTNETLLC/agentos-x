@@ -1,10 +1,28 @@
 # agentnet-im-app staging
 
-This directory must contain the **full** IM Desktop binary `agentnet-im-app`.
+| 字段 | 值 |
+|------|-----|
+| 产品 | AgentNet IM Desktop **1.0.0** |
+| 架构 | **Linux x86_64 ELF only** |
+| 源码 | monorepo `产品线/IM产品/代码/clients/linux-desktop` |
+| 栈 | `im-desktop-core` + `im-desktop-app` (eframe/egui) |
 
-- **Bake on Yu (Linux x86_64)**: build  
-  `产品线/IM产品/代码/clients/linux-desktop` → `target/release/agentnet-im-app`  
-  then either place here or pass `IM_DESKTOP_APP_BINARY=...` to `install-im-desktop.sh` / `build-desktop-iso.sh`.
-- **Dev host (macOS)**: may hold a host-arch binary for structural packaging checks; **do not** ship macOS Mach-O into Linux ISO — rebuild on Yu.
+## 构建（宇）
 
-`install-im-desktop.sh <rootfs>` is the single install entry used by Desktop ISO bake.
+```bash
+cd /srv/agentnet-data/ws/agent-build/im-linux-desktop   # rsync monorepo path
+export CARGO_TARGET_DIR=/srv/agentnet-data/ws/agent-build/im-linux-desktop-target
+cargo test -p im-desktop-core
+cargo build -p im-desktop-app --release
+install -m 0755 $CARGO_TARGET_DIR/release/agentnet-im-app \
+  …/agentos-x/deploy/desktop-preinstall/usr/bin/agentnet-im-app
+file …/agentnet-im-app   # must be ELF x86-64
+```
+
+## 禁止
+
+- 将 macOS **Mach-O** 烤进 Linux ISO  
+- HTML `avatar-field.html` 作为正式完成态  
+- `agentx.html` / WebKit Talk 壳  
+
+`install-im-desktop.sh <rootfs> [binary]` 由 Desktop ISO bake `[3im]` 调用。

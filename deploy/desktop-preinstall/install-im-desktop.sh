@@ -25,6 +25,17 @@ if [[ -z "${APP_BIN}" || ! -x "${APP_BIN}" ]]; then
   echo "ERR: agentnet-im-app binary missing. Set IM_DESKTOP_APP_BINARY or stage under ${SELF_DIR}/usr/bin/agentnet-im-app" >&2
   exit 1
 fi
+# Refuse macOS Mach-O / non-ELF (Linux ISO only)
+if command -v file >/dev/null 2>&1; then
+  if file -b "${APP_BIN}" 2>/dev/null | grep -qi 'Mach-O'; then
+    echo "ERR: agentnet-im-app is Mach-O — rebuild on Yu Linux x86_64" >&2
+    exit 1
+  fi
+  if ! file -b "${APP_BIN}" 2>/dev/null | grep -qiE 'ELF.*(executable|shared object)'; then
+    echo "ERR: agentnet-im-app is not ELF executable: $(file -b "${APP_BIN}" 2>/dev/null)" >&2
+    exit 1
+  fi
+fi
 
 install_file 755 "${APP_BIN}" "${ROOTFS}/usr/bin/agentnet-im-app"
 install_file 755 "${SELF_DIR}/usr/bin/agentnet-im" "${ROOTFS}/usr/bin/agentnet-im"
