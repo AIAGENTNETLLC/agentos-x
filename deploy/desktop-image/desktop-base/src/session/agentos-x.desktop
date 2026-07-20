@@ -1,0 +1,13 @@
+[Desktop Entry]
+# AgentOS X Wayland session launcher — SOURCE
+# Installed: /usr/share/wayland-sessions/agentos-x.desktop
+Name=AgentOS X
+Name[zh_CN]=AgentOS X 桌面
+Comment=AgentOS X Desktop (AgentOS-manufactured session)
+Comment[zh_CN]=AgentOS X 桌面会话（自造会话源码，非 Ubuntu 原装会话名）
+Exec=gnome-session --session=agentos-x
+TryExec=gnome-session
+Type=Application
+DesktopNames=AgentOS;GNOME;
+X-GDM-SessionRegisters=true
+X-Ubuntu-Gettext-Domain=gnome-session-46

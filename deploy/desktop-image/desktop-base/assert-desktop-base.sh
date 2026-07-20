@@ -18,9 +18,15 @@ fail() { echo "assert-desktop-base FAIL: $*" >&2; FAIL=1; }
 [ -f "$(P /etc/agentx/desktop-base.manifest)" ] || fail "missing /etc/agentx/desktop-base.manifest"
 [ -f "$(P /etc/agentx/desktop-base.version)" ] || fail "missing /etc/agentx/desktop-base.version"
 [ -f "$(P /etc/agentos-release)" ] || fail "missing /etc/agentos-release"
+[ -f "$(P /etc/agentx/desktop-base.source.manifest)" ] || fail "missing desktop-base.source.manifest (source overlays)"
+[ -f "$(P /usr/share/gnome-session/sessions/agentos-x.session)" ] || fail "missing agentos-x.session source install"
+[ -f "$(P /usr/share/gnome-shell/theme/AgentOS/gnome-shell.css)" ] || fail "missing AgentOS gnome-shell.css source"
+[ -f "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" ] || fail "missing gschema override source"
 if [ -f "$(P /etc/agentx/desktop-base.manifest)" ]; then
   grep -q 'manufactured=1' "$(P /etc/agentx/desktop-base.manifest)" \
     || fail "manifest not manufactured=1"
+  grep -q 'source_overlays=1' "$(P /etc/agentx/desktop-base.manifest)" \
+    || fail "manifest missing source_overlays=1"
 fi
 
 # os-release product keys

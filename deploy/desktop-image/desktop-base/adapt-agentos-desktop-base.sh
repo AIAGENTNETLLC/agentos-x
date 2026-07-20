@@ -32,6 +32,17 @@ fi
 
 echo "=== adapt-agentos-desktop-base ==="
 
+# 0) SOURCE overlays first (session / gdm / shell CSS / gschema) — real source tree
+SRC_APPLY="$SELF/src/scripts/apply-source-overlays.sh"
+if [ -f "$SRC_APPLY" ]; then
+  export ROOTFS="${ROOTFS:-}"
+  bash "$SRC_APPLY"
+  echo "  OK source overlays applied"
+else
+  echo "  ERR missing source overlays script $SRC_APPLY" >&2
+  exit 1
+fi
+
 # 1) Disable Ubuntu update UX (same policy as product)
 DISABLE_SRC=""
 for c in \
@@ -108,9 +119,13 @@ fi
 # 3) Manifest + ADAPTATION evidence
 MANIFEST_BODY="# AgentOS desktop-base manufacture
 manufactured=1
+source_overlays=1
 meta_package_forbidden=ubuntu-desktop-minimal,ubuntu-desktop
+session=agentos-x
+gnome_shell_theme=AgentOS
 adapted_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 adapt_script=adapt-agentos-desktop-base.sh
+src_tree=deploy/desktop-image/desktop-base/src
 "
 
 if [ -n "$ROOTFS" ]; then

@@ -1,0 +1,51 @@
+# AgentOS X · glib gschema overrides — SOURCE file
+# Installed to /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override
+# Then: glib-compile-schemas
+# These are product defaults, not stock Ubuntu.
+
+[org.gnome.desktop.interface]
+color-scheme='prefer-dark'
+gtk-theme='Yaru-dark'
+icon-theme='Yaru'
+font-name='Noto Sans CJK SC 11'
+document-font-name='Noto Sans CJK SC 11'
+monospace-font-name='Noto Sans Mono CJK SC 11'
+clock-show-weekday=true
+enable-hot-corners=false
+
+[org.gnome.desktop.wm.preferences]
+button-layout='close,minimize,maximize:'
+titlebar-font='Noto Sans CJK SC Bold 11'
+
+[org.gnome.desktop.background]
+picture-options='none'
+primary-color='#1D1D1F'
+secondary-color='#1D1D1F'
+color-shading-type='solid'
+
+[org.gnome.shell]
+favorite-apps=['agentos-files.desktop', 'agentos-term.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-im.desktop']
+disable-user-extensions=false
+# Prefer AgentOS session modes when available
+# app-picker-view left default
+
+[org.gnome.shell.extensions.dash-to-dock]
+dock-position='BOTTOM'
+extend-height=false
+dock-fixed=true
+transparency-mode='FIXED'
+background-opacity=0.72
+dash-max-icon-size=48
+show-trash=false
+show-mounts=false
+show-show-apps-button=false
+autohide=false
+intellihide=false
+
+[com.ubuntu.update-notifier]
+no-show-notifications=true
+show-apport-crashes=false
+
+[org.gnome.software]
+download-updates=false
+download-updates-notify=false

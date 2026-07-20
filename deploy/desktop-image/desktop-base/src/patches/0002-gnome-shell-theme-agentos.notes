@@ -1,0 +1,5 @@
+# Patch notes: gnome-shell theme
+# Upstream: /usr/share/gnome-shell/theme/Yaru/ (or default)
+# Ours:     src/gnome-shell/theme/AgentOS/gnome-shell.css (+ high-contrast)
+# Change:   full AgentOS palette stylesheet source (not stock Yaru copy-paste product claim)
+# Apply:    install tree + gsettings gtk/shell theme keys via schemas override

@@ -1,0 +1,24 @@
+# AgentOS X · GDM greeter dconf defaults (source)
+# Installed to /etc/dconf/db/gdm.d/90-agentos-greeter
+# Replaces Ubuntu orange / generic greeter branding.
+
+[org/gnome/desktop/interface]
+color-scheme='prefer-dark'
+gtk-theme='Yaru-dark'
+icon-theme='Yaru'
+font-name='Noto Sans CJK SC 11'
+document-font-name='Noto Sans CJK SC 11'
+monospace-font-name='Noto Sans Mono CJK SC 11'
+cursor-theme='Yaru'
+
+[org/gnome/desktop/background]
+picture-options='none'
+primary-color='#0C0B0A'
+secondary-color='#0C0B0A'
+color-shading-type='solid'
+
+[org/gnome/login-screen]
+logo='/usr/share/agentos-x/desktop-base/brand/mark-flat-512.png'
+disable-user-list=false
+banner-message-enable=true
+banner-message-text='AgentOS X'

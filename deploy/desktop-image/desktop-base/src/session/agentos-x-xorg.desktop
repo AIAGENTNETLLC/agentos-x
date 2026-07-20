@@ -1,0 +1,10 @@
+[Desktop Entry]
+# AgentOS X X11 fallback session — SOURCE
+Name=AgentOS X on Xorg
+Name[zh_CN]=AgentOS X（Xorg）
+Comment=AgentOS X Desktop X11 session
+Exec=env GNOME_SHELL_SESSION_MODE=agentos gnome-session --session=agentos-x
+TryExec=gnome-session
+Type=Application
+DesktopNames=AgentOS;GNOME;
+X-GDM-SessionRegisters=true

@@ -1,30 +1,44 @@
-# AgentOS Desktop Base · 改造证据（非原装 Ubuntu 桌面）
+# AgentOS Desktop Base · 改造证据（含**源码树**）
 
 | 字段 | 值 |
 |------|-----|
 | 组件 | `agentos-desktop-base` |
 | 决策 | `DECISION_AgentOS_X_桌面底座自造与OTA穿透底座_2026-07-20.md` |
-| 规则 | **可改上游代码/包；禁止原封不动复用 ubuntu-desktop-minimal 元包当产品桌面** |
+| 源码树 | `deploy/desktop-image/desktop-base/src/` |
 
-## 相对上游做了什么
+## A. 源码级改造（本树真源 · 已合入）
+
+| 上游对象 | 我方源码 | 落盘路径 | 手段 |
+|----------|----------|----------|------|
+| gnome-shell 默认主题 CSS | `src/gnome-shell/theme/AgentOS/gnome-shell.css` | `/usr/share/gnome-shell/theme/AgentOS/` | **自写主题源码**安装 |
+| gdm greeter 配色/横幅 | `src/gdm/greeter.dconf-defaults` + `agentos-gdm.css` | `/etc/dconf/db/gdm.d/90-agentos-greeter` 等 | **自写 greeter 源** |
+| gdm custom.conf | `src/gdm/custom.conf` | `/etc/gdm3/custom.conf` | **divert + 替换** |
+| gnome/ubuntu.session | `src/session/agentos-x.session` + `.desktop` | `gnome-session` / wayland-sessions | **自写会话源码** |
+| 默认 gsettings | `src/schemas/90_agentos-desktop.gschema.override` | `/usr/share/glib-2.0/schemas/` | **自写 override 源码** + compile |
+
+合入脚本：`src/scripts/apply-source-overlays.sh`（adapt 强制调用）。
+
+## B. 装配 / 产品策略（非 GNOME C 源码）
 
 | # | 改造 | 实现 |
 |---|------|------|
-| 1 | **不装** `ubuntu-desktop-minimal` / `ubuntu-desktop` 元包 | `package-set.list` 显式清单 |
-| 2 | 去掉 Ubuntu 系统更新用户面 | `adapt` → `agentos-disable-ubuntu-update-surface.sh` + mask timers |
-| 3 | 产品 os-release / 身份戳 | `/etc/agentos-release` + `os-release` 追加 `AGENTOS_*` |
-| 4 | 禁止 Software/Updater 当系统更新 | desktop 覆盖 + Hidden |
-| 5 | 改造清单落盘可审计 | `/etc/agentx/desktop-base.manifest` + 本文件拷贝 |
-| 6 | OTA 再 apply 同套改造 | 包内 `desktop-base/adapt-*.sh` 与 bake 同源 |
+| 1 | **不装** `ubuntu-desktop-minimal` 元包 | `package-set.list` |
+| 2 | 去 Ubuntu 系统更新用户面 | `agentos-disable-ubuntu-update-surface.sh` |
+| 3 | 产品 os-release | `/etc/agentos-release` + `AGENTOS_*` |
+| 4 | OTA 穿透 | `base-apply` + base-security pins |
 
-## 原材料说明
+## C. 诚实边界（本迭代仍未做）
 
-- debootstrap + **显式 deb 包名** 来自 noble 池（技术原材料）。  
-- **产品桌面底座** = 包清单选择权 + 本 ADAPTATION 改造管线，不是上游元包任务名。  
-- GNOME/gdm 等仍可 pin 上游 binary **经改造管线后**交付；后续组件可升为 fork 重编（control-center 已 L1 fork 另轨）。
+| 项 | 状态 |
+|----|------|
+| mutter / gnome-shell **C 源码** fork 全量 meson 重编 | **未做**（仍用 noble 二进制） |
+| gdm greeter **gresource 重打包** 内嵌 CSS | **未做**（CSS 源已落盘，dconf greeter 已生效） |
+| 全量替换 libgnome 等 | **未做** |
+
+下步若 kent 指定：对 gnome-shell / gdm 做 **debian 源码包 patch + 重编**（宇数据盘），本树 `src/patches/` 扩 unified diff。
 
 ## 禁止
 
-- bake 默认 `apt install ubuntu-desktop-minimal`  
-- 装完不跑 adapt 就宣称 AgentOS Desktop  
-- OTA 空 `base/package-pins` 冒充底座穿透  
+- 宣称「已改 GNOME 全栈 C 源码」而只有 apt 清单  
+- 装完不跑 `apply-source-overlays`  
+- OTA 空 base 冒充穿透  

@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * AgentOS X · GNOME Shell theme source (derived from GNOME Shell / Yaru patterns)
+ * NOT stock Ubuntu theme. Product identity: dark metal + accent.
+ * Upstream inspiration: gnome-shell 46 stylesheets (structure only).
+ * Modifications: AgentOS palette, hide update-centric affordances via CSS class hooks,
+ * reduced Ubuntu orange branding, denser top bar.
+ */
+
+/* === AgentOS design tokens === */
+stage {
+  font-family: "Noto Sans CJK SC", "Noto Sans", sans-serif;
+  font-size: 11pt;
+  color: #F5F5F7;
+}
+
+/* Panel / top bar — AgentOS field #24272C, not Ubuntu purple/orange */
+#panel {
+  background-color: rgba(36, 39, 44, 0.94);
+  font-weight: 600;
+  height: 2.0em;
+  color: #E8E8ED;
+  border-bottom: 1px solid rgba(61, 245, 154, 0.12);
+}
+
+#panel:overview,
+#panel.unlock-screen,
+#panel.login-screen {
+  background-color: rgba(13, 14, 16, 0.92);
+}
+
+#panel .panel-button {
+  color: #E8E8ED;
+  -natural-hpadding: 10px;
+}
+
+#panel .panel-button:hover {
+  color: #3DF59A;
+}
+
+#panel .panel-button:active,
+#panel .panel-button:overview,
+#panel .panel-button:focus {
+  background-color: rgba(61, 245, 154, 0.14);
+  color: #3DF59A;
+}
+
+/* Overview — AgentOS dark field */
+#overview {
+  spacing: 24px;
+}
+
+.overview-controls {
+  padding-bottom: 32px;
+}
+
+/* App grid icon labels */
+.overview-icon {
+  color: #F5F5F7;
+}
+
+/* Dash (if used) — align AgentOS dock chrome */
+#dash {
+  font-size: 9pt;
+  color: #E8E8ED;
+  background-color: rgba(36, 39, 44, 0.88);
+  padding: 6px;
+  border: 1px solid rgba(161, 161, 166, 0.25);
+  border-radius: 18px;
+}
+
+/* Dialogs */
+.modal-dialog {
+  background-color: #24272C;
+  border: 1px solid rgba(161, 161, 166, 0.35);
+  border-radius: 14px;
+  color: #F5F5F7;
+}
+
+.modal-dialog-linked-button {
+  background-color: #3DF59A;
+  color: #0C0B0A;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+/* Login / lock — no Ubuntu orange CTA */
+.unlock-dialog-clock {
+  color: #F5F5F7;
+}
+
+/* AgentOS: suppress loud "software updates" banner look if class present */
+.notification-banner.message-list-item.agentos-hide-ubuntu-update {
+  opacity: 0;
+  min-height: 0;
+  height: 0;
+  padding: 0;
+  margin: 0;
+}

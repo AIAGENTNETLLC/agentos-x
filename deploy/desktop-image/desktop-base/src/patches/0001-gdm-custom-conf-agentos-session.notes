@@ -1,0 +1,5 @@
+# Patch notes: gdm custom.conf
+# Upstream: /etc/gdm3/custom.conf (Ubuntu gdm3 package)
+# Ours:     src/gdm/custom.conf
+# Change:   document AgentOS product session; WaylandEnable=true explicit
+# Apply:    dpkg-divert + install our file (see apply-source-overlays.sh)

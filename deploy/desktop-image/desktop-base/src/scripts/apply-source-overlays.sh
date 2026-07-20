@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Install AgentOS desktop-base SOURCE overlays into rootfs or live system.
+# Uses dpkg-divert for files we replace so upgrades do not silently restore stock.
+set -euo pipefail
+
+SELF="$(cd "$(dirname "$0")" && pwd)"
+SRC="$(cd "$SELF/.." && pwd)"
+ROOTFS="${ROOTFS:-}"
+
+R() {
+  # path in target
+  if [ -n "$ROOTFS" ]; then echo "$ROOTFS$1"; else echo "$1"; fi
+}
+
+run_in_target() {
+  if [ -n "$ROOTFS" ] && [ -d "$ROOTFS" ]; then
+    chroot "$ROOTFS" "$@"
+  else
+    "$@"
+  fi
+}
+
+if [ -n "$ROOTFS" ] && [ ! -d "$ROOTFS" ]; then
+  echo "apply-source-overlays: bad ROOTFS=$ROOTFS" >&2
+  exit 1
+fi
+
+if [ -z "$ROOTFS" ] && [ "$(id -u)" -ne 0 ]; then
+  echo "apply-source-overlays: need root or ROOTFS=" >&2
+  exit 1
+fi
+
+echo "=== apply-source-overlays (AgentOS desktop-base SOURCE) ==="
+echo "  SRC=$SRC ROOTFS=${ROOTFS:-/}"
+
+divert_and_install() {
+  # divert_and_install <target-abs-path> <source-file>
+  local target="$1" source="$2"
+  local tpath
+  tpath="$(R "$target")"
+  [ -f "$source" ] || { echo "  SKIP missing source $source"; return 0; }
+  mkdir -p "$(dirname "$tpath")"
+  if [ -n "$ROOTFS" ]; then
+    # divert inside chroot if dpkg available and file existed from package
+    if [ -e "$tpath" ] || chroot "$ROOTFS" test -e "$target" 2>/dev/null; then
+      chroot "$ROOTFS" dpkg-divert --local --rename --add "$target" 2>/dev/null || true
+    fi
+  else
+    if [ -e "$target" ]; then
+      dpkg-divert --local --rename --add "$target" 2>/dev/null || true
+    fi
+  fi
+  install -m 644 "$source" "$tpath"
+  echo "  INSTALLED $target  (from $(basename "$source"))"
+}
+
+# ── 1) GNOME Shell AgentOS theme (source CSS) ─────────────────────────
+THEME_DST="/usr/share/gnome-shell/theme/AgentOS"
+mkdir -p "$(R "$THEME_DST")"
+install -m 644 "$SRC/gnome-shell/theme/AgentOS/gnome-shell.css" \
+  "$(R "$THEME_DST/gnome-shell.css")"
+install -m 644 "$SRC/gnome-shell/theme/AgentOS/gnome-shell-high-contrast.css" \
+  "$(R "$THEME_DST/gnome-shell-high-contrast.css")" 2>/dev/null || true
+# Also install as default user theme path helper
+mkdir -p "$(R /usr/share/agentos-x/desktop-base/gnome-shell-theme)"
+cp -a "$SRC/gnome-shell/theme/AgentOS/." "$(R /usr/share/agentos-x/desktop-base/gnome-shell-theme/)"
+echo "  OK gnome-shell theme AgentOS CSS source"
+
+# ── 2) GDM source ────────────────────────────────────────────────────
+mkdir -p "$(R /etc/gdm3)" "$(R /etc/dconf/db/gdm.d)" "$(R /usr/share/agentos-x/desktop-base/gdm)"
+if [ -f "$SRC/gdm/custom.conf" ]; then
+  divert_and_install /etc/gdm3/custom.conf "$SRC/gdm/custom.conf"
+fi
+install -m 644 "$SRC/gdm/greeter.dconf-defaults" \
+  "$(R /etc/dconf/db/gdm.d/90-agentos-greeter)"
+install -m 644 "$SRC/gdm/agentos-gdm.css" \
+  "$(R /usr/share/agentos-x/desktop-base/gdm/agentos-gdm.css)"
+# Note: full greeter CSS in gresource requires gdm rebuild; dconf greeter + CSS archive are source truth for next gresource step
+echo "  OK gdm source overlays"
+
+# ── 3) Session source ────────────────────────────────────────────────
+mkdir -p "$(R /usr/share/gnome-session/sessions)" \
+  "$(R /usr/share/wayland-sessions)" \
+  "$(R /usr/share/xsessions)"
+install -m 644 "$SRC/session/agentos-x.session" \
+  "$(R /usr/share/gnome-session/sessions/agentos-x.session)"
+install -m 644 "$SRC/session/agentos-x.desktop" \
+  "$(R /usr/share/wayland-sessions/agentos-x.desktop)"
+install -m 644 "$SRC/session/agentos-x-xorg.desktop" \
+  "$(R /usr/share/xsessions/agentos-x.desktop)"
+# Default accountsservice / gdm session preference for new users
+mkdir -p "$(R /var/lib/AccountsService/users)" 2>/dev/null || true
+# gdm custom default session via accountservice skeleton
+mkdir -p "$(R /etc/skel/.config)"
+echo "  OK session source agentos-x"
+
+# ── 4) gschema overrides (source) ─────────────────────────────────────
+mkdir -p "$(R /usr/share/glib-2.0/schemas)"
+install -m 644 "$SRC/schemas/90_agentos-desktop.gschema.override" \
+  "$(R /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)"
+if run_in_target glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null; then
+  echo "  OK glib-compile-schemas"
+else
+  echo "  WARN glib-compile-schemas failed (schemas still installed)" >&2
+fi
+
+# ── 5) dconf greeter update ───────────────────────────────────────────
+if run_in_target dconf update 2>/dev/null; then
+  echo "  OK dconf update"
+else
+  echo "  WARN dconf update skipped" >&2
+fi
+
+# ── 6) Brand mark path for greeter (if monorepo brand available at bake) ─
+mkdir -p "$(R /usr/share/agentos-x/desktop-base/brand)"
+for cand in \
+  "/Users/kentlee/project/brand/assets/mark-flat-512.png" \
+  "/Users/kentlee/project/brand/derived/mark-flat-512.png" \
+  "$SRC/../brand/mark-flat-512.png"
+do
+  if [ -f "$cand" ]; then
+    install -m 644 "$cand" "$(R /usr/share/agentos-x/desktop-base/brand/mark-flat-512.png)"
+    echo "  OK brand mark from $cand"
+    break
+  fi
+done
+
+# ── 7) Source provenance stamp ────────────────────────────────────────
+mkdir -p "$(R /etc/agentx)" "$(R /usr/share/agentos-x/desktop-base)"
+{
+  echo "source_overlays=1"
+  echo "gnome_shell_theme=AgentOS"
+  echo "session=agentos-x"
+  echo "gdm_overlay=1"
+  echo "gschema_override=90_agentos-desktop"
+  echo "applied_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "src_tree=deploy/desktop-image/desktop-base/src"
+} >"$(R /etc/agentx/desktop-base.source.manifest)"
+
+# copy patch notes for audit
+mkdir -p "$(R /usr/share/agentos-x/desktop-base/patches)"
+cp -a "$SRC/patches/." "$(R /usr/share/agentos-x/desktop-base/patches/)" 2>/dev/null || true
+cp -a "$SRC/README.md" "$(R /usr/share/agentos-x/desktop-base/SRC_README.md)" 2>/dev/null || true
+
+echo "=== apply-source-overlays: done ==="
