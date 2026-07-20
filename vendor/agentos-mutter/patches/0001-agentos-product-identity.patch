@@ -1,6 +1,9 @@
-Description: AgentOS product identity marker for agentos-mutter
+Description: AgentOS product identity for agentos-mutter packaging tree
 Author: AgentNet
 Forwarded: not-needed
----
-# Applied at pack time via README/product stamp; keep series for quilt workflow
-# when full debian multi-binary packaging lands.
+# Real file-level product stamp applied by pack-agentos-shell-stack.sh into destdir:
+#   /usr/share/agentos-x/shell-stack/product  → "agentos-mutter"
+#   /usr/share/doc/agentos-mutter/README.AgentOS
+# When full quilt tree is bootstrapped on Yu, expand this patch to meson/README.
+#
+# Product rule: running compositor package name is agentos-mutter, never Ubuntu mutter.

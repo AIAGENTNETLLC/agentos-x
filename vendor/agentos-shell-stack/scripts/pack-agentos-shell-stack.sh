@@ -8,8 +8,9 @@ OUT="${AGENTOS_SHELL_STACK_OUT:-/srv/agentnet-data/dev/debs/agentos-shell-stack}
 WORK="${AGENTOS_SHELL_STACK_WORK:-$OUT/work}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 8)}"
 SUITE="${SUITE:-noble}"
-# Packaging revision suffix: +agentos.N (bump when control/Provides change)
-AGENTOS_REV="${AGENTOS_SHELL_STACK_REV:-3}"
+# Packaging revision suffix: +agentos.N (bump when control/Provides/product patches change)
+# Replace wave default 4 when rebuilding; existing Yu debs may still be .3 until repack
+AGENTOS_REV="${AGENTOS_SHELL_STACK_REV:-4}"
 
 MUTTER_CONFLICTS="mutter,libmutter-14-0,libmutter-14-dev,libmutter-test-14,mutter-common,mutter-common-bin,mutter-14-tests,gir1.2-mutter-14"
 GNOME_SHELL_CONFLICTS="gnome-shell,gnome-shell-common"

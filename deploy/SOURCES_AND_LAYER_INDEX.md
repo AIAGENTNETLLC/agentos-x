@@ -25,10 +25,22 @@
 - system-ui install 从 OTA 包内 `system-ui/AgentOS-Sources` 执行。
 - control-center **binary** 不在 Sources 时：必须在 OTA `control-center/` payload；LEDGER 写明是否含 ELF。
 
-## 版本映射（填表 · 发版时）
+## 版本映射
+
+**真源表：** `deploy/VERSION_MAP.md`（替换波次必填 LEDGER 字段）。
 
 | 系统 X.Y.Z (kent 批) | agentos-x SHA | Sources SHA | shell +agentos.N | CC payload |
 |---------------------|---------------|-------------|------------------|------------|
-| _pending_ | _this commit_ | _pin on pack_ | 3 | L1 overlay |
+| _pending_ | `git rev-parse` | `git rev-parse` Sources | 3+ (Yu debs) | L1 payload path |
 
-*W5 索引 · 禁止擅自换路径*
+## 替换波次接线
+
+| 动作 | 脚本 |
+|------|------|
+| bake 桌面 | `desktop-base/install-agentos-desktop-base.sh` (product) |
+| OTA 装 shell | `ota/apply-shell-stack-from-pool.sh` ← `base-apply` |
+| OTA 打 shell deb | `build_runtime_ui_ota.sh` REQUIRE_SHELL_POOL=1 |
+| CC | `control-center-install.sh` + payload auto-discover |
+| 门禁 | `gates/gate-replace-wave.sh` |
+
+*替换波次 · 禁止擅自换路径 · CDN 须 kent 批号*

@@ -85,6 +85,37 @@ else
   exit 1
 fi
 
+# ── 1b) product shell replace (agentos-mutter / agentos-gnome-shell) ──
+if [ "$FLAVOR" = "desktop" ] || [ "$FLAVOR" = "all" ]; then
+  SHELL_APPLY=""
+  for cand in \
+    "$BASE_DIR/apply-shell-stack-from-pool.sh" \
+    "$HERE/apply-shell-stack-from-pool.sh" \
+    "$(cd "$(dirname "$0")" && pwd)/apply-shell-stack-from-pool.sh"
+  do
+    [ -f "$cand" ] && SHELL_APPLY="$cand" && break
+  done
+  if [ -n "$SHELL_APPLY" ]; then
+    export BASE_SECURITY_POOL_DIR
+    export AGENTOS_SHELL_POOL_DIR="${AGENTOS_SHELL_POOL_DIR:-$BASE_SECURITY_POOL_DIR}"
+    export AGENTOS_SHELL_STACK_MODE="${AGENTOS_SHELL_STACK_MODE:-product}"
+    if [ "${BASE_SECURITY_DRY_RUN:-0}" = "1" ]; then
+      echo "base-apply: DRY_RUN skip shell replace"
+    else
+      bash "$SHELL_APPLY" || {
+        echo "base-apply: ERR shell stack replace failed" >&2
+        exit 1
+      }
+      echo "base-apply: shell-stack replace OK"
+    fi
+  else
+    if [ "${AGENTOS_SHELL_STACK_MODE:-product}" = "product" ] && [ "${BASE_SECURITY_DRY_RUN:-0}" != "1" ]; then
+      echo "base-apply: ERR product desktop missing apply-shell-stack-from-pool.sh" >&2
+      exit 1
+    fi
+  fi
+fi
+
 # ── 2) desktop-base adapt (mask + product identity) ───────────────────
 DB=""
 for cand in \

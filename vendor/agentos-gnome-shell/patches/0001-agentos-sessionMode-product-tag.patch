@@ -1,4 +1,7 @@
-Description: Tag sessionMode.js as AgentOS product build
+Description: AgentOS product tag for agentos-gnome-shell
 Author: AgentNet
 Forwarded: not-needed
-# Applied by pack-agentos-shell-stack.sh (sed comment prepend) until quilt tree ready
+# pack-agentos-shell-stack.sh prepends product comment to sessionMode.js when present
+# and installs /usr/share/agentos-x/shell-stack/product-shell → "agentos-gnome-shell"
+#
+# Provides (versioned) must satisfy gdm3/ubuntu-session/extensions without force-depends.

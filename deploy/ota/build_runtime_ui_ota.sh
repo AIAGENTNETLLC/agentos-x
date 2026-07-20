@@ -86,7 +86,7 @@ install -m 644 "$BASE_SEC/package-pins.env" "$STAGE/base/package-pins.env" 2>/de
 if [ -d "$BASE_SEC/pool" ]; then
   rsync -a "$BASE_SEC/pool/" "$STAGE/base/pool/" 2>/dev/null || true
 fi
-# W3: stage agentos shell-stack debs into base/pool (product compositor/shell)
+# Replacement wave: stage agentos shell-stack debs + apply helper into base/
 SHELL_DEB_DIR="${AGENTOS_SHELL_STACK_DEB_DIR:-/srv/agentnet-data/dev/debs/agentos-shell-stack}"
 SHELL_STAGED=0
 if [ -d "$SHELL_DEB_DIR" ]; then
@@ -96,10 +96,11 @@ if [ -d "$SHELL_DEB_DIR" ]; then
     SHELL_STAGED=$((SHELL_STAGED + 1))
   done
 fi
+install -m 755 "$SELF/apply-shell-stack-from-pool.sh" "$STAGE/base/apply-shell-stack-from-pool.sh"
 if [ "$SHELL_STAGED" -gt 0 ]; then
   echo "OK: staged $SHELL_STAGED agentos shell-stack debs into base/pool"
 else
-  echo "WARN: no agentos shell-stack debs in $SHELL_DEB_DIR (product pin needs Yu pack)" >&2
+  echo "WARN: no agentos shell-stack debs in $SHELL_DEB_DIR" >&2
 fi
 # desktop-base manufacture/adapt scripts (same as bake [2b])
 DB_SRC="$SELF/../desktop-image/desktop-base"
@@ -127,17 +128,32 @@ if n < 1:
     sys.exit(1)
 print(f"OK: base pins packages count={n} version={p.get('version')}")
 PY
-# GATE: if package-set product mode, pool must include agentos shell debs when REQUIRE_SHELL_POOL=1
-REQUIRE_SHELL_POOL="${REQUIRE_SHELL_POOL:-0}"
+# Product replace default: REQUIRE shell debs (set REQUIRE_SHELL_POOL=0 only for bootstrap OTA)
+REQUIRE_SHELL_POOL="${REQUIRE_SHELL_POOL:-1}"
 if [ "$REQUIRE_SHELL_POOL" = "1" ]; then
   ls "$STAGE/base/pool"/agentos-mutter_*.deb >/dev/null 2>&1 \
     && ls "$STAGE/base/pool"/agentos-gnome-shell_*.deb >/dev/null 2>&1 \
-    || { echo "ERR: REQUIRE_SHELL_POOL=1 but shell debs missing in stage pool" >&2; exit 1; }
+    || { echo "ERR: product OTA requires agentos shell debs in base/pool (pack on Yu first)" >&2; exit 1; }
+  echo "OK: REQUIRE_SHELL_POOL=1 satisfied"
 fi
-echo "OK: base penetrate staged (base-security + desktop-base + shell pool if present)"
+echo "OK: base penetrate staged (base-security + desktop-base + shell pool)"
 
-# --- control-center 定版设置壳（UI 交接 §3 必含）---
+# --- control-center 定版设置壳（UI 交接 §3 必含 · 替换波次双轨）---
 CC_INCLUDED=0
+# Auto-discover payload if unset (Yu conventional paths)
+if [ -z "${CONTROL_CENTER_PAYLOAD:-}" ]; then
+  for _cc in \
+    "/srv/agentnet-data/ws/agentos-cc-build/control-center-L1-payload.tar.gz" \
+    "/srv/agentnet-data/dev/payloads/control-center-L1-payload.tar.gz" \
+    "$SELF/../../vendor/agentos-control-center/dist/control-center-L1-payload.tar.gz"
+  do
+    if [ -f "$_cc" ]; then
+      CONTROL_CENTER_PAYLOAD="$_cc"
+      echo "  CONTROL_CENTER_PAYLOAD auto=$_cc"
+      break
+    fi
+  done
+fi
 if [ -n "$CONTROL_CENTER_PAYLOAD" ]; then
   if [ -f "$CONTROL_CENTER_PAYLOAD" ]; then
     tar -xzf "$CONTROL_CENTER_PAYLOAD" -C "$STAGE"
