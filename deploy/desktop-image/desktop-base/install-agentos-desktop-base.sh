@@ -58,7 +58,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         exit 1
       fi
       ;;
-    agentos-mutter|agentos-gnome-shell)
+    agentos-mutter|agentos-gnome-shell|agentos-desktop-identity)
       if [ "$SHELL_MODE" = "product" ]; then
         AGENTOS_PKGS+=("$line")
       else
@@ -80,14 +80,20 @@ done <"$PKG_LIST"
 
 [ "${#PKGS[@]}" -gt 0 ] || { echo "ERR: empty apt package set after filter" >&2; exit 1; }
 
-# Product shell: stage debs into rootfs for dpkg
+# Product shell + identity: stage debs into rootfs for dpkg
 if [ "$SHELL_MODE" = "product" ]; then
-  if [ "${#AGENTOS_PKGS[@]}" -lt 2 ]; then
-    echo "ERR: product mode requires agentos-mutter + agentos-gnome-shell in package-set.list" >&2
-    exit 1
-  fi
+  echo "  agentos product pkgs: ${AGENTOS_PKGS[*]}"
+  case " ${AGENTOS_PKGS[*]} " in
+    *" agentos-mutter "*|*" agentos-gnome-shell "*) ;;
+    *)
+      # need both
+      ;;
+  esac
+  echo "${AGENTOS_PKGS[*]}" | grep -q 'agentos-mutter' || { echo "ERR: need agentos-mutter in package-set" >&2; exit 1; }
+  echo "${AGENTOS_PKGS[*]}" | grep -q 'agentos-gnome-shell' || { echo "ERR: need agentos-gnome-shell in package-set" >&2; exit 1; }
   MUT_DEB=$(ls "$DEB_DIR"/agentos-mutter_*+agentos.*.deb 2>/dev/null | sort -V | tail -1 || true)
   GS_DEB=$(ls "$DEB_DIR"/agentos-gnome-shell_*+agentos.*.deb 2>/dev/null | sort -V | tail -1 || true)
+  ID_DEB=$(ls "$DEB_DIR"/agentos-desktop-identity_*.deb 2>/dev/null | sort -V | tail -1 || true)
   if [ -z "${MUT_DEB:-}" ] || [ -z "${GS_DEB:-}" ]; then
     echo "ERR: product mode missing agentos debs in $DEB_DIR" >&2
     echo "     build with vendor/agentos-shell-stack/scripts/pack-agentos-shell-stack.sh on Yu" >&2
@@ -96,6 +102,14 @@ if [ "$SHELL_MODE" = "product" ]; then
   mkdir -p "$ROOTFS/var/cache/agentos-shell-stack"
   cp -a "$MUT_DEB" "$GS_DEB" "$ROOTFS/var/cache/agentos-shell-stack/"
   echo "  staged shell debs: $(basename "$MUT_DEB") $(basename "$GS_DEB")"
+  if echo "${AGENTOS_PKGS[*]}" | grep -q 'agentos-desktop-identity'; then
+    if [ -z "${ID_DEB:-}" ]; then
+      echo "ERR: package-set lists agentos-desktop-identity but deb missing in $DEB_DIR" >&2
+      exit 1
+    fi
+    cp -a "$ID_DEB" "$ROOTFS/var/cache/agentos-shell-stack/"
+    echo "  staged identity: $(basename "$ID_DEB")"
+  fi
 fi
 
 # Install inside chroot — never call ubuntu-desktop-minimal; never product-fallback to Ubuntu mutter/shell
@@ -119,6 +133,13 @@ PREF
       gnome-shell gnome-shell-common 2>/dev/null || true
     dpkg -i /var/cache/agentos-shell-stack/agentos-mutter_*.deb \
             /var/cache/agentos-shell-stack/agentos-gnome-shell_*.deb
+    if ls /var/cache/agentos-shell-stack/agentos-desktop-identity_*.deb >/dev/null 2>&1; then
+      dpkg -i /var/cache/agentos-shell-stack/agentos-desktop-identity_*.deb || true
+      # re-run identity postinst scripts if present
+      if [ -x /usr/share/agentos-x/desktop-base/src/scripts/apply-material-rebrand.sh ]; then
+        bash /usr/share/agentos-x/desktop-base/src/scripts/apply-material-rebrand.sh || true
+      fi
+    fi
   fi
 
   apt-get install -y --no-install-recommends '"${PKGS[*]}"' || {

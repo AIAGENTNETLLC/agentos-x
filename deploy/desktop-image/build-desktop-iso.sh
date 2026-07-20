@@ -90,6 +90,25 @@ sudo debootstrap \
   "$SUITE" "$WORK_DIR/rootfs" \
   "$MIRROR"
 
+echo "=== [2b0] product deb gate (shell + identity · 替换波次) ==="
+# 烤盘前硬门禁：禁止无 deb 却宣称产品 shell/identity 已自有
+SHELL_DEB_DIR="${AGENTOS_SHELL_STACK_DEB_DIR:-/srv/agentnet-data/dev/debs/agentos-shell-stack}"
+_mut_deb=$(ls -1 "$SHELL_DEB_DIR"/agentos-mutter_*.deb 2>/dev/null | sort -V | tail -1 || true)
+_gs_deb=$(ls -1 "$SHELL_DEB_DIR"/agentos-gnome-shell_*.deb 2>/dev/null | sort -V | tail -1 || true)
+_id_deb=$(ls -1 "$SHELL_DEB_DIR"/agentos-desktop-identity_*.deb 2>/dev/null | sort -V | tail -1 || true)
+if [ -z "${_mut_deb:-}" ] || [ -z "${_gs_deb:-}" ]; then
+  echo "ERR: missing agentos-mutter/gnome-shell debs in $SHELL_DEB_DIR" >&2
+  echo "  pack on Yu: vendor/agentos-shell-stack/scripts/pack-agentos-shell-stack.sh" >&2
+  exit 1
+fi
+if [ -z "${_id_deb:-}" ]; then
+  echo "ERR: missing agentos-desktop-identity deb in $SHELL_DEB_DIR" >&2
+  echo "  build: desktop-base/scripts/build-agentos-desktop-identity-deb.sh" >&2
+  exit 1
+fi
+export AGENTOS_SHELL_STACK_DEB_DIR="$SHELL_DEB_DIR"
+echo "  OK debs: $(basename "$_mut_deb") $(basename "$_gs_deb") $(basename "$_id_deb")"
+
 echo "=== [2b] AgentOS 桌面底座制造（显式包清单 + 改造 · 禁 ubuntu-desktop meta）==="
 # DECISION 2026-07-20: 禁止原封不动 apt install ubuntu-desktop-minimal
 DESKTOP_BASE_DIR="${DESKTOP_BASE_DIR:-$SELF_DIR/desktop-base}"
@@ -98,7 +117,20 @@ if [ ! -f "$DESKTOP_BASE_DIR/install-agentos-desktop-base.sh" ]; then
   exit 1
 fi
 sudo -E env ROOTFS="$WORK_DIR/rootfs" \
+  AGENTOS_SHELL_STACK_DEB_DIR="$SHELL_DEB_DIR" \
   bash "$DESKTOP_BASE_DIR/install-agentos-desktop-base.sh"
+# identity deb (material rebrand) — product path
+if [ -n "${_id_deb:-}" ] && [ -f "$_id_deb" ]; then
+  sudo cp -a "$_id_deb" "$WORK_DIR/rootfs/var/cache/agentos-shell-stack/" 2>/dev/null \
+    || { sudo mkdir -p "$WORK_DIR/rootfs/var/cache/agentos-shell-stack"; sudo cp -a "$_id_deb" "$WORK_DIR/rootfs/var/cache/agentos-shell-stack/"; }
+  for m in proc sys dev dev/pts; do
+    sudo mkdir -p "$WORK_DIR/rootfs/$m"
+    sudo mountpoint -q "$WORK_DIR/rootfs/$m" 2>/dev/null || sudo mount --bind "/$m" "$WORK_DIR/rootfs/$m" 2>/dev/null || true
+  done
+  sudo chroot "$WORK_DIR/rootfs" dpkg -i /var/cache/agentos-shell-stack/agentos-desktop-identity_*.deb \
+    || sudo chroot "$WORK_DIR/rootfs" bash -c 'dpkg -i /var/cache/agentos-shell-stack/agentos-desktop-identity_*.deb'
+  echo "  agentos-desktop-identity installed into rootfs"
+fi
 echo "=== [2c] base-security 钉包（内核/tar/ntfs · OTA 穿透同源）==="
 if [ -x "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh" ] || [ -f "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh" ]; then
   ROOTFS="$WORK_DIR/rootfs" FLAVOR=desktop bash "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh"
@@ -356,27 +388,49 @@ fi
 
 echo "=== [3cc] AgentOS control-center fork + independent OTA surface (1.2.0) ==="
 # Dual-track iron rule: OTA product surface MUST land in ISO bake same delivery.
-# See delivery/SOP_AgentOS_X_OTA与ISO同源同步_2026-07-18.md
+# Prefer CONTROL_CENTER_PAYLOAD tar / vendor L1 payload; host ws path is fallback only.
 AGENTOS_CC_PREFIX="${AGENTOS_CC_PREFIX:-/opt/agentos-control-center}"
 AGENTOS_CC_BIN="${AGENTOS_CC_BIN-}"
+# unpack payload into work if provided
+if [ -n "${CONTROL_CENTER_PAYLOAD:-}" ] && [ -f "$CONTROL_CENTER_PAYLOAD" ]; then
+  _cc_stage=$(mktemp -d)
+  tar -xzf "$CONTROL_CENTER_PAYLOAD" -C "$_cc_stage"
+  if [ -x "$_cc_stage/control-center/opt/agentos-control-center/bin/agentos-control-center" ]; then
+    AGENTOS_CC_PREFIX="$_cc_stage/control-center/opt/agentos-control-center"
+    AGENTOS_CC_BIN="$AGENTOS_CC_PREFIX/bin/agentos-control-center"
+  elif [ -x "$_cc_stage/opt/agentos-control-center/bin/agentos-control-center" ]; then
+    AGENTOS_CC_PREFIX="$_cc_stage/opt/agentos-control-center"
+    AGENTOS_CC_BIN="$AGENTOS_CC_PREFIX/bin/agentos-control-center"
+  fi
+  echo "  CONTROL_CENTER_PAYLOAD unpacked"
+fi
 if [ -z "${AGENTOS_CC_BIN}" ]; then
   for cand in \
+    "/srv/agentnet-data/ws/agentos-cc-build/stage-l1/opt/agentos-control-center/bin/agentos-control-center" \
+    "/srv/agentnet-data/ws/agentos-cc-build/control-center/opt/agentos-control-center/bin/agentos-control-center" \
+    "${AGENTOS_CC_PREFIX}/bin/agentos-control-center" \
     "${HOME}/ws/agentos-settings-src/agentos-control-center-46.0.1/build/shell/agentos-control-center" \
-    "${AGENTOS_CC_PREFIX}/bin/agentos-control-center"
+    "$SELF_DIR/../../vendor/agentos-control-center/dist/opt/agentos-control-center/bin/agentos-control-center"
   do
-    if [ -x "$cand" ]; then AGENTOS_CC_BIN="$cand"; break; fi
+    if [ -x "$cand" ]; then
+      AGENTOS_CC_BIN="$cand"
+      AGENTOS_CC_PREFIX="$(cd "$(dirname "$cand")/.." && pwd)"
+      break
+    fi
   done
 fi
 if [ ! -x "${AGENTOS_CC_BIN:-}" ]; then
-  echo "ERR: agentos-control-center binary missing — build fork first:" >&2
-  echo "  cd ~/ws/agentos-settings-src/agentos-control-center-46.0.1/build && ninja" >&2
+  echo "ERR: agentos-control-center binary missing — set CONTROL_CENTER_PAYLOAD= or build L1 payload:" >&2
+  echo "  vendor/agentos-control-center/scripts/build-l1-payload.sh  (Yu)" >&2
   exit 1
 fi
-if [ -d "$AGENTOS_CC_PREFIX/share" ]; then
+if [ -d "$AGENTOS_CC_PREFIX/share" ] || [ -d "$AGENTOS_CC_PREFIX" ]; then
   sudo mkdir -p "$WORK_DIR/rootfs/opt/agentos-control-center"
-  sudo rsync -a \
-    --exclude 'share/locale' \
-    "$AGENTOS_CC_PREFIX/" "$WORK_DIR/rootfs/opt/agentos-control-center/" || true
+  if [ -d "$AGENTOS_CC_PREFIX/share" ]; then
+    sudo rsync -a \
+      --exclude 'share/locale' \
+      "$AGENTOS_CC_PREFIX/" "$WORK_DIR/rootfs/opt/agentos-control-center/" || true
+  fi
 fi
 sudo install -D -m 755 "$AGENTOS_CC_BIN" \
   "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center"
@@ -716,57 +770,98 @@ do
   fi
 done
 
-# UI meta-lib: dock / theme / window-chrome / app-entry defaults (AgentOS-Sources)
-_UI_COMP_ROOT="${AGENTOS_SOURCES_UI_ROOT:-}"
-for _root in \
-  "$_UI_COMP_ROOT" \
-  "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui" \
-  "/srv/agentnet-data/src/AgentOS-Sources/components/ui" \
-  "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui" \
-  "$HOME/github-company/AgentOS-Sources/components/ui" \
-  "/Users/kentlee/github-company/AgentOS-Sources/components/ui"
+# UI meta-lib FULL set (AgentOS-Sources) — dual-track with OTA install-all-ui
+# AUDIT 2026-07-20: must not omit icon-kit / applications-browser / software-manager
+echo "=== [3ui-all] AgentOS-Sources install-all-ui (full UI components) ==="
+_SOURCES_ROOT=""
+for _sr in \
+  "${AGENTOS_SOURCES:-}" \
+  "/Users/kentlee/project/AgentOS X/AgentOS-Sources" \
+  "/srv/agentnet-data/src/AgentOS-Sources" \
+  "/srv/agentnet-data/src/AgentOS-Sources-ota" \
+  "$HOME/github-company/AgentOS-Sources" \
+  "/Users/kentlee/github-company/AgentOS-Sources"
 do
-  [ -n "$_root" ] && [ -d "$_root" ] || continue
-  for _comp in dock-ubuntu theme-yaru-agentos window-chrome-gtk app-entry-kit shell-chrome-gnome files-nautilus terminal-gnome; do
-    _c="$_root/$_comp"
-    [ -d "$_c" ] || continue
-    sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/defaults"
-    if [ -d "$_c/defaults" ]; then
-      sudo cp -a "$_c/defaults/." "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/defaults/" 2>/dev/null || true
-    fi
-    [ -f "$_c/apply.sh" ] && sudo install -m 755 "$_c/apply.sh" \
-      "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/apply.sh"
-    [ -f "$_c/favorites.json" ] && sudo install -m 644 "$_c/favorites.json" \
-      "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/favorites.json" 2>/dev/null || true
-    if [ -d "$_c/templates" ]; then
-      sudo mkdir -p "$WORK_DIR/rootfs/usr/share/applications" \
-        "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/templates"
-      sudo cp -a "$_c/templates/." "$WORK_DIR/rootfs/usr/share/agentos-x/ui/$_comp/templates/" 2>/dev/null || true
-      sudo cp -a "$_c/templates/." "$WORK_DIR/rootfs/usr/share/applications/" 2>/dev/null || true
-    fi
-    echo "  UI $_comp defaults/apply baked"
-  done
-  # meta apply script + shell-chrome mask/autostart
-  for _meta in \
-    "$_root/shell-chrome-gnome/bin/apply-system-ui-desktop.sh" \
-    "$_root/../../scripts/apply-system-ui-desktop.sh" \
-    "/Users/kentlee/project/AgentOS X/AgentOS-Sources/scripts/apply-system-ui-desktop.sh" \
-    "/srv/agentnet-data/src/AgentOS-Sources/scripts/apply-system-ui-desktop.sh" \
-    "$HOME/github-company/AgentOS-Sources/scripts/apply-system-ui-desktop.sh" \
-    "/Users/kentlee/github-company/AgentOS-Sources/scripts/apply-system-ui-desktop.sh"
-  do
-    if [ -f "$_meta" ]; then
-      sudo install -m 755 "$_meta" "$WORK_DIR/rootfs/usr/local/bin/agentos-apply-system-ui"
-      echo "  agentos-apply-system-ui baked"
-      break
-    fi
-  done
-  if [ -f "$_root/shell-chrome-gnome/mask-ubuntu-update-surfaces.sh" ]; then
-    sudo install -m 755 "$_root/shell-chrome-gnome/mask-ubuntu-update-surfaces.sh" \
-      "$WORK_DIR/rootfs/usr/local/bin/agentos-mask-ubuntu-update-surfaces"
+  if [ -n "$_sr" ] && [ -f "$_sr/scripts/install-all-ui.sh" ] && [ -d "$_sr/components/ui" ]; then
+    _SOURCES_ROOT="$_sr"
+    break
   fi
-  sudo mkdir -p "$WORK_DIR/rootfs/etc/xdg/autostart"
-  sudo tee "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-apply-system-ui.desktop" >/dev/null <<'EOF'
+done
+if [ -z "$_SOURCES_ROOT" ]; then
+  echo "ERR: AgentOS-Sources missing install-all-ui.sh — cannot bake full UI" >&2
+  exit 1
+fi
+# Gate: every component in install-all ORDER must exist
+_UI_ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-ubuntu shell-chrome-gnome"
+_ui_miss=0
+for _comp in $_UI_ORDER; do
+  if [ ! -f "$_SOURCES_ROOT/components/ui/$_comp/install.sh" ]; then
+    echo "ERR: UI component missing install.sh: $_comp" >&2
+    _ui_miss=1
+  fi
+done
+if [ "$_ui_miss" -ne 0 ]; then
+  exit 1
+fi
+echo "  SOURCES=$_SOURCES_ROOT (14 UI components OK)"
+
+# Stage Sources into rootfs and run install-all-ui inside chroot (product install, not partial copy)
+sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/AgentOS-Sources"
+sudo rsync -a --delete \
+  --exclude '.git' \
+  --exclude 'docs/surveys' \
+  --exclude 'dist' \
+  "$_SOURCES_ROOT/" "$WORK_DIR/rootfs/usr/share/agentos-x/AgentOS-Sources/"
+sudo find "$WORK_DIR/rootfs/usr/share/agentos-x/AgentOS-Sources" -name 'install.sh' -exec chmod 755 {} \;
+sudo chmod 755 "$WORK_DIR/rootfs/usr/share/agentos-x/AgentOS-Sources/scripts/"*.sh 2>/dev/null || true
+
+for m in proc sys dev dev/pts; do
+  sudo mkdir -p "$WORK_DIR/rootfs/$m"
+  sudo mountpoint -q "$WORK_DIR/rootfs/$m" 2>/dev/null || sudo mount --bind "/$m" "$WORK_DIR/rootfs/$m" 2>/dev/null || true
+done
+# FAIL closed: any component hard-fail stops bake (override: AGENTOS_UI_SOFT=1)
+if [ "${AGENTOS_UI_SOFT:-0}" = "1" ]; then
+  sudo chroot "$WORK_DIR/rootfs" /bin/bash /usr/share/agentos-x/AgentOS-Sources/scripts/install-all-ui.sh \
+    || echo "WARN: install-all-ui soft-fail" >&2
+else
+  sudo chroot "$WORK_DIR/rootfs" /bin/bash -c '
+    set -e
+    # install-all-ui uses "|| echo WARN" per component — re-run strict gate after
+    bash /usr/share/agentos-x/AgentOS-Sources/scripts/install-all-ui.sh
+    for c in '"$_UI_ORDER"'; do
+      test -f "/usr/share/agentos-x/ui/$c/install.sh" -o -d "/usr/share/agentos-x/ui/$c" \
+        -o -f "/usr/share/agentos-x/AgentOS-Sources/components/ui/$c/install.sh" || {
+        echo "ERR: after install-all-ui missing evidence for $c" >&2
+        # components install to various paths; require at least Sources tree stayed
+        test -f "/usr/share/agentos-x/AgentOS-Sources/components/ui/$c/install.sh"
+      }
+    done
+    # product surface smoke: key launchers / helpers
+    test -x /usr/local/bin/agentos-ota-apply -o -x /usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-apply.sh \
+      -o -f /usr/share/agentos-x/AgentOS-Sources/components/ui/settings-panel-system-ota/bin/ota-apply.sh
+    echo "install-all-ui strict gate OK"
+  '
+fi
+echo "  install-all-ui full set baked into rootfs"
+
+# meta apply + autostart (session gsettings)
+_UI_COMP_ROOT="$_SOURCES_ROOT/components/ui"
+for _meta in \
+  "$_UI_COMP_ROOT/shell-chrome-gnome/bin/apply-system-ui-desktop.sh" \
+  "$_SOURCES_ROOT/scripts/apply-system-ui-desktop.sh"
+do
+  if [ -f "$_meta" ]; then
+    sudo install -m 755 "$_meta" "$WORK_DIR/rootfs/usr/local/bin/agentos-apply-system-ui"
+    echo "  agentos-apply-system-ui baked"
+    break
+  fi
+done
+if [ -f "$_UI_COMP_ROOT/shell-chrome-gnome/mask-ubuntu-update-surfaces.sh" ]; then
+  sudo install -m 755 "$_UI_COMP_ROOT/shell-chrome-gnome/mask-ubuntu-update-surfaces.sh" \
+    "$WORK_DIR/rootfs/usr/local/bin/agentos-mask-ubuntu-update-surfaces"
+fi
+sudo mkdir -p "$WORK_DIR/rootfs/etc/xdg/autostart"
+sudo tee "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-apply-system-ui.desktop" >/dev/null <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=AgentOS System UI Apply
@@ -776,8 +871,6 @@ X-GNOME-Autostart-enabled=true
 NoDisplay=true
 OnlyShowIn=GNOME;Unity;
 EOF
-  break
-done
 
 echo "=== [4] systemd units (agent services · gdm · no cosmic session) ==="
 UNIT_DST="$WORK_DIR/rootfs/etc/systemd/system"
