@@ -24,6 +24,9 @@ libxcb-res0
 libxkbfile1
 libxkbcommon0
 libxkbcommon-x11-0
+libice6
+libsm6
+libxt6
 gir1.2-adw-1
 gir1.2-gtk-4.0
 gir1.2-accountsservice-1.0

@@ -141,6 +141,7 @@ PREF
     apt-get install -y --no-install-recommends \
       libglib2.0-0t64 libgtk-3-0t64 libgtk-4-1 libwayland-server0 libwayland-client0 \
       libx11-6 libxext6 libxi6 libxkbcommon0 libxkbcommon-x11-0 libxkbfile1 \
+      libice6 libsm6 libxt6 libxmu6 \
       libgraphene-1.0-0 libjson-glib-1.0-0 libgjs0g gir1.2-glib-2.0 libgirepository-1.0-1 \
       libeis1 libei1 libdisplay-info1 libinput10 libstartup-notification0 libxcb-res0 \
       libudev1 libgbm1 libdrm2 libgles2 libcairo2 libpango-1.0-0 libpangocairo-1.0-0 \
@@ -172,6 +173,8 @@ PREF
     }
     # Note: this block runs inside chroot bash -c '\''...'\'' — never use nested single quotes
     if [ -x /usr/bin/gnome-shell ] && command -v ldd >/dev/null 2>&1; then
+      # one more pull for common X11 leftover deps then re-check
+      apt-get install -y --no-install-recommends libice6 libsm6 libxt6 libxmu6 libx11-xcb1 2>/dev/null || true
       if ldd /usr/bin/gnome-shell 2>/dev/null | grep -q "not found"; then
         echo "[desktop-base][ERR] gnome-shell ldd still missing after shell debs + apt -f:" >&2
         ldd /usr/bin/gnome-shell 2>/dev/null | grep "not found" >&2 || true
