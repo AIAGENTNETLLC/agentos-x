@@ -28,8 +28,10 @@ SUITE="${SUITE:-noble}"
 DISTRO="${DISTRO:-ubuntu}"
 # Build-time only Ubuntu pool (debootstrap/apt during bake). NOT product system-update source.
 # Product sources after rootfs assemble: agentos-apply-product-sources.sh → /etc/agentx/sources.env
-# Prefer Tsinghua for large packages (aliyun often flakes on linux-firmware)
-MIRROR="${MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/ubuntu}"
+# 国内源默认清华 tuna（aliyun 大包偶发 flake）；下载网络默认直连（见 AGENTOS_APT_DIRECT）
+MIRROR="${MIRROR:-${AGENTOS_APT_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/ubuntu}}"
+AGENTOS_APT_MIRROR="${AGENTOS_APT_MIRROR:-$MIRROR}"
+AGENTOS_APT_DIRECT="${AGENTOS_APT_DIRECT:-1}"
 KERNEL_PKG="${KERNEL_PKG:-linux-image-generic}"
 # base-security 钉包真源（NEED 内核/tar/ntfs · 与 OTA agentos-base 同源）
 BASE_SECURITY_DIR="${BASE_SECURITY_DIR:-$SELF_DIR/../base-security}"
@@ -122,9 +124,15 @@ sudo rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR"/iso/{boot/grub,live}
 
 echo "=== [2] debootstrap $SUITE ==="
+echo "  MIRROR=$MIRROR APT_DIRECT=${AGENTOS_APT_DIRECT:-1}"
 # 键环/PAM 等必须进 ISO 包清单（不靠装完再 apt）。
 # live-boot* 仅 live 介质需要；装盘时 install-to-disk 会 purge。
-sudo debootstrap \
+# 国内源 + 直连：清代理再 debootstrap（避免 wget/curl 走 net-engine 代理）
+if [ "${AGENTOS_APT_DIRECT:-1}" = "1" ]; then
+  unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy ftp_proxy FTP_PROXY 2>/dev/null || true
+fi
+sudo env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy \
+  debootstrap \
   --variant=minbase \
   --components=main,universe \
   --include="$KERNEL_PKG",initramfs-tools,live-boot,live-boot-initramfs-tools,systemd-sysv,udev,busybox,dbus,systemd-resolved,systemd-timesyncd,nftables,util-linux,parted,gdisk,dosfstools,e2fsprogs,rsync,squashfs-tools,efibootmgr,grub2-common,grub-efi-amd64-bin,grub-pc-bin,ca-certificates,curl,jq,openssh-client,openssh-server,passwd,login,libpam-modules,libpam-modules-bin,libpam-runtime,libpam-systemd,ubuntu-keyring,gnupg,gpgv,apt-utils \
@@ -157,8 +165,29 @@ if [ ! -f "$DESKTOP_BASE_DIR/install-agentos-desktop-base.sh" ]; then
   echo "ERR: missing $DESKTOP_BASE_DIR/install-agentos-desktop-base.sh" >&2
   exit 1
 fi
+# A+C apt 持久缓存（数据盘）— 见 desktop-base/apt-cache-env.sh · seed-desktop-apt-pool.sh
+# shellcheck source=/dev/null
+[ -f "$DESKTOP_BASE_DIR/apt-cache-env.sh" ] && . "$DESKTOP_BASE_DIR/apt-cache-env.sh"
+# 强制国内源/直连默认与 env 对齐（source 后可能覆盖空值）
+AGENTOS_APT_MIRROR="${AGENTOS_APT_MIRROR:-$MIRROR}"
+AGENTOS_APT_DIRECT="${AGENTOS_APT_DIRECT:-1}"
+mkdir -p "${AGENTOS_APT_ARCHIVES:-/srv/agentnet-data/dev/caches/apt/archives}/partial" \
+  "${AGENTOS_APT_OFFLINE_POOL:-/srv/agentnet-data/dev/caches/apt/offline-pool}"
+echo "  apt A+C archives=${AGENTOS_APT_ARCHIVES:-} pool=${AGENTOS_APT_OFFLINE_POOL:-} offline=${AGENTOS_APT_OFFLINE:-0} mirror=${AGENTOS_APT_MIRROR:-} direct=${AGENTOS_APT_DIRECT:-1}"
+# 清代理后进 install（国内 tuna 直连）
+if [ "${AGENTOS_APT_DIRECT:-1}" = "1" ]; then
+  unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy 2>/dev/null || true
+fi
 sudo -E env ROOTFS="$WORK_DIR/rootfs" \
   AGENTOS_SHELL_STACK_DEB_DIR="$SHELL_DEB_DIR" \
+  AGENTOS_APT_CACHE_ROOT="${AGENTOS_APT_CACHE_ROOT:-}" \
+  AGENTOS_APT_ARCHIVES="${AGENTOS_APT_ARCHIVES:-}" \
+  AGENTOS_APT_OFFLINE_POOL="${AGENTOS_APT_OFFLINE_POOL:-}" \
+  AGENTOS_APT_OFFLINE="${AGENTOS_APT_OFFLINE:-0}" \
+  AGENTOS_APT_CLEAN_ARCHIVES="${AGENTOS_APT_CLEAN_ARCHIVES:-0}" \
+  AGENTOS_APT_MIRROR="${AGENTOS_APT_MIRROR:-$MIRROR}" \
+  AGENTOS_APT_DIRECT="${AGENTOS_APT_DIRECT:-1}" \
+  http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= ALL_PROXY= all_proxy= \
   bash "$DESKTOP_BASE_DIR/install-agentos-desktop-base.sh"
 # identity deb (material rebrand) — product path
 if [ -n "${_id_deb:-}" ] && [ -f "$_id_deb" ]; then

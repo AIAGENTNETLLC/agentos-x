@@ -11,6 +11,9 @@ ALLOW_META="${AGENTOS_ALLOW_UBUNTU_DESKTOP_META:-0}"
 # shell stack env
 # shellcheck source=/dev/null
 [ -f "$SELF/agentos-shell-stack.env" ] && . "$SELF/agentos-shell-stack.env"
+# A+C apt cache paths (data disk)
+# shellcheck source=/dev/null
+[ -f "$SELF/apt-cache-env.sh" ] && . "$SELF/apt-cache-env.sh"
 SHELL_MODE="${AGENTOS_SHELL_STACK_MODE:-product}"
 DEB_DIR="${AGENTOS_SHELL_STACK_DEB_DIR:-/srv/agentnet-data/dev/debs/agentos-shell-stack}"
 
@@ -28,6 +31,12 @@ echo "=== [desktop-base] install explicit package set (no ubuntu-desktop meta) =
 echo "  ROOTFS=$ROOTFS"
 echo "  PKG_LIST=$PKG_LIST"
 echo "  SHELL_MODE=$SHELL_MODE"
+echo "  APT_ARCHIVES=${AGENTOS_APT_ARCHIVES:-"(unset)"}"
+echo "  APT_OFFLINE_POOL=${AGENTOS_APT_OFFLINE_POOL:-"(unset)"}"
+echo "  APT_OFFLINE=${AGENTOS_APT_OFFLINE:-0} CLEAN_ARCHIVES=${AGENTOS_APT_CLEAN_ARCHIVES:-0}"
+echo "  APT_MIRROR=${AGENTOS_APT_MIRROR:-"(default tuna)"} DIRECT=${AGENTOS_APT_DIRECT:-1}"
+# 国内源下载走直连：清宿主代理，避免 net-engine 劫持清华/阿里云镜像
+agentos_apt_force_direct_env 2>/dev/null || true
 
 # policy-rc.d already expected from bake; ensure present
 if [ ! -x "$ROOTFS/usr/sbin/policy-rc.d" ]; then
@@ -43,6 +52,44 @@ for m in proc sys dev dev/pts; do
   mkdir -p "$ROOTFS/$m"
   mountpoint -q "$ROOTFS/$m" 2>/dev/null || mount --bind "/$m" "$ROOTFS/$m" 2>/dev/null || true
 done
+
+# ── A+C: persistent apt archives + offline pool hardlink ─────────────────
+_agentos_apt_umount() {
+  if [ -n "${ROOTFS:-}" ] && mountpoint -q "$ROOTFS/var/cache/apt/archives" 2>/dev/null; then
+    umount "$ROOTFS/var/cache/apt/archives" 2>/dev/null || umount -l "$ROOTFS/var/cache/apt/archives" 2>/dev/null || true
+  fi
+}
+trap '_agentos_apt_umount' EXIT
+
+if [ -n "${AGENTOS_APT_ARCHIVES:-}" ]; then
+  mkdir -p "$AGENTOS_APT_ARCHIVES/partial" "${AGENTOS_APT_OFFLINE_POOL:-/srv/agentnet-data/dev/caches/apt/offline-pool}"
+  mkdir -p "$ROOTFS/var/cache/apt/archives/partial"
+  # C → A: hardlink pool debs into archives (skip existing)
+  if [ -d "${AGENTOS_APT_OFFLINE_POOL:-}" ]; then
+    n_seed=0
+    shopt -s nullglob
+    for deb in "$AGENTOS_APT_OFFLINE_POOL"/*.deb; do
+      base="$(basename "$deb")"
+      dest="$AGENTOS_APT_ARCHIVES/$base"
+      if [ ! -e "$dest" ]; then
+        if ln "$deb" "$dest" 2>/dev/null || cp -a "$deb" "$dest" 2>/dev/null; then
+          n_seed=$((n_seed + 1))
+        fi
+      fi
+    done
+    shopt -u nullglob
+    echo "  [apt A+C] seeded $n_seed debs from offline-pool → archives"
+  fi
+  # A: bind host archives into chroot
+  if ! mountpoint -q "$ROOTFS/var/cache/apt/archives" 2>/dev/null; then
+    mount --bind "$AGENTOS_APT_ARCHIVES" "$ROOTFS/var/cache/apt/archives"
+    echo "  [apt A+C] bind $AGENTOS_APT_ARCHIVES → \$ROOTFS/var/cache/apt/archives"
+  fi
+  arch_n=$(find "$AGENTOS_APT_ARCHIVES" -maxdepth 1 -name '*.deb' 2>/dev/null | wc -l | tr -d ' ')
+  echo "  [apt A+C] archives ready: ${arch_n} .deb"
+else
+  echo "  [apt A+C] WARN: AGENTOS_APT_ARCHIVES unset — no persistent cache"
+fi
 
 # Build package line from list — filter agentos-* for separate dpkg path
 PKGS=()
@@ -113,6 +160,10 @@ if [ "$SHELL_MODE" = "product" ]; then
 fi
 
 # Install inside chroot — never call ubuntu-desktop-minimal; never product-fallback to Ubuntu mutter/shell
+# APT_OFFLINE / CLEAN_ARCHIVES / DIRECT injected from host env (A+C)
+_APT_OFFLINE="${AGENTOS_APT_OFFLINE:-0}"
+_APT_CLEAN="${AGENTOS_APT_CLEAN_ARCHIVES:-0}"
+_APT_DIRECT="${AGENTOS_APT_DIRECT:-1}"
 chroot "$ROOTFS" /bin/bash -eux -c '
   export DEBIAN_FRONTEND=noninteractive
   # Host bake may export TMPDIR under /srv/... — that path does not exist in chroot
@@ -120,9 +171,39 @@ chroot "$ROOTFS" /bin/bash -eux -c '
   export TMPDIR=/tmp TEMP=/tmp TMP=/tmp
   mkdir -p /tmp
   SHELL_MODE="'"$SHELL_MODE"'"
-  printf "Acquire::Retries \"6\";\n" >/etc/apt/apt.conf.d/80-retries
-  apt-get update
-  apt-get install -y --no-install-recommends systemd libpam-systemd dbus-user-session sudo || true
+  APT_OFFLINE="'"$_APT_OFFLINE"'"
+  APT_CLEAN="'"$_APT_CLEAN"'"
+  APT_DIRECT="'"$_APT_DIRECT"'"
+  # 清 chroot 代理 env（sudo -E / 宿主 net-engine 可能注入）
+  unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy ftp_proxy FTP_PROXY || true
+  export http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= ALL_PROXY= all_proxy=
+  printf "Acquire::Retries \"6\";\nAPT::Keep-Downloaded-Packages \"true\";\n" >/etc/apt/apt.conf.d/80-agentos-apt-cache
+  if [ "$APT_OFFLINE" = "1" ]; then
+    # C-only: refuse network fetch; all debs must already be in /var/cache/apt/archives
+    printf "Acquire::http::AllowRedirect \"false\";\nAcquire::https::AllowRedirect \"false\";\n" >/etc/apt/apt.conf.d/81-agentos-offline
+    printf "Acquire::http::Proxy \"http://127.0.0.1:9\";\nAcquire::https::Proxy \"http://127.0.0.1:9\";\n" >>/etc/apt/apt.conf.d/81-agentos-offline
+    rm -f /etc/apt/apt.conf.d/82-agentos-direct
+    echo "[desktop-base] APT_OFFLINE=1 — using archives only (no network)"
+  elif [ "$APT_DIRECT" = "1" ]; then
+    # ONLINE + 国内源：强制直连，不走代理（宇 tuna/aliyun 直连更快）
+    printf "Acquire::http::Proxy \"DIRECT\";\nAcquire::https::Proxy \"DIRECT\";\nAcquire::ftp::Proxy \"DIRECT\";\n" >/etc/apt/apt.conf.d/82-agentos-direct
+    echo "[desktop-base] APT_DIRECT=1 — CN mirror via direct (no proxy)"
+  fi
+  apt-get update || {
+    if [ "$APT_OFFLINE" = "1" ]; then
+      echo "[desktop-base][WARN] apt-get update failed in offline mode — continuing with cached indexes/debs" >&2
+    else
+      echo "[desktop-base][ERR] apt-get update failed" >&2
+      exit 1
+    fi
+  }
+  # Prefer local debs: --no-download when offline (archives bind must hold full deps)
+  APT_OFFLINE_OPTS=""
+  if [ "$APT_OFFLINE" = "1" ]; then
+    APT_OFFLINE_OPTS="--no-download"
+  fi
+  # shellcheck disable=SC2086
+  apt-get install -y --no-install-recommends $APT_OFFLINE_OPTS systemd libpam-systemd dbus-user-session sudo || true
 
   if [ "$SHELL_MODE" = "product" ]; then
     # Pin so apt will not pull Ubuntu mutter/gnome-shell over Provides
@@ -138,7 +219,8 @@ PREF
     # Hard-install runtime Depends of fat agentos debs BEFORE dpkg -i
     # (agentos.5+: full shell/mutter shared libs + GIR; see pack-agentos-shell-stack.sh)
     echo "[desktop-base] pre-install shell runtime deps (complete)"
-    apt-get install -y --no-install-recommends \
+    # shellcheck disable=SC2086
+    apt-get install -y --no-install-recommends $APT_OFFLINE_OPTS \
       libglib2.0-0t64 libgtk-3-0t64 libgtk-4-1 libwayland-server0 libwayland-client0 \
       libx11-6 libxext6 libxi6 libxkbcommon0 libxkbcommon-x11-0 libxkbfile1 \
       libice6 libsm6 libxt6 libxmu6 \
@@ -174,7 +256,8 @@ PREF
     # Note: this block runs inside chroot bash -c '\''...'\'' — never use nested single quotes
     if [ -x /usr/bin/gnome-shell ] && command -v ldd >/dev/null 2>&1; then
       # one more pull for common X11 leftover deps then re-check
-      apt-get install -y --no-install-recommends libice6 libsm6 libxt6 libxmu6 libx11-xcb1 2>/dev/null || true
+      # shellcheck disable=SC2086
+      apt-get install -y --no-install-recommends $APT_OFFLINE_OPTS libice6 libsm6 libxt6 libxmu6 libx11-xcb1 2>/dev/null || true
       if ldd /usr/bin/gnome-shell 2>/dev/null | grep -q "not found"; then
         echo "[desktop-base][ERR] gnome-shell ldd still missing after shell debs + apt -f:" >&2
         ldd /usr/bin/gnome-shell 2>/dev/null | grep "not found" >&2 || true
@@ -191,8 +274,10 @@ PREF
     fi
   fi
 
-  apt-get install -y --no-install-recommends '"${PKGS[*]}"' || {
+  # shellcheck disable=SC2086
+  apt-get install -y --no-install-recommends $APT_OFFLINE_OPTS '"${PKGS[*]}"' || {
     echo "[desktop-base][ERR] package-set install failed — refuse silent meta fallback" >&2
+    echo "[desktop-base] hint: on host run seed-desktop-apt-pool.sh (A+C cache) then rebake" >&2
     exit 1
   }
 
@@ -204,7 +289,8 @@ PREF
   update-locale LANG=zh_CN.UTF-8 || true
 
   # browser soft (no snap firefox required)
-  apt-get install -y --no-install-recommends epiphany-browser chromium-browser chromium 2>/dev/null || true
+  # shellcheck disable=SC2086
+  apt-get install -y --no-install-recommends $APT_OFFLINE_OPTS epiphany-browser chromium-browser chromium 2>/dev/null || true
   if ! command -v epiphany >/dev/null 2>&1 \
      && ! command -v epiphany-browser >/dev/null 2>&1 \
      && ! command -v chromium-browser >/dev/null 2>&1 \
@@ -212,8 +298,12 @@ PREF
     echo "[desktop-base][WARN] no browser from apt; product path = AGPK" >&2
   fi
 
-  apt-get install -y --no-install-recommends tar ntfs-3g || true
-  apt-get clean
+  # shellcheck disable=SC2086
+  apt-get install -y --no-install-recommends $APT_OFFLINE_OPTS tar ntfs-3g || true
+  # A: keep archives by default (persistent bind). Only drop package indexes from rootfs.
+  if [ "$APT_CLEAN" = "1" ]; then
+    apt-get clean
+  fi
   rm -rf /var/lib/apt/lists/*
 '
 
