@@ -138,8 +138,8 @@ fi
 if [ -f "$UI_ROOT/components/ui/agentx-llm-config/install.sh" ]; then
   sh "$UI_ROOT/components/ui/agentx-llm-config/install.sh" || true
 fi
-if [ -f "$UI_ROOT/components/ui/dock-ubuntu/install.sh" ]; then
-  sh "$UI_ROOT/components/ui/dock-ubuntu/install.sh" || true
+if [ -f "$UI_ROOT/components/ui/dock-agentos/install.sh" ]; then
+  sh "$UI_ROOT/components/ui/dock-agentos/install.sh" || true
 fi
 if [ -f "$UI_ROOT/components/ui/app-entry-kit/install.sh" ]; then
   sh "$UI_ROOT/components/ui/app-entry-kit/install.sh" || true

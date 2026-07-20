@@ -142,7 +142,7 @@ EOF
 if [ -x /usr/local/bin/agentos-apply-system-ui ]; then
   /usr/local/bin/agentos-apply-system-ui || true
 elif [ -x /usr/share/agentos-x/ui/shell-chrome-gnome/apply.sh ]; then
-  for _a in theme-yaru-agentos window-chrome-gtk shell-chrome-gnome dock-ubuntu; do
+  for _a in theme-yaru-agentos window-chrome-gtk shell-chrome-gnome dock-agentos; do
     [ -x "/usr/share/agentos-x/ui/$_a/apply.sh" ] && sh "/usr/share/agentos-x/ui/$_a/apply.sh" || true
   done
 fi

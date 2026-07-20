@@ -614,25 +614,47 @@ else
   fi
 fi
 
+# Brand: **transparent only** (no charcoal-field mark-flat). Opaque derived/mark-flat-512 = FAIL.
 MARK_SRC=""
 for cand in \
+  "$SELF_DIR/desktop-base/src/brand/mark-clear-512.png" \
+  "$SELF_DIR/desktop-base/src/brand/mark-flat-512.png" \
+  "$SELF_DIR/../brand/desktop/mark-clear-512.png" \
   "$SELF_DIR/../brand/desktop/mark-flat-512.png" \
-  "/Users/kentlee/project/brand/derived/mark-flat-512.png" \
-  "$BUILD_DIR/../project/brand/derived/mark-flat-512.png"
+  "/Users/kentlee/project/brand/derived/transparent/mark-clear-512.png" \
+  "$BUILD_DIR/../project/brand/derived/transparent/mark-clear-512.png"
 do
-  [ -f "$cand" ] && MARK_SRC="$cand" && break
+  [ -f "$cand" ] || continue
+  # reject known opaque monorepo flat if someone reintroduces it in path list later
+  case "$cand" in
+    */derived/mark-flat-512.png) continue ;;
+  esac
+  MARK_SRC="$cand"
+  break
 done
-if [ -n "$MARK_SRC" ]; then
-  sudo install -D -m 644 "$MARK_SRC" \
-    "$WORK_DIR/rootfs/usr/share/icons/hicolor/512x512/apps/net.agentnet.AgentX.png"
-  sudo install -D -m 644 "$MARK_SRC" \
-    "$WORK_DIR/rootfs/usr/share/pixmaps/net.agentnet.AgentX.png"
-  sudo install -D -m 644 "$MARK_SRC" \
-    "$WORK_DIR/rootfs/usr/share/agentos-x/brand/desktop/mark-flat-512.png"
-  echo "  brand mark installed"
-else
-  echo "  [WARN] mark-flat-512 missing" >&2
+if [ -z "$MARK_SRC" ]; then
+  echo "ERR: no transparent AgentOS mark (need desktop-base brand or brand/derived/transparent/mark-clear-512.png)" >&2
+  exit 1
 fi
+# hard-ban opaque monorepo flat as accidental MARK_SRC
+if [ "$(basename "$MARK_SRC")" = "mark-flat-512.png" ] && echo "$MARK_SRC" | grep -q '/derived/mark-flat-512.png$'; then
+  echo "ERR: refused opaque brand/derived/mark-flat-512.png — use transparent mark-clear-*" >&2
+  exit 1
+fi
+sudo install -D -m 644 "$MARK_SRC" \
+  "$WORK_DIR/rootfs/usr/share/icons/hicolor/512x512/apps/net.agentnet.AgentX.png"
+sudo install -D -m 644 "$MARK_SRC" \
+  "$WORK_DIR/rootfs/usr/share/pixmaps/net.agentnet.AgentX.png"
+sudo install -D -m 644 "$MARK_SRC" \
+  "$WORK_DIR/rootfs/usr/share/agentos-x/brand/desktop/mark-flat-512.png"
+sudo install -D -m 644 "$MARK_SRC" \
+  "$WORK_DIR/rootfs/usr/share/agentos-x/brand/desktop/mark-clear-512.png"
+sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/desktop-base/brand"
+sudo install -D -m 644 "$MARK_SRC" \
+  "$WORK_DIR/rootfs/usr/share/agentos-x/desktop-base/brand/mark-clear-512.png"
+sudo install -D -m 644 "$MARK_SRC" \
+  "$WORK_DIR/rootfs/usr/share/agentos-x/desktop-base/brand/mark-flat-512.png"
+echo "  brand mark installed (transparent): $MARK_SRC"
 
 # wallpaper brand
 if [ -f "$SELF_DIR/../brand/desktop/wallpaper.png" ]; then
@@ -825,7 +847,7 @@ if [ -z "$_SOURCES_ROOT" ]; then
   exit 1
 fi
 # Gate: every component in install-all ORDER must exist
-_UI_ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-ubuntu shell-chrome-gnome"
+_UI_ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
 _ui_miss=0
 for _comp in $_UI_ORDER; do
   if [ ! -f "$_SOURCES_ROOT/components/ui/$_comp/install.sh" ]; then

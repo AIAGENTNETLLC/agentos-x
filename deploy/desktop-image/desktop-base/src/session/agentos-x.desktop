@@ -4,10 +4,11 @@
 Name=AgentOS X
 Name[zh_CN]=AgentOS X 桌面
 Comment=AgentOS X Desktop (AgentOS-manufactured session)
-Comment[zh_CN]=AgentOS X 桌面会话（自造会话源码，非 Ubuntu 原装会话名）
+Comment[zh_CN]=AgentOS X 桌面会话
 Exec=gnome-session --session=agentos-x
 TryExec=gnome-session
 Type=Application
 DesktopNames=AgentOS;GNOME;
 X-GDM-SessionRegisters=true
-X-Ubuntu-Gettext-Domain=gnome-session-46
+# Product session — no X-Ubuntu-* keys (gettext via gnome-session domain is optional)
+X-GNOME-Gettext-Domain=gnome-session-46

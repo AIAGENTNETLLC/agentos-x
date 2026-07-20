@@ -132,6 +132,36 @@ if [ -f "$SELF_DIR/desktop-base/src/scripts/apply-login-brand.sh" ]; then
   else
     bad "apply-login-brand: bake ROOTFS path skips dconf update (greeter db broken)"
   fi
+  # brand: must prefer transparent; must NOT list opaque monorepo derived/mark-flat as allowed primary
+  if grep -q 'derived/mark-flat-512.png' "$SELF_DIR/desktop-base/src/scripts/apply-login-brand.sh" \
+    && ! grep -q 'is_opaque_flat_path\|skip opaque\|transparent only' "$SELF_DIR/desktop-base/src/scripts/apply-login-brand.sh"; then
+    bad "apply-login-brand still allows opaque derived/mark-flat without guard"
+  else
+    ok "apply-login-brand: opaque flat guard / transparent prefer"
+  fi
+fi
+
+# bake MARK_SRC: must not prefer opaque derived/mark-flat as first-class without transparent
+if [ -f "$SELF_DIR/build-desktop-iso.sh" ]; then
+  if grep -A20 'MARK_SRC=""' "$SELF_DIR/build-desktop-iso.sh" | grep -q 'transparent/mark-clear\|desktop-base/src/brand/mark-clear'; then
+    ok "build-desktop-iso: brand candidates include transparent/desktop-base clear"
+  else
+    bad "build-desktop-iso: brand path missing transparent/desktop-base clear"
+  fi
+  if grep -A25 'MARK_SRC=""' "$SELF_DIR/build-desktop-iso.sh" | head -20 | grep -q 'brand/derived/mark-flat-512.png' \
+    && ! grep -A30 'MARK_SRC=""' "$SELF_DIR/build-desktop-iso.sh" | grep -q 'refused opaque\|transparent only'; then
+    bad "build-desktop-iso still falls through to opaque mark-flat-512 without refuse"
+  else
+    ok "build-desktop-iso: opaque mark-flat not a soft fallback"
+  fi
+  # session: no X-Ubuntu-Gettext-Domain
+  if [ -f "$SELF_DIR/desktop-base/src/session/agentos-x.desktop" ]; then
+    if grep -q 'X-Ubuntu-Gettext-Domain' "$SELF_DIR/desktop-base/src/session/agentos-x.desktop"; then
+      bad "agentos-x.desktop still has X-Ubuntu-Gettext-Domain"
+    else
+      ok "agentos-x.desktop: no X-Ubuntu-Gettext-Domain"
+    fi
+  fi
 fi
 
 # package-set 禁元包
@@ -267,7 +297,7 @@ if [ -z "$_SOURCES" ]; then
   bad "AgentOS-Sources not found (need scripts/install-all-ui.sh + components/ui)"
 else
   ok "Sources root=$_SOURCES"
-  _ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-ubuntu shell-chrome-gnome"
+  _ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
   _miss=0
   for c in $_ORDER; do
     if [ ! -f "$_SOURCES/components/ui/$c/install.sh" ]; then
