@@ -3,15 +3,21 @@
 //! **系统层**拥有：发现、入队、去重、状态机、动作契约。  
 //! **UI 层**只做：展示 toast / 通知中心、绑定 actions（不扩大能力）。
 //!
-//! 发现主路径（v1）：本机 poll 签名 CDN `latest.json`（与 OTA 同源）。  
-//! 真 push 入队接口已预留：`ingest_push`（须未来云端签名/本机 HMAC；v1 仅 loopback/agent 注入）。
+//! 云端→本机路径（对齐 UI system-notify：只订 API，不自探 CDN）：
+//! 1. **poll** 本机 timer/API：CDN `latest.json` + 可选 `notifications.json` 入队  
+//! 2. **signed push**：`POST /notify/push` 带 Ed25519 签名（OTA 同公钥）— 云/边缘可主动投递  
+//! 3. **wait**：long-poll 等 inbox 变化（近推送，UI 可少轮询）
 
-use crate::ota_product::{self, OtaCheckResult};
+use crate::ota_product::{self, OtaCheckResult, OtaSourceConfig};
+use crate::ota_verify::{self, PUBKEYS_PATH};
+use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
+use ed25519_dalek::Verifier;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration as StdDuration;
 
 /// 相对 AGENTX_HOME 的 inbox 路径。
 pub const INBOX_REL: &str = "notify/inbox.json";
@@ -155,6 +161,8 @@ pub struct PollResult {
     pub ok: bool,
     pub runtime_enqueued: bool,
     pub base_enqueued: bool,
+    /// CDN `notifications.json`（云端公告 feed）入队条数
+    pub feed_enqueued: usize,
     pub unread_count: usize,
     pub message: String,
     pub runtime_check: Option<OtaCheckResult>,
@@ -401,7 +409,7 @@ pub fn enqueue(home: &Path, mut n: SystemNotification) -> Result<bool, NotifyErr
     })
 }
 
-/// 云端 push / agent 注入入口（v1：本机信任；后续加签名）。
+/// 本地/agent 注入（**仅 loopback 信任**；远程必须走 `ingest_signed_push`）。
 pub fn ingest_push(home: &Path, mut n: SystemNotification) -> Result<SystemNotification, NotifyError> {
     if n.source.is_empty() {
         n.source = "push".into();
@@ -414,12 +422,194 @@ pub fn ingest_push(home: &Path, mut n: SystemNotification) -> Result<SystemNotif
     }
     let id = n.id.clone();
     enqueue(home, n)?;
+    touch_wake(home);
     let inbox = load_inbox(home)?;
     inbox
         .items
         .into_iter()
         .find(|x| x.id == id)
         .ok_or_else(|| NotifyError::NotFound(id))
+}
+
+/// 签名 push 请求（云端 → 机）。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SignedPushRequest {
+    #[serde(flatten)]
+    pub notification: SystemNotification,
+    /// Ed25519 签名（标准 base64）· 对 `notify_canonical_bytes` 验签 · 公钥 = OTA pubkeys
+    pub signature: String,
+}
+
+/// canonical 字节（域分隔 · 与 OTA 公钥复用，消息格式独立）。
+pub fn notify_canonical_bytes(n: &SystemNotification) -> Vec<u8> {
+    let dedupe = if n.dedupe_key.is_empty() {
+        n.id.as_str()
+    } else {
+        n.dedupe_key.as_str()
+    };
+    format!(
+        "agentos-notify-v1\ndedupe_key={}\ntitle={}\nbody={}\n",
+        dedupe.replace('\n', " "),
+        n.title.replace('\n', " "),
+        n.body.replace('\n', " ")
+    )
+    .into_bytes()
+}
+
+fn verify_notify_signature(message: &[u8], signature_b64: &str) -> Result<(), NotifyError> {
+    let pubkeys_path = std::env::var("AGENTOS_OTA_PUBKEYS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(PUBKEYS_PATH));
+    let (keys, _) = ota_verify::load_pubkeys_from_file(&pubkeys_path)
+        .map_err(|e| NotifyError::Parse(format!("pubkeys: {e}")))?;
+    if keys.is_empty() {
+        return Err(NotifyError::Parse("no ota pubkeys for notify push".into()));
+    }
+    let sig_bytes = base64::engine::general_purpose::STANDARD
+        .decode(signature_b64.trim())
+        .map_err(|e| NotifyError::Parse(format!("signature b64: {e}")))?;
+    let sig_arr: [u8; 64] = sig_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| NotifyError::Parse("signature not 64 bytes".into()))?;
+    let signature = ed25519_dalek::Signature::from_bytes(&sig_arr);
+    for vk in &keys {
+        if vk.verify_strict(message, &signature).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(NotifyError::Parse(
+        "Ed25519 notify push signature rejected (all pubkeys)".into(),
+    ))
+}
+
+/// 云端签名投递（真云→机入口）。验签失败拒收。
+pub fn ingest_signed_push(
+    home: &Path,
+    mut req: SignedPushRequest,
+) -> Result<SystemNotification, NotifyError> {
+    if req.signature.trim().is_empty() {
+        return Err(NotifyError::Parse(
+            "signed push requires signature field".into(),
+        ));
+    }
+    let msg = notify_canonical_bytes(&req.notification);
+    verify_notify_signature(&msg, &req.signature)?;
+    req.notification.source = "cloud_push_signed".into();
+    ingest_push(home, req.notification)
+}
+
+fn touch_wake(home: &Path) {
+    let p = home.join("notify").join("wake");
+    let _ = fs::create_dir_all(home.join("notify"));
+    let _ = fs::write(&p, format!("{}\n", Utc::now().timestamp_millis()));
+}
+
+/// long-poll：等 inbox 有更新（相对 since）或超时。UI 可 `GET /notify/wait` 近推送。
+pub fn wait_for_inbox_change(
+    home: &Path,
+    since: DateTime<Utc>,
+    timeout: StdDuration,
+) -> Result<UnreadSummary, NotifyError> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let inbox = load_inbox(home)?;
+        if inbox.updated_at > since {
+            return unread_summary(home);
+        }
+        if std::time::Instant::now() >= deadline {
+            return unread_summary(home);
+        }
+        std::thread::sleep(StdDuration::from_millis(400));
+    }
+}
+
+/// API 便利：since 为 unix 毫秒；None = now-1s。
+pub fn wait_for_inbox_change_ms(
+    home: &Path,
+    since_ms: Option<i64>,
+    timeout: StdDuration,
+) -> Result<UnreadSummary, NotifyError> {
+    let since = since_ms
+        .and_then(|ms| DateTime::from_timestamp_millis(ms))
+        .unwrap_or_else(|| Utc::now() - Duration::seconds(1));
+    wait_for_inbox_change(home, since, timeout)
+}
+
+/// CDN 公告 feed：`{base}/{product}/{channel}/notifications.json`
+/// 可选；无文件 / 404 不算错误。
+fn notifications_feed_url(source: &OtaSourceConfig) -> String {
+    format!(
+        "{}/{}/{}/notifications.json",
+        source.base_url.trim_end_matches('/'),
+        source.product,
+        source.channel
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct CloudNotifyFeed {
+    #[serde(default)]
+    items: Vec<SystemNotification>,
+    /// 整表可选签名（items 的 canonical 拼接）— 有则验
+    #[serde(default)]
+    signature: Option<String>,
+}
+
+fn poll_cdn_notify_feed(home: &Path) -> Result<usize, NotifyError> {
+    let source = OtaSourceConfig::from_env();
+    let url = std::env::var("AGENTOS_NOTIFY_FEED_URL")
+        .unwrap_or_else(|_| notifications_feed_url(&source));
+    let client = reqwest::blocking::Client::builder()
+        .timeout(StdDuration::from_secs(25))
+        .user_agent(format!("agentos-x-notify/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| NotifyError::Ota(e.to_string()))?;
+    let resp = match client.get(&url).send() {
+        Ok(r) => r,
+        Err(_) => return Ok(0),
+    };
+    if resp.status().as_u16() == 404 {
+        return Ok(0);
+    }
+    if !resp.status().is_success() {
+        return Ok(0);
+    }
+    let text = resp.text().map_err(|e| NotifyError::Ota(e.to_string()))?;
+    let feed: CloudNotifyFeed = match serde_json::from_str(&text) {
+        Ok(f) => f,
+        Err(_) => {
+            // also accept bare array
+            let items: Vec<SystemNotification> = serde_json::from_str(&text)
+                .map_err(|e| NotifyError::Parse(format!("notifications.json: {e}")))?;
+            CloudNotifyFeed {
+                items,
+                signature: None,
+            }
+        }
+    };
+    if let Some(sig) = feed.signature.as_deref() {
+        if !sig.is_empty() && !feed.items.is_empty() {
+            let mut canon = b"agentos-notify-feed-v1\n".to_vec();
+            for it in &feed.items {
+                canon.extend_from_slice(&notify_canonical_bytes(it));
+            }
+            verify_notify_signature(&canon, sig)?;
+        }
+    }
+    let mut n = 0usize;
+    for mut item in feed.items {
+        if item.source.is_empty() {
+            item.source = "cdn_feed".into();
+        }
+        if enqueue(home, item)? {
+            n += 1;
+        }
+    }
+    if n > 0 {
+        touch_wake(home);
+    }
+    Ok(n)
 }
 
 fn build_runtime_notification(check: &OtaCheckResult) -> Option<SystemNotification> {
@@ -509,7 +699,7 @@ fn build_base_notification(check: &OtaCheckResult) -> Option<SystemNotification>
     })
 }
 
-/// 探测 CDN → 入队（runtime + base）。幂等。
+/// 探测 CDN → 入队（runtime + base + 可选 notifications feed）。幂等。
 pub fn poll_cloud_and_enqueue(home: &Path) -> Result<PollResult, NotifyError> {
     let runtime_check = ota_product::check_for_update(home)
         .map_err(|e| NotifyError::Ota(e.to_string()))?;
@@ -526,33 +716,26 @@ pub fn poll_cloud_and_enqueue(home: &Path) -> Result<PollResult, NotifyError> {
         base_enqueued = enqueue(home, n)?;
     }
 
+    let feed_enqueued = poll_cdn_notify_feed(home).unwrap_or(0);
+
     // 若本机已升到某版本：将对应 dedupe 活跃项标 acted
     reconcile_installed(home, &runtime_check.current_version, &base_check.current_version)?;
 
+    if runtime_enqueued || base_enqueued || feed_enqueued > 0 {
+        touch_wake(home);
+    }
+
     let summary = unread_summary(home)?;
-    let message = match (runtime_enqueued, base_enqueued) {
-        (true, true) => "已入队 runtime + base 更新通知".into(),
-        (true, false) => {
-            if runtime_check.update_available {
-                "已入队/刷新 runtime 更新通知".into()
-            } else {
-                "无 runtime 更新；base 无新入队".into()
-            }
-        }
-        (false, true) => "已入队/刷新 base 更新通知".into(),
-        (false, false) => {
-            if runtime_check.update_available || base_check.update_available {
-                "更新仍在，通知已存在（幂等未重复）".into()
-            } else {
-                "无可用更新".into()
-            }
-        }
-    };
+    let message = format!(
+        "runtime_enq={runtime_enqueued} base_enq={base_enqueued} feed_enq={feed_enqueued} unread={}",
+        summary.unread_count
+    );
 
     Ok(PollResult {
         ok: true,
         runtime_enqueued,
         base_enqueued,
+        feed_enqueued,
         unread_count: summary.unread_count,
         message,
         runtime_check: Some(runtime_check),

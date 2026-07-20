@@ -297,7 +297,7 @@ if [ -z "$_SOURCES" ]; then
   bad "AgentOS-Sources not found (need scripts/install-all-ui.sh + components/ui)"
 else
   ok "Sources root=$_SOURCES"
-  _ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
+  _ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota system-notify files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
   _miss=0
   for c in $_ORDER; do
     if [ ! -f "$_SOURCES/components/ui/$c/install.sh" ]; then

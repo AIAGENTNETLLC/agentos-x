@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, Query, State},
+    extract::{ConnectInfo, Path, Query, State},
     http::StatusCode,
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -113,9 +113,13 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .expect("bind agentx-api");
-    axum::serve(listener, agentx_router(state))
-        .await
-        .expect("serve agentx-api");
+    // ConnectInfo required for notify push loopback check
+    axum::serve(
+        listener,
+        agentx_router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .expect("serve agentx-api");
 }
 
 fn bind_addr_from_env() -> SocketAddr {
@@ -151,6 +155,7 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/notify/unread-count", get(agentx_notify_unread))
         .route("/api/v1/ax/notify/poll", post(agentx_notify_poll))
         .route("/api/v1/ax/notify/push", post(agentx_notify_push))
+        .route("/api/v1/ax/notify/wait", get(agentx_notify_wait))
         .route("/api/v1/ax/notify/:id", get(agentx_notify_get))
         .route("/api/v1/ax/notify/:id/ack", post(agentx_notify_ack))
         .route("/api/v1/ax/agents", post(create_agent))
@@ -1475,11 +1480,17 @@ async fn agentx_notify_poll(State(state): State<AppState>) -> impl IntoResponse 
 struct NotifyPushBody {
     #[serde(flatten)]
     notification: product_agentx::ota_notify::SystemNotification,
+    /// 有 signature = 云端签名 push（Ed25519 · OTA 公钥）；无 = 仅信任 loopback
+    #[serde(default)]
+    signature: Option<String>,
 }
 
-/// POST /api/v1/ax/notify/push — 云端/agent 注入（v1 本机信任；后续加签名）
+/// POST /api/v1/ax/notify/push
+/// - 带 signature：云端签名投递（真云→机）
+/// - 无 signature：仅 127.0.0.1 / ::1 可注入（本机 agent）
 async fn agentx_notify_push(
     State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Json(body): Json<NotifyPushBody>,
 ) -> impl IntoResponse {
     let home = state.storage_path.clone();
@@ -1487,15 +1498,78 @@ async fn agentx_notify_push(
     if n.source.is_empty() {
         n.source = "push".into();
     }
-    match product_agentx::ota_notify::ingest_push(&home, n) {
+    let result = if let Some(sig) = body.signature.filter(|s| !s.trim().is_empty()) {
+        product_agentx::ota_notify::ingest_signed_push(
+            &home,
+            product_agentx::ota_notify::SignedPushRequest {
+                notification: n,
+                signature: sig,
+            },
+        )
+    } else {
+        let loopback = addr.ip().is_loopback();
+        if !loopback {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": "unsigned_push_loopback_only",
+                    "message": "非 loopback 推送必须带 Ed25519 signature（OTA 公钥）"
+                })),
+            )
+                .into_response();
+        }
+        product_agentx::ota_notify::ingest_push(&home, n)
+    };
+    match result {
         Ok(item) => (
             StatusCode::CREATED,
-            Json(serde_json::json!({ "ok": true, "item": item })),
+            Json(serde_json::json!({ "ok": true, "item": item, "path": "push" })),
         )
             .into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct NotifyWaitQuery {
+    /// ISO8601 or unix ms — wait until inbox.updated_at > since
+    since: Option<String>,
+    /// max seconds (cap 60)
+    #[serde(default = "default_wait_timeout")]
+    timeout_sec: u64,
+}
+
+fn default_wait_timeout() -> u64 {
+    25
+}
+
+/// GET /api/v1/ax/notify/wait — long-poll（UI 近推送；不替代系统 poll）
+async fn agentx_notify_wait(
+    State(state): State<AppState>,
+    Query(q): Query<NotifyWaitQuery>,
+) -> impl IntoResponse {
+    let home = state.storage_path.clone();
+    let since_ms: Option<i64> = q.since.as_deref().and_then(|s| s.parse::<i64>().ok());
+    let timeout = std::time::Duration::from_secs(q.timeout_sec.min(60).max(1));
+    let result = tokio::task::spawn_blocking(move || {
+        product_agentx::ota_notify::wait_for_inbox_change_ms(&home, since_ms, timeout)
+    })
+    .await;
+    match result {
+        Ok(Ok(s)) => (StatusCode::OK, Json(serde_json::to_value(s).unwrap_or_default())).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
         )
             .into_response(),
     }

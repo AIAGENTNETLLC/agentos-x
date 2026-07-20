@@ -86,11 +86,22 @@ fi
 export BUILD_DIR AGENTX_BINARY AGENTX_API_BINARY AGENTOS_OTA_PACKAGE AGENTOS_RUNTIME_VERSION
 export AGENTOS_SHELL_STACK_DEB_DIR AGENTOS_SOURCES IM_DESKTOP_APP_BINARY CONTROL_CENTER_PAYLOAD
 export AGENTOS_CC_BIN TMPDIR
-if ! bash "$_PREFLIGHT"; then
-  echo "ERR: PRE-FLIGHT FAILED — 禁止开烤（不是装后验收，是点火前检查）" >&2
+# 半烤禁令：禁止跳过 preflight；禁止假 stamp
+if [ "${ALLOW_SKIP_PREFLIGHT:-0}" = "1" ] || [ "${SKIP_PREFLIGHT:-0}" = "1" ]; then
+  echo "ERR: SKIP/ALLOW_SKIP_PREFLIGHT 被拒绝 — 禁止半烤" >&2
   exit 1
 fi
-echo "  PREFLIGHT_PASS → continue bake"
+if ! bash "$_PREFLIGHT"; then
+  echo "ERR: PRE-FLIGHT FAILED — 禁止开烤（不是装后验收，是点火前检查）" >&2
+  rm -f "${BUILD_DIR:-/tmp}/.agentos-preflight.pass" 2>/dev/null || true
+  exit 1
+fi
+# 可审计戳：后续步骤可核对「本进程确实过了 preflight」
+_PREFLIGHT_STAMP="${BUILD_DIR:-$SELF_DIR}/.agentos-preflight.pass"
+printf 'PREFLIGHT_PASS\nts=%s\nruntime=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${AGENTOS_RUNTIME_VERSION:-}" \
+  >"$_PREFLIGHT_STAMP"
+export AGENTOS_PREFLIGHT_STAMP="$_PREFLIGHT_STAMP"
+echo "  PREFLIGHT_PASS → continue bake (stamp $_PREFLIGHT_STAMP)"
 
 echo "=== [0] 前置校验（无 COSMIC 产品依赖）==="
 require_file "$AGENTX_BINARY" "agentx daemon"
@@ -874,26 +885,34 @@ for m in proc sys dev dev/pts; do
   sudo mkdir -p "$WORK_DIR/rootfs/$m"
   sudo mountpoint -q "$WORK_DIR/rootfs/$m" 2>/dev/null || sudo mount --bind "/$m" "$WORK_DIR/rootfs/$m" 2>/dev/null || true
 done
-# FAIL closed: any component hard-fail stops bake (override: AGENTOS_UI_SOFT=1)
+# FAIL closed: install-all-ui hard-fail 单组件失败（AGENTOS_UI_SOFT=1 仅事故）
+# 禁止半烤：无 preflight stamp 不得继续本段
+if [ ! -f "${AGENTOS_PREFLIGHT_STAMP:-}" ]; then
+  echo "ERR: missing PREFLIGHT stamp — refuse UI install (half-bake ban)" >&2
+  exit 1
+fi
 if [ "${AGENTOS_UI_SOFT:-0}" = "1" ]; then
-  sudo chroot "$WORK_DIR/rootfs" /bin/bash /usr/share/agentos-x/AgentOS-Sources/scripts/install-all-ui.sh \
+  echo "WARN: AGENTOS_UI_SOFT=1 — UI install soft mode (not for release ISO)" >&2
+  sudo chroot "$WORK_DIR/rootfs" env AGENTOS_UI_SOFT=1 \
+    /bin/bash /usr/share/agentos-x/AgentOS-Sources/scripts/install-all-ui.sh \
     || echo "WARN: install-all-ui soft-fail" >&2
 else
   sudo chroot "$WORK_DIR/rootfs" /bin/bash -c '
-    set -e
-    # install-all-ui uses "|| echo WARN" per component — re-run strict gate after
+    set -euo pipefail
+    # hard-fail install (no || WARN inside script)
     bash /usr/share/agentos-x/AgentOS-Sources/scripts/install-all-ui.sh
     for c in '"$_UI_ORDER"'; do
-      test -f "/usr/share/agentos-x/ui/$c/install.sh" -o -d "/usr/share/agentos-x/ui/$c" \
-        -o -f "/usr/share/agentos-x/AgentOS-Sources/components/ui/$c/install.sh" || {
-        echo "ERR: after install-all-ui missing evidence for $c" >&2
-        # components install to various paths; require at least Sources tree stayed
-        test -f "/usr/share/agentos-x/AgentOS-Sources/components/ui/$c/install.sh"
+      test -f "/usr/share/agentos-x/AgentOS-Sources/components/ui/$c/install.sh" || {
+        echo "ERR: after install-all-ui missing Sources component $c" >&2
+        exit 1
       }
     done
-    # product surface smoke: key launchers / helpers
     test -x /usr/local/bin/agentos-ota-apply -o -x /usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-apply.sh \
       -o -f /usr/share/agentos-x/AgentOS-Sources/components/ui/settings-panel-system-ota/bin/ota-apply.sh
+    # system-notify UI (tip 114b7f5+) must land
+    test -x /usr/local/bin/agentos-system-notify \
+      -o -f /usr/share/agentos-x/ui/system-notify/bin/agentos-system-notify \
+      -o -f /usr/share/agentos-x/AgentOS-Sources/components/ui/system-notify/bin/agentos-system-notify
     echo "install-all-ui strict gate OK"
   '
 fi
