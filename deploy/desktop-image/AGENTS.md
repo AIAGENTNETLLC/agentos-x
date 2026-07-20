@@ -21,7 +21,7 @@
 
 | 脚本 | 职责 |
 |------|------|
-| **`../gates/preflight-desktop-iso-bake.sh`** | **烤前硬门禁 P0–P8 · 缺一禁烤**（`build-desktop-iso` **[0-preflight]** 强制调用） |
+| **`../gates/preflight-desktop-iso-bake.sh`** | **烤前硬门禁 P0–P11 · 缺一禁烤**（`build-desktop-iso` **[0-preflight]** 强制调用） |
 | `build-desktop-iso.sh` | Desktop ISO；**[0-preflight]** · **[2b] 桌面底座** · **[6d] 双轨 OTA** · **[6e] setuid** |
 | `desktop-base/install-agentos-desktop-base.sh` | **[2b] 入口**：显式包清单 + adapt（**禁** ubuntu-desktop meta） |
 | `assert-rootfs-setuid.sh` | setuid/sudoers assert+repair |
@@ -33,7 +33,8 @@
 | `../server-image/build-server-iso.sh` | Server；**[4s] setuid** |
 
 **决策：** monorepo `delivery/DECISION_AgentOS_X_桌面底座自造与OTA穿透底座_2026-07-20.md`  
-**技能全文 P0–P8 模块表：** `agentnet-iso-bake` §0′.2
+**技能全文 P0–P11 模块表：** `agentnet-iso-bake` §0′.2  
+**GRUB 铁律：** ISO `grub.cfg` 必须 `search --file /boot/vmlinuz`（hybrid EFI 小分区无内核）；烤后 [9b] 验 ISO 内文件。
 
 ## 开烤顺序（强制）
 

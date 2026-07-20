@@ -642,15 +642,37 @@ if [[ -f "$BRAND_DIR/server/install-banner.png" ]]; then
   sudo cp "$BRAND_DIR/server/install-banner.png" "$WORK_DIR/rootfs/usr/share/agentos-x/install-banner.png"
 fi
 
+# ISO 根路径别名（EFI hybrid 时 search fallback）
+if [ -f "$WORK_DIR/iso/boot/vmlinuz" ]; then
+  sudo cp -a "$WORK_DIR/iso/boot/vmlinuz" "$WORK_DIR/iso/vmlinuz" 2>/dev/null || true
+  sudo cp -a "$WORK_DIR/iso/boot/initrd.img" "$WORK_DIR/iso/initrd.img" 2>/dev/null || true
+fi
+# 介质侧体积硬闸
+if [ ! -s "$WORK_DIR/iso/boot/vmlinuz" ] || [ ! -s "$WORK_DIR/iso/boot/initrd.img" ]; then
+  echo "ERR: Server ISO medium missing non-empty boot/vmlinuz or initrd.img" >&2
+  exit 1
+fi
+
 sudo tee "$WORK_DIR/iso/boot/grub/grub.cfg" >/dev/null <<'GRUB_EOF'
+# AgentOS X Server · ISO GRUB
+# MUST search ISO9660 for /boot/vmlinuz — EFI hybrid small FAT has no kernel.
 set default=0
 # 默认菜单项：0=正常 live·2=无人值守装盘（SERVER_ISO_DEFAULT_ENTRY 覆盖·测试/PXE 用）
 set default=__DEFAULT_ENTRY__
 set timeout=5
 
+insmod all_video
+insmod gzio
+insmod part_gpt
+insmod part_msdos
+insmod iso9660
+insmod fat
+insmod zstd
+insmod xzio
+insmod lzopio
+
 # Brand splash (line art · optional gfx when a display is attached)
 if loadfont unicode ; then true ; fi
-insmod all_video
 insmod gfxterm
 insmod png
 set gfxmode=auto
@@ -666,30 +688,81 @@ terminal_input console serial
 # Keep serial for headless; gfxterm only when splash loaded
 if background_image /boot/grub/splash.png ; then true ; else terminal_output console serial ; fi
 
+# Probe ISO9660 volume holding the kernel (not the EFI stub partition)
+search --no-floppy --set=root --file /boot/vmlinuz
+if [ ! -e /boot/vmlinuz ]; then
+  search --no-floppy --set=root --file /vmlinuz
+fi
+
 menuentry "AgentOS X Server (headless · systemd + agentx-daemon)" {
-    linux /boot/vmlinuz boot=live console=tty0 console=ttyS0,115200n8
-    initrd /boot/initrd.img
+    insmod gzio
+    insmod iso9660
+    search --no-floppy --set=root --file /boot/vmlinuz
+    if [ -e /boot/vmlinuz ]; then
+      linux /boot/vmlinuz boot=live console=tty0 console=ttyS0,115200n8
+      initrd /boot/initrd.img
+    elif [ -e /vmlinuz ]; then
+      linux /vmlinuz boot=live console=tty0 console=ttyS0,115200n8
+      initrd /initrd.img
+    else
+      echo "ERROR: kernel not found on ISO (/boot/vmlinuz)"
+      sleep 10
+    fi
 }
 
 menuentry "AgentOS X Server (串口调试·仅 ttyS0)" {
-    linux /boot/vmlinuz boot=live console=ttyS0,115200n8
-    initrd /boot/initrd.img
+    insmod gzio
+    insmod iso9660
+    search --no-floppy --set=root --file /boot/vmlinuz
+    if [ -e /boot/vmlinuz ]; then
+      linux /boot/vmlinuz boot=live console=ttyS0,115200n8
+      initrd /boot/initrd.img
+    elif [ -e /vmlinuz ]; then
+      linux /vmlinuz boot=live console=ttyS0,115200n8
+      initrd /initrd.img
+    else
+      echo "ERROR: kernel not found on ISO"
+      sleep 10
+    fi
 }
 
 menuentry "AgentOS X Server — 无人值守装盘到本机磁盘 (autoinstall·清空目标盘)" {
-    linux /boot/vmlinuz boot=live console=tty0 console=ttyS0,115200n8 agentx.autoinstall=auto
-    initrd /boot/initrd.img
+    insmod gzio
+    insmod iso9660
+    search --no-floppy --set=root --file /boot/vmlinuz
+    if [ -e /boot/vmlinuz ]; then
+      linux /boot/vmlinuz boot=live console=tty0 console=ttyS0,115200n8 agentx.autoinstall=auto
+      initrd /boot/initrd.img
+    elif [ -e /vmlinuz ]; then
+      linux /vmlinuz boot=live console=tty0 console=ttyS0,115200n8 agentx.autoinstall=auto
+      initrd /initrd.img
+    else
+      echo "ERROR: kernel not found on ISO — cannot install"
+      sleep 10
+    fi
 }
 GRUB_EOF
 # 注入默认菜单项（生产默认 0=live·SERVER_ISO_DEFAULT_ENTRY=2 则开机即无人值守装盘）
 sudo sed -i "s/__DEFAULT_ENTRY__/${SERVER_ISO_DEFAULT_ENTRY:-0}/" "$WORK_DIR/iso/boot/grub/grub.cfg"
 echo "  grub 默认菜单项：${SERVER_ISO_DEFAULT_ENTRY:-0}（0=live / 2=autoinstall）"
+if ! grep -q 'search --no-floppy --set=root --file /boot/vmlinuz' "$WORK_DIR/iso/boot/grub/grub.cfg"; then
+  echo "ERR: Server grub.cfg missing kernel search — refuse mkrescue" >&2
+  exit 1
+fi
 
 echo "=== [8/8] grub-mkrescue 烤 ISO ==="
 sudo grub-mkrescue \
   --output="$ISO_OUT" \
   "$WORK_DIR/iso" \
   2>&1
+# 出盘后硬闸
+if command -v xorriso >/dev/null 2>&1; then
+  if ! xorriso -indev "$ISO_OUT" -find /boot/vmlinuz -exec report_lba -- 2>/dev/null | grep -q .; then
+    echo "ERR: Server ISO missing /boot/vmlinuz after mkrescue" >&2
+    exit 1
+  fi
+  echo "  [OK]   Server ISO contains /boot/vmlinuz"
+fi
 
 echo ""
 echo "=== 自洽性自检 ==="

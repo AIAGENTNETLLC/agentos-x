@@ -1295,29 +1295,180 @@ sudo chmod 755 "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
 sudo mksquashfs "$WORK_DIR/rootfs" "$WORK_DIR/iso/live/filesystem.squashfs" \
   -comp xz -e boot -noappend
 
-echo "=== [8] kernel + initrd（ISO 介质侧 · live 启动用）==="
-sudo cp "$WORK_DIR/rootfs/boot/vmlinuz-$KVER" "$WORK_DIR/iso/boot/vmlinuz"
-sudo cp "$WORK_DIR/rootfs/boot/initrd.img-$KVER" "$WORK_DIR/iso/boot/initrd.img" 2>/dev/null \
-  || sudo cp "$WORK_DIR/rootfs/boot/initrd.img" "$WORK_DIR/iso/boot/initrd.img"
+echo "=== [8] kernel + initrd（ISO 介质侧 · live / GRUB 安装菜单）==="
+# 铁律：GRUB 必须能从 ISO9660 读到内核。hybrid ISO 的 EFI 小分区上没有 vmlinuz，
+# 若 grub.cfg 不 search 设 root → 「error: file '/boot/vmlinuz' not found」。
+sudo install -d -m 755 "$WORK_DIR/iso/boot" "$WORK_DIR/iso/boot/grub"
+if [ ! -f "$WORK_DIR/rootfs/boot/vmlinuz-$KVER" ]; then
+  echo "ERR: rootfs missing /boot/vmlinuz-$KVER for ISO medium" >&2
+  exit 1
+fi
+sudo cp -a "$WORK_DIR/rootfs/boot/vmlinuz-$KVER" "$WORK_DIR/iso/boot/vmlinuz"
+if [ -f "$WORK_DIR/rootfs/boot/initrd.img-$KVER" ]; then
+  sudo cp -a "$WORK_DIR/rootfs/boot/initrd.img-$KVER" "$WORK_DIR/iso/boot/initrd.img"
+elif [ -f "$WORK_DIR/rootfs/boot/initrd.img" ]; then
+  sudo cp -a "$WORK_DIR/rootfs/boot/initrd.img" "$WORK_DIR/iso/boot/initrd.img"
+else
+  echo "ERR: rootfs missing initrd for ISO medium" >&2
+  exit 1
+fi
+# 根路径别名（search fallback · 部分 hybrid 布局）
+sudo cp -a "$WORK_DIR/iso/boot/vmlinuz" "$WORK_DIR/iso/vmlinuz"
+sudo cp -a "$WORK_DIR/iso/boot/initrd.img" "$WORK_DIR/iso/initrd.img"
+# 硬闸：介质侧文件非空
+for _f in "$WORK_DIR/iso/boot/vmlinuz" "$WORK_DIR/iso/boot/initrd.img"; do
+  if [ ! -s "$_f" ]; then
+    echo "ERR: ISO medium kernel payload empty/missing: $_f" >&2
+    exit 1
+  fi
+done
+_vsz=$(stat -c%s "$WORK_DIR/iso/boot/vmlinuz" 2>/dev/null || stat -f%z "$WORK_DIR/iso/boot/vmlinuz")
+_isz=$(stat -c%s "$WORK_DIR/iso/boot/initrd.img" 2>/dev/null || stat -f%z "$WORK_DIR/iso/boot/initrd.img")
+echo "  ISO medium: boot/vmlinuz=${_vsz}B boot/initrd.img=${_isz}B kver=$KVER"
+# 内核通常 >2MB；initrd 通常 >5MB（过小=假文件）
+if [ "${_vsz:-0}" -lt 2000000 ]; then
+  echo "ERR: ISO boot/vmlinuz too small (${_vsz}) — refuse broken kernel payload" >&2
+  exit 1
+fi
+if [ "${_isz:-0}" -lt 1000000 ]; then
+  echo "ERR: ISO boot/initrd.img too small (${_isz}) — refuse broken initrd payload" >&2
+  exit 1
+fi
 
-echo "=== [9] grub（live + 无人值守装盘入口）==="
+echo "=== [9] grub（live + 安装模式 · search root 才能读 kernel）==="
+# 每个 menuentry 内 search：hybrid EFI 启动时 root 常在小 FAT，不含 /boot/vmlinuz
 sudo tee "$WORK_DIR/iso/boot/grub/grub.cfg" >/dev/null <<'EOF'
+# AgentOS X Desktop · ISO GRUB
+# MUST search ISO9660 volume for /boot/vmlinuz (EFI partition has no kernel).
 set default=0
-set timeout=5
+set timeout=8
+insmod all_video
+insmod gzio
+insmod part_gpt
+insmod part_msdos
+insmod iso9660
+insmod fat
+insmod ext2
+insmod loopback
+# zstd/xz initrd on noble+
+insmod zstd
+insmod xzio
+insmod lzopio
+
+# Global probe (may fail silently on early path; menuentry re-searches)
+search --no-floppy --set=root --file /boot/vmlinuz
+if [ ! -e /boot/vmlinuz ]; then
+  search --no-floppy --set=root --file /vmlinuz
+fi
+
 menuentry "AgentOS X Desktop (live)" {
-  linux /boot/vmlinuz boot=live components quiet splash
-  initrd /boot/initrd.img
+  insmod gzio
+  insmod iso9660
+  search --no-floppy --set=root --file /boot/vmlinuz
+  if [ -e /boot/vmlinuz ]; then
+    linux /boot/vmlinuz boot=live components quiet splash
+    initrd /boot/initrd.img
+  elif [ -e /vmlinuz ]; then
+    linux /vmlinuz boot=live components quiet splash
+    initrd /initrd.img
+  else
+    echo "ERROR: kernel not found on ISO (/boot/vmlinuz or /vmlinuz)"
+    sleep 10
+  fi
 }
 menuentry "AgentOS X Desktop — Install to disk (auto · wipe first disk)" {
-  linux /boot/vmlinuz boot=live components quiet splash agentx.autoinstall=auto
-  initrd /boot/initrd.img
+  insmod gzio
+  insmod iso9660
+  search --no-floppy --set=root --file /boot/vmlinuz
+  if [ -e /boot/vmlinuz ]; then
+    linux /boot/vmlinuz boot=live components quiet splash agentx.autoinstall=auto
+    initrd /boot/initrd.img
+  elif [ -e /vmlinuz ]; then
+    linux /vmlinuz boot=live components quiet splash agentx.autoinstall=auto
+    initrd /initrd.img
+  else
+    echo "ERROR: kernel not found on ISO — cannot install"
+    sleep 10
+  fi
 }
 menuentry "AgentOS X Desktop — Install to /dev/vda (QEMU)" {
-  linux /boot/vmlinuz boot=live components quiet splash agentx.autoinstall=/dev/vda
-  initrd /boot/initrd.img
+  insmod gzio
+  insmod iso9660
+  search --no-floppy --set=root --file /boot/vmlinuz
+  if [ -e /boot/vmlinuz ]; then
+    linux /boot/vmlinuz boot=live components quiet splash agentx.autoinstall=/dev/vda
+    initrd /boot/initrd.img
+  elif [ -e /vmlinuz ]; then
+    linux /vmlinuz boot=live components quiet splash agentx.autoinstall=/dev/vda
+    initrd /initrd.img
+  else
+    echo "ERROR: kernel not found on ISO"
+    sleep 10
+  fi
 }
 EOF
+# 烤盘源内 grub.cfg 必须含 search（preflight/烤后双验）
+if ! grep -q 'search --no-floppy --set=root --file /boot/vmlinuz' "$WORK_DIR/iso/boot/grub/grub.cfg"; then
+  echo "ERR: iso/boot/grub/grub.cfg missing kernel search — refuse mkrescue" >&2
+  exit 1
+fi
 sudo grub-mkrescue --output="$ISO_OUT" "$WORK_DIR/iso" 2>&1
+# ── 出盘后：ISO 内必须真有 kernel + 保留 search 配置 ──
+echo "=== [9b] ISO 介质 GRUB/kernel 硬闸 ==="
+_iso_chk_fail=0
+if command -v xorriso >/dev/null 2>&1; then
+  if ! xorriso -indev "$ISO_OUT" -find /boot/vmlinuz -exec report_lba -- 2>/dev/null | grep -q .; then
+    echo "ERR: ISO missing /boot/vmlinuz (xorriso)" >&2
+    _iso_chk_fail=1
+  else
+    echo "  [OK]   ISO contains /boot/vmlinuz"
+  fi
+  if ! xorriso -indev "$ISO_OUT" -find /boot/initrd.img -exec report_lba -- 2>/dev/null | grep -q .; then
+    echo "ERR: ISO missing /boot/initrd.img (xorriso)" >&2
+    _iso_chk_fail=1
+  else
+    echo "  [OK]   ISO contains /boot/initrd.img"
+  fi
+  # extract grub.cfg and require search
+  _gcfg_tmp=$(mktemp)
+  if xorriso -osirrox on -indev "$ISO_OUT" -extract /boot/grub/grub.cfg "$_gcfg_tmp" 2>/dev/null \
+    || xorriso -osirrox on -indev "$ISO_OUT" -extract /boot/grub/grub.cfg "$_gcfg_tmp" 2>/dev/null; then
+    if grep -q 'search --no-floppy --set=root --file /boot/vmlinuz' "$_gcfg_tmp" \
+      && grep -q 'agentx.autoinstall=auto' "$_gcfg_tmp"; then
+      echo "  [OK]   ISO grub.cfg has search + autoinstall"
+    else
+      echo "ERR: ISO grub.cfg lost search/autoinstall after mkrescue" >&2
+      _iso_chk_fail=1
+    fi
+  else
+    # fallback: mount-less check via isoinfo
+    if command -v isoinfo >/dev/null 2>&1; then
+      if isoinfo -i "$ISO_OUT" -l 2>/dev/null | grep -qi 'VMLINUZ'; then
+        echo "  [OK]   ISO lists VMLINUZ (isoinfo)"
+      else
+        echo "ERR: cannot extract grub.cfg and no VMLINUZ via isoinfo" >&2
+        _iso_chk_fail=1
+      fi
+    else
+      echo "  [WARN] cannot extract ISO grub.cfg (no xorriso extract); medium files pre-checked"
+    fi
+  fi
+  rm -f "$_gcfg_tmp"
+elif command -v isoinfo >/dev/null 2>&1; then
+  if isoinfo -i "$ISO_OUT" -l 2>/dev/null | grep -qi 'VMLINUZ'; then
+    echo "  [OK]   ISO lists VMLINUZ (isoinfo)"
+  else
+    echo "ERR: ISO does not list VMLINUZ (isoinfo)" >&2
+    _iso_chk_fail=1
+  fi
+else
+  echo "  [WARN] no xorriso/isoinfo — skip post-ISO path probe (pre-mkrescue size gate still applied)"
+fi
+if [ "$_iso_chk_fail" -ne 0 ]; then
+  echo "ERR: ISO GRUB/kernel gate failed — refuse deliverable" >&2
+  exit 1
+fi
+echo "  [OK]   ISO GRUB/kernel gate PASS"
 
 echo "=== 自检（禁止 COSMIC 产品真源）==="
 ROOTFS="$WORK_DIR/rootfs"
@@ -1455,11 +1606,23 @@ else
   printf '  [MISS] OTA 真公钥 ota-2026-06\n'
   CHECK_OK=0
 fi
-# GRUB must expose autoinstall entry (ISO tree, not rootfs)
+# GRUB must expose autoinstall + search root (else hybrid EFI 读不到 kernel)
 if sudo grep -q 'agentx.autoinstall=auto' "$WORK_DIR/iso/boot/grub/grub.cfg" 2>/dev/null; then
   printf '  [OK]   grub autoinstall menuentry\n'
 else
   printf '  [MISS] grub autoinstall menuentry\n'
+  CHECK_OK=0
+fi
+if sudo grep -q 'search --no-floppy --set=root --file /boot/vmlinuz' "$WORK_DIR/iso/boot/grub/grub.cfg" 2>/dev/null; then
+  printf '  [OK]   grub.cfg search root for /boot/vmlinuz\n'
+else
+  printf '  [MISS] grub.cfg missing search --file /boot/vmlinuz (EFI hybrid 读不到 kernel)\n'
+  CHECK_OK=0
+fi
+if sudo test -s "$WORK_DIR/iso/boot/vmlinuz" && sudo test -s "$WORK_DIR/iso/boot/initrd.img"; then
+  printf '  [OK]   iso/boot kernel+initrd non-empty\n'
+else
+  printf '  [MISS] iso/boot vmlinuz or initrd empty\n'
   CHECK_OK=0
 fi
 # soft checks for dock wrappers

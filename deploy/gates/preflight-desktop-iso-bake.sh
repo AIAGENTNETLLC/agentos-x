@@ -353,6 +353,152 @@ for t in debootstrap mksquashfs grub-mkrescue rsync dpkg-deb; do
     bad "missing host tool: $t"
   fi
 done
+# ISO 验 kernel 路径（烤后 [9b] 用；烤前至少有其一）
+if command -v xorriso >/dev/null 2>&1; then
+  ok "tool xorriso (post-ISO kernel path gate)"
+elif command -v isoinfo >/dev/null 2>&1; then
+  ok "tool isoinfo (post-ISO list fallback)"
+else
+  warn "no xorriso/isoinfo — post-ISO path probe limited (size gate still in bake)"
+fi
+
+# ── P9 · 预装软件原料矩阵（烤前有料 · 非烤后验收）────────────────────────
+echo "--- P9 preinstall software materials ---"
+# catalog / boundary
+_CATALOG="$BUILD_DIR/deploy/preinstall-catalog.json"
+if [ -f "$_CATALOG" ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    if python3 -c "import json; json.load(open('$_CATALOG'))" 2>/dev/null; then
+      ok "preinstall-catalog.json parses"
+    else
+      bad "preinstall-catalog.json invalid JSON"
+    fi
+  else
+    ok "preinstall-catalog.json present"
+  fi
+else
+  bad "missing deploy/preinstall-catalog.json"
+fi
+_PRE="$BUILD_DIR/deploy/desktop-preinstall"
+if [ -d "$_PRE" ]; then
+  ok "desktop-preinstall/ present"
+  [ -f "$_PRE/manifest.json" ] && ok "desktop-preinstall/manifest.json" || bad "desktop-preinstall/manifest.json missing"
+else
+  bad "desktop-preinstall/ missing"
+fi
+# package-set 关键桌面预装包（apt 清单）
+if [ -f "$SELF_DIR/desktop-base/package-set.list" ]; then
+  for _need in gdm3 gnome-session nautilus gnome-terminal network-manager sudo; do
+    if grep -Eiq "^[[:space:]]*${_need}([[:space:]]|$)" "$SELF_DIR/desktop-base/package-set.list"; then
+      ok "package-set: $_need"
+    else
+      bad "package-set.list missing required: $_need"
+    fi
+  done
+  # browser candidate at least one
+  if grep -Eiq '^(epiphany-browser|firefox|chromium)' "$SELF_DIR/desktop-base/package-set.list"; then
+    ok "package-set: browser candidate listed"
+  else
+    warn "package-set: no epiphany/firefox/chromium line (browser may come from AGPK only)"
+  fi
+fi
+# office-suite-api binary material (bake [3] copies it)
+_OFFICE="${OFFICE_SUITE_API_BINARY:-}"
+if [ -z "$_OFFICE" ] || [ ! -x "$_OFFICE" ]; then
+  for cand in \
+    "$BUILD_DIR/target/release/office-suite-api" \
+    "/srv/agentnet-data/dev/target/agentos-x-ota-1321-full/release/office-suite-api" \
+    "/srv/agentnet-data/ws/agentos-x/target/release/office-suite-api"
+  do
+    [ -x "$cand" ] && _OFFICE="$cand" && break
+  done
+fi
+if [ -x "$_OFFICE" ]; then
+  ok "office-suite-api binary: $_OFFICE"
+else
+  bad "office-suite-api binary missing (Desktop preinstall service)"
+fi
+# agentx-api already in P2; IM P6; CC P7 — restate as preinstall matrix completeness
+ok "preinstall matrix cross-ref: P2 agentx · P6 IM · P7 CC (see above)"
+
+# ── P10 · 系统配置源（GDM / dconf / OTA 公钥 / 会话）──────────────────────
+echo "--- P10 system config sources (bake inputs) ---"
+_GDM_SRC="$SELF_DIR/desktop-base/src/gdm"
+for f in custom.conf greeter.dconf-defaults agentos-gdm.css; do
+  if [ -f "$_GDM_SRC/$f" ]; then
+    ok "gdm source: $f"
+  else
+    bad "missing gdm config source: desktop-base/src/gdm/$f"
+  fi
+done
+# GDM custom.conf 不得默认串口/错误 session 占位（产品路径）
+if [ -f "$_GDM_SRC/custom.conf" ]; then
+  if grep -Eiq 'WaylandEnable' "$_GDM_SRC/custom.conf"; then
+    ok "gdm custom.conf: WaylandEnable present"
+  else
+    warn "gdm custom.conf: no WaylandEnable (bake may still set)"
+  fi
+fi
+# login-brand / material scripts already P1; dconf dock written in build — require productize helpers
+for f in \
+  "$SELF_DIR/agentos-desktop-productize.sh" \
+  "$SELF_DIR/agentos-disable-ubuntu-update-surface.sh" \
+  "$SELF_DIR/install-to-disk.sh"
+do
+  [ -f "$f" ] && ok "config helper $(basename "$f")" || bad "missing $(basename "$f")"
+done
+# OTA 公钥模板进盘（build 烤真钥；源侧至少有 install 路径检查）
+if grep -q 'pubkeys.ed25519\|ota/pubkeys' "$SELF_DIR/build-desktop-iso.sh" 2>/dev/null; then
+  ok "build-desktop-iso: OTA pubkeys path wired"
+else
+  bad "build-desktop-iso: no OTA pubkeys wiring"
+fi
+# dconf / gdm productize markers in bake script
+if grep -q 'dconf/db/local.d' "$SELF_DIR/build-desktop-iso.sh" \
+  && grep -q 'AutomaticLogin\|gdm3/custom.conf' "$SELF_DIR/build-desktop-iso.sh"; then
+  ok "build-desktop-iso: dconf + gdm autologin productize present"
+else
+  bad "build-desktop-iso: missing dconf/gdm productize blocks"
+fi
+
+# ── P11 · GRUB 安装模式读 kernel（脚本铁律 · 烤前）────────────────────────
+echo "--- P11 GRUB install-mode kernel read (script iron rules) ---"
+_B="$SELF_DIR/build-desktop-iso.sh"
+if [ ! -f "$_B" ]; then
+  bad "build-desktop-iso.sh missing"
+else
+  # 必须 search ISO9660 root（EFI hybrid 小分区无 vmlinuz）
+  if grep -q 'search --no-floppy --set=root --file /boot/vmlinuz' "$_B"; then
+    ok "build-desktop-iso: grub search --file /boot/vmlinuz"
+  else
+    bad "build-desktop-iso: grub.cfg MUST search root for /boot/vmlinuz (else install menu: file not found)"
+  fi
+  # 介质侧拷贝 vmlinuz + 体积硬闸
+  if grep -q 'iso/boot/vmlinuz' "$_B" && grep -q 'too small' "$_B"; then
+    ok "build-desktop-iso: ISO medium vmlinuz copy + size gate"
+  else
+    bad "build-desktop-iso: missing ISO medium kernel size gate"
+  fi
+  # 根路径别名 fallback
+  if grep -q 'iso/vmlinuz' "$_B" || grep -q 'linux /vmlinuz' "$_B"; then
+    ok "build-desktop-iso: root-path vmlinuz fallback"
+  else
+    warn "build-desktop-iso: no /vmlinuz root alias fallback"
+  fi
+  # 出盘后 xorriso/iso 验
+  if grep -q 'ISO GRUB/kernel\|xorriso -indev' "$_B"; then
+    ok "build-desktop-iso: post-mkrescue ISO kernel gate"
+  else
+    bad "build-desktop-iso: missing post-mkrescue ISO kernel verification"
+  fi
+  # install-to-disk: seed + Found linux + 禁 serial（P1 已查；再钉 kernel 读）
+  if grep -q 'Found linux image' "$SELF_DIR/install-to-disk.sh" \
+    && grep -q 'seed_kernel_to_target\|install-boot' "$SELF_DIR/install-to-disk.sh"; then
+    ok "install-to-disk: seed kernel + Found linux assert"
+  else
+    bad "install-to-disk: missing seed kernel or Found linux assert"
+  fi
+fi
 
 # ── 汇总 ──────────────────────────────────────────────────────────────────
 echo ""
