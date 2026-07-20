@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * AgentOS X · GDM greeter stylesheet source
- * Replaces Ubuntu greeter orange accent with AgentOS accent #3DF59A
- * Field background #0C0B0A / #24272C
+ * Accent #3DF59A · canvas #0C0B0A · panels #24272C
+ * Logo: transparent mark only (see apply-login-brand.sh)
  */
 
 #lockDialogGroup {

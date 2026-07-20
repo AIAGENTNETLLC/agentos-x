@@ -1,6 +1,6 @@
 # AgentOS X · GDM greeter dconf defaults (source)
 # Installed to /etc/dconf/db/gdm.d/90-agentos-greeter
-# Replaces Ubuntu orange / generic greeter branding.
+# Logo must be transparent mark (no solid field square).
 
 [org/gnome/desktop/interface]
 color-scheme='prefer-dark'
@@ -18,7 +18,7 @@ secondary-color='#0C0B0A'
 color-shading-type='solid'
 
 [org/gnome/login-screen]
-logo='/usr/share/agentos-x/desktop-base/brand/mark-flat-512.png'
+logo='/usr/share/agentos-x/desktop-base/brand/mark-greeter-256.png'
 disable-user-list=false
 banner-message-enable=true
 banner-message-text='AgentOS X'

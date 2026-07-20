@@ -7,18 +7,31 @@ SRC="$(cd "$SELF/.." && pwd)"
 ROOTFS="${ROOTFS:-}"
 R() { if [ -n "$ROOTFS" ]; then echo "${ROOTFS}$1"; else echo "$1"; fi; }
 
+# Prefer transparent (no field) marks — solid charcoal square on greeter is product FAIL.
 MARK512=""
+MARK_GREETER=""
 for cand in \
+  "$SRC/brand/mark-clear-512.png" \
   "$SRC/brand/mark-flat-512.png" \
-  "$SRC/brand/mark-flat-256.png" \
-  "/Users/kentlee/project/brand/derived/mark-flat-512.png" \
-  "/Users/kentlee/project/brand/assets/mark-flat-512.png"
+  "/Users/kentlee/project/brand/derived/transparent/mark-clear-512.png" \
+  "/Users/kentlee/project/brand/derived/mark-flat-512.png"
 do
   [ -f "$cand" ] && MARK512="$cand" && break
 done
+for cand in \
+  "$SRC/brand/mark-greeter-256.png" \
+  "$SRC/brand/mark-flat-256.png" \
+  "/Users/kentlee/project/brand/derived/transparent/mark-clear-256.png" \
+  "$MARK512"
+do
+  [ -n "$cand" ] && [ -f "$cand" ] && MARK_GREETER="$cand" && break
+done
 if [ -z "$MARK512" ]; then
-  echo "apply-login-brand: ERR no AgentOS mark asset" >&2
+  echo "apply-login-brand: ERR no AgentOS mark asset (need transparent mark-clear-*)" >&2
   exit 1
+fi
+if [ -z "$MARK_GREETER" ]; then
+  MARK_GREETER="$MARK512"
 fi
 
 mkdir -p "$(R /usr/share/agentos-x/desktop-base/brand)" \
@@ -29,10 +42,15 @@ mkdir -p "$(R /usr/share/agentos-x/desktop-base/brand)" \
   "$(R /etc/dconf/profile)"
 
 install -m 644 "$MARK512" "$(R /usr/share/agentos-x/desktop-base/brand/mark-flat-512.png)"
-# smaller variants
+install -m 644 "$MARK512" "$(R /usr/share/agentos-x/desktop-base/brand/mark-clear-512.png)"
+install -m 644 "$MARK_GREETER" "$(R /usr/share/agentos-x/desktop-base/brand/mark-greeter-256.png)"
+# smaller variants (transparent)
 for s in 64 128 256; do
   if [ -f "$SRC/brand/mark-flat-${s}.png" ]; then
     install -m 644 "$SRC/brand/mark-flat-${s}.png" "$(R /usr/share/agentos-x/desktop-base/brand/mark-flat-${s}.png)"
+  elif [ -f "/Users/kentlee/project/brand/derived/transparent/mark-clear-${s}.png" ]; then
+    install -m 644 "/Users/kentlee/project/brand/derived/transparent/mark-clear-${s}.png" \
+      "$(R /usr/share/agentos-x/desktop-base/brand/mark-flat-${s}.png)"
   else
     install -m 644 "$MARK512" "$(R /usr/share/agentos-x/desktop-base/brand/mark-flat-${s}.png)"
   fi
@@ -40,6 +58,8 @@ done
 
 LOGO64="$(R /usr/share/agentos-x/desktop-base/brand/mark-flat-64.png)"
 LOGO512="$(R /usr/share/agentos-x/desktop-base/brand/mark-flat-512.png)"
+# Greeter: mid-size transparent mark (no dark square card)
+LOGO_GREETER="$(R /usr/share/agentos-x/desktop-base/brand/mark-greeter-256.png)"
 
 # dconf greeter (source of truth for org.gnome.login-screen logo)
 cat >"$(R /etc/dconf/db/gdm.d/90-agentos-greeter)" <<EOF
@@ -56,7 +76,7 @@ secondary-color='#0C0B0A'
 color-shading-type='solid'
 
 [org/gnome/login-screen]
-logo='/usr/share/agentos-x/desktop-base/brand/mark-flat-512.png'
+logo='/usr/share/agentos-x/desktop-base/brand/mark-greeter-256.png'
 disable-user-list=false
 banner-message-enable=true
 banner-message-text='AgentOS X'
