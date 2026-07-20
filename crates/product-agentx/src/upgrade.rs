@@ -1297,8 +1297,28 @@ impl UpgradeExecutor {
             }
             #[cfg(unix)]
             if unsafe { libc::geteuid() } == 0 {
+                let _ = std::fs::create_dir_all("/opt/agentx");
+                let _ = std::fs::create_dir_all("/etc/agentx");
                 let _ = std::fs::write("/opt/agentx/runtime.version", &stamp);
                 let _ = std::fs::write("/opt/agentx/version", &stamp);
+                let _ = std::fs::write("/etc/agentx/version", &stamp);
+            }
+            // Keep identity.json version in sync when present (must not outrank stamp files).
+            let identity_path = self.storage_path.join("identity").join("identity.json");
+            if identity_path.is_file() {
+                if let Ok(raw) = std::fs::read_to_string(&identity_path) {
+                    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert(
+                                "version".into(),
+                                serde_json::Value::String(to_version.to_string()),
+                            );
+                            if let Ok(out) = serde_json::to_string_pretty(&val) {
+                                let _ = std::fs::write(&identity_path, out);
+                            }
+                        }
+                    }
+                }
             }
         }
 

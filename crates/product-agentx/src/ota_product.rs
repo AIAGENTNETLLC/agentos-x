@@ -173,8 +173,30 @@ fn http_client() -> Result<reqwest::blocking::Client, OtaProductError> {
         .map_err(|e| OtaProductError::Http(e.to_string()))
 }
 
-/// 当前本机版本：identity.json → CARGO_PKG_VERSION。
+/// 当前本机产品版本（OTA check / apply 用）。
+///
+/// **优先 order（与 ota-check.sh / UpgradeExecutor 戳一致）**：
+/// 1. `$AGENTX_HOME/runtime.version` · `version`
+/// 2. `/opt/agentx/runtime.version` · `/opt/agentx/version` · `/etc/agentx/version`
+/// 3. `identity.json` 的 version（可能陈旧；不得压过戳文件）
+/// 4. CARGO_PKG_VERSION
+///
+/// 历史 bug：先读 identity → 升完 identity 未写 → API 与 UI 版本不一致 / 假「已最新」。
 pub fn current_installed_version(home: &Path) -> String {
+    let candidates = [
+        home.join("runtime.version"),
+        home.join("version"),
+        PathBuf::from("/opt/agentx/runtime.version"),
+        PathBuf::from("/opt/agentx/version"),
+        PathBuf::from("/etc/agentx/version"),
+    ];
+    for p in &candidates {
+        if let Ok(v) = std::fs::read_to_string(p).map(|s| s.trim().to_string()) {
+            if !v.is_empty() {
+                return v;
+            }
+        }
+    }
     let id_path = home.join("identity").join("identity.json");
     if let Ok(raw) = std::fs::read_to_string(&id_path) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
@@ -183,12 +205,6 @@ pub fn current_installed_version(home: &Path) -> String {
                     return ver.to_string();
                 }
             }
-        }
-    }
-    // AGENTX_HOME/version 文件（可选）
-    if let Ok(v) = std::fs::read_to_string(home.join("version")).map(|s| s.trim().to_string()) {
-        if !v.is_empty() {
-            return v;
         }
     }
     env!("CARGO_PKG_VERSION").to_string()
@@ -469,7 +485,14 @@ fn apply_update_with_source(
     use crate::upgrade::UpgradeStatus;
     match result.status {
         UpgradeStatus::Completed => {
-            let _ = std::fs::write(version_stamp, format!("{}\n", release.version));
+            let stamp = format!("{}\n", release.version);
+            let _ = std::fs::write(version_stamp, &stamp);
+            // dual-write system stamps (best-effort; root OTA path always hits)
+            let _ = std::fs::create_dir_all("/opt/agentx");
+            let _ = std::fs::write("/opt/agentx/version", &stamp);
+            let _ = std::fs::write("/opt/agentx/runtime.version", &stamp);
+            let _ = std::fs::create_dir_all("/etc/agentx");
+            let _ = std::fs::write("/etc/agentx/version", &stamp);
             Ok(OtaApplyResult {
                 ok: true,
                 from_version: from,
@@ -546,6 +569,28 @@ pub fn apply_base_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn current_version_prefers_stamp_over_identity() {
+        let mut home = std::env::temp_dir();
+        home.push(format!(
+            "agentx-ver-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(home.join("identity")).unwrap();
+        std::fs::write(
+            home.join("identity/identity.json"),
+            r#"{"version":"9.9.9","agin":"t"}"#,
+        )
+        .unwrap();
+        std::fs::write(home.join("version"), "1.3.22\n").unwrap();
+        assert_eq!(current_installed_version(&home), "1.3.22");
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn latest_index_url_shape() {

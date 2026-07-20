@@ -60,6 +60,23 @@ else
   exit 1
 fi
 
+# Product shell must exist before UI (install-all-ui hard assert).
+# Desktop bake installs agentos-mutter/gnome-shell in [2b]; runtime OTA expects them on disk.
+# Never auto-skip unless operator explicitly sets AGENTOS_UI_SKIP_SHELL_ASSERT=1 (dev only).
+if [ "${AGENTOS_UI_SKIP_SHELL_ASSERT:-0}" != "1" ]; then
+  if ! dpkg-query -W -f='${Status}' agentos-mutter 2>/dev/null | grep -q 'install ok installed' \
+    && ! [ -f /usr/share/agentos-x/shell-stack/product ]; then
+    echo "system-ui-install: ERR agentos-mutter not installed — refuse UI on stock shell" >&2
+    echo "  install agentos-shell-stack debs before system-ui / install-all-ui" >&2
+    exit 2
+  fi
+  if ! dpkg-query -W -f='${Status}' agentos-gnome-shell 2>/dev/null | grep -q 'install ok installed' \
+    && ! [ -f /usr/share/agentos-x/shell-stack/product-shell ]; then
+    echo "system-ui-install: ERR agentos-gnome-shell not installed — refuse UI on stock shell" >&2
+    exit 2
+  fi
+fi
+
 bash "$UI_ROOT/scripts/install-all-ui.sh"
 
 # --- control-center 定版设置壳（同包一体 · UI 交接 §3/§〇 U4）---

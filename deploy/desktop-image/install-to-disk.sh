@@ -258,16 +258,26 @@ GRUB_TERMINAL_OUTPUT="console"
 GRUB_DISABLE_OS_PROBER=true
 GRUBDEF
 
-# setuid 硬门禁（装盘后必须可 sudo/pkexec；缺则拒绝装盘完成）
-if [[ -x /usr/local/lib/agentx/assert-rootfs-setuid.sh ]]; then
-  log "assert-rootfs-setuid on target..."
-  ROOTFS="$TARGET" REPAIR=1 bash /usr/local/lib/agentx/assert-rootfs-setuid.sh \
-    || die "assert-rootfs-setuid REPAIR 失败"
-  ROOTFS="$TARGET" REPAIR=0 bash /usr/local/lib/agentx/assert-rootfs-setuid.sh \
-    || die "assert-rootfs-setuid 失败 — 拒绝交付坏 sudo 盘"
-else
-  log "WARN: assert-rootfs-setuid.sh 不在 live 根 — 跳过（bake 必须烤入）"
+# setuid 硬门禁（装盘后必须可 sudo/pkexec；缺脚本 = 毒盘，禁止 soft-skip）
+_SETUID_LIVE=""
+for _s in \
+  /usr/local/lib/agentx/assert-rootfs-setuid.sh \
+  /usr/local/lib/agentos-x/assert-rootfs-setuid.sh \
+  "$TARGET/usr/local/lib/agentx/assert-rootfs-setuid.sh"
+do
+  if [[ -x "$_s" ]] || [[ -f "$_s" ]]; then
+    _SETUID_LIVE="$_s"
+    break
+  fi
+done
+if [[ -z "$_SETUID_LIVE" ]]; then
+  die "assert-rootfs-setuid.sh 不在 live 根也不在目标盘 — 拒绝装盘完成（bake 必须烤入该脚本）"
 fi
+log "assert-rootfs-setuid on target ($_SETUID_LIVE)..."
+ROOTFS="$TARGET" REPAIR=1 bash "$_SETUID_LIVE" \
+  || die "assert-rootfs-setuid REPAIR 失败"
+ROOTFS="$TARGET" REPAIR=0 bash "$_SETUID_LIVE" \
+  || die "assert-rootfs-setuid 失败 — 拒绝交付坏 sudo 盘"
 
 # BIOS grub-install 需要目标盘名（chroot 内可读）
 mkdir -p "$TARGET/tmp"
