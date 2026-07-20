@@ -1574,6 +1574,56 @@ if [ "$_iso_chk_fail" -ne 0 ]; then
 fi
 echo "  [OK]   ISO GRUB/kernel gate PASS"
 
+# ── [9c] 出盘对账收据（强制 · 禁止只口头报 sha）──────────────────────────
+# 事故：agent 救援 mkrescue 后只跑一次 sha256sum、未落盘收据、未二次对账就报 hash。
+echo "=== [9c] ISO 出盘对账收据（双次 sha256 + 落盘）==="
+if [ ! -f "$ISO_OUT" ]; then
+  echo "ERR: [9c] ISO_OUT missing: $ISO_OUT" >&2
+  exit 1
+fi
+_iso_sz=$(stat -c%s "$ISO_OUT" 2>/dev/null || stat -f%z "$ISO_OUT")
+_iso_mtime=$(stat -c %y "$ISO_OUT" 2>/dev/null || stat -f %Sm "$ISO_OUT")
+if ! command -v sha256sum >/dev/null 2>&1; then
+  echo "ERR: [9c] sha256sum missing — cannot seal ISO receipt" >&2
+  exit 1
+fi
+_h1=$(sha256sum "$ISO_OUT" | awk '{print $1}')
+_h2=$(sha256sum "$ISO_OUT" | awk '{print $1}')
+if [ -z "$_h1" ] || [ "$_h1" != "$_h2" ]; then
+  echo "ERR: [9c] sha256 mismatch or empty (h1=$_h1 h2=$_h2) — refuse" >&2
+  exit 1
+fi
+# 介质内路径再点一次（与 [9b] 双保险）
+if command -v xorriso >/dev/null 2>&1; then
+  xorriso -indev "$ISO_OUT" -find /live/filesystem.squashfs -exec report_lba -- 2>/dev/null | grep -q . \
+    || { echo "ERR: [9c] ISO missing /live/filesystem.squashfs" >&2; exit 1; }
+fi
+_receipt="${ISO_OUT}.RECEIPT.txt"
+_shafile="${ISO_OUT}.sha256"
+{
+  echo "AgentOS_X_ISO_RECEIPT_v1"
+  echo "ts_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "iso_path=$ISO_OUT"
+  echo "size_bytes=${_iso_sz}"
+  echo "mtime_host=${_iso_mtime}"
+  echo "sha256=${_h1}"
+  echo "sha256_verify=${_h2}"
+  echo "sha256_match=yes"
+  echo "host=$(hostname -f 2>/dev/null || hostname)"
+  echo "work_dir=${WORK_DIR:-}"
+  echo "runtime_version=${AGENTOS_RUNTIME_VERSION:-}"
+  echo "ota_package=${AGENTOS_OTA_PACKAGE:-}"
+} | tee "$_receipt"
+printf '%s  %s\n' "$_h1" "$(basename "$ISO_OUT")" | tee "$_shafile"
+# 用 .sha256 文件再验一次
+if ! (cd "$(dirname "$ISO_OUT")" && sha256sum -c "$(basename "$_shafile")"); then
+  echo "ERR: [9c] sha256sum -c failed — refuse" >&2
+  exit 1
+fi
+echo "  [OK]   [9c] RECEIPT sealed: $_receipt"
+echo "  [OK]   [9c] sha256=$_h1 size=${_iso_sz}"
+echo "ISO_RECEIPT_PASS sha256=$_h1"
+
 echo "=== 自检（禁止 COSMIC 产品真源）==="
 ROOTFS="$WORK_DIR/rootfs"
 CHECK_OK=1
