@@ -2,7 +2,7 @@
   "scheme": "3",
   "product": "agentos-x-desktop",
   "updated": "2026-07-20",
-  "note": "System preinstall paths for Desktop ISO. COSMIC applet is NOT product path. Office/IM are preinstall not AGPK market first-party.",
+  "note": "System preinstall paths for Desktop ISO (GNOME/agentos-x). COSMIC retired 2026-07-20. Office/IM are preinstall not AGPK market first-party.",
   "entries": [
     {
       "id": "agentx",
@@ -73,7 +73,12 @@
     {
       "id": "cosmic-applet-agentx",
       "path": "/usr/bin/cosmic-applet-agentx",
-      "reason": "COSMIC not product desktop path"
+      "reason": "COSMIC retired — binary must not appear on product ISO"
+    },
+    {
+      "id": "cosmic-comp",
+      "path": "/usr/bin/cosmic-comp",
+      "reason": "COSMIC compositor retired from product path"
     }
   ]
 }

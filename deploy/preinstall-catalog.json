@@ -78,7 +78,11 @@
   "forbidden_as_market_first_party": [
     "office-suite",
     "agentnet-im",
-    "agentos-control-center",
-    "cosmic-applet-agentx"
+    "agentos-control-center"
+  ],
+  "retired_deleted": [
+    "cosmic-applet-agentx",
+    "cosmic-panel",
+    "cosmic-comp product path"
   ]
 }

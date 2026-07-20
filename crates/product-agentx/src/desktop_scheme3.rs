@@ -305,9 +305,15 @@ pub fn desktop_preinstall_manifest() -> Vec<DesktopPreinstallEntry> {
             path: "/usr/share/agentnet-im/avatar-field.html".into(),
             kind: "ui".into(),
         },
+        // COSMIC applet retired 2026-07-20 — product path is GNOME + control-center + IM
         DesktopPreinstallEntry {
-            id: "cosmic-applet-agentx".into(),
-            path: "/usr/bin/cosmic-applet-agentx".into(),
+            id: "control-center".into(),
+            path: "/opt/agentos-control-center/bin/agentos-control-center".into(),
+            kind: "bin".into(),
+        },
+        DesktopPreinstallEntry {
+            id: "office-suite-api".into(),
+            path: "/usr/local/bin/office-suite-api".into(),
             kind: "bin".into(),
         },
         DesktopPreinstallEntry {
@@ -737,7 +743,7 @@ mod tests {
 
     #[test]
     fn d5_shell_source_rejects_message_db_markers() {
-        assert!(shell_source_is_thin("cosmic applet deep link only").is_ok());
+        assert!(shell_source_is_thin("desktop shell deep link only").is_ok());
         assert!(shell_source_is_thin(&format!("create table {}{}", "os_only_", "im.db")).is_err());
         assert!(shell_source_is_thin(&format!("{}{}", "applet_", "message_store")).is_err());
     }
@@ -760,16 +766,22 @@ mod tests {
     }
 
     #[test]
-    fn d7_preinstall_manifest_includes_im_and_applet() {
+    fn d7_preinstall_manifest_includes_im_not_cosmic() {
         let m = desktop_preinstall_manifest();
         let ids: Vec<_> = m.iter().map(|e| e.id.as_str()).collect();
         assert!(ids.contains(&"agentnet-im-app"));
         assert!(ids.contains(&"im-client"));
-        assert!(ids.contains(&"cosmic-applet-agentx"));
+        assert!(ids.contains(&"control-center"));
+        assert!(ids.contains(&"office-suite-api"));
         assert!(ids.contains(&"llm-day0-path"));
+        assert!(
+            !ids.contains(&"cosmic-applet-agentx"),
+            "COSMIC applet retired from product preinstall"
+        );
         let json = preinstall_manifest_json();
         assert!(json.contains("agentnet-im-app"));
         assert!(json.contains("agentnet-im"));
+        assert!(!json.contains("cosmic-applet-agentx"));
     }
 
     #[test]

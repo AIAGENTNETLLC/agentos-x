@@ -277,13 +277,13 @@ pub fn set_display_scale(output: &str, scale: f32) -> Result<(), DisplayError> {
 pub struct DesktopCapabilities {
     /// 会话类型：wayland / x11 / unknown。
     pub session: String,
-    /// 检测到的合成器/窗口管理器 binary 名（如 `cosmic-comp`）。
+    /// 检测到的合成器/窗口管理器 binary 名（产品默认 `mutter` / `gnome-shell`）。
     pub compositor: Option<String>,
-    /// 是否具备多窗口能力（COSMIC / 任何完整桌面合成器均为 true）。
+    /// 是否具备多窗口能力（任何完整桌面合成器均为 true）。
     pub supports_multi_window: bool,
-    /// 是否具备工作区能力（检测到工作区 applet 或合成器支持）。
+    /// 是否具备工作区能力（检测到工作区工具或 mutter/gnome-shell）。
     pub supports_workspaces: bool,
-    /// 工作区 applet / CLI 名（如 `cosmic-applet-workspaces`）。
+    /// 工作区 applet / CLI 名（如 `wmctrl` / `swaymsg`）。
     pub workspace_provider: Option<String>,
     /// 给 LLM 的说明。
     pub notes: String,
@@ -292,7 +292,7 @@ pub struct DesktopCapabilities {
 /// 探测当前桌面会话的多窗口/工作区能力。
 ///
 /// 不真调显示命令，只检查 PATH 中是否存在已知合成器/工作区组件。
-/// COSMIC 桌面默认 `compositor=cosmic-comp`、`workspace_provider=cosmic-applet-workspaces`。
+/// **AgentOS X Desktop 产品路径** = GNOME/mutter（`agentos-x` session），**不是** COSMIC。
 pub fn detect_capabilities() -> DesktopCapabilities {
     let session = match DesktopSession::detect() {
         DesktopSession::Wayland => "wayland",
@@ -301,22 +301,24 @@ pub fn detect_capabilities() -> DesktopCapabilities {
     }
     .to_string();
 
+    // Product compositor first (mutter / gnome-shell); legacy cosmic-comp may still appear on old disks
     let compositors = [
-        "cosmic-comp",
+        "mutter",
+        "gnome-shell",
         "sway",
         "river",
         "hyprland",
         "niri",
-        "mutter",
         "kwin_wayland",
         "xfwm4",
         "i3",
         "openbox",
+        "cosmic-comp", // retired product path — detect only for notes
     ];
     let compositor = compositors.iter().copied().find(|name| has_command(name));
 
     let workspace_providers = [
-        "cosmic-applet-workspaces",
+        "wmctrl",
         "swaymsg",
         "hyprctl",
         "i3-msg",
@@ -324,10 +326,13 @@ pub fn detect_capabilities() -> DesktopCapabilities {
     let workspace_provider = workspace_providers.iter().copied().find(|name| has_command(name));
 
     let supports_multi_window = compositor.is_some() || session != "unknown";
-    let supports_workspaces = workspace_provider.is_some() || compositor == Some("cosmic-comp");
+    let supports_workspaces = workspace_provider.is_some()
+        || matches!(compositor, Some("mutter") | Some("gnome-shell"));
 
-    let notes = if compositor == Some("cosmic-comp") {
-        "COSMIC desktop detected: multi-window and dynamic workspaces are provided by cosmic-comp + cosmic-applet-workspaces.".to_string()
+    let notes = if matches!(compositor, Some("mutter") | Some("gnome-shell")) {
+        "AgentOS X Desktop (GNOME/mutter): multi-window and workspaces via gnome-shell.".to_string()
+    } else if compositor == Some("cosmic-comp") {
+        "Legacy COSMIC compositor detected — not the AgentOS X product desktop path (use GNOME agentos-x session).".to_string()
     } else if supports_workspaces {
         format!("{compositor:?} detected with workspace provider {workspace_provider:?}.")
     } else if supports_multi_window {

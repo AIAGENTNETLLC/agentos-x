@@ -384,9 +384,14 @@ if [ -d "$_PRE" ]; then
   ok "desktop-preinstall/ present"
   if [ -f "$_PRE/manifest.json" ]; then
     ok "desktop-preinstall/manifest.json"
-    # 禁止仍列 COSMIC 为正式预装
-    if grep -q 'cosmic-applet-agentx' "$_PRE/manifest.json" \
-      && ! grep -q '"forbidden"' "$_PRE/manifest.json"; then
+    # COSMIC 退役：仓内不得再有 applet 树；manifest 不得作正式 entry
+    if [ -d "$BUILD_DIR/apps/cosmic-applet-agentx" ] || [ -d "$BUILD_DIR/deploy/cosmic-panel" ]; then
+      bad "COSMIC product tree still present (apps/cosmic-applet-agentx or deploy/cosmic-panel) — must delete"
+    else
+      ok "COSMIC product trees deleted from source"
+    fi
+    if grep -E '"id":\s*"cosmic-applet-agentx"' "$_PRE/manifest.json" \
+      && ! grep -A2 '"forbidden"' "$_PRE/manifest.json" | grep -q cosmic; then
       bad "desktop-preinstall manifest still lists cosmic-applet as product entry"
     else
       ok "desktop-preinstall: cosmic not product entry"

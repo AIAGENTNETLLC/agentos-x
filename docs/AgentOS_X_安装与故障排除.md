@@ -14,7 +14,7 @@
 
 | 版 | 文件 | 装哪里 |
 |---|---|---|
-| **Desktop** | `agentos-x-desktop.iso` | 个人电脑 / 工作站（COSMIC 桌面） |
+| **Desktop** | `agentos-x-desktop.iso` | 个人电脑 / 工作站（GNOME · agentos-x 会话） |
 | **Server** | `agentos-x-server.iso` | 服务器 / 无头 / 云 VM（Web 控制台） |
 
 **U 盘或本机引导工具启动的 installer ISO** —— 下载到电脑后，可以：
@@ -130,7 +130,7 @@ driver.install mode=download url=https://… sha256=… modprobe=…
 | firstboot 卡住 | TTY；`journalctl -b -u firstboot -u agentx-daemon`；先网络后 LLM |
 | 代理无响应 | 查 `llm.json`；curl 上游；Key 额度与出网 |
 | 控制台打不开 | `systemctl status agentx-api`；隧道；勿裸奔 18086 |
-| COSMIC 起不来 | Ctrl+Alt+F2；`journalctl -u seatd -b` |
+| 图形会话起不来 | Ctrl+Alt+F2；`journalctl -u gdm -b` · 确认 `Session=agentos-x` |
 | 内嵌 PG | 清 `postmaster.pid`；权限；重启 `agentx-pg-init` |
 
 支持与详版：docs 站 `/downloads` · 营销站 `/downloads`。
