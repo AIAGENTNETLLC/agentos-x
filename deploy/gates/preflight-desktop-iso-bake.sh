@@ -246,9 +246,13 @@ if [ -n "$_OTA" ] && [ -f "$_OTA" ]; then
       ok "bake-in OTA package $_OTA ($_osz bytes · OTA_VER=$AGENTOS_RUNTIME_VERSION)"
       _meta_ver=""
       if command -v tar >/dev/null 2>&1; then
-        _meta_ver=$(tar -xOf "$_OTA" META.json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+        # set -euo pipefail: first path may miss; never abort preflight on tar miss
+        _meta_ver=$(tar -xOf "$_OTA" META.json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1) || true
         if [ -z "$_meta_ver" ]; then
-          _meta_ver=$(tar -xOf "$_OTA" ./META.json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+          _meta_ver=$(tar -xOf "$_OTA" ./META.json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1) || true
+        fi
+        if [ -z "$_meta_ver" ]; then
+          _meta_ver=$(tar -xOf "$_OTA" ././META.json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1) || true
         fi
       fi
       if [ -n "$_meta_ver" ]; then
