@@ -847,7 +847,7 @@ if [ -z "$_SOURCES_ROOT" ]; then
   exit 1
 fi
 # Gate: every component in install-all ORDER must exist
-_UI_ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
+_UI_ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota system-notify files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
 _ui_miss=0
 for _comp in $_UI_ORDER; do
   if [ ! -f "$_SOURCES_ROOT/components/ui/$_comp/install.sh" ]; then
@@ -858,7 +858,7 @@ done
 if [ "$_ui_miss" -ne 0 ]; then
   exit 1
 fi
-echo "  SOURCES=$_SOURCES_ROOT (14 UI components OK)"
+echo "  SOURCES=$_SOURCES_ROOT (15 UI components OK)"
 
 # Stage Sources into rootfs and run install-all-ui inside chroot (product install, not partial copy)
 sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/AgentOS-Sources"

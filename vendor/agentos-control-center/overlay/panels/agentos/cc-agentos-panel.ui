@@ -76,9 +76,8 @@
                         <property name="label" translatable="yes">立即更新</property>
                         <property name="valign">center</property>
                         <signal name="clicked" handler="on_agentos_ota_apply_clicked" swapped="yes"/>
-                        <style>
-                          <class name="suggested-action"/>
-                        </style>
+                        <!-- suggested-action applied in C only when update is available;
+                             idle/completed = neutral (no accent red/blue highlight) -->
                       </object>
                     </child>
                   </object>

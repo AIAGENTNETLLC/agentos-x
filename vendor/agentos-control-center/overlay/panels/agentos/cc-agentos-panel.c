@@ -269,6 +269,52 @@ set_busy (CcAgentosPanel *self,
     gtk_widget_set_sensitive (GTK_WIDGET (self->agentos_ota_apply_button), !busy);
 }
 
+/* Accent (suggested-action) only while an update is available or retryable.
+ * After completed / idle / up-to-date → remove class so button is neutral gray. */
+static void
+agentos_ota_style_apply_button (CcAgentosPanel *self,
+                                const char     *apply_state,
+                                const char     *phase,
+                                gboolean        update_available)
+{
+  GtkWidget *w;
+  gboolean suggested = FALSE;
+
+  if (self->agentos_ota_apply_button == NULL)
+    return;
+  w = GTK_WIDGET (self->agentos_ota_apply_button);
+
+  if (apply_state != NULL)
+    {
+      if (g_strcmp0 (apply_state, "completed") == 0
+          || g_strcmp0 (apply_state, "idle") == 0)
+        suggested = FALSE;
+      else if (g_strcmp0 (apply_state, "in_progress") == 0)
+        suggested = FALSE;
+      else if (g_strcmp0 (apply_state, "failed") == 0
+               || g_strcmp0 (apply_state, "blocked") == 0)
+        suggested = TRUE; /* retry */
+      else
+        suggested = update_available;
+    }
+  else
+    suggested = update_available;
+
+  if (phase != NULL
+      && (g_strcmp0 (phase, "completed") == 0
+          || g_strcmp0 (phase, "idle") == 0
+          || g_strcmp0 (phase, "ready") == 0))
+    suggested = FALSE;
+  if (phase != NULL
+      && (g_strcmp0 (phase, "failed") == 0 || g_strcmp0 (phase, "blocked") == 0))
+    suggested = TRUE;
+
+  if (suggested)
+    gtk_widget_add_css_class (w, "suggested-action");
+  else
+    gtk_widget_remove_css_class (w, "suggested-action");
+}
+
 static gboolean
 apply_status_json (CcAgentosPanel *self,
                    const char     *json)
@@ -296,6 +342,20 @@ apply_status_json (CcAgentosPanel *self,
   phase = json_extract_string (json, "phase");
   percent = json_extract_int (json, "percent", 0);
   bar_vis = json_extract_bool_in_progress_bar (json, "visible", FALSE);
+  /* optional: "update_available": true from agentos-ota-status */
+  {
+    gboolean upd = FALSE;
+    const char *ua = strstr (json, "\"update_available\"");
+    if (ua != NULL)
+      {
+        const char *p = ua + strlen ("\"update_available\"");
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == ':')
+          p++;
+        if (g_str_has_prefix (p, "true"))
+          upd = TRUE;
+      }
+    agentos_ota_style_apply_button (self, apply_state, phase, upd);
+  }
 
   if (!bar_vis && apply_state != NULL
       && g_strcmp0 (apply_state, "in_progress") == 0)
@@ -344,12 +404,15 @@ apply_status_json (CcAgentosPanel *self,
       if (apply_state && g_strcmp0 (apply_state, "completed") == 0)
         {
           agentos_ota_set_status (self, _("更新完成"));
-          agentos_ota_set_progress (self, TRUE, 100, _("更新完成"));
+          /* Hide progress shortly after success — not a permanent red CTA */
+          agentos_ota_set_progress (self, FALSE, 100, _("更新完成"));
+          agentos_ota_style_apply_button (self, "completed", "completed", FALSE);
         }
       else if (apply_state && g_strcmp0 (apply_state, "blocked") == 0)
         {
           agentos_ota_set_status (self, human);
           agentos_ota_set_progress (self, FALSE, 0, NULL);
+          agentos_ota_style_apply_button (self, "blocked", phase, TRUE);
         }
       else
         {
@@ -357,6 +420,7 @@ apply_status_json (CcAgentosPanel *self,
                                           ? human
                                           : _("更新未完成"));
           agentos_ota_set_progress (self, FALSE, 0, NULL);
+          agentos_ota_style_apply_button (self, "failed", phase, TRUE);
         }
       set_busy (self, FALSE);
     }
@@ -398,6 +462,14 @@ poll_status_once (gpointer data)
 
   agentos_ota_set_status (self, _("正在更新…"));
   return G_SOURCE_CONTINUE;
+}
+
+/* Idle: refresh panel once when opened (do not leave CONTINUE loop). */
+static gboolean
+poll_status_idle_once (gpointer data)
+{
+  poll_status_once (data);
+  return G_SOURCE_REMOVE;
 }
 
 static void
@@ -451,7 +523,8 @@ on_helper_done (GObject      *source,
   else if (g_subprocess_get_successful (G_SUBPROCESS (source)))
     {
       agentos_ota_set_status (self, _("更新完成"));
-      agentos_ota_set_progress (self, TRUE, 100, _("更新完成"));
+      agentos_ota_set_progress (self, FALSE, 100, _("更新完成"));
+      agentos_ota_style_apply_button (self, "completed", "completed", FALSE);
     }
   else
     {
@@ -468,6 +541,7 @@ on_helper_done (GObject      *source,
       else
         agentos_ota_set_status (self, _("更新未完成"));
       agentos_ota_set_progress (self, FALSE, 0, NULL);
+      agentos_ota_style_apply_button (self, "failed", "failed", TRUE);
     }
 
   set_busy (self, FALSE);
@@ -592,4 +666,6 @@ cc_agentos_panel_init (CcAgentosPanel *self)
   gtk_widget_init_template (GTK_WIDGET (self));
   agentos_ota_set_status (self, _("空闲"));
   agentos_ota_set_progress (self, FALSE, 0, NULL);
+  agentos_ota_style_apply_button (self, "idle", "idle", FALSE);
+  g_idle_add (poll_status_idle_once, self);
 }
