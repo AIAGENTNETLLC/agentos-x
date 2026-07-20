@@ -115,12 +115,27 @@ if [ -f "$SRC/session/agentos-x.desktop" ]; then
     install -m 644 "$SRC/session/agentos-x.session" "$(R /usr/share/gnome-session/sessions/agentos-x.session)"
 fi
 
-# Prefer agentos-x as default session for gdm
-mkdir -p "$(R /etc/gdm3)"
-if [ -f "$(R /etc/gdm3/custom.conf)" ]; then
-  if ! grep -q 'WaylandEnable' "$(R /etc/gdm3/custom.conf)" 2>/dev/null; then
-    true
-  fi
+# Prefer agentos-x as default session for gdm + AccountsService
+mkdir -p "$(R /etc/gdm3)" "$(R /var/lib/AccountsService/users)"
+# Re-assert product gdm custom.conf keys (overlay may run before user exists)
+if [ -f "$SRC/gdm/custom.conf" ]; then
+  install -m 644 "$SRC/gdm/custom.conf" "$(R /etc/gdm3/custom.conf)"
+elif [ -f "$(R /etc/gdm3/custom.conf)" ]; then
+  # ensure autologin keys if conf already present
+  grep -q '^AutomaticLoginEnable=true' "$(R /etc/gdm3/custom.conf)" 2>/dev/null \
+    || printf '\n[daemon]\nAutomaticLoginEnable=true\nAutomaticLogin=agentx\nWaylandEnable=true\n' \
+      >>"$(R /etc/gdm3/custom.conf)"
+fi
+# Pin session even if agentx user not yet created (AccountsService reads file by name)
+if [ -f "$SRC/accountsservice/agentx" ]; then
+  install -m 644 "$SRC/accountsservice/agentx" "$(R /var/lib/AccountsService/users/agentx)"
+else
+  cat >"$(R /var/lib/AccountsService/users/agentx)" <<'ASEOF'
+[User]
+Session=agentos-x
+XSession=agentos-x
+SystemAccount=false
+ASEOF
 fi
 
 # ── 3) 材料包：Ubuntu 文档 / 报告 / 壁纸产品面 ───────────────────────

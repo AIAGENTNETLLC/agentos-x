@@ -1,0 +1,8 @@
+# AgentOS X · AccountsService user template SOURCE
+# Installed to /var/lib/AccountsService/users/agentx after useradd.
+# Pins default session to product agentos-x (not ubuntu.desktop).
+[User]
+Language=
+XSession=agentos-x
+Session=agentos-x
+SystemAccount=false

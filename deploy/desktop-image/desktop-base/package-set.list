@@ -17,6 +17,7 @@ agentos-desktop-identity
 # --- end shell stack ---
 gnome-session
 # ubuntu-session: 技术依赖可装；会话入口由 material-rebrand 隐藏 Ubuntu 名
+# 产品默认会话 = agentos-x（AccountsService Session=agentos-x · 见 src/accountsservice/）
 ubuntu-session
 gnome-settings-daemon
 # stock settings panels; product entry redirects via agentos-control-center
@@ -25,6 +26,8 @@ dbus-user-session
 libpam-systemd
 policykit-1
 polkitd
+# accountsservice: GDM 读 Session= 钉死 agentos-x
+accountsservice
 
 # extensions
 gnome-shell-extension-appindicator
@@ -64,6 +67,8 @@ wireless-tools
 iw
 
 # firmware / drivers helpers
+# 内核本体由 debootstrap KERNEL_PKG=linux-image-generic 装入（含 modules）
+# 此处不重复 linux-image-generic，避免双装；modules 完整性 bake/install-to-disk assert
 linux-firmware
 ubuntu-drivers-common
 

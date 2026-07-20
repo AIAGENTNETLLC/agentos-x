@@ -382,13 +382,41 @@ fi
 _PRE="$BUILD_DIR/deploy/desktop-preinstall"
 if [ -d "$_PRE" ]; then
   ok "desktop-preinstall/ present"
-  [ -f "$_PRE/manifest.json" ] && ok "desktop-preinstall/manifest.json" || bad "desktop-preinstall/manifest.json missing"
+  if [ -f "$_PRE/manifest.json" ]; then
+    ok "desktop-preinstall/manifest.json"
+    # 禁止仍列 COSMIC 为正式预装
+    if grep -q 'cosmic-applet-agentx' "$_PRE/manifest.json" \
+      && ! grep -q '"forbidden"' "$_PRE/manifest.json"; then
+      bad "desktop-preinstall manifest still lists cosmic-applet as product entry"
+    else
+      ok "desktop-preinstall: cosmic not product entry"
+    fi
+    for _id in agentx office-suite-api agentnet-im-app control-center; do
+      if grep -q "\"id\": \"$_id\"" "$_PRE/manifest.json"; then
+        ok "preinstall manifest entry: $_id"
+      else
+        bad "preinstall manifest missing entry: $_id"
+      fi
+    done
+  else
+    bad "desktop-preinstall/manifest.json missing"
+  fi
 else
   bad "desktop-preinstall/ missing"
 fi
+# catalog must list office/im/cc (not only chromium)
+if [ -f "$_CATALOG" ]; then
+  for _pid in office-suite-api agentos-x.core control-center im.desktop; do
+    if grep -q "$_pid" "$_CATALOG"; then
+      ok "preinstall-catalog mentions $_pid"
+    else
+      bad "preinstall-catalog missing $_pid"
+    fi
+  done
+fi
 # package-set 关键桌面预装包（apt 清单）
 if [ -f "$SELF_DIR/desktop-base/package-set.list" ]; then
-  for _need in gdm3 gnome-session nautilus gnome-terminal network-manager sudo; do
+  for _need in gdm3 gnome-session nautilus gnome-terminal network-manager sudo accountsservice; do
     if grep -Eiq "^[[:space:]]*${_need}([[:space:]]|$)" "$SELF_DIR/desktop-base/package-set.list"; then
       ok "package-set: $_need"
     else
@@ -431,14 +459,34 @@ for f in custom.conf greeter.dconf-defaults agentos-gdm.css; do
     bad "missing gdm config source: desktop-base/src/gdm/$f"
   fi
 done
-# GDM custom.conf 不得默认串口/错误 session 占位（产品路径）
+# GDM custom.conf 产品默认：autologin agentx + Wayland
 if [ -f "$_GDM_SRC/custom.conf" ]; then
-  if grep -Eiq 'WaylandEnable' "$_GDM_SRC/custom.conf"; then
-    ok "gdm custom.conf: WaylandEnable present"
+  if grep -Eiq 'WaylandEnable=true' "$_GDM_SRC/custom.conf"; then
+    ok "gdm custom.conf: WaylandEnable=true"
   else
-    warn "gdm custom.conf: no WaylandEnable (bake may still set)"
+    bad "gdm custom.conf: missing WaylandEnable=true"
+  fi
+  if grep -Eq '^AutomaticLoginEnable=true' "$_GDM_SRC/custom.conf" \
+    && grep -Eq '^AutomaticLogin=agentx' "$_GDM_SRC/custom.conf"; then
+    ok "gdm custom.conf: AutomaticLogin=agentx"
+  else
+    bad "gdm custom.conf: must set AutomaticLoginEnable=true + AutomaticLogin=agentx"
   fi
 fi
+# AccountsService 钉死 agentos-x session
+_AS="$SELF_DIR/desktop-base/src/accountsservice/agentx"
+if [ -f "$_AS" ] && grep -q 'Session=agentos-x' "$_AS"; then
+  ok "AccountsService source Session=agentos-x"
+else
+  bad "missing desktop-base/src/accountsservice/agentx with Session=agentos-x"
+fi
+for f in agentos-x.desktop agentos-x.session; do
+  if [ -f "$SELF_DIR/desktop-base/src/session/$f" ]; then
+    ok "session source: $f"
+  else
+    bad "missing session source: desktop-base/src/session/$f"
+  fi
+done
 # login-brand / material scripts already P1; dconf dock written in build — require productize helpers
 for f in \
   "$SELF_DIR/agentos-desktop-productize.sh" \

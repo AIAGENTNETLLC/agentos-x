@@ -1035,19 +1035,35 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   systemctl enable gdm.service 2>/dev/null || systemctl enable gdm3.service 2>/dev/null || true
   systemctl set-default graphical.target
 
-  # GDM 自动登录 agentx
-  mkdir -p /etc/gdm3
+  # GDM 自动登录 agentx + 钉死产品会话 agentos-x（非 ubuntu.desktop）
+  mkdir -p /etc/gdm3 /var/lib/AccountsService/users
   if [ -f /etc/gdm3/custom.conf ]; then
     sed -i "s/^# *AutomaticLoginEnable.*/AutomaticLoginEnable=true/" /etc/gdm3/custom.conf || true
-    sed -i "s/^# *AutomaticLogin =.*/AutomaticLogin=agentx/" /etc/gdm3/custom.conf || true
-    grep -q "^AutomaticLoginEnable" /etc/gdm3/custom.conf || \
-      printf "\\n[daemon]\\nAutomaticLoginEnable=true\\nAutomaticLogin=agentx\\n" >> /etc/gdm3/custom.conf
+    sed -i "s/^# *AutomaticLogin *=.*/AutomaticLogin=agentx/" /etc/gdm3/custom.conf || true
+    sed -i "s/^AutomaticLoginEnable=.*/AutomaticLoginEnable=true/" /etc/gdm3/custom.conf || true
+    sed -i "s/^AutomaticLogin=.*/AutomaticLogin=agentx/" /etc/gdm3/custom.conf || true
+    grep -q "^AutomaticLoginEnable=" /etc/gdm3/custom.conf || \
+      printf "\\n[daemon]\\nAutomaticLoginEnable=true\\nAutomaticLogin=agentx\\nWaylandEnable=true\\n" >> /etc/gdm3/custom.conf
     grep -q "^AutomaticLogin=" /etc/gdm3/custom.conf || \
       printf "AutomaticLogin=agentx\\n" >> /etc/gdm3/custom.conf
+    grep -q "^WaylandEnable=" /etc/gdm3/custom.conf || \
+      printf "WaylandEnable=true\\n" >> /etc/gdm3/custom.conf
   else
     printf "[daemon]\\nAutomaticLoginEnable=true\\nAutomaticLogin=agentx\\nWaylandEnable=true\\n" \
       > /etc/gdm3/custom.conf
   fi
+  # AccountsService: Session=agentos-x (GDM default session pin)
+  printf "%s\\n" \
+    "[User]" \
+    "Session=agentos-x" \
+    "XSession=agentos-x" \
+    "SystemAccount=false" \
+    > /var/lib/AccountsService/users/agentx
+  chmod 644 /var/lib/AccountsService/users/agentx
+  # dmrc fallback if AccountsService ignored
+  mkdir -p /home/agentx
+  printf "%s\\n" "[Desktop]" "Session=agentos-x" > /home/agentx/.dmrc
+  chown agentx:agentx /home/agentx/.dmrc 2>/dev/null || true
 '
 for m in dev sys proc; do sudo umount -lf "$WORK_DIR/rootfs/$m" 2>/dev/null || true; done
 
@@ -1487,6 +1503,22 @@ check "productize" "$ROOTFS/usr/local/bin/agentos-desktop-productize"
 check "privileged-settings" "$ROOTFS/usr/local/lib/agentos-x/privileged-settings"
 check "ssh drop-in" "$ROOTFS/etc/ssh/sshd_config.d/99-agentos-x-ssh.conf"
 check "dconf dock BOTTOM" "$ROOTFS/etc/dconf/db/local.d/00-agentos-desktop"
+check "gdm custom.conf" "$ROOTFS/etc/gdm3/custom.conf"
+check "AccountsService agentos-x session" "$ROOTFS/var/lib/AccountsService/users/agentx"
+if sudo grep -q 'Session=agentos-x' "$ROOTFS/var/lib/AccountsService/users/agentx" 2>/dev/null; then
+  printf '  [OK]   AccountsService Session=agentos-x\n'
+else
+  printf '  [MISS] AccountsService Session!=agentos-x\n'
+  CHECK_OK=0
+fi
+if sudo grep -q 'AutomaticLoginEnable=true' "$ROOTFS/etc/gdm3/custom.conf" 2>/dev/null \
+  && sudo grep -q 'AutomaticLogin=agentx' "$ROOTFS/etc/gdm3/custom.conf" 2>/dev/null; then
+  printf '  [OK]   gdm AutomaticLogin=agentx\n'
+else
+  printf '  [MISS] gdm AutomaticLogin not agentx\n'
+  CHECK_OK=0
+fi
+check "wayland session agentos-x" "$ROOTFS/usr/share/wayland-sessions/agentos-x.desktop"
 check "install-to-disk.sh" "$ROOTFS/usr/local/lib/agentx/install-to-disk.sh"
 check "install-boot seed vmlinuz" "$ROOTFS/usr/lib/agentos-x/install-boot/vmlinuz"
 check "install-boot seed initrd" "$ROOTFS/usr/lib/agentos-x/install-boot/initrd.img"

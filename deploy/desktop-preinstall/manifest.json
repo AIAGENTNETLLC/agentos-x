@@ -1,56 +1,79 @@
 {
   "scheme": "3",
   "product": "agentos-x-desktop",
-  "updated": "2026-07-16",
-  "note": "Full IM client = agentnet-im-app; launcher agentnet-im; HTML fallback only",
+  "updated": "2026-07-20",
+  "note": "System preinstall paths for Desktop ISO. COSMIC applet is NOT product path. Office/IM are preinstall not AGPK market first-party.",
   "entries": [
     {
-      "id": "agentx-cli",
-      "path": "/usr/bin/agentx",
-      "kind": "bin"
+      "id": "agentx",
+      "path": "/usr/local/bin/agentx",
+      "kind": "bin",
+      "required": true,
+      "note": "FULL agentx (>30MB, --package + --ota-manifest)"
     },
     {
       "id": "agentx-api",
-      "path": "/usr/bin/agentx-api",
-      "kind": "bin"
+      "path": "/usr/local/bin/agentx-api",
+      "kind": "bin",
+      "required": true
+    },
+    {
+      "id": "office-suite-api",
+      "path": "/usr/local/bin/office-suite-api",
+      "kind": "bin",
+      "required": true,
+      "note": "preinstall office capability — not AGPK market"
     },
     {
       "id": "agentnet-im-app",
       "path": "/usr/bin/agentnet-im-app",
       "kind": "bin",
-      "note": "full Claude-level IM client (im-desktop-app)"
+      "required": true,
+      "note": "full IM client Linux ELF (im-desktop-app)"
     },
     {
-      "id": "im-client",
+      "id": "im-launcher",
       "path": "/usr/bin/agentnet-im",
       "kind": "bin",
+      "required": false,
       "note": "launcher prefers agentnet-im-app"
     },
     {
       "id": "im-desktop-entry",
       "path": "/usr/share/applications/agentnet-im.desktop",
-      "kind": "desktop"
+      "kind": "desktop",
+      "required": false
     },
     {
-      "id": "im-deep-link",
-      "path": "/usr/share/applications/agentnet-im-url.desktop",
-      "kind": "desktop"
+      "id": "control-center",
+      "path": "/opt/agentos-control-center/bin/agentos-control-center",
+      "kind": "bin",
+      "required": true
     },
     {
-      "id": "im-avatar-field-ui",
-      "path": "/usr/share/agentnet-im/avatar-field.html",
-      "kind": "ui",
-      "note": "transitional deep-link fallback only; not formal DoD"
-    },
-    {
-      "id": "cosmic-applet-agentx",
-      "path": "/usr/bin/cosmic-applet-agentx",
-      "kind": "bin"
+      "id": "agentos-agentx-desktop",
+      "path": "/usr/share/applications/net.agentnet.AgentX.desktop",
+      "kind": "desktop",
+      "required": true
     },
     {
       "id": "llm-day0-path",
       "path": "/opt/agentx/llm.json",
-      "kind": "config_path"
+      "kind": "config_path",
+      "required": false
+    },
+    {
+      "id": "install-to-disk",
+      "path": "/usr/local/lib/agentx/install-to-disk.sh",
+      "kind": "script",
+      "required": true
+    }
+  ],
+  "forbidden": [
+    {
+      "id": "cosmic-applet-agentx",
+      "path": "/usr/bin/cosmic-applet-agentx",
+      "reason": "COSMIC not product desktop path"
     }
   ]
 }

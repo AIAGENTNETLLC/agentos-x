@@ -88,9 +88,22 @@ install -m 644 "$SRC/session/agentos-x.desktop" \
   "$(R /usr/share/wayland-sessions/agentos-x.desktop)"
 install -m 644 "$SRC/session/agentos-x-xorg.desktop" \
   "$(R /usr/share/xsessions/agentos-x.desktop)"
-# Default accountsservice / gdm session preference for new users
+# Default AccountsService / GDM session preference for product user agentx
 mkdir -p "$(R /var/lib/AccountsService/users)" 2>/dev/null || true
-# gdm custom default session via accountservice skeleton
+if [ -f "$SRC/accountsservice/agentx" ]; then
+  install -m 644 "$SRC/accountsservice/agentx" "$(R /var/lib/AccountsService/users/agentx)"
+  echo "  OK AccountsService users/agentx → Session=agentos-x"
+else
+  # fallback inline pin (must not leave ubuntu session)
+  cat >"$(R /var/lib/AccountsService/users/agentx)" <<'ASEOF'
+[User]
+Session=agentos-x
+XSession=agentos-x
+SystemAccount=false
+ASEOF
+  echo "  OK AccountsService users/agentx (inline fallback)"
+fi
+# skel hint for future users
 mkdir -p "$(R /etc/skel/.config)"
 echo "  OK session source agentos-x"
 

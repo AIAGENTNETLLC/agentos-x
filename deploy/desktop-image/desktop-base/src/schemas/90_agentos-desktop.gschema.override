@@ -24,7 +24,8 @@ secondary-color='#1D1D1F'
 color-shading-type='solid'
 
 [org.gnome.shell]
-favorite-apps=['agentos-files.desktop', 'agentos-term.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-im.desktop']
+# Align with bake dconf 00-agentos-desktop / FINAL dock keys
+favorite-apps=['agentos-files.desktop', 'agentos-talk.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-im.desktop', 'agentos-term.desktop']
 disable-user-extensions=false
 # Prefer AgentOS session modes when available
 # app-picker-view left default

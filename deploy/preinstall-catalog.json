@@ -1,12 +1,70 @@
 {
-  "agpk_preinstall_catalog_version": "1.0",
+  "agpk_preinstall_catalog_version": "1.1",
+  "updated": "2026-07-20",
   "policy": {
     "runtime_deps_preinstall": true,
     "business_apps_preinstall": false,
     "offline_first_boot": true,
-    "replaceable_via_agpk": true
+    "replaceable_via_agpk": true,
+    "note": "Office/IM/control-center/agentx = system preinstall (not AGPK market first-party SKUs)"
   },
   "entries": [
+    {
+      "package_id": "org.agentnet.agentos-x.core",
+      "name": "AgentOS X Core (agentx)",
+      "kind": "platform_core",
+      "install_path": "/usr/local/bin/agentx",
+      "alt_paths": ["/opt/agentx/bin/agentx", "/usr/bin/agentx"],
+      "replaceable": false,
+      "immutable": true,
+      "notes": "FULL agentx with --package/--ota-manifest; platform core not removable via AGPK."
+    },
+    {
+      "package_id": "org.agentnet.agentos-x.api",
+      "name": "AgentOS X API",
+      "kind": "platform_service",
+      "install_path": "/usr/local/bin/agentx-api",
+      "replaceable": false,
+      "immutable": true,
+      "notes": "Local product API plane."
+    },
+    {
+      "package_id": "org.agentnet.agentos-x.office-suite-api",
+      "name": "Office suite API",
+      "kind": "platform_service",
+      "install_path": "/usr/local/bin/office-suite-api",
+      "replaceable": false,
+      "immutable": true,
+      "notes": "Preinstalled office capability service — not AGPK market package."
+    },
+    {
+      "package_id": "org.agentnet.im.desktop",
+      "name": "AgentNet IM desktop",
+      "kind": "preinstall_app",
+      "install_path": "/usr/bin/agentnet-im-app",
+      "alt_paths": ["/usr/local/bin/agentnet-im-app"],
+      "replaceable": false,
+      "immutable": true,
+      "notes": "Linux ELF only; Desktop hard preinstall."
+    },
+    {
+      "package_id": "org.agentnet.agentos-x.control-center",
+      "name": "AgentOS control center",
+      "kind": "system_ui",
+      "install_path": "/opt/agentos-control-center/bin/agentos-control-center",
+      "replaceable": false,
+      "immutable": true,
+      "notes": "System settings shell; dual-track OTA with system-ui."
+    },
+    {
+      "package_id": "org.agentnet.agentos-x.llm-config.ui",
+      "name": "LLM config UI (system preinstall)",
+      "kind": "system_ui_module",
+      "install_path": "/usr/share/agentos-x/preinstall/org.agentnet.agentos-x.llm-config.ui",
+      "replaceable": false,
+      "immutable": true,
+      "notes": "Sources UI component; OTA with system-ui."
+    },
     {
       "package_id": "org.chromium.Chromium.runtime",
       "name": "Chromium browser runtime",
@@ -14,16 +72,13 @@
       "install_path": "/opt/agentx/browsers",
       "replaceable": true,
       "immutable": false,
-      "notes": "Playwright chromium-headless-shell baked in ISO; discoverable by AGPK preinstall + browser_state."
-    },
-    {
-      "package_id": "org.agentnet.agentos-x.core",
-      "name": "AgentOS X Core",
-      "kind": "platform_core",
-      "install_path": "/opt/agentx",
-      "replaceable": false,
-      "immutable": true,
-      "notes": "Platform core — not removable via AGPK."
+      "notes": "Optional headless/runtime browser; desktop browser may also be epiphany from package-set."
     }
+  ],
+  "forbidden_as_market_first_party": [
+    "office-suite",
+    "agentnet-im",
+    "agentos-control-center",
+    "cosmic-applet-agentx"
   ]
 }
