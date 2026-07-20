@@ -213,8 +213,10 @@ _id=$(ls -1 "$SHELL_DEB_DIR"/agentos-desktop-identity_*.deb 2>/dev/null | sort -
 [ -n "$_gs" ]  && ok "deb $(basename "$_gs")"  || bad "missing agentos-gnome-shell deb in $SHELL_DEB_DIR"
 [ -n "$_id" ]  && ok "deb $(basename "$_id")"  || bad "missing agentos-desktop-identity deb in $SHELL_DEB_DIR"
 
-# ── P5 · AgentOS-Sources UI 全量 ───────────────────────────────────────────
-echo "--- P5 AgentOS-Sources install-all-ui ---"
+# ── P5 · AgentOS-Sources UI 全量 + 必须 = 远端 tip ─────────────────────────
+echo "--- P5 AgentOS-Sources install-all-ui + remote tip ---"
+# 铁律（kent）：烤盘 UI 必须是远端 tip，不是工作区随便 checkout / 不是「文件齐就行」
+# 默认 remote=origin branch=main；可用 AGENTOS_SOURCES_REMOTE / AGENTOS_SOURCES_BRANCH 覆盖
 _SOURCES=""
 for _sr in \
   "${AGENTOS_SOURCES:-}" \
@@ -240,6 +242,60 @@ else
     fi
   done
   [ "$_miss" = "0" ] && ok "all 14 UI components have install.sh"
+
+  # --- 远端 tip 硬门禁 ---
+  if [ ! -d "$_SOURCES/.git" ] && [ ! -f "$_SOURCES/.git" ]; then
+    bad "AgentOS-Sources is not a git checkout — cannot verify remote tip ($_SOURCES)"
+  else
+    _SRC_REMOTE="${AGENTOS_SOURCES_REMOTE:-}"
+    _SRC_BRANCH="${AGENTOS_SOURCES_BRANCH:-main}"
+    if [ -z "$_SRC_REMOTE" ]; then
+      for _r in origin github forgejo; do
+        if git -C "$_SOURCES" remote get-url "$_r" >/dev/null 2>&1; then
+          _SRC_REMOTE="$_r"
+          break
+        fi
+      done
+    fi
+    if [ -z "$_SRC_REMOTE" ]; then
+      bad "AgentOS-Sources has no git remote (origin/github/forgejo) — cannot verify tip"
+    else
+      _local_sha=$(git -C "$_SOURCES" rev-parse HEAD 2>/dev/null || echo "")
+      _local_short=$(git -C "$_SOURCES" rev-parse --short HEAD 2>/dev/null || echo "?")
+      if [ -z "$_local_sha" ]; then
+        bad "cannot rev-parse HEAD in $_SOURCES"
+      else
+        ok "Sources local HEAD=$_local_short ($_local_sha)"
+        # fetch remote tip (fail-closed if network/auth fails)
+        if ! git -C "$_SOURCES" fetch --quiet "$_SRC_REMOTE" "$_SRC_BRANCH" 2>/tmp/agentos-sources-fetch.err; then
+          bad "git fetch $_SRC_REMOTE $_SRC_BRANCH failed — refuse bake without remote tip (see /tmp/agentos-sources-fetch.err)"
+          if [ -f /tmp/agentos-sources-fetch.err ]; then
+            echo "         $(head -3 /tmp/agentos-sources-fetch.err | tr '\n' ' ')" >&2
+          fi
+        else
+          _remote_sha=$(git -C "$_SOURCES" rev-parse "FETCH_HEAD" 2>/dev/null \
+            || git -C "$_SOURCES" rev-parse "$_SRC_REMOTE/$_SRC_BRANCH" 2>/dev/null \
+            || echo "")
+          _remote_short=$(git -C "$_SOURCES" rev-parse --short "$_remote_sha" 2>/dev/null || echo "?")
+          if [ -z "$_remote_sha" ]; then
+            bad "cannot resolve remote tip after fetch $_SRC_REMOTE/$_SRC_BRANCH"
+          elif [ "$_local_sha" = "$_remote_sha" ]; then
+            ok "Sources == remote tip $_SRC_REMOTE/$_SRC_BRANCH @ $_remote_short"
+          else
+            bad "Sources HEAD $_local_short != remote tip $_remote_short ($_SRC_REMOTE/$_SRC_BRANCH) — must checkout remote tip before bake"
+            echo "         fix: git -C \"$_SOURCES\" fetch $_SRC_REMOTE && git -C \"$_SOURCES\" checkout $_SRC_BRANCH && git -C \"$_SOURCES\" reset --hard $_SRC_REMOTE/$_SRC_BRANCH" >&2
+          fi
+          # dirty tree also refuse (not a clean tip)
+          if ! git -C "$_SOURCES" diff --quiet 2>/dev/null \
+            || ! git -C "$_SOURCES" diff --cached --quiet 2>/dev/null; then
+            bad "AgentOS-Sources working tree dirty — bake requires clean remote tip checkout"
+          else
+            ok "Sources working tree clean"
+          fi
+        fi
+      fi
+    fi
+  fi
 fi
 
 # ── P6 · IM Linux ELF ─────────────────────────────────────────────────────

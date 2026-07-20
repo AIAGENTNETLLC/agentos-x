@@ -38,9 +38,12 @@
 ## 开烤顺序（强制）
 
 ```bash
+# 0) Sources 必须远端 tip（preflight 会 fetch 校验）
+#    git -C AgentOS-Sources fetch origin && git -C AgentOS-Sources checkout main && git -C AgentOS-Sources reset --hard origin/main
 # 1) 烤前预检 — FAIL 则禁止 debootstrap
 export AGENTOS_RUNTIME_VERSION=… AGENTOS_OTA_PACKAGE=…/agentx-….tar.gz
 export AGENTX_BINARY=… AGENTX_API_BINARY=… IM_DESKTOP_APP_BINARY=…  # Linux ELF
+export AGENTOS_SOURCES=…/AgentOS-Sources   # HEAD 必须 = origin/main tip · 工作树 clean
 bash ../gates/preflight-desktop-iso-bake.sh   # 必须 PREFLIGHT_PASS
 
 # 2) bake（内含第二次 [0-preflight]）
