@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Build product fat debs: agentos-mutter + agentos-gnome-shell
+# Must run on 宇 data disk as root (or sudo).
+# Closes install gaps: Conflicts/Replaces ALL Ubuntu packages that own the same files.
+set -euo pipefail
+
+OUT="${AGENTOS_SHELL_STACK_OUT:-/srv/agentnet-data/dev/debs/agentos-shell-stack}"
+WORK="${AGENTOS_SHELL_STACK_WORK:-$OUT/work}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 8)}"
+SUITE="${SUITE:-noble}"
+
+MUTTER_CONFLICTS="mutter,libmutter-14-0,libmutter-14-dev,libmutter-test-14,mutter-common,mutter-common-bin,mutter-14-tests,gir1.2-mutter-14"
+GNOME_SHELL_CONFLICTS="gnome-shell,gnome-shell-common"
+
+mkdir -p "$OUT" "$WORK"
+cd "$WORK"
+
+log() { echo "[agentos-shell-stack] $*"; }
+
+need_src() {
+  local name="$1" glob="$2"
+  if ls -d $glob 1>/dev/null 2>&1; then
+    return 0
+  fi
+  log "apt-get source $name"
+  apt-get source -y "$name"
+}
+
+apply_agentos_patch_mutter() {
+  local src
+  src=$(ls -d mutter-*/ | head -1)
+  # Product identity: version string suffix in meson project if present
+  if [ -f "$src/meson.build" ] && ! grep -q 'agentos' "$src/meson.build"; then
+    # tag README in source tree for provenance
+    printf '\n# AgentOS X product rebuild (agentos-mutter)\n' >>"$src/README.md"
+  fi
+  # stamp file installed with package
+  mkdir -p "$src/data"
+  cat >"$src/data/agentos-mutter-product" <<'EOF'
+product=agentos-mutter
+decision=DECISION_AgentOS_X_自建mutter与gnome-shell包_2026-07-20
+EOF
+  # install stamp via meson if data/meson.build exists — else copy in pack stage
+  echo "$src"
+}
+
+apply_agentos_patch_gnome_shell() {
+  local src
+  src=$(ls -d gnome-shell-*/ | head -1)
+  printf '\n# AgentOS X product rebuild (agentos-gnome-shell)\n' >>"$src/README.md"
+  # JS product banner in sessionMode if file exists
+  if [ -f "$src/js/ui/sessionMode.js" ] && ! grep -q 'AgentOS' "$src/js/ui/sessionMode.js"; then
+    # prepend comment only — keep behavior; real mode hooks later
+    sed -i '1s|^|// AgentOS product build: agentos-gnome-shell\n|' "$src/js/ui/sessionMode.js"
+  fi
+  echo "$src"
+}
+
+build_meson() {
+  local src="$1"
+  (
+    cd "$src"
+    if [ ! -d build ]; then
+      meson setup build --prefix=/usr --buildtype=release -Dtests=false
+    fi
+    ninja -C build -j"$JOBS"
+    rm -rf destdir
+    DESTDIR="$PWD/destdir" ninja -C build install
+  )
+}
+
+pack_deb() {
+  local name="$1" version="$2" conflicts="$3" provides="$4" depends="$5" destdir="$6" desc="$7"
+  local pkgdir="$OUT/pkg-$name"
+  rm -rf "$pkgdir"
+  mkdir -p "$pkgdir/DEBIAN"
+  cp -a "$destdir"/* "$pkgdir"/
+  # product stamp
+  mkdir -p "$pkgdir/usr/share/doc/$name"
+  printf '%s\n' "$desc" >"$pkgdir/usr/share/doc/$name/README.AgentOS"
+  cat >"$pkgdir/DEBIAN/control" <<EOF
+Package: $name
+Version: $version
+Section: gnome
+Priority: optional
+Architecture: amd64
+Maintainer: AgentNet <dev@aiagentnet.cloud>
+Depends: $depends
+Conflicts: $conflicts
+Replaces: $conflicts
+Provides: $provides
+Description: $desc
+ AgentOS X self-built package. Long-term product does not follow Ubuntu
+ deb names for compositor/shell. Built on Yu from forked upstream sources.
+EOF
+  # postinst: compile schemas if present
+  cat >"$pkgdir/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+  if command -v glib-compile-schemas >/dev/null 2>&1; then
+    glib-compile-schemas /usr/share/glib-2.0/schemas 2>/dev/null || true
+  fi
+fi
+exit 0
+EOF
+  chmod 755 "$pkgdir/DEBIAN/postinst"
+  dpkg-deb --build "$pkgdir" "$OUT/${name}_${version}_amd64.deb"
+  log "built $OUT/${name}_${version}_amd64.deb"
+}
+
+# --- mutter ---
+need_src mutter 'mutter-*/'
+MUT_SRC=$(apply_agentos_patch_mutter)
+log "building $MUT_SRC"
+build_meson "$MUT_SRC"
+# install product stamp into destdir
+mkdir -p "$MUT_SRC/destdir/usr/share/agentos-x/shell-stack"
+echo "agentos-mutter" >"$MUT_SRC/destdir/usr/share/agentos-x/shell-stack/product"
+MUT_VER="46.2-1ubuntu0.24.04.16+agentos.2"
+if [ -f "$MUT_SRC/debian/changelog" ]; then
+  U=$(cd "$MUT_SRC" && dpkg-parsechangelog -S Version 2>/dev/null || true)
+  # strip any prior +agentos.* then append once
+  U="${U%%+agentos*}"
+  [ -n "$U" ] && MUT_VER="${U}+agentos.2"
+fi
+pack_deb "agentos-mutter" "$MUT_VER" "$MUTTER_CONFLICTS" \
+  "mutter,libmutter-14-0,mutter-common,mutter-common-bin" \
+  "libc6,libglib2.0-0t64,libgtk-3-0t64,libwayland-server0,libx11-6,libgraphene-1.0-0,libjson-glib-1.0-0" \
+  "$MUT_SRC/destdir" \
+  "AgentOS compositor (fork of mutter)"
+
+# --- gnome-shell ---
+need_src gnome-shell 'gnome-shell-*/'
+GS_SRC=$(apply_agentos_patch_gnome_shell)
+log "building $GS_SRC"
+build_meson "$GS_SRC"
+mkdir -p "$GS_SRC/destdir/usr/share/agentos-x/shell-stack"
+echo "agentos-gnome-shell" >"$GS_SRC/destdir/usr/share/agentos-x/shell-stack/product-shell"
+GS_VER="46.0-0ubuntu6~24.04.14+agentos.2"
+if [ -f "$GS_SRC/debian/changelog" ]; then
+  U=$(cd "$GS_SRC" && dpkg-parsechangelog -S Version 2>/dev/null || true)
+  U="${U%%+agentos*}"
+  [ -n "$U" ] && GS_VER="${U}+agentos.2"
+fi
+pack_deb "agentos-gnome-shell" "$GS_VER" "$GNOME_SHELL_CONFLICTS" \
+  "gnome-shell,gnome-shell-common" \
+  "agentos-mutter,libc6,libglib2.0-0t64,libgtk-4-1,libgjs0g,gir1.2-glib-2.0" \
+  "$GS_SRC/destdir" \
+  "AgentOS desktop shell (fork of gnome-shell)"
+
+# install helper for product replace
+cat >"$OUT/install-agentos-shell-stack.sh" <<'EOF'
+#!/usr/bin/env bash
+# Install agentos-mutter + agentos-gnome-shell replacing Ubuntu packages cleanly.
+# Then reinstall reverse-deps (gdm3/session/extensions) that were removed with Ubuntu shell.
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+export DEBIAN_FRONTEND=noninteractive
+MUT=$(ls "$DIR"/agentos-mutter_*+agentos.*.deb 2>/dev/null | sort -V | tail -1)
+GS=$(ls "$DIR"/agentos-gnome-shell_*+agentos.*.deb 2>/dev/null | sort -V | tail -1)
+[ -n "$MUT" ] && [ -n "$GS" ] || { echo "missing agentos debs in $DIR"; exit 1; }
+echo "Installing $MUT + $GS"
+apt-get remove -y --purge \
+  mutter libmutter-14-0 libmutter-14-dev libmutter-test-14 \
+  mutter-common mutter-common-bin mutter-14-tests gir1.2-mutter-14 \
+  gnome-shell gnome-shell-common \
+  2>/dev/null || true
+dpkg -i "$MUT" "$GS"
+apt-get -f install -y || true
+# Restore login stack (depends on Provides: gnome-shell)
+apt-get install -y --no-install-recommends \
+  gdm3 ubuntu-session \
+  gnome-shell-extension-appindicator \
+  gnome-shell-extension-desktop-icons-ng \
+  gnome-shell-extension-ubuntu-dock \
+  gnome-shell-extension-ubuntu-tiling-assistant \
+  2>/dev/null || true
+systemctl enable gdm3 2>/dev/null || true
+dpkg -l agentos-mutter agentos-gnome-shell gdm3 ubuntu-session
+echo "install-agentos-shell-stack: done"
+EOF
+chmod 755 "$OUT/install-agentos-shell-stack.sh"
+
+{
+  echo "# agentos shell stack build $(date -u -Iseconds)"
+  ls -lh "$OUT"/agentos-*.deb
+  sha256sum "$OUT"/agentos-*.deb
+  echo "MUTTER_CONFLICTS=$MUTTER_CONFLICTS"
+  echo "GNOME_SHELL_CONFLICTS=$GNOME_SHELL_CONFLICTS"
+} | tee "$OUT/BUILD_RECORD.md"
+
+log "ALL OK → $OUT"

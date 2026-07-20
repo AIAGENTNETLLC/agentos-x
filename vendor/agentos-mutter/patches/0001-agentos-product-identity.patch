@@ -1,0 +1,6 @@
+Description: AgentOS product identity marker for agentos-mutter
+Author: AgentNet
+Forwarded: not-needed
+---
+# Applied at pack time via README/product stamp; keep series for quilt workflow
+# when full debian multi-binary packaging lands.

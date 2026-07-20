@@ -10,10 +10,10 @@ Rules-Requires-Root: no
 Package: agentos-mutter
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Conflicts: mutter, libmutter-14-0
-Replaces: mutter, libmutter-14-0
-Provides: mutter
+Conflicts: mutter, libmutter-14-0, libmutter-14-dev, libmutter-test-14, mutter-common, mutter-common-bin, mutter-14-tests, gir1.2-mutter-14
+Replaces: mutter, libmutter-14-0, libmutter-14-dev, libmutter-test-14, mutter-common, mutter-common-bin, mutter-14-tests, gir1.2-mutter-14
+Provides: mutter, libmutter-14-0, mutter-common, mutter-common-bin
 Description: AgentOS compositor (fork of mutter)
  AgentOS X window and Wayland compositor. Product package is agentos-mutter;
- long-term not the Ubuntu mutter deb. Built from vendored upstream + AgentOS
- patches under vendor/agentos-mutter.
+ long-term not the Ubuntu mutter deb. Fat package replaces full mutter stack
+ (lib/common/gir) for clean install.

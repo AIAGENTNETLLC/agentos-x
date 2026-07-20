@@ -10,9 +10,10 @@ Rules-Requires-Root: no
 Package: agentos-gnome-shell
 Architecture: any
 Depends: agentos-mutter, ${shlibs:Depends}, ${misc:Depends}
-Conflicts: gnome-shell
-Replaces: gnome-shell
-Provides: gnome-shell
+Conflicts: gnome-shell, gnome-shell-common
+Replaces: gnome-shell, gnome-shell-common
+Provides: gnome-shell, gnome-shell-common
 Description: AgentOS desktop shell (fork of gnome-shell)
  AgentOS X GNOME Shell. Product package agentos-gnome-shell; long-term not
- the Ubuntu gnome-shell deb. Depends on agentos-mutter.
+ the Ubuntu gnome-shell deb. Fat package replaces shell + shell-common for
+ clean install. Depends on agentos-mutter.
