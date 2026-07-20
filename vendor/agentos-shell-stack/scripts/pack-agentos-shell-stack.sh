@@ -154,6 +154,17 @@ pack_deb "agentos-mutter" "$MUT_VER" "$MUTTER_CONFLICTS" \
   "$MUT_SRC/destdir" \
   "AgentOS compositor (fork of mutter)"
 
+# Install our mutter into the build host BEFORE gnome-shell meson (product raw material).
+# Never leave gnome-shell linking against random half-removed Ubuntu libmutter mid-build.
+MUT_DEB="$OUT/agentos-mutter_${MUT_VER}_amd64.deb"
+if [ -f "$MUT_DEB" ] && [ "$(id -u)" -eq 0 ]; then
+  log "installing $MUT_DEB as build raw material for gnome-shell"
+  dpkg -i "$MUT_DEB" || true
+  ldconfig 2>/dev/null || true
+else
+  log "WARN: could not dpkg -i agentos-mutter for build host (need root); gnome-shell build may fail"
+fi
+
 # --- gnome-shell ---
 need_src gnome-shell 'gnome-shell-*/'
 GS_SRC=$(apply_agentos_patch_gnome_shell)

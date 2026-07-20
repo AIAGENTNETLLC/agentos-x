@@ -111,19 +111,15 @@ else
   echo "  WARN dconf update skipped" >&2
 fi
 
-# ── 6) Brand mark path for greeter (if monorepo brand available at bake) ─
-mkdir -p "$(R /usr/share/agentos-x/desktop-base/brand)"
-for cand in \
-  "/Users/kentlee/project/brand/assets/mark-flat-512.png" \
-  "/Users/kentlee/project/brand/derived/mark-flat-512.png" \
-  "$SRC/../brand/mark-flat-512.png"
-do
-  if [ -f "$cand" ]; then
-    install -m 644 "$cand" "$(R /usr/share/agentos-x/desktop-base/brand/mark-flat-512.png)"
-    echo "  OK brand mark from $cand"
-    break
-  fi
-done
+# ── 6) Login brand: AgentOS logo (replace Ubuntu greeter / pixmaps / plymouth) ─
+if [ -f "$SRC/scripts/apply-login-brand.sh" ]; then
+  export ROOTFS="${ROOTFS:-}"
+  bash "$SRC/scripts/apply-login-brand.sh"
+  echo "  OK login brand AgentOS (not Ubuntu)"
+else
+  echo "  ERR missing apply-login-brand.sh" >&2
+  exit 1
+fi
 
 # ── 7) Source provenance stamp ────────────────────────────────────────
 mkdir -p "$(R /etc/agentx)" "$(R /usr/share/agentos-x/desktop-base)"

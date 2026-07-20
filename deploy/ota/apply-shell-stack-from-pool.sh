@@ -76,5 +76,29 @@ mkdir -p /etc/agentx
   echo "applied_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } >/etc/agentx/shell-stack.replaced
 
+# Login brand: must not leave Ubuntu logo on greeter (same deliverable as shell replace)
+BRAND=""
+for cand in \
+  /usr/share/agentos-x/desktop-base/src/scripts/apply-login-brand.sh \
+  "$(dirname "$0")/../desktop-image/desktop-base/src/scripts/apply-login-brand.sh" \
+  /opt/agentos-ota-stage/base/desktop-base/src/scripts/apply-login-brand.sh
+do
+  [ -f "$cand" ] && BRAND="$cand" && break
+done
+# staged next to desktop-base in OTA package
+if [ -z "$BRAND" ]; then
+  for cand in \
+    "$POOL/../desktop-base/src/scripts/apply-login-brand.sh" \
+    "$(cd "$(dirname "$0")" && pwd)/desktop-base/src/scripts/apply-login-brand.sh"
+  do
+    [ -f "$cand" ] && BRAND="$cand" && break
+  done
+fi
+if [ -n "$BRAND" ]; then
+  bash "$BRAND" || echo "apply-shell-stack: WARN login brand failed" >&2
+else
+  echo "apply-shell-stack: WARN apply-login-brand.sh not found — greeter may still show Ubuntu" >&2
+fi
+
 echo "apply-shell-stack: OK (product replace)"
 exit 0
