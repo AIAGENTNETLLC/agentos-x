@@ -417,7 +417,8 @@ fi
 
 
 echo "=== [3cc] AgentOS control-center fork + independent OTA surface (1.2.0) ==="
-# Dual-track iron rule: OTA product surface MUST land in ISO bake same delivery.
+# Dual-track: when baking ISO (ISO_VER=kent-only), land tip capability via GATE OTA package
+# (OTA_VER may differ from ISO_VER). Not every OTA requires a new ISO.
 # Prefer CONTROL_CENTER_PAYLOAD tar / vendor L1 payload; host ws path is fallback only.
 AGENTOS_CC_PREFIX="${AGENTOS_CC_PREFIX:-/opt/agentos-control-center}"
 AGENTOS_CC_BIN="${AGENTOS_CC_BIN-}"
