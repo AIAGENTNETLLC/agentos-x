@@ -7,7 +7,7 @@
 | **AgentOS-Sources** | **并入 agentos-x**（2026-07-21） | **无独立 SHA**；与 agentos-x tip 同一 commit |
 | **shell +agentos.N** | 3（或 Yu 最新 deb） | fat deb · versioned Provides |
 | **CC payload** | L1 overlay + DESTDIR 可复现；Yu meson 路径 | `/opt/agentos-control-center` |
-| **agentx-runtime CDN** | 1.3.23（既有） | 替换波次合盘后另批新号 |
+| **agentx-runtime CDN** | **0.0.1**（2026-07-21 重基线） | 自 **ISO x.1.0** 起算；旧 1.3.x 已从 CDN 删除；见 `AgentOS-Sources/docs/OTA_PACK_LEDGER.md` |
 
 ## 路径真源
 
