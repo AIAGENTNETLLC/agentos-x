@@ -32,12 +32,17 @@ do
   MARK512="$cand"
   break
 done
+# Greeter sits on near-black #0C0B0A — must use **light** mark or logo is invisible.
 for cand in \
   "$SRC/brand/mark-greeter-256.png" \
+  "$SRC/brand/mark-clear-white-256.png" \
+  "/Users/kentlee/project/brand/derived/transparent/mark-clear-white-256.png" \
+  "/Users/kentlee/project/brand/derived/transparent/mark-clear-white-512.png" \
+  "/srv/agentnet-data/src/project/brand/derived/transparent/mark-clear-white-256.png" \
+  "$SRC/brand/mark-clear-mint-256.png" \
+  "/Users/kentlee/project/brand/derived/transparent/mark-clear-mint-256.png" \
   "$SRC/brand/mark-flat-256.png" \
   "$SRC/brand/mark-clear-512.png" \
-  "/Users/kentlee/project/brand/derived/transparent/mark-clear-256.png" \
-  "/Users/kentlee/project/brand/derived/transparent/mark-clear-512.png" \
   "$MARK512"
 do
   [ -n "$cand" ] && [ -f "$cand" ] || continue
@@ -90,10 +95,11 @@ gtk-theme='Yaru-dark'
 icon-theme='Yaru'
 font-name='Noto Sans CJK SC 11'
 
+# Slightly lifted charcoal so white greeter logo + user list stay readable
 [org/gnome/desktop/background]
 picture-options='none'
-primary-color='#0C0B0A'
-secondary-color='#0C0B0A'
+primary-color='#141416'
+secondary-color='#141416'
 color-shading-type='solid'
 
 [org/gnome/login-screen]
@@ -101,6 +107,8 @@ logo='/usr/share/agentos-x/desktop-base/brand/mark-greeter-256.png'
 disable-user-list=false
 banner-message-enable=true
 banner-message-text='AgentOS X'
+# Always show account list (avoid empty black shell after logout)
+disable-restart-buttons=false
 EOF
 
 mkdir -p "$(R /etc/dconf/profile)" "$(R /etc/dconf/db/gdm.d/locks)"

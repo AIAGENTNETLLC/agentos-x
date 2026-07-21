@@ -1,6 +1,6 @@
 # AgentOS X · GDM greeter dconf defaults (source)
 # Installed to /etc/dconf/db/gdm.d/90-agentos-greeter
-# Logo must be transparent mark (no solid field square).
+# Logo must be **light** transparent mark on dark field (dark mark = invisible).
 
 [org/gnome/desktop/interface]
 color-scheme='prefer-dark'
@@ -13,8 +13,8 @@ cursor-theme='Yaru'
 
 [org/gnome/desktop/background]
 picture-options='none'
-primary-color='#0C0B0A'
-secondary-color='#0C0B0A'
+primary-color='#141416'
+secondary-color='#141416'
 color-shading-type='solid'
 
 [org/gnome/login-screen]

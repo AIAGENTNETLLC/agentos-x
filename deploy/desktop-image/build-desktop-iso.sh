@@ -1314,6 +1314,10 @@ EOF
 # 登录后跑产品化脚本（底栏/字体/关 Ubuntu 垃圾 autostart）
 sudo install -D -m 755 "$SELF_DIR/agentos-desktop-productize.sh" \
   "$WORK_DIR/rootfs/usr/local/bin/agentos-desktop-productize"
+if [ -f "$SELF_DIR/agentos-sync-user-locale.sh" ]; then
+  sudo install -D -m 755 "$SELF_DIR/agentos-sync-user-locale.sh" \
+    "$WORK_DIR/rootfs/usr/local/bin/agentos-sync-user-locale"
+fi
 sudo tee "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-desktop-productize.desktop" >/dev/null <<'EOF'
 [Desktop Entry]
 Type=Application

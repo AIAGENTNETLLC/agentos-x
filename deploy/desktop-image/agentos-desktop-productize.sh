@@ -156,14 +156,37 @@ else
 fi
 
 
-# Locale so settings sidebar gettext uses zh_CN (pair AgentOS-Sources lang-zh-CN)
+# 🔴 语言随系统：禁止每次登录强写 zh_CN（否则设置→英文后 UI/时间仍中文）
+# 仅当用户尚未有 locale 环境文件时写入出厂默认；已有文件一律不碰。
+# GNOME「区域和语言」会写 accountsservice / environment.d；productize 不得覆盖。
 mkdir -p "$HOME/.config/environment.d"
-cat > "$HOME/.config/environment.d/00-agentos-locale.conf" <<'EOF'
+LOCALE_CONF="$HOME/.config/environment.d/00-agentos-locale.conf"
+if [ ! -f "$LOCALE_CONF" ] && [ "${AGENTOS_FORCE_LOCALE:-0}" != "1" ]; then
+  # First login only — default zh_CN for new appliance accounts
+  cat > "$LOCALE_CONF" <<'EOF'
 LANG=zh_CN.UTF-8
 LANGUAGE=zh_CN:zh:en
 LC_MESSAGES=zh_CN.UTF-8
 LC_CTYPE=zh_CN.UTF-8
 EOF
+  echo "PRODUCTIZE: wrote first-login locale default $LOCALE_CONF"
+elif [ "${AGENTOS_FORCE_LOCALE:-0}" = "1" ]; then
+  cat > "$LOCALE_CONF" <<'EOF'
+LANG=zh_CN.UTF-8
+LANGUAGE=zh_CN:zh:en
+LC_MESSAGES=zh_CN.UTF-8
+LC_CTYPE=zh_CN.UTF-8
+EOF
+  echo "PRODUCTIZE: FORCE locale conf rewritten"
+else
+  echo "PRODUCTIZE: locale conf kept (follow user/system language): $LOCALE_CONF"
+fi
+# Sync locale conf from GNOME region / session (so English sticks across reboots)
+if [ -x /usr/local/bin/agentos-sync-user-locale ]; then
+  /usr/local/bin/agentos-sync-user-locale || true
+elif [ -x /usr/share/agentos-x/desktop-base/src/scripts/agentos-sync-user-locale.sh ]; then
+  sh /usr/share/agentos-x/desktop-base/src/scripts/agentos-sync-user-locale.sh || true
+fi
 
 # AgentOS UI meta-lib apply — **ensure only** after first appearance stamp
 # (theme/wallpaper must not force defaults every login)
