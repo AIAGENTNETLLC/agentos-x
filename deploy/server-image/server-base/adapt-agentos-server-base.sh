@@ -43,4 +43,21 @@ echo "server-base-1" >"$(P /etc/agentx/server-base.version)"
 SELF="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$SELF/package-set.list" ] && cp -a "$SELF/package-set.list" "$(P /usr/share/agentos-x/server-base/package-set.list)"
 
+# Headless server must never auto-suspend (no GUI idle path; still mask ACPI sleep)
+# Masked units: idle/ACPI cannot enter sleep/suspend/hibernate
+mkdir -p "$(P /etc/systemd/system)" "$(P /etc/systemd/logind.conf.d)"
+for unit in sleep.target suspend.target hibernate.target hybrid-sleep.target; do
+  ln -sfn /dev/null "$(P /etc/systemd/system/$unit)"
+done
+cat >"$(P /etc/systemd/logind.conf.d/10-agentos-server-no-sleep.conf)" <<'EOF'
+# AgentOS Server: never idle-suspend; no lid (headless)
+[Login]
+IdleAction=ignore
+HandleLidSwitch=ignore
+HandleLidSwitchExternalPower=ignore
+HandleSuspendKey=ignore
+HandleHibernateKey=ignore
+EOF
+echo "adapt-agentos-server-base: sleep targets masked + logind no-idle"
+
 echo "adapt-agentos-server-base: done"

@@ -53,6 +53,13 @@ else
   grep -q 'method=auto' "$_nm_wired" || fail "AgentOS-Wired must use ipv4 method=auto (DHCP default)"
 fi
 [ -f "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" ] || fail "missing gschema override source"
+# Power: product must default to no idle auto-suspend (2026-07-21 宇假断电事故)
+if [ -f "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" ]; then
+  grep -q "sleep-inactive-ac-type='nothing'" "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" \
+    || fail "gschema power: sleep-inactive-ac-type must be nothing"
+fi
+[ -f "$(P /etc/systemd/logind.conf.d/10-agentos-power.conf)" ] \
+  || fail "missing logind 10-agentos-power.conf (IdleAction=ignore)"
 if [ -f "$(P /etc/agentx/desktop-base.manifest)" ]; then
   grep -q 'manufactured=1' "$(P /etc/agentx/desktop-base.manifest)" \
     || fail "manifest not manufactured=1"

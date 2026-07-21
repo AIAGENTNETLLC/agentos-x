@@ -169,6 +169,16 @@ else
   echo "  WARN glib-compile-schemas failed (schemas still installed)" >&2
 fi
 
+# ── 4b) logind：禁空闲自动 suspend（与 gschema power nothing 双保险）──────
+if [ -f "$SRC/systemd/logind-10-agentos-power.conf" ]; then
+  mkdir -p "$(R /etc/systemd/logind.conf.d)"
+  install -m 644 "$SRC/systemd/logind-10-agentos-power.conf" \
+    "$(R /etc/systemd/logind.conf.d/10-agentos-power.conf)"
+  echo "  OK logind 10-agentos-power.conf (IdleAction=ignore)"
+else
+  echo "  WARN missing src/systemd/logind-10-agentos-power.conf" >&2
+fi
+
 # ── 5) dconf greeter update ───────────────────────────────────────────
 if run_in_target dconf update 2>/dev/null; then
   echo "  OK dconf update"
@@ -198,6 +208,8 @@ mkdir -p "$(R /etc/agentx)" "$(R /usr/share/agentos-x/desktop-base)"
   echo "session=agentos-x"
   echo "gdm_overlay=1"
   echo "gschema_override=90_agentos-desktop"
+  echo "logind_power=10-agentos-power"
+  echo "sleep_inactive_default=nothing"
   echo "applied_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "src_tree=deploy/desktop-image/desktop-base/src"
 } >"$(R /etc/agentx/desktop-base.source.manifest)"
