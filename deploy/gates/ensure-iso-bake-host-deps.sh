@@ -146,5 +146,23 @@ if [ "$FAIL" = 1 ]; then
   echo "HOST_DEPS_FAIL — 禁止开烤，先修上述 FAIL"
   exit 1
 fi
+
+# --- PG embed host sources (Server/Desktop assemble_embedded_pg · 2026-07-21) ---
+# Persist: apt install + apt-mark manual; also delivery/scripts/install-bake-host-deps.sh
+if [ "${AGENTOS_SKIP_PG_HOST:-0}" != "1" ]; then
+  if [ ! -x /usr/lib/postgresql/16/bin/initdb ] || [ ! -f /usr/lib/postgresql/16/lib/vector.so ]; then
+    echo "[ensure] installing postgresql-16 + postgresql-16-pgvector (bake host, persists)"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y postgresql-16 postgresql-16-pgvector
+    apt-mark manual postgresql-16 postgresql-16-pgvector || true
+  fi
+  if [ -x /usr/lib/postgresql/16/bin/initdb ] && [ -f /usr/lib/postgresql/16/lib/vector.so ]; then
+    ok "postgresql-16 + pgvector (vector.so) for assemble_embedded_pg"
+  else
+    bad "postgresql-16/pgvector missing — Server bake dies at [4/8]; run install-bake-host-deps"
+  fi
+fi
+
 echo "HOST_DEPS_PASS — host ready for ISO bake"
 exit 0

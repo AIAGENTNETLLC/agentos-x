@@ -83,6 +83,19 @@ echo "  office-suite-api      : ${OFFICE_SUITE_API_BINARY}（缺则 [SKIP]）"
 echo "  agentx-api            : ${AGENTX_API_BINARY}（缺则 [SKIP]）"
 echo "  PG runtime            : ${PG_RUNTIME:-'(现场组装 postgresql-'$PG_MAJOR')'}"
 echo "  ISO 输出              : $ISO_OUT"
+# Host bake deps (persistent apt · 2026-07-21): fail BEFORE debootstrap
+if [ -z "${PG_RUNTIME:-}" ]; then
+  if [ ! -x "/usr/lib/postgresql/${PG_MAJOR}/bin/initdb" ]; then
+    echo "ERR: host postgresql-${PG_MAJOR} 缺失 — apt install postgresql-${PG_MAJOR}（或设 PG_RUNTIME）" >&2
+    exit 1
+  fi
+  if [ ! -f "/usr/lib/postgresql/${PG_MAJOR}/lib/vector.so" ]; then
+    echo "ERR: host pgvector 缺失 — apt install postgresql-${PG_MAJOR}-pgvector（或设 PG_RUNTIME）" >&2
+    echo "     宇: sudo /srv/agentnet-data/dev/install-bake-host-deps.sh && apt-mark manual postgresql-${PG_MAJOR}-pgvector" >&2
+    exit 1
+  fi
+  echo "  host PG+pgvector     : OK (postgresql-${PG_MAJOR} + vector.so)"
+fi
 
 echo "=== [1/8] 清理工作目录 ==="
 for m in rootfs/dev/pts rootfs/dev rootfs/sys rootfs/proc; do
