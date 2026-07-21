@@ -1,10 +1,11 @@
 #!/bin/sh
-# settings-panel-system-ota 0.4.11
-# Sole human entry + elev flags + already-latest + discover timer (T11).
+# settings-panel-system-ota 0.5.0
+# Sole human entry: standalone agentos-system-update (Check + Apply).
+# CC embedded panel may be missing until control-center L1 rebuild.
 set -e
 ROOT="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 DEST="${AGENTOS_UI_OTA_HELPER_DIR:-/usr/local/lib/agentos/ui/settings-panel-system-ota}"
-echo "settings-panel-system-ota 0.4.11: sole 更新 + elev flags + discover timer; hide System hub OTA"
+echo "settings-panel-system-ota 0.5.0: standalone System Update UI + helpers"
 
 mkdir -p "$DEST/bin" "$DEST/templates" "$DEST/overlay" "$DEST/systemd" "$DEST"
 install -m 0755 "$ROOT/bin/ota-i18n.sh" "$DEST/bin/ota-i18n.sh"
@@ -14,6 +15,11 @@ install -m 0755 "$ROOT/bin/ota-check.sh" "$DEST/bin/ota-check.sh"
 install -m 0755 "$ROOT/bin/ota-apply.sh" "$DEST/bin/ota-apply.sh"
 install -m 0755 "$ROOT/bin/ota-discover.sh" "$DEST/bin/ota-discover.sh"
 install -m 0755 "$ROOT/bin/hide-system-panel-ota-group.sh" "$DEST/bin/hide-system-panel-ota-group.sh"
+if [ -f "$ROOT/bin/agentos-system-update" ]; then
+  install -m 0755 "$ROOT/bin/agentos-system-update" "$DEST/bin/agentos-system-update"
+  install -m 0755 "$ROOT/bin/agentos-system-update" /usr/local/bin/agentos-system-update
+  echo "OK: agentos-system-update (Check + Apply standalone UI)"
+fi
 if [ -d "$ROOT/systemd" ]; then
   install -m 0644 "$ROOT/systemd/agentos-ota-discover.service" "$DEST/systemd/agentos-ota-discover.service" 2>/dev/null || true
   install -m 0644 "$ROOT/systemd/agentos-ota-discover.timer" "$DEST/systemd/agentos-ota-discover.timer" 2>/dev/null || true
@@ -30,6 +36,15 @@ if [ -f "$ROOT/overlay/cc-system-panel.ui" ]; then
   echo "OK: overlay cc-system-panel.ui → $DEST/overlay (rebuild CC from this)"
 fi
 
+if [ -f "$ROOT/templates/agentos-system-update.desktop" ]; then
+  for apps in /usr/share/applications /usr/local/share/applications; do
+    mkdir -p "$apps" 2>/dev/null || true
+    install -m 0644 "$ROOT/templates/agentos-system-update.desktop" \
+      "$apps/agentos-system-update.desktop" 2>/dev/null || true
+  done
+  echo "OK: agentos-system-update.desktop (visible Check/Apply app)"
+fi
+
 if [ -f "$ROOT/templates/gnome-agentos-panel.desktop" ]; then
   install -m 0644 "$ROOT/templates/gnome-agentos-panel.desktop" "$DEST/templates/gnome-agentos-panel.desktop"
   # Install into ALL candidate dirs (do not break after first)
@@ -40,15 +55,20 @@ if [ -f "$ROOT/templates/gnome-agentos-panel.desktop" ]; then
   do
     if [ -d "$apps" ] || mkdir -p "$apps" 2>/dev/null; then
       install -m 0644 "$ROOT/templates/gnome-agentos-panel.desktop" "$apps/gnome-agentos-panel.desktop"
-      # force top-level Personalization (never System hub remap)
+      # Standalone UI (not empty CC agentos panel). Visible + Check/Apply.
       sed -i \
         -e 's|X-GNOME-SystemSettings|X-GNOME-PersonalizationSettings|g' \
         -e 's|^Categories=.*|Categories=GNOME;GTK;Settings;DesktopSettings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;|' \
-        -e 's|^Exec=.*|Exec=agentos-control-center agentos|' \
+        -e 's|^Exec=.*|Exec=agentos-system-update|' \
+        -e 's|^TryExec=.*|TryExec=agentos-system-update|' \
+        -e 's|^NoDisplay=.*|NoDisplay=false|' \
         -e 's|^Name\[zh_CN\]=.*|Name[zh_CN]=系统更新|' \
         -e 's|^Name=.*|Name=System Update|' \
         "$apps/gnome-agentos-panel.desktop" 2>/dev/null || true
-      echo "OK: gnome-agentos-panel.desktop → $apps"
+      # ensure TryExec line exists
+      grep -q '^TryExec=' "$apps/gnome-agentos-panel.desktop" 2>/dev/null \
+        || echo "TryExec=agentos-system-update" >> "$apps/gnome-agentos-panel.desktop"
+      echo "OK: gnome-agentos-panel.desktop → $apps (Exec=agentos-system-update)"
     fi
   done
 fi

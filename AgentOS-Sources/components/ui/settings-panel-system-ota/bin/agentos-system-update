@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""AgentOS System Update — standalone UI (Check + Apply).
+
+Why standalone: shipped agentos-control-center often lacks the embedded
+`agentos` panel (desktop file only → 设置里点「系统更新」空白/无按钮).
+This app is the reliable human entry until CC L1 rebuild includes the panel.
+
+Helpers (same contract as CC panel):
+  agentos-ota-check | agentos-ota-apply | agentos-ota-status
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from typing import Any, Optional
+
+APP_VERSION = "0.5.0"
+APP_ID = "org.agentnet.agentos.system-update"
+
+
+def which(name: str) -> Optional[str]:
+    for d in ("/usr/local/bin", "/usr/bin", "/bin"):
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def run_helper(name: str, timeout: float = 120) -> tuple[int, str]:
+    bin_path = which(name)
+    if not bin_path:
+        return 127, f"missing helper: {name}"
+    env = os.environ.copy()
+    env["PATH"] = "/usr/local/bin:/usr/bin:/bin:" + env.get("PATH", "")
+    env.setdefault("AGENTOS_OTA_PROGRESS", "/tmp/agentos-ota-progress.json")
+    try:
+        r = subprocess.run(
+            [bin_path],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+        )
+        out = (r.stdout or "") + (("\n" + r.stderr) if r.stderr else "")
+        return r.returncode, out.strip()
+    except subprocess.TimeoutExpired:
+        return 124, "timeout"
+    except Exception as e:
+        return 1, str(e)
+
+
+def read_status_json() -> dict[str, Any]:
+    code, out = run_helper("agentos-ota-status", timeout=15)
+    # Prefer progress file
+    for path in (
+        os.environ.get("AGENTOS_OTA_PROGRESS", "/tmp/agentos-ota-progress.json"),
+        "/tmp/agentos-ota-progress.json",
+        "/tmp/agentos-ota-check.json",
+    ):
+        try:
+            if path and os.path.isfile(path):
+                with open(path, encoding="utf-8") as f:
+                    j = json.load(f)
+                if isinstance(j, dict):
+                    j.setdefault("_rc", code)
+                    return j
+        except Exception:
+            pass
+    # Parse last JSON line from status helper if any
+    for line in reversed((out or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                j = json.loads(line)
+                if isinstance(j, dict):
+                    j.setdefault("_rc", code)
+                    return j
+            except Exception:
+                pass
+    return {
+        "phase": "idle" if code == 0 else "error",
+        "message": out or ("ok" if code == 0 else f"status exit {code}"),
+        "percent": 0,
+        "_rc": code,
+    }
+
+
+def human_status(st: dict[str, Any]) -> str:
+    msg = str(st.get("human_message") or st.get("message") or st.get("phase") or "—")
+    ver = st.get("latest_version") or st.get("version") or st.get("available_version")
+    cur = st.get("current_version") or st.get("local_version")
+    phase = str(st.get("phase") or "")
+    parts = [msg]
+    if cur:
+        parts.append(f"current={cur}")
+    if ver:
+        parts.append(f"latest={ver}")
+    if phase and phase not in msg:
+        parts.append(f"phase={phase}")
+    return " · ".join(parts)
+
+
+def main() -> int:
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, GLib, Gtk  # type: ignore
+
+    Adw.init()
+
+    class App(Adw.Application):
+        def __init__(self) -> None:
+            super().__init__(application_id=APP_ID)
+            self._win: Optional[Adw.ApplicationWindow] = None
+            self._status: Optional[Adw.ActionRow] = None
+            self._prog: Optional[Gtk.ProgressBar] = None
+            self._btn_check: Optional[Gtk.Button] = None
+            self._btn_apply: Optional[Gtk.Button] = None
+            self._busy = False
+            self._poll_id = 0
+
+        def do_activate(self) -> None:  # noqa: N802
+            if self._win is not None:
+                self._win.present()
+                return
+            win = Adw.ApplicationWindow(application=self, title="System Update")
+            win.set_default_size(520, 420)
+            self._win = win
+
+            tb = Adw.ToolbarView()
+            hb = Adw.HeaderBar()
+            title = Adw.WindowTitle(title="System Update", subtitle="AgentOS signed OTA")
+            try:
+                title.set_title(_("System Update"))  # type: ignore[name-defined]
+            except Exception:
+                pass
+            hb.set_title_widget(title)
+            tb.add_top_bar(hb)
+
+            page = Adw.PreferencesPage()
+            tb.set_content(page)
+
+            grp = Adw.PreferencesGroup(
+                title="System Update",
+                description="AgentOS signed system OTA — not Ubuntu apt / Software Updater.",
+            )
+            page.add(grp)
+
+            self._status = Adw.ActionRow(title="Status", subtitle="—")
+            grp.add(self._status)
+
+            prog_row = Adw.ActionRow(title="Progress")
+            self._prog = Gtk.ProgressBar(show_text=True, hexpand=True)
+            self._prog.set_visible(False)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            box.set_valign(Gtk.Align.CENTER)
+            box.set_size_request(220, -1)
+            box.append(self._prog)
+            prog_row.add_suffix(box)
+            grp.add(prog_row)
+
+            check_row = Adw.ActionRow(
+                title="Check for updates",
+                subtitle="Query CDN for a newer signed package",
+            )
+            self._btn_check = Gtk.Button(label="Check")
+            self._btn_check.set_valign(Gtk.Align.CENTER)
+            self._btn_check.add_css_class("suggested-action")
+            self._btn_check.connect("clicked", self._on_check)
+            check_row.add_suffix(self._btn_check)
+            grp.add(check_row)
+
+            apply_row = Adw.ActionRow(
+                title="Install update",
+                subtitle="Download and apply system OTA (may ask password)",
+            )
+            self._btn_apply = Gtk.Button(label="Update now")
+            self._btn_apply.set_valign(Gtk.Align.CENTER)
+            self._btn_apply.connect("clicked", self._on_apply)
+            apply_row.add_suffix(self._btn_apply)
+            grp.add(apply_row)
+
+            note = Adw.ActionRow(
+                title="Note",
+                subtitle="If Settings sidebar opens empty, use this window (CC may lack embedded panel until L1 rebuild).",
+            )
+            grp.add(note)
+
+            win.set_content(tb)
+            win.present()
+            self._refresh_status()
+
+        def _set_busy(self, busy: bool) -> None:
+            self._busy = busy
+            if self._btn_check:
+                self._btn_check.set_sensitive(not busy)
+            if self._btn_apply:
+                self._btn_apply.set_sensitive(not busy)
+
+        def _set_status(self, text: str) -> None:
+            if self._status:
+                self._status.set_subtitle(text)
+
+        def _set_progress(self, visible: bool, frac: float = 0.0, label: str = "") -> None:
+            if not self._prog:
+                return
+            self._prog.set_visible(visible)
+            if visible:
+                self._prog.set_fraction(max(0.0, min(1.0, frac)))
+                self._prog.set_text(label or "")
+
+        def _refresh_status(self) -> None:
+            st = read_status_json()
+            self._set_status(human_status(st))
+            phase = str(st.get("phase") or "idle")
+            pct = st.get("percent")
+            try:
+                p = float(pct) if pct is not None else 0.0
+            except Exception:
+                p = 0.0
+            if phase in ("downloading", "applying", "starting", "checking", "elevating"):
+                self._set_progress(True, p / 100.0 if p > 1 else p, str(st.get("message") or phase))
+            else:
+                self._set_progress(False)
+
+        def _run_bg(self, helper: str, busy_msg: str) -> None:
+            if self._busy:
+                return
+            self._set_busy(True)
+            self._set_status(busy_msg)
+            self._set_progress(True, 0.05, busy_msg)
+
+            def work() -> None:
+                code, out = run_helper(helper, timeout=600 if "apply" in helper else 180)
+
+                def done() -> bool:
+                    self._set_busy(False)
+                    self._refresh_status()
+                    if code != 0 and out:
+                        # Keep short
+                        line = out.splitlines()[-1] if out else f"exit {code}"
+                        self._set_status(f"{busy_msg} — {line[:160]}")
+                    return False
+
+                GLib.idle_add(done)
+
+            threading.Thread(target=work, name=f"ota-{helper}", daemon=True).start()
+            # poll status while busy
+            if self._poll_id:
+                GLib.source_remove(self._poll_id)
+
+            def poll() -> bool:
+                if not self._busy:
+                    self._poll_id = 0
+                    return False
+                self._refresh_status()
+                return True
+
+            self._poll_id = GLib.timeout_add_seconds(1, poll)
+
+        def _on_check(self, *_a: Any) -> None:
+            self._run_bg("agentos-ota-check", "Checking for updates…")
+
+        def _on_apply(self, *_a: Any) -> None:
+            self._run_bg("agentos-ota-apply", "Preparing update…")
+
+    app = App()
+    return app.run(sys.argv)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

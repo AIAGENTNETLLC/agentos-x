@@ -112,3 +112,9 @@ Binary 内嵌串重建必须走 **签名 OTA + bake 双轨**，本包不替换 c
 
 ### A4 壳
 定版 CC 仍须 L1；本包 helpers 可先发，进度条完整视觉靠壳 binary。
+
+## 0.5.0 · 为什么盘上看不到「检查更新」
+
+| 原因 | 盘上只有 `gnome-agentos-panel.desktop`，`agentos-control-center` **未编入** agentos 面板 UI（strings 无「检查更新」）→ 点系统更新空白。 |
+| 修复 | 独立 `agentos-system-update`（Check + Apply）+ desktop 直指该程序；不依赖 CC L1 重编。 |
+| 长期 | CC L1 仍应合入 overlay panel；standalone 保留作可靠入口。 |

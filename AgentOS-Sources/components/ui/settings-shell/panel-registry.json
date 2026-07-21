@@ -372,7 +372,7 @@
     {
       "id": "agentos",
       "desktop": "gnome-agentos-panel.desktop",
-      "exec": "agentos-control-center agentos",
+      "exec": "agentos-system-update",
       "name": {
         "en": "System Update",
         "zh_CN": "系统更新"

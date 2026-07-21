@@ -1,6 +1,6 @@
 {
   "package_id": "org.agentnet.agentos-x.ui.settings-panel-system-ota",
-  "version": "0.4.8",
+  "version": "0.5.0",
   "name": "Settings Panel · System OTA",
   "kind": "ui-component",
   "component_class": "system-ui",
@@ -12,9 +12,10 @@
   "upstream": {
     "project": "gnome-control-center panel + AgentOS OTA",
     "panel_id": "agentos",
-    "desktop": "gnome-agentos-panel.desktop"
+    "desktop": "gnome-agentos-panel.desktop",
+    "standalone": "agentos-system-update"
   },
-  "description": "0.4.8 human progress bar contract + password-dialog fallback elevation; short status only",
+  "description": "0.5.0 standalone System Update UI (Check+Apply) — works when CC lacks embedded agentos panel",
   "vendor": "AIAGENTNET LLC",
   "adaptation": "ADAPTATION.md",
   "not_from_scratch": true,
