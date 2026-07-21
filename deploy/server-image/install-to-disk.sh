@@ -258,17 +258,22 @@ export LC_ALL=C
 
 # 5a) 去掉 live 行为：purge live-boot 全家 + 清残留配置
 # 禁止装完仍像 live（boot=live / live-boot hooks / casper）
+# 只 purge/断言 Status-Abbrev=ii（未装但已知的 live-boot-backend 等不得误杀 · 2026-07-21）
+_live_installed_pkgs() {
+  dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\n' \
+    'live-boot*' 'live-tools*' 'live-config*' 'casper*' 2>/dev/null \
+    | awk -F'\t' '$1 ~ /^ii/ { print $2 }' || true
+}
 if command -v dpkg >/dev/null 2>&1; then
-  # 列出并 purge（包不存在不算失败）
-  pkgs="$(dpkg-query -W -f='${Package}\n' 'live-boot*' 'live-tools*' 'live-config*' 'casper*' 2>/dev/null || true)"
+  pkgs="$(_live_installed_pkgs)"
   if [[ -n "${pkgs// }" ]]; then
-    echo "[install-to-disk] purge live packages:"
+    echo "[install-to-disk] purge live packages (installed only):"
     echo "$pkgs" | sed 's/^/  /'
     # shellcheck disable=SC2086
     apt-get purge -y $pkgs 2>/dev/null || dpkg --purge $pkgs 2>/dev/null || true
     apt-get autoremove -y --purge 2>/dev/null || true
   else
-    echo "[install-to-disk] no live-boot* packages registered (still scrub files)"
+    echo "[install-to-disk] no installed live-boot*/casper* packages (still scrub files)"
   fi
 fi
 # 文件级清扫（防止残留 hook 把 initramfs 做成 live）
@@ -312,12 +317,14 @@ echo "$GRUB_OUT" | grep -Eiq 'Found linux image' \
   || { echo "[install-to-disk][ERR] grub-mkconfig 未 Found linux image — /boot 内核未进 GRUB" >&2; exit 1; }
 echo "[install-to-disk] GRUB: Found linux image ✓"
 
-# 5f) 终态断言：无 live-boot 包、grub.cfg 无 boot=live
-if dpkg-query -W -f='${Package}\n' 'live-boot*' 2>/dev/null | grep -q .; then
-  echo "[install-to-disk][ERR] purge 后仍有 live-boot* 包" >&2
-  dpkg-query -W 'live-boot*' >&2 || true
+# 5f) 终态断言：无已安装 live/casper、grub.cfg 无 boot=live
+_live_left="$(_live_installed_pkgs)"
+if [[ -n "${_live_left// }" ]]; then
+  echo "[install-to-disk][ERR] purge 后仍有已安装 live/casper 包:" >&2
+  echo "$_live_left" | sed 's/^/  /' >&2
   exit 1
 fi
+echo "[install-to-disk] live-boot*/casper* installed packages: none ✓"
 if grep -Eiq 'boot=live|boot=casper' /boot/grub/grub.cfg 2>/dev/null; then
   echo "[install-to-disk][ERR] grub.cfg 仍含 boot=live/casper — 装完仍像 live" >&2
   exit 1
