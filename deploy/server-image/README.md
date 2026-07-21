@@ -62,3 +62,27 @@ systemctl status agentx-daemon.service
 - 与桌面版 ISO 区别：kernel cmdline 不含 DRM/KMS；无 seatd；无 agentx-gui.service
 
 该方向待后续里程碑实现，不影响当前 `install-server.sh` 交付路径。
+
+## Apt A+C pool (shared with Desktop · 2026-07-21)
+
+Pool is **not Desktop-only**. Same data-disk paths:
+
+- `AGENTOS_APT_ARCHIVES` = `/srv/agentnet-data/dev/caches/apt/archives`
+- `AGENTOS_APT_OFFLINE_POOL` = `/srv/agentnet-data/dev/caches/apt/offline-pool`
+
+```bash
+# seed Server package lists into the shared pool (merges; does not wipe Desktop debs)
+sudo bash deploy/server-image/server-base/seed-server-apt-pool.sh
+# optional: seed both flavours in one go
+sudo bash deploy/common/seed-apt-pool.sh \
+  deploy/desktop-image/desktop-base/package-set.list \
+  deploy/desktop-image/desktop-base/shell-runtime-deps.list \
+  deploy/server-image/server-base/package-set.list \
+  deploy/server-image/server-base/bake-extra-packages.list
+
+# bake uses bind A + debootstrap --cache-dir; optional offline:
+export AGENTOS_APT_OFFLINE=1   # only if pool already complete
+bash deploy/server-image/build-server-iso.sh /path/out.iso
+```
+
+Defaults: CN mirror (tuna) + `AGENTOS_APT_DIRECT=1`. Default **no** `apt-get clean` so A persists.

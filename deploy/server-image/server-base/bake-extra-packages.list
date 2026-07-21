@@ -1,0 +1,36 @@
+# Packages installed in build-server-iso [2b] beyond minbase/debootstrap include
+# (seed into shared A+C pool so Server bake hits local archives)
+nodejs
+npm
+pciutils
+usbutils
+lshw
+dmidecode
+ethtool
+kmod
+alsa-utils
+ubuntu-drivers-common
+# debootstrap --include often pulls these; seed helps cache-dir hits
+linux-image-generic
+initramfs-tools
+live-boot
+live-boot-initramfs-tools
+systemd-sysv
+systemd-resolved
+systemd-timesyncd
+nftables
+parted
+gdisk
+dosfstools
+e2fsprogs
+squashfs-tools
+efibootmgr
+grub2-common
+grub-efi-amd64-bin
+grub-pc-bin
+openssh-client
+openssh-server
+git
+curl
+jq
+ubuntu-keyring

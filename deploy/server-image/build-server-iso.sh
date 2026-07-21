@@ -40,6 +40,9 @@
 set -euo pipefail
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Shared A+C apt pool (Desktop+Server · data disk) + CN mirror + direct
+# shellcheck source=/dev/null
+[ -f "$SELF_DIR/../common/apt-cache-env.sh" ] && . "$SELF_DIR/../common/apt-cache-env.sh"
 WORK_DIR="${WORK_DIR:-/srv/agentnet-data/iso-bake/work/server}"
 ISO_OUT="${1:-${ISO_OUT:-/srv/agentnet-data/iso-bake/out/agentos-x-server.iso}}"
 
@@ -49,7 +52,8 @@ SUITE="${SUITE:-noble}"
 case "$DISTRO" in
   ubuntu)
     # 国内镜像（宇在国内·aliyun 速度快·与 os-image-iso 保持一致）
-    MIRROR="${MIRROR:-http://mirrors.aliyun.com/ubuntu}"
+    # Prefer shared A+C env (tuna+direct); allow MIRROR override
+    MIRROR="${MIRROR:-${AGENTOS_APT_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/ubuntu}}"
     KEYRING_PKG="ubuntu-keyring"
     KERNEL_PKG="linux-image-generic"
     ;;
@@ -110,66 +114,71 @@ echo "=== [2/8] debootstrap $DISTRO $SUITE minimal headless rootfs ==="
 #   ✗ libdrm2 / libinput10 / libgbm1 / libvulkan1 / mesa-vulkan-drivers（GPU/输入）
 #   ✗ agentx-gui.service / agentx.target（GUI 入口）
 # 保留：systemd + networkd + resolved + timesyncd + nftables + 磁盘工具 + 基础 CLI
+# A: debootstrap --cache-dir reuses shared archives when present
+_DEB_CACHE_ARGS=()
+if [ -n "${AGENTOS_APT_ARCHIVES:-}" ]; then
+  mkdir -p "$AGENTOS_APT_ARCHIVES/partial"
+  _DEB_CACHE_ARGS=(--cache-dir="$AGENTOS_APT_ARCHIVES")
+  echo "  debootstrap cache-dir=$AGENTOS_APT_ARCHIVES"
+fi
 sudo debootstrap \
   --variant=minbase \
   --components=main,universe \
+  "${_DEB_CACHE_ARGS[@]}" \
   --include="$KERNEL_PKG",initramfs-tools,live-boot,live-boot-initramfs-tools,systemd-sysv,udev,busybox,dbus,systemd-resolved,systemd-timesyncd,nftables,util-linux,parted,gdisk,dosfstools,e2fsprogs,rsync,squashfs-tools,efibootmgr,grub2-common,grub-efi-amd64-bin,grub-pc-bin,ca-certificates,git,curl,jq,openssh-client,openssh-server,passwd,login,libpam-modules,libpam-modules-bin,libpam-runtime,libpam-systemd,ubuntu-keyring,gnupg,gpgv,apt-utils \
   "$SUITE" "$WORK_DIR/rootfs" \
   "$MIRROR"
 
-# ── [2b/8] chroot apt 装轻量 server 包（无 GUI·含 headless Chromium）──────────────
-echo "=== [2b/8] chroot apt 装 server 包（nodejs/npm + headless Chromium·无 GUI）==="
-# server 版只需：nodejs（Forge MCP 运行时）+ npm（agent 自装外部 CLI）
-# 🔴 Chromium 是 headless 能力（browser.* + web.search），不是 GUI 件——server/desktop
-#   功能对等必装（kent 2026-06-23：两版功能一样·只 GUI 有无之别）。之前误当 GUI 排除了。
-# 嵌入式 PG 运行时库（libpq.so.5/libxml2.so.2/libicu 等）已由 assemble_embedded_pg.sh
-# 收进 bundle 的 runtime/pg/runtimelibs/（pg_embedded.rs / pg-init.sh 经 LD_LIBRARY_PATH
-# 注入），不再依赖 apt 落系统标准路径 → 真自包含，不靠 host/ISO 兜底。
-# 不装：librime / fcitx5 / upower / fprintd / v4l-utils / cups / sane / flatpak /
-#       hostapd / iw / nfs-common / sshfs / cifs-utils / gocryptfs / fuse3 / eject
-# 驱动闭环（与 Desktop 同 agent 工具）：探测 CLI + firmware + ubuntu-drivers
-SERVER_PKGS="nodejs npm pciutils usbutils lshw dmidecode ethtool kmod alsa-utils linux-firmware ubuntu-drivers-common"
+# ── [2b/8] server packages via server-base + shared A+C apt pool ───────────
+echo "=== [2b/8] server-base install (A+C pool · CN direct · optional OFFLINE) ==="
+# Shared pool: /srv/agentnet-data/dev/caches/apt/{archives,offline-pool}
+# Seed once: sudo bash deploy/server-image/server-base/seed-server-apt-pool.sh
+# (same pool as Desktop; seed merges Server lists into C without wiping Desktop debs)
+agentos_apt_force_direct_env 2>/dev/null || true
+echo "  APT_ARCHIVES=${AGENTOS_APT_ARCHIVES:-unset} OFFLINE=${AGENTOS_APT_OFFLINE:-0} DIRECT=${AGENTOS_APT_DIRECT:-1}"
+echo "  MIRROR=$MIRROR"
+SERVER_BASE_DIR="${SERVER_BASE_DIR:-$SELF_DIR/server-base}"
+export AGENTOS_SERVER_INSTALL_EXTRAS=1
+export ROOTFS="$WORK_DIR/rootfs"
+if [ -x "$SERVER_BASE_DIR/install-agentos-server-base.sh" ]; then
+  bash "$SERVER_BASE_DIR/install-agentos-server-base.sh"
+else
+  echo "ERR: missing $SERVER_BASE_DIR/install-agentos-server-base.sh" >&2
+  exit 1
+fi
 sudo tee "$WORK_DIR/rootfs/usr/sbin/policy-rc.d" >/dev/null <<'POLICYEOF'
 #!/bin/sh
 exit 101
 POLICYEOF
 sudo chmod 755 "$WORK_DIR/rootfs/usr/sbin/policy-rc.d"
-sudo mount --bind /proc    "$WORK_DIR/rootfs/proc"
-sudo mount --bind /sys     "$WORK_DIR/rootfs/sys"
-sudo mount --bind /dev     "$WORK_DIR/rootfs/dev"
-sudo mount --bind /dev/pts "$WORK_DIR/rootfs/dev/pts"
-# optional: host playwright cache for deterministic browser bake
+for m in proc sys dev dev/pts; do
+  sudo mkdir -p "$WORK_DIR/rootfs/$m"
+  mountpoint -q "$WORK_DIR/rootfs/$m" 2>/dev/null || sudo mount --bind "/$m" "$WORK_DIR/rootfs/$m" 2>/dev/null || true
+done
 if [ -d /home/agentnet/playwright-browsers ]; then
   sudo mkdir -p "$WORK_DIR/rootfs/host-playwright-browsers"
   sudo mount --bind /home/agentnet/playwright-browsers "$WORK_DIR/rootfs/host-playwright-browsers" || true
 fi
-sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c "
-  export DEBIAN_FRONTEND=noninteractive
-  export npm_config_registry=https://registry.npmmirror.com
-  apt-get update
-  apt-get install -y --no-install-recommends $SERVER_PKGS
-  # headless Chromium（browser.* + web.search 零配置搜索·两版功能对等必装·playwright@1.50.1 钉版本·
-  #   npmmirror 国内镜像绕被墙 Google CDN·--with-deps 经 apt 装运行时依赖故须在删 apt lists 前）
-  # chromium installed host-side after chroot (see below)
-  apt-get install -y --no-install-recommends tar || true
-  apt-get clean
-  rm -rf /var/lib/apt/lists/*
-"
+
 echo "=== [2c] base-security 钉包（内核/tar · OTA 同源 · Server 无 ntfs）==="
 BASE_SECURITY_DIR="${BASE_SECURITY_DIR:-$SELF_DIR/../base-security}"
+# re-bind A for pin apt (install-server-base unbinds on exit)
+if [ -n "${AGENTOS_APT_ARCHIVES:-}" ] && [ -d "${AGENTOS_APT_ARCHIVES:-}" ]; then
+  agentos_apt_bind_archives "$WORK_DIR/rootfs" || true
+fi
 if [ -f "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh" ]; then
   ROOTFS="$WORK_DIR/rootfs" FLAVOR=server bash "$BASE_SECURITY_DIR/install-pinned-in-chroot.sh"
 else
   echo "WARN: base-security install script missing at $BASE_SECURITY_DIR" >&2
 fi
+agentos_apt_unbind_archives "$WORK_DIR/rootfs" 2>/dev/null || true
 # [2d] AgentOS server-base manufacture stamps (explicit list + assert · no desktop meta)
-echo "=== [2d] agentos server-base adapt/assert (L0-06) ==="
+echo "=== [2d] agentos server-base re-assert (L0-06 · install already adapted) ==="
 SERVER_BASE_DIR="${SERVER_BASE_DIR:-$SELF_DIR/server-base}"
-if [ -f "$SERVER_BASE_DIR/adapt-agentos-server-base.sh" ]; then
-  ROOTFS="$WORK_DIR/rootfs" bash "$SERVER_BASE_DIR/adapt-agentos-server-base.sh"
+if [ -f "$SERVER_BASE_DIR/assert-server-base.sh" ]; then
   ROOTFS="$WORK_DIR/rootfs" bash "$SERVER_BASE_DIR/assert-server-base.sh"
 else
-  echo "ERR: missing server-base adapt at $SERVER_BASE_DIR" >&2
+  echo "ERR: missing server-base assert at $SERVER_BASE_DIR" >&2
   exit 1
 fi
 # hard ban desktop meta on server rootfs
