@@ -53,13 +53,20 @@ else
   grep -q 'method=auto' "$_nm_wired" || fail "AgentOS-Wired must use ipv4 method=auto (DHCP default)"
 fi
 [ -f "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" ] || fail "missing gschema override source"
-# Power: product must default to no idle auto-suspend (2026-07-21 宇假断电事故)
+# Power: gschema defaults must match UI shell-chrome gsettings.ini (no dual-track)
 if [ -f "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" ]; then
-  grep -q "sleep-inactive-ac-type='nothing'" "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" \
-    || fail "gschema power: sleep-inactive-ac-type must be nothing"
+  grep -q "sleep-inactive-ac-type='suspend'" "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" \
+    || fail "gschema power: sleep-inactive-ac-type must be suspend (align UI shell-chrome)"
+  grep -qE "sleep-inactive-ac-timeout=1800" "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" \
+    || fail "gschema power: ac-timeout must be 1800 (align UI)"
 fi
 [ -f "$(P /etc/systemd/logind.conf.d/10-agentos-power.conf)" ] \
-  || fail "missing logind 10-agentos-power.conf (IdleAction=ignore)"
+  || fail "missing logind 10-agentos-power.conf (IdleAction=ignore; OS not steal idle)"
+# Settings open path (x.0.1 设置打不开：缺 wrapper / 缺 CC)
+if [ -x "$(P /opt/agentos-control-center/bin/agentos-control-center)" ]; then
+  [ -x "$(P /usr/local/bin/agentos-settings)" ] \
+    || fail "CC present but missing /usr/local/bin/agentos-settings wrapper"
+fi
 if [ -f "$(P /etc/agentx/desktop-base.manifest)" ]; then
   grep -q 'manufactured=1' "$(P /etc/agentx/desktop-base.manifest)" \
     || fail "manifest not manufactured=1"

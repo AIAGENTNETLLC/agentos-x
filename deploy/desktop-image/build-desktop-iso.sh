@@ -539,19 +539,65 @@ if [ -d "$AGENTOS_CC_PREFIX/share" ] || [ -d "$AGENTOS_CC_PREFIX" ]; then
 fi
 sudo install -D -m 755 "$AGENTOS_CC_BIN" \
   "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center"
+# x.0.1 设置打不开：wrapper 只硬 exec 单路径 / OTA 重装 UI 时可能抹掉；
+# 多候选 + 失败可读（与 settings-shell force_agentos_settings_entry 同源）
 sudo tee "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" >/dev/null <<'CCWRAP'
 #!/bin/bash
+set -euo pipefail
 export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+for _c in \
+  /opt/agentos-control-center/bin/agentos-control-center \
+  /usr/lib/agentos-control-center/bin/agentos-control-center \
+  /usr/local/lib/agentos-control-center/bin/agentos-control-center
+do
+  [ -x "$_c" ] && exec "$_c" "$@"
+done
+if [ -x /usr/bin/gnome-control-center ] && [ ! -L /usr/bin/gnome-control-center ]; then
+  case "$(readlink -f /usr/bin/gnome-control-center 2>/dev/null || true)" in
+    /usr/local/bin/*) ;;
+    *) exec /usr/bin/gnome-control-center "$@" ;;
+  esac
+fi
+_msg="AgentOS 设置无法启动：未找到 agentos-control-center（/opt/agentos-control-center/bin/）。请 OTA 重装设置壳/CC。"
+command -v zenity >/dev/null 2>&1 && zenity --error --title="系统设置" --text="$_msg" 2>/dev/null || true
+echo "$_msg" >&2
+exit 127
 CCWRAP
 sudo tee "$WORK_DIR/rootfs/usr/local/bin/agentos-control-center" >/dev/null <<'CCWRAP'
 #!/bin/bash
 export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
+  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+fi
+exec /usr/local/bin/agentos-settings "$@"
+CCWRAP
+sudo tee "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center" >/dev/null <<'CCWRAP'
+#!/bin/bash
+export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
+  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+fi
+if [ -x /usr/bin/gnome-control-center ] && [ ! -L /usr/bin/gnome-control-center ]; then
+  case "$(readlink -f /usr/bin/gnome-control-center 2>/dev/null || true)" in
+    /usr/local/bin/*) ;;
+    *) exec /usr/bin/gnome-control-center "$@" ;;
+  esac
+fi
+exec /usr/local/bin/agentos-settings "$@"
 CCWRAP
 sudo chmod 755 "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" \
-  "$WORK_DIR/rootfs/usr/local/bin/agentos-control-center"
+  "$WORK_DIR/rootfs/usr/local/bin/agentos-control-center" \
+  "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center"
 sudo ln -sfn /usr/local/bin/agentos-settings "$WORK_DIR/rootfs/usr/bin/agentos-settings" || true
+# fail-closed: binary + wrapper must exist
+if [ ! -x "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center" ]; then
+  echo "ERR: rootfs missing agentos-control-center after [3cc]" >&2
+  exit 1
+fi
+if [ ! -x "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" ]; then
+  echo "ERR: rootfs missing agentos-settings wrapper after [3cc]" >&2
+  exit 1
+fi
 sudo mkdir -p "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications" \
   "$WORK_DIR/rootfs/usr/share/applications"
 sudo tee "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications/gnome-agentos-panel.desktop" >/dev/null <<'DESK'

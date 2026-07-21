@@ -51,23 +51,19 @@ show-apport-crashes=false
 download-updates=false
 download-updates-notify=false
 
-# ── Power / sleep（kent 2026-07-21）──────────────────────────────────────
-# 根因：GNOME 默认 sleep-inactive-ac-timeout=900 + type=suspend → 空闲 15 分钟整机挂起，
-# 烤盘/agent 长任务/SSH 会被「假断电」。产品默认：AC/电池均不因空闲自动 suspend。
-# 用户可在「设置 → 电源与睡眠」改回；盖子/电源键策略见 logind drop-in。
+# ── Power / sleep（与 UI shell-chrome/defaults/gsettings.ini 同一套 · 2026-07-21）──
+# 分层铁律：
+#   · UI（设置「电源与睡眠」+ shell-chrome apply）改 gsettings 用户可见策略
+#   · OS 烤盘 gschema 默认必须与 UI gsettings.ini **同值**，禁止双轨打架
+#   · OS logind 只保 IdleAction=ignore（logind 自己不抢空闲挂起）；真正 idle suspend
+#     由 GNOME power 插件按下列 gsettings 执行
+# 真源对齐：AgentOS-Sources components/ui/shell-chrome-gnome/defaults/gsettings.ini
 [org.gnome.settings-daemon.plugins.power]
-sleep-inactive-ac-type='nothing'
-sleep-inactive-ac-timeout=0
-sleep-inactive-battery-type='nothing'
-sleep-inactive-battery-timeout=0
-# 电源键：弹出菜单，避免误触直接 suspend
-power-button-action='interactive'
-# 笔记本合盖仍 suspend（真合盖意图）；外接显示器时不因合盖挂起
-lid-close-ac-action='suspend'
-lid-close-battery-action='suspend'
-lid-close-suspend-with-external-monitor=false
-idle-dim=false
+sleep-inactive-ac-type='suspend'
+sleep-inactive-ac-timeout=1800
+sleep-inactive-battery-type='suspend'
+sleep-inactive-battery-timeout=900
+power-button-action='suspend'
 
 [org.gnome.desktop.session]
-# 0 = 不因「会话空闲」进 lock 屏计时链（与 power idle 分离）；屏保另控
-idle-delay=uint32 0
+idle-delay=uint32 300
