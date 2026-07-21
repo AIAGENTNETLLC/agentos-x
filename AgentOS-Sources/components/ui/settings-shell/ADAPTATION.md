@@ -20,6 +20,16 @@
 - 从零重写全部设置页
 - 把 外部包管理器/第三方系统更新器 装回「系统更新」
 
+## 0.3.8 · 设置面板侧栏（2026-07-21）
+
+| 问题 | 修复 |
+|------|------|
+| GNOME46 设置闪退 | panel `.desktop` 须 `X-GNOME-Settings-Panel` **+** System/Personalization/Account 子类；`normalize_panel_categories_file` |
+| 电源与睡眠「不出现」 | 无 stock 时 **install i18n overlay** 为 `gnome-power-panel.desktop`；Categories→SystemSettings |
+| 设置打不开（x.0.1） | 0.3.6+ **始终** 落地 `agentos-settings` |
+| tip 仓 | **agentos-x** in-tree Sources（**无独立 Sources SHA**） |
+
+仍需 CC **编入对应 panel 模块** 才能点开内容页；desktop 只解决侧栏注册。
 
 ## 0.3.2 gettext interior (M12)
 
