@@ -8,6 +8,7 @@
 | **agentos-gnome-shell** | 产品 Shell | Conflicts/Replaces gnome-shell + gnome-shell-common；`Provides: gnome-shell (= $VER), gnome-shell-common (= $VER)` |
 | **extensions** (dock/appindicator/ding/tiling) | 清单 pin Ubuntu 扩展 | Depends `gnome-shell (>= 45~) (<< 47~)` 由 versioned Provides 满足 |
 | **agentos-x.session** | 源码 overlay | `desktop-base/src/session` |
+| **gnome-session@agentos-x.target.d** | **强制** `Requires=org.gnome.Shell.target` | 缺则 session 绿、Shell 死、黑屏；对齐 `gnome-session@ubuntu.target.d` |
 
 ## Install order (product)
 

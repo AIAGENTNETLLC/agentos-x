@@ -88,6 +88,18 @@ install -m 644 "$SRC/session/agentos-x.desktop" \
   "$(R /usr/share/wayland-sessions/agentos-x.desktop)"
 install -m 644 "$SRC/session/agentos-x-xorg.desktop" \
   "$(R /usr/share/xsessions/agentos-x.desktop)"
+# systemd user drop-in: pull Shell + settings-daemons for session name agentos-x
+# (ubuntu.session ships gnome-session@ubuntu.target.d; product session must mirror)
+_SESSION_DROPIN_DIR="$(R /usr/lib/systemd/user/gnome-session@agentos-x.target.d)"
+mkdir -p "$_SESSION_DROPIN_DIR"
+if [ -f "$SRC/session/gnome-session@agentos-x.target.d/agentos.session.conf" ]; then
+  install -m 644 "$SRC/session/gnome-session@agentos-x.target.d/agentos.session.conf" \
+    "$_SESSION_DROPIN_DIR/agentos.session.conf"
+  echo "  OK gnome-session@agentos-x.target.d (Requires=org.gnome.Shell.target)"
+else
+  echo "  ERR missing session systemd drop-in agentos.session.conf" >&2
+  exit 1
+fi
 # Default AccountsService / GDM session preference for product user agentx
 mkdir -p "$(R /var/lib/AccountsService/users)" 2>/dev/null || true
 if [ -f "$SRC/accountsservice/agentx" ]; then

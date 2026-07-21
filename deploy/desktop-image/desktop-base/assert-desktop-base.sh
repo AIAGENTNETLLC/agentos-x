@@ -20,6 +20,12 @@ fail() { echo "assert-desktop-base FAIL: $*" >&2; FAIL=1; }
 [ -f "$(P /etc/agentos-release)" ] || fail "missing /etc/agentos-release"
 [ -f "$(P /etc/agentx/desktop-base.source.manifest)" ] || fail "missing desktop-base.source.manifest (source overlays)"
 [ -f "$(P /usr/share/gnome-session/sessions/agentos-x.session)" ] || fail "missing agentos-x.session source install"
+_session_dropin="$(P /usr/lib/systemd/user/gnome-session@agentos-x.target.d/agentos.session.conf)"
+if [ ! -f "$_session_dropin" ]; then
+  fail "missing gnome-session@agentos-x.target.d/agentos.session.conf (Shell never pulled → blank desktop)"
+elif ! grep -q 'Requires=org.gnome.Shell.target' "$_session_dropin"; then
+  fail "agentos.session.conf missing Requires=org.gnome.Shell.target"
+fi
 [ -f "$(P /usr/share/gnome-shell/theme/AgentOS/gnome-shell.css)" ] || fail "missing AgentOS gnome-shell.css source"
 [ -f "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" ] || fail "missing gschema override source"
 if [ -f "$(P /etc/agentx/desktop-base.manifest)" ]; then
