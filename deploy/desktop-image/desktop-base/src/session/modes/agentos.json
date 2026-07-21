@@ -1,0 +1,12 @@
+{
+    "parentMode": "user",
+    "stylesheetName": "gnome-shell.css",
+    "colorScheme": "prefer-dark",
+    "debugFlags": ["backtrace-crashes-all"],
+    "enabledExtensions": [
+        "ubuntu-dock@ubuntu.com",
+        "ubuntu-appindicators@ubuntu.com",
+        "ding@rastersoft.com",
+        "tiling-assistant@ubuntu.com"
+    ]
+}

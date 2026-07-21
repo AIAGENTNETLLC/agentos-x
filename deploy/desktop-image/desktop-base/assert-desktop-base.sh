@@ -26,6 +26,12 @@ if [ ! -f "$_session_dropin" ]; then
 elif ! grep -q 'Requires=org.gnome.Shell.target' "$_session_dropin"; then
   fail "agentos.session.conf missing Requires=org.gnome.Shell.target"
 fi
+# modes: fat agentos-gnome-shell replaces gnome-shell-common; without modes/*.json
+# GNOME_SHELL_SESSION_MODE=agentos|ubuntu → black compositor stage (2026-07-21 fb capture)
+_mode_agentos="$(P /usr/share/gnome-shell/modes/agentos.json)"
+_mode_ubuntu="$(P /usr/share/gnome-shell/modes/ubuntu.json)"
+[ -f "$_mode_agentos" ] || fail "missing /usr/share/gnome-shell/modes/agentos.json (shell mode → black UI)"
+[ -f "$_mode_ubuntu" ] || fail "missing /usr/share/gnome-shell/modes/ubuntu.json (compat for ubuntu.desktop)"
 [ -f "$(P /usr/share/gnome-shell/theme/AgentOS/gnome-shell.css)" ] || fail "missing AgentOS gnome-shell.css source"
 [ -f "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" ] || fail "missing gschema override source"
 if [ -f "$(P /etc/agentx/desktop-base.manifest)" ]; then

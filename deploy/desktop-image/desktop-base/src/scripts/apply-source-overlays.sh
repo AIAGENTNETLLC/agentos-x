@@ -100,6 +100,18 @@ else
   echo "  ERR missing session systemd drop-in agentos.session.conf" >&2
   exit 1
 fi
+# Shell session modes (agentos-gnome-shell Conflicts gnome-shell-common and historically
+# omitted /usr/share/gnome-shell/modes → GNOME_SHELL_SESSION_MODE=* paints black UI)
+_MODES_DST="$(R /usr/share/gnome-shell/modes)"
+mkdir -p "$_MODES_DST"
+if [ -d "$SRC/session/modes" ]; then
+  install -m 644 "$SRC/session/modes/agentos.json" "$_MODES_DST/agentos.json"
+  install -m 644 "$SRC/session/modes/ubuntu.json" "$_MODES_DST/ubuntu.json"
+  echo "  OK gnome-shell modes (agentos.json + ubuntu.json)"
+else
+  echo "  ERR missing src/session/modes/*.json" >&2
+  exit 1
+fi
 # Default AccountsService / GDM session preference for product user agentx
 mkdir -p "$(R /var/lib/AccountsService/users)" 2>/dev/null || true
 if [ -f "$SRC/accountsservice/agentx" ]; then

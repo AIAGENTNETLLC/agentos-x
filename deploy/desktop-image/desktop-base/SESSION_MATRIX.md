@@ -9,6 +9,7 @@
 | **extensions** (dock/appindicator/ding/tiling) | 清单 pin Ubuntu 扩展 | Depends `gnome-shell (>= 45~) (<< 47~)` 由 versioned Provides 满足 |
 | **agentos-x.session** | 源码 overlay | `desktop-base/src/session` |
 | **gnome-session@agentos-x.target.d** | **强制** `Requires=org.gnome.Shell.target` | 缺则 session 绿、Shell 死、黑屏；对齐 `gnome-session@ubuntu.target.d` |
+| **gnome-shell modes/** | **强制** `modes/agentos.json` (+ ubuntu.json 兼容) | `agentos-gnome-shell` Replaces `gnome-shell-common` 却未带 modes → `GNOME_SHELL_SESSION_MODE=*` 黑画面（fb 实测全黑） |
 
 ## Install order (product)
 
