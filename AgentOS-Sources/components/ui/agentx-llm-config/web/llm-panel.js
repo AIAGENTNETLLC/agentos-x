@@ -155,8 +155,10 @@
           </select>
           <label>Base URL</label>
           <input id="llm-f-url" placeholder="https://api.example.com/v1"/>
-          <label>Model</label>
-          <input id="llm-f-model" placeholder="model-id"/>
+          <label>模型（列表选择）</label>
+          <select id="llm-f-model-choices"></select>
+          <label>自定义模型 ID</label>
+          <input id="llm-f-model" placeholder="model-id（可手填覆盖）"/>
           <label>鉴权</label>
           <select id="llm-f-auth">
             <option value="api_key">api_key</option>
@@ -202,6 +204,26 @@
     let pollAbort = false;
     let activeLoginUrl = "";
     let activeUserCode = "";
+
+    
+    function fillModelChoices(p) {
+      const sel = $("llm-f-model-choices");
+      if (!sel) return;
+      sel.innerHTML = "";
+      const choices = (p && p.model_choices) || [];
+      const def = (p && p.model) || "";
+      const list = choices.length ? choices.slice() : (def ? [def] : []);
+      if (def && !list.includes(def)) list.unshift(def);
+      list.forEach((m) => {
+        if (!m) return;
+        const o = document.createElement("option");
+        o.value = m;
+        o.textContent = m;
+        if (m === def) o.selected = true;
+        sel.appendChild(o);
+      });
+      if ($("llm-f-model") && def && !$("llm-f-model").value) $("llm-f-model").value = def;
+    }
 
     function fb(msg) {
       const n = $("llm-fb");
@@ -258,6 +280,7 @@
       $("llm-f-name").value = p.name || "";
       $("llm-f-protocol").value = p.protocol || "openai_chat";
       $("llm-f-url").value = p.base_url || "";
+      fillModelChoices(p);
       $("llm-f-model").value = p.model || "";
       $("llm-f-auth").value = p.auth || "api_key";
       $("llm-f-key").value = "";
@@ -404,7 +427,7 @@
         name,
         protocol: $("llm-f-protocol").value,
         base_url: $("llm-f-url").value.trim(),
-        model: $("llm-f-model").value.trim(),
+        model: ($("llm-f-model").value.trim() || ($("llm-f-model-choices") && $("llm-f-model-choices").value) || "").trim(),
         auth: $("llm-f-auth").value,
         enable: !!enable,
       };
