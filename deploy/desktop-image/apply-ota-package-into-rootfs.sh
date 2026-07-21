@@ -1,19 +1,26 @@
 #!/usr/bin/env bash
-# Dual-track iron: apply a public agentx-runtime OTA package into an ISO rootfs.
+
+# =============================================================================
+# ⚠️  2026-07-21：本脚本 **禁止** 被 Desktop/Server ISO bake 调用。
+# 事实源 = git tip。OTA tar 从 tip 打出给「已装盘升级」；烤盘再解包 = 二次假真相
+# （事故：tip UI 0.5.5 被 OTA 包内 0.5.4 盖回）。
+# 双轨 = tip→OTA 与 tip→ISO 各自装配，不是 ISO bake 再吃 OTA tar。
+# 实验室/救援须：ACK_NOT_FOR_ISO_BAKE=1
+# bake 见 build-desktop-iso.sh [6d] tip 封盘。
+# =============================================================================
+if [ "${ACK_NOT_FOR_ISO_BAKE:-}" != "1" ]; then
+  echo "ERR: apply-ota-package-into-rootfs.sh is NOT for ISO bake." >&2
+  echo "     Fact source = git tip. Dual-track ≠ re-apply OTA tar into squashfs." >&2
+  echo "     Lab/rescue only: ACK_NOT_FOR_ISO_BAKE=1 $0 ..." >&2
+  exit 2
+fi
+
+# Lab/rescue only (ACK_NOT_FOR_ISO_BAKE=1). Not ISO bake.
+# OTA package layout (agentx-<ver>.tar.gz): bin/ · system-ui/ · control-center/ · web/ · META.json
 #
-# OTA package layout (agentx-<ver>.tar.gz):
-#   bin/agentx · bin/agentx-api · bin/agentos-browser-launch.sh
-#   system-ui/install.sh → install-all-ui (settings-panel OTA helpers · llm-config · …)
-#   system-ui/lib/privileged-settings
-#   control-center/install.sh
-#   web/ · META.json
-#
-# Usage (as root or with sudo for rootfs writes):
-#   ROOTFS=/path/to/rootfs AGENTOS_OTA_PACKAGE=/path/to/agentx-1.3.16.tar.gz \
+# Usage (lab):
+#   ACK_NOT_FOR_ISO_BAKE=1 ROOTFS=... AGENTOS_OTA_PACKAGE=.../agentx-VER.tar.gz \
 #     bash apply-ota-package-into-rootfs.sh
-#
-# Or download:
-#   ROOTFS=... AGENTOS_RUNTIME_VERSION=1.3.16 bash apply-ota-package-into-rootfs.sh
 #
 set -euo pipefail
 

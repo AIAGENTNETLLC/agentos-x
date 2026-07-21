@@ -736,7 +736,7 @@ if [ -f "$SELF_DIR/../brand/desktop/wallpaper.png" ]; then
     "$WORK_DIR/rootfs/usr/share/backgrounds/agentos-x/wallpaper.png"
 fi
 
-# UI meta-lib wallpaper (AgentOS-Sources) — dual-track with brand PNG
+# UI meta-lib wallpaper (AgentOS-Sources tip — not OTA tar)
 # Prefer REPO_NAV path AgentOS X/AgentOS-Sources or env AGENTOS_SOURCES_UI
 _UI_SRC="${AGENTOS_SOURCES_UI:-}"
 for _cand in \
@@ -787,7 +787,7 @@ do
   fi
 done
 
-# UI meta-lib: agentx-llm-config (OAuth device pairing · dual-track with OTA 1.3.14+)
+# UI meta-lib: agentx-llm-config (OAuth device pairing · from Sources tip)
 _LLM_UI="${AGENTOS_SOURCES_LLM_UI:-}"
 for _cand in \
   "$_LLM_UI" \
@@ -899,7 +899,7 @@ do
   fi
 done
 
-# UI meta-lib FULL set (AgentOS-Sources) — dual-track with OTA install-all-ui
+# UI meta-lib FULL set (AgentOS-Sources tip) — sole UI install path in bake
 # AUDIT 2026-07-20: must not omit icon-kit / applications-browser / software-manager
 echo "=== [3ui-all] AgentOS-Sources install-all-ui (full UI components) ==="
 _SOURCES_ROOT=""
@@ -1344,59 +1344,65 @@ case "$_own_etc" in
   *) echo "ERR: squashfs 顶层 /etc 必须 root:root 且模式宜 755，实际：$_own_etc" >&2; exit 1 ;;
 esac
 
-echo "=== [6d] 双轨收口：整包公开 OTA 合入 rootfs（最后一次，禁止被后续步骤冲掉）==="
-# Must run AFTER productize / provisional privileged-settings / dock so OTA install-all-ui
-# + agentos-ota-* + CC + OTA privileged-settings are the final on-disk product surface.
-APPLY_OTA_PKG="${APPLY_OTA_PKG:-$SELF_DIR/apply-ota-package-into-rootfs.sh}"
-if [ ! -f "$APPLY_OTA_PKG" ]; then
-  echo "ERR: missing $APPLY_OTA_PKG — dual-track apply script required" >&2
-  exit 1
+echo "=== [6d] tip 封盘门禁（事实源=git tip · 禁止再合 OTA tar 盖盘）==="
+# 事故 2026-07-21：tip 已 install-all-ui @ f48e4ab (shell-chrome 0.5.5)，
+# [6d] 再 apply-ota-package 把 OTA 包内旧 Sources@2948127 (0.5.4) 盖回去。
+# 正确双轨：tip → 打 OTA（已装盘升级）与 tip → 烤 ISO（新装）各走一次装配；
+# ISO bake **不再**把 OTA tar 当二次事实源解包进 rootfs。
+# apply-ota-package-into-rootfs.sh 仅保留给实验室/救援，禁止 bake 调用。
+export AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-}"
+if [ -n "${AGENTOS_RUNTIME_VERSION}" ]; then
+  echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/runtime.version" >/dev/null
+  echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/version" >/dev/null
 fi
-export AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.21}"
-# Prefer: explicit env → Yu ota-build → CDN download inside apply script
-if [ -z "${AGENTOS_OTA_PACKAGE:-}" ]; then
-  for _cand in \
-    "/srv/agentnet-data/dev/ota-build/agentx-${AGENTOS_RUNTIME_VERSION}.tar.gz" \
-    "/srv/agentnet-data/iso-bake/out/agentx-${AGENTOS_RUNTIME_VERSION}.tar.gz" \
-    "$HOME/iso-bake/out/agentx-${AGENTOS_RUNTIME_VERSION}.tar.gz"
-  do
-    if [ -f "$_cand" ]; then AGENTOS_OTA_PACKAGE="$_cand"; break; fi
-  done
+_AX_TIP=""
+_SRC_TIP=""
+if [ -d "$BUILD_DIR/.git" ] || [ -f "$BUILD_DIR/.git" ]; then
+  _AX_TIP="$(git -C "$BUILD_DIR" rev-parse HEAD 2>/dev/null || true)"
 fi
-sudo -E env \
-  ROOTFS="$WORK_DIR/rootfs" \
-  AGENTOS_RUNTIME_VERSION="$AGENTOS_RUNTIME_VERSION" \
-  AGENTOS_OTA_PACKAGE="${AGENTOS_OTA_PACKAGE:-}" \
-  AGENTOS_OTA_CDN_BASE="${AGENTOS_OTA_CDN_BASE:-https://downloads.aiagentnet.cloud/ota/agentx-runtime/stable}" \
-  bash "$APPLY_OTA_PKG"
-# Re-assert version stamps (apply already writes; keep explicit)
-echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/runtime.version" >/dev/null
-echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/version" >/dev/null
-# Final dual-track gates (fail bake if missing)
+if [ -n "${AGENTOS_SOURCES:-}" ] && { [ -d "$AGENTOS_SOURCES/.git" ] || [ -f "$AGENTOS_SOURCES/.git" ]; }; then
+  _SRC_TIP="$(git -C "$AGENTOS_SOURCES" rev-parse HEAD 2>/dev/null || true)"
+fi
+sudo mkdir -p "$WORK_DIR/rootfs/etc/agentx"
+{
+  echo "fact_source=tip"
+  echo "bake_policy=no_ota_tar_reapply"
+  echo "agentos_x_tip=${_AX_TIP:-unknown}"
+  echo "sources_tip=${_SRC_TIP:-unknown}"
+  echo "runtime_version=${AGENTOS_RUNTIME_VERSION:-}"
+  echo "sealed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} | sudo tee "$WORK_DIR/rootfs/etc/agentx/bake-tip.manifest" >/dev/null
+# Tip-assembled product surface must already be present (from earlier bake steps)
 for _need in \
+  /usr/local/bin/agentx \
+  /usr/local/bin/agentx-api \
   /usr/local/bin/agentos-ota-status \
   /usr/local/bin/agentos-ota-check \
   /usr/local/bin/agentos-ota-apply \
   /usr/local/lib/agentos-x/privileged-settings \
   /opt/agentos-control-center/bin/agentos-control-center \
-  /opt/agentx/version \
-  /etc/agentx/ota-package-meta.json
+  /usr/share/agentos-x/ui/shell-chrome-gnome \
+  /etc/agentx/bake-tip.manifest
 do
-  if ! sudo test -e "$WORK_DIR/rootfs$_need" && ! sudo test -L "$WORK_DIR/rootfs$_need"; then
-    echo "ERR: dual-track final gate MISS: $_need" >&2
+  if ! sudo test -e "$WORK_DIR/rootfs$_need" && ! sudo test -L "$WORK_DIR/rootfs$_need" && ! sudo test -d "$WORK_DIR/rootfs$_need"; then
+    echo "ERR: tip seal gate MISS: $_need (must be installed from tip earlier in bake)" >&2
     exit 1
   fi
 done
-# settings-panel tree must exist (not only symlinks)
 if ! sudo test -d "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/bin"; then
-  echo "ERR: dual-track final gate MISS: settings-panel-system-ota/bin" >&2
+  echo "ERR: tip seal gate MISS: settings-panel-system-ota/bin (from Sources tip)" >&2
   exit 1
 fi
 if ! sudo test -x "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-apply.sh"; then
-  echo "ERR: dual-track final gate MISS: ota-apply.sh" >&2
+  echo "ERR: tip seal gate MISS: ota-apply.sh (from Sources tip)" >&2
   exit 1
 fi
-echo "  [6d] dual-track OTA package final apply OK (version=$AGENTOS_RUNTIME_VERSION)"
+# Refuse accidental re-entry: if someone set FORCE_OTA_TAR_INTO_ISO=1, hard fail (explicit ban)
+if [ "${FORCE_OTA_TAR_INTO_ISO:-0}" = "1" ]; then
+  echo "ERR: FORCE_OTA_TAR_INTO_ISO=1 forbidden — tip is sole fact source for ISO content" >&2
+  exit 1
+fi
+echo "  [6d] tip seal OK agentos-x=${_AX_TIP:-?} sources=${_SRC_TIP:-?} runtime=${AGENTOS_RUNTIME_VERSION:-unset}"
 
 echo "=== [6e] setuid/sudoers 硬门禁（禁止 agentx 拥有 sudo/pkexec）==="
 # Linux chown of setuid binaries CLEARS the setuid bit. Agents that chown -R agentx
@@ -1978,7 +1984,11 @@ _shafile="${ISO_OUT}.sha256"
   echo "host=$(hostname -f 2>/dev/null || hostname)"
   echo "work_dir=${WORK_DIR:-}"
   echo "runtime_version=${AGENTOS_RUNTIME_VERSION:-}"
-  echo "ota_package=${AGENTOS_OTA_PACKAGE:-}"
+  echo "fact_source=tip"
+  echo "bake_policy=no_ota_tar_reapply"
+  echo "sources_tip=${_SRC_TIP:-}"
+  # legacy field: not applied into rootfs (kept empty / unset for receipts)
+  echo "ota_package_not_reapplied=1"
   echo "git_pin=$(cd "${BUILD_DIR:-$SELF_DIR/../..}" 2>/dev/null && git rev-parse HEAD 2>/dev/null || echo unknown)"
   echo "self_check=PASS"
 } | tee "$_receipt"

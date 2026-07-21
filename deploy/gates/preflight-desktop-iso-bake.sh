@@ -5,27 +5,25 @@
 # 必须在 debootstrap / rm -rf WORK_DIR 之前全部 PASS。
 # 任一 FAIL → exit 1 · 禁止开烤。
 #
-# ── 同源 + 版本分治（强制 · 2026-07-20 修订）──────────────────────────────
-#   tip = 能力真相。OTA_VER 随发包自增；ISO_VER 仅 kent 批准（本脚本不设 ISO_VER）。
-#   本脚本在「批准烤 ISO」时跑：校验合入用的 OTA 包（OTA_VER）与 tip 材料，
-#   不是要求每次 OTA 都烤盘，也不是 OTA_VER == ISO_VER。
-#   AGENTOS_RUNTIME_VERSION = 合入包 OTA_VER（与包名/META 一致）
-#   AGENTOS_OTA_PACKAGE = 烤时 tip 上 GATE 的 agentx-{OTA_VER}.tar.gz
-#   禁止：扫盘 max 文件名 tar；禁止未批 ISO 却当发版。
+# ── 同源 + 版本分治（强制 · 2026-07-21 修订：烤盘禁合 OTA tar）────────────
+#   tip = 能力真相父（唯一事实源）。
+#   OTA = tip 打出的升级包 → 已装盘；ISO = tip 直接装配 → 新装。
+#   双轨 ≠ 烤盘再把 OTA tar 解包盖进 rootfs（会用旧包盖掉 tip UI）。
+#   AGENTOS_RUNTIME_VERSION = 可选 runtime 戳（与将发 OTA 对齐）；**不**要求烤盘合 tar。
+#   AGENTOS_OTA_PACKAGE = **不用于 bake**；仅可选对账（若设则 warn 不得 apply）。
 #   真源：delivery/DECISION_源码_OTA_ISO_同源三角_口径统一_2026-07-20.md
 #
 # 用法（仅 kent 已批 ISO 发版时）:
-#   export AGENTOS_RUNTIME_VERSION=OTA_VER
-#   export AGENTOS_OTA_PACKAGE=/path/to/agentx-OTA_VER.tar.gz
+#   export AGENTOS_RUNTIME_VERSION=OTA_VER   # 可选戳
+#   export AGENTOS_SOURCES=… tip clean
 #   bash deploy/gates/preflight-desktop-iso-bake.sh
 #
 # 环境变量:
-#   AGENTX_BINARY · AGENTX_API_BINARY · AGENTOS_OTA_PACKAGE（合入用 OTA_VER 包）
-#   AGENTOS_RUNTIME_VERSION（OTA_VER）· AGENTOS_SHELL_STACK_DEB_DIR
-#   AGENTOS_SOURCES（远端 tip · clean）· IM · CONTROL_CENTER_PAYLOAD
-#   BUILD_DIR · SELF_DIR（可选）
+#   AGENTX_BINARY · AGENTX_API_BINARY · AGENTOS_RUNTIME_VERSION（可选戳）
+#   AGENTOS_SHELL_STACK_DEB_DIR · AGENTOS_SOURCES（远端 tip · clean）
+#   IM · CONTROL_CENTER_PAYLOAD · BUILD_DIR · SELF_DIR
 #
-# 禁止: ALLOW_SKIP_PREFLIGHT=1 跳过（仅 kent 明文授权事故恢复时可设 · 仍打日志）
+# 禁止: ALLOW_SKIP_PREFLIGHT=1 跳过；禁止 bake 调用 apply-ota-package-into-rootfs
 # =============================================================================
 set -euo pipefail
 
@@ -257,61 +255,34 @@ else
   bad "agentx-api missing (${AGENTX_API_BINARY:-unset})"
 fi
 
-# ── P3 · 烤盘合入用 OTA 包（OTA_VER · 非 ISO_VER · 非盘上乱抓）──────────────
-# AGENTOS_RUNTIME_VERSION = 合入 OTA 的 OTA_VER（runtime 戳）
-# ISO 产品发版号 ISO_VER 不在本脚本内设定（仅 kent 批准后的命名/发布）
-echo "--- P3 dual-track OTA package (bake-in OTA_VER) ---"
+# ── P3 · tip 事实源 + runtime 戳（禁烤盘合 OTA tar）────────────────────────
+# AGENTOS_RUNTIME_VERSION = 可选盘上 runtime 戳（与将发 OTA 对齐）；**不是**「必须合入 tar」
+# ISO 产品发版号 ISO_VER 不在本脚本内设定
+echo "--- P3 tip fact source (no OTA tar into ISO) ---"
 if [ -z "${AGENTOS_RUNTIME_VERSION:-}" ]; then
-  bad "AGENTOS_RUNTIME_VERSION unset — 须为合入 OTA 的 OTA_VER（禁止猜盘上最新 tar）"
+  warn "AGENTOS_RUNTIME_VERSION unset — rootfs runtime.version 可由 bake 跳过或后写"
 else
-  ok "AGENTOS_RUNTIME_VERSION=$AGENTOS_RUNTIME_VERSION（合入 OTA_VER · ≠ISO 发版号）"
+  ok "AGENTOS_RUNTIME_VERSION=$AGENTOS_RUNTIME_VERSION（runtime 戳 · ≠ISO 发版号 · 非合 tar）"
 fi
-
-_OTA="${AGENTOS_OTA_PACKAGE:-}"
-# 仅允许按 OTA_VER 解析固定路径 — 禁止 ls 目录取 max 文件名
-if [ -z "$_OTA" ] && [ -n "${AGENTOS_RUNTIME_VERSION:-}" ]; then
-  for _c in \
-    "/srv/agentnet-data/dev/ota-build/agentx-${AGENTOS_RUNTIME_VERSION}.tar.gz" \
-    "/srv/agentnet-data/iso-bake/out/agentx-${AGENTOS_RUNTIME_VERSION}.tar.gz"
-  do
-    [ -f "$_c" ] && _OTA="$_c" && break
-  done
+# 禁止 bake 路径依赖 AGENTOS_OTA_PACKAGE
+if [ -n "${AGENTOS_OTA_PACKAGE:-}" ]; then
+  warn "AGENTOS_OTA_PACKAGE is set but **not used for bake** (tip-only). Unset to avoid confusion: $AGENTOS_OTA_PACKAGE"
 fi
-if [ -n "$_OTA" ] && [ -f "$_OTA" ]; then
-  _base=$(basename "$_OTA")
-  if [ -n "${AGENTOS_RUNTIME_VERSION:-}" ] && [[ "$_base" != *"${AGENTOS_RUNTIME_VERSION}"* ]]; then
-    bad "OTA basename $_base 不含 OTA_VER=$AGENTOS_RUNTIME_VERSION — 须烤时 tip 对应 GATE 包"
+# bake 脚本不得再调用 apply-ota-package 解包进 rootfs
+if [ -f "$SELF_DIR/build-desktop-iso.sh" ]; then
+  if grep -q 'no_ota_tar_reapply\|tip 封盘\|tip seal' "$SELF_DIR/build-desktop-iso.sh"; then
+    ok "build-desktop-iso: tip seal policy (no OTA tar re-apply)"
   else
-    _osz=$(stat -c%s "$_OTA" 2>/dev/null || stat -f%z "$_OTA" 2>/dev/null || echo 0)
-    if [ "$_osz" -gt 10000000 ]; then
-      ok "bake-in OTA package $_OTA ($_osz bytes · OTA_VER=$AGENTOS_RUNTIME_VERSION)"
-      _meta_ver=""
-      if command -v tar >/dev/null 2>&1; then
-        # set -euo pipefail: first path may miss; never abort preflight on tar miss
-        _meta_ver=$(tar -xOf "$_OTA" META.json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1) || true
-        if [ -z "$_meta_ver" ]; then
-          _meta_ver=$(tar -xOf "$_OTA" ./META.json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1) || true
-        fi
-        if [ -z "$_meta_ver" ]; then
-          _meta_ver=$(tar -xOf "$_OTA" ././META.json 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1) || true
-        fi
-      fi
-      if [ -n "$_meta_ver" ]; then
-        if [ "$_meta_ver" = "${AGENTOS_RUNTIME_VERSION}" ]; then
-          ok "OTA META.json version=$_meta_ver == OTA_VER"
-        else
-          bad "OTA META version=$_meta_ver != OTA_VER=$AGENTOS_RUNTIME_VERSION"
-        fi
-      else
-        warn "OTA 包内无 META.json version — 请确认包由烤时 tip GATE 打出"
-      fi
-    else
-      bad "OTA package too small $_osz — $_OTA"
-    fi
+    bad "build-desktop-iso missing tip seal policy — must not re-apply OTA tar"
   fi
-else
-  bad "合入用 OTA 包缺失 — 须 tip 上 GATE 的 agentx-\${AGENTOS_RUNTIME_VERSION}.tar.gz（禁止无关库存 tar）"
+  # 实际调用行（非注释）禁止
+  if grep -v '^\s*#' "$SELF_DIR/build-desktop-iso.sh" | grep -q 'apply-ota-package-into-rootfs\.sh'; then
+    bad "build-desktop-iso still invokes apply-ota-package-into-rootfs.sh"
+  else
+    ok "build-desktop-iso does not invoke apply-ota-package-into-rootfs"
+  fi
 fi
+ok "P3 policy: dual-track = tip→OTA and tip→ISO separately (not ISO←OTA tar)"
 
 # ── P4 · shell / identity debs ─────────────────────────────────────────────
 echo "--- P4 agentos shell + identity debs ---"
