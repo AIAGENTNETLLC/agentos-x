@@ -51,19 +51,20 @@ show-apport-crashes=false
 download-updates=false
 download-updates-notify=false
 
-# ── Power / sleep（与 UI shell-chrome/defaults/gsettings.ini 同一套 · 2026-07-21）──
-# 分层铁律：
-#   · UI（设置「电源与睡眠」+ shell-chrome apply）改 gsettings 用户可见策略
-#   · OS 烤盘 gschema 默认必须与 UI gsettings.ini **同值**，禁止双轨打架
-#   · OS logind 只保 IdleAction=ignore（logind 自己不抢空闲挂起）；真正 idle suspend
-#     由 GNOME power 插件按下列 gsettings 执行
-# 真源对齐：AgentOS-Sources components/ui/shell-chrome-gnome/defaults/gsettings.ini
+# ── Power / sleep（与 UI shell-chrome/defaults/gsettings.ini 同一套 · kent 2026-07-21）──
+# 产品默认：nothing = 空闲不自动挂起（AC/电池）
+# 分层：
+#   · UI（设置「电源与睡眠」+ shell-chrome apply）改 gsettings
+#   · OS 烤盘 gschema 必须与 UI **同值**，禁止双轨
+#   · OS logind 只 IdleAction=ignore（不抢空闲）；idle 策略全由 gsettings
+# 用户可在「设置 → 电源与睡眠」改回 suspend 等
 [org.gnome.settings-daemon.plugins.power]
-sleep-inactive-ac-type='suspend'
-sleep-inactive-ac-timeout=1800
-sleep-inactive-battery-type='suspend'
-sleep-inactive-battery-timeout=900
-power-button-action='suspend'
+sleep-inactive-ac-type='nothing'
+sleep-inactive-ac-timeout=0
+sleep-inactive-battery-type='nothing'
+sleep-inactive-battery-timeout=0
+power-button-action='interactive'
 
 [org.gnome.desktop.session]
-idle-delay=uint32 300
+# 屏保/锁屏空闲：0=不因会话空闲自动进 blank 链（可用户改）
+idle-delay=uint32 0

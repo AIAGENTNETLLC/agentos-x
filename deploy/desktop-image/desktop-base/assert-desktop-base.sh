@@ -53,12 +53,12 @@ else
   grep -q 'method=auto' "$_nm_wired" || fail "AgentOS-Wired must use ipv4 method=auto (DHCP default)"
 fi
 [ -f "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" ] || fail "missing gschema override source"
-# Power: gschema defaults must match UI shell-chrome gsettings.ini (no dual-track)
+# Power: default nothing = no idle auto-suspend; must match UI shell-chrome gsettings.ini
 if [ -f "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" ]; then
-  grep -q "sleep-inactive-ac-type='suspend'" "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" \
-    || fail "gschema power: sleep-inactive-ac-type must be suspend (align UI shell-chrome)"
-  grep -qE "sleep-inactive-ac-timeout=1800" "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" \
-    || fail "gschema power: ac-timeout must be 1800 (align UI)"
+  grep -q "sleep-inactive-ac-type='nothing'" "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" \
+    || fail "gschema power: sleep-inactive-ac-type must be nothing (idle no auto-suspend)"
+  grep -q "sleep-inactive-battery-type='nothing'" "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" \
+    || fail "gschema power: sleep-inactive-battery-type must be nothing"
 fi
 [ -f "$(P /etc/systemd/logind.conf.d/10-agentos-power.conf)" ] \
   || fail "missing logind 10-agentos-power.conf (IdleAction=ignore; OS not steal idle)"
