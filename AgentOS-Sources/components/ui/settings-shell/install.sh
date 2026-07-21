@@ -1,11 +1,12 @@
 #!/bin/sh
-# settings-shell 0.3.7 — panel Categories 硬修 + product entry
+# settings-shell 0.3.8 — panel Categories 硬修 + overlay 落地 + product entry
 # Does NOT apt-install gnome-control-center (would clobber AgentOS fork).
 # CRITICAL: user-facing 「设置」 must open AgentOS fork, not Ubuntu stock.
 # 0.3.6: always land agentos-settings wrapper (x.0.1 open-fail fix)
 # 0.3.7: GNOME46 CC requires panel Categories include
 #   X-GNOME-Settings-Panel + (SystemSettings|PersonalizationSettings|AccountSettings|…)
 #   Missing subcategory → Invalid categories → cc_shell_model assert → 设置闪退（宇 x.1.0 复现）
+# 0.3.8: 无 stock 目标时 install i18n overlay 面板 .desktop（电源与睡眠等侧栏可见）
 # 禁止宇热修；只走 tip / OTA / bake。
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -17,7 +18,7 @@ ${CC_PREFIX}/share/applications
 /usr/share/applications
 "
 
-echo "settings-shell 0.3.7 (panel Categories fix · settings open · zh_CN)"
+echo "settings-shell 0.3.8 (Categories + overlay panel land · settings open · zh_CN)"
 
 # Fix GNOME46 control-center panel desktop Categories (in-place).
 # Valid: X-GNOME-Settings-Panel + one of System/Personalization/Account/Details/…
@@ -42,6 +43,10 @@ normalize_panel_categories_file() {
       ;;
     users|online-accounts)
       cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-AccountSettings;'
+      ;;
+    # power/network/… → System hub (GNOME46 assert · 侧栏可见门禁)
+    power|network|wifi|wwan|bluetooth|display|sound|keyboard|mouse|wacom|printers|removable-media|sharing|datetime|region|universal-access|privacy|location|camera|microphone|thunderbolt|diagnostics)
+      cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;'
       ;;
     *)
       cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;'
@@ -349,11 +354,23 @@ if [ "$(id -u)" -eq 0 ]; then
         fi
         if [ -f "$tgt" ]; then
           merge_zh_desktop "$tgt" "$f" && echo "merged zh_CN → $base" || echo "SKIP merge $base"
+        elif grep -qE '^X-GNOME-Settings-Panel=' "$f" 2>/dev/null; then
+          # 0.3.8: 无 stock 目标时仍落地面板 desktop（侧栏可见前提；仍需 CC 编入对应 panel 模块）
+          install -m 644 "$f" "$tgt"
+          normalize_panel_categories_file "$tgt"
+          # Exec → agentos-control-center when fork present
+          if [ -x "${CC_PREFIX}/bin/agentos-control-center" ]; then
+            sed -i \
+              -e 's|^Exec=gnome-control-center|Exec=agentos-control-center|' \
+              -e 's|^Exec=/usr/bin/gnome-control-center|Exec=agentos-control-center|' \
+              "$tgt" 2>/dev/null || true
+          fi
+          echo "installed overlay panel desktop → $tgt"
         else
           echo "NOTE: no target for $base (panel not present)"
         fi
       done
-      # 0.3.7: normalize ALL panel Categories (not only agentos) — CC crash gate
+      # 0.3.7+: normalize ALL panel Categories (not only agentos) — CC crash gate
       normalize_all_panel_categories "$TARGET"
       command -v update-desktop-database >/dev/null && update-desktop-database "$TARGET" 2>/dev/null || true
       echo "zh_CN merge done → $TARGET"

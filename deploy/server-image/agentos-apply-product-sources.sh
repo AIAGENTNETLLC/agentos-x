@@ -55,7 +55,7 @@ AGENTX_TREE_ROOT_BASE=${AGENTX_TREE_ROOT_BASE:-https://api.agentnet.ink}
 AGENTX_IM_API_BASE=${AGENTX_IM_API_BASE:-https://api.agentnet.ink}
 ROOT_IDENTITY_URL=${ROOT_IDENTITY_URL:-https://api.agentnet.ink/identity}
 AGPK_SHARE_SOURCES_URL=${AGPK_SHARE_SOURCES_URL:-https://api.agentnet.ink/share/v1/agpk/sources}
-AGENTOS_MODULE_SOURCES_BASE=${AGENTOS_MODULE_SOURCES_BASE:-https://github.com/AIAGENTNETLLC/AgentOS-Sources/releases}
+AGENTOS_MODULE_SOURCES_BASE=${AGENTOS_MODULE_SOURCES_BASE:-https://downloads.aiagentnet.cloud/agentos-modules}
 AGPK_MARKET_RELEASES_BASE=${AGPK_MARKET_RELEASES_BASE:-https://github.com/AIAGENTNETLLC/AGPK-MARKET/releases}
 AGENTOS_ISO_BASE_URL=${AGENTOS_ISO_BASE_URL:-https://downloads.aiagentnet.cloud/agentos-x}
 EOF
@@ -75,7 +75,7 @@ cat > "$ROOTFS/etc/apt/sources.list.d/agentos-base-ubuntu.list" <<EOF
 # 本源仅供：内核 / 固件 / 驱动 / 底座系统包 的运维与构建。
 # 禁止作为：
 #   · 用户「系统更新」（→ AgentOS OTA · /etc/agentx/ota.env）
-#   · 语言包 / 组件包 / 设置包（→ AgentOS-Sources）
+#   · 语言包 / 组件包 / 设置包（→ agentos-x/AgentOS-Sources (in-tree)）
 #   · 应用/工具市场包（→ AGPK-MARKET + share）
 # 产品源真源：/etc/agentx/sources.env
 # 决策：delivery/DECISION_AgentOS_公开源托管分工_R2镜像_GitHub模块包_2026-07-18.md
@@ -123,7 +123,7 @@ cat > "$ROOTFS/etc/agentx/SOURCES.md" <<'EOF'
 |-------|----------|------------|
 | System OTA | R2/CDN | `AGENTOS_OTA_*` in `ota.env` / `sources.env` |
 | Tree root / identity | api.agentnet.ink | `root.env` |
-| OS modules (lang/component/settings/UI) | GitHub AgentOS-Sources | `AGENTOS_MODULE_SOURCES_*` |
+| OS modules (lang/component/settings/UI) | agentos-x in-tree AgentOS-Sources (Forgejo tip) | `AGENTOS_MODULE_SOURCES_*` |
 | AGPK apps | share discovery + AGPK-MARKET releases | `AGPK_SHARE_SOURCES_URL` / `AGPK_MARKET_*` |
 | System ISO | R2 only | `AGENTOS_ISO_BASE_URL` |
 | Base apt (kernel/firmware only) | Ubuntu pool via mirror | `sources.list.d/agentos-base-ubuntu.list` |

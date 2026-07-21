@@ -53,10 +53,23 @@ trap cleanup EXIT
 
 mkdir -p "$STAGE/bin" "$STAGE/web" "$STAGE/system-ui/AgentOS-Sources" "$STAGE/config" "$STAGE/control-center"
 
-# --- AgentOS-Sources UI tree ---
-if [ -d "$AGENTOS_SOURCES/.git" ]; then
+# --- AgentOS-Sources UI tree（in-tree · tip = agentos-x commit · 无独立 Sources SHA）---
+_AX_GIT_FOR_TIP=""
+if [ -d "$AGENTOS_SOURCES/../.git" ] || [ -f "$AGENTOS_SOURCES/../.git" ]; then
+  _AX_GIT_FOR_TIP="$(cd "$AGENTOS_SOURCES/.." && pwd)"
+elif [ -d "$SELF/../../.git" ] || [ -f "$SELF/../../.git" ]; then
+  _AX_GIT_FOR_TIP="$(cd "$SELF/../.." && pwd)"
+fi
+if [ -n "$_AX_GIT_FOR_TIP" ] && command -v git >/dev/null 2>&1; then
+  (cd "$_AX_GIT_FOR_TIP" && git rev-parse --short HEAD) | tee "$STAGE/system-ui/SOURCES_REV.txt" || true
+  (cd "$_AX_GIT_FOR_TIP" && git rev-parse HEAD) >"$STAGE/system-ui/SOURCES_REV_FULL.txt" || true
+  echo "agentos-x" >"$STAGE/system-ui/SOURCES_TIP_REPO.txt"
+  echo "in-tree AgentOS-Sources (no independent git)" >"$STAGE/system-ui/SOURCES_LAYOUT.txt"
+elif [ -d "$AGENTOS_SOURCES/.git" ]; then
+  # legacy only
   (cd "$AGENTOS_SOURCES" && git rev-parse --short HEAD) | tee "$STAGE/system-ui/SOURCES_REV.txt" || true
   (cd "$AGENTOS_SOURCES" && git rev-parse HEAD) >"$STAGE/system-ui/SOURCES_REV_FULL.txt" || true
+  echo "legacy-independent-sources" >"$STAGE/system-ui/SOURCES_TIP_REPO.txt"
 fi
 rsync -a --delete \
   --exclude '.git' \

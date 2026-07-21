@@ -1,6 +1,6 @@
 {
   "package_id": "org.agentnet.agentos-x.ui.settings-shell",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "name": "Settings Shell (GNOME Control Center fork face)",
   "kind": "ui-component",
   "component_class": "system-ui",
@@ -18,7 +18,7 @@
     ],
     "live_path": "/opt/agentos-control-center"
   },
-  "description": "0.3.7: fix panel Categories (SystemSettings subcategory) — CC assert crash; agentos-settings always land",
+  "description": "0.3.8: Categories fix + install overlay panel desktops when stock missing (power etc); agentos-settings always land",
   "vendor": "AIAGENTNET LLC",
   "adaptation": "ADAPTATION.md",
   "not_from_scratch": true,
