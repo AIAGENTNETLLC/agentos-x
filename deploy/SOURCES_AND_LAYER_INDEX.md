@@ -2,9 +2,9 @@
 
 | 角色 | 本机优先路径 | 宇路径 | 权威远端 |
 |------|--------------|--------|----------|
-| **Desktop UI 元库** | `/Users/kentlee/project/AgentOS X/AgentOS-Sources` | `/srv/agentnet-data/src/AgentOS-Sources` | GitHub `AIAGENTNETLLC/AgentOS-Sources` (private) |
+| **Desktop UI 元库** | `/Users/kentlee/project/AgentOS X/AgentOS-Sources` | `/srv/agentnet-data/src/AgentOS-Sources` | GitHub `Forgejo agentnet/AgentOS-Sources` (private) |
 | **agentos-x 产品仓** | `/Users/kentlee/project/AgentOS X/agentos-x` | `/srv/agentnet-data/src/agentos-x` | Forgejo `agentnet/agentos-x` |
-| **monorepo 治理** | `/Users/kentlee/project` | `/srv/agentnet-data/src/project` | `edelmankentlee-tech/project` |
+| **monorepo 治理** | `/Users/kentlee/project` | `/srv/agentnet-data/src/project` | `Forgejo agentnet/project` |
 | **AGPK 市场** | `/Users/kentlee/github-company/AGPK-MARKET` | `…/src/github-company/AGPK-MARKET` | GitHub `AIAGENTNETLLC/AGPK-MARKET` |
 
 ## agentos-x deploy 接线
