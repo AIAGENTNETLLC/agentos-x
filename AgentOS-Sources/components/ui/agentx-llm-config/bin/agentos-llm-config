@@ -258,6 +258,12 @@ def humanize(err: str) -> str:
         return "连不上 agentx-api（默认 127.0.0.1:18086）"
     if "session" in low and ("required" in low or "not_found" in low or "expired" in low):
         return "授权会话已失效，请重新点「登录」"
+    if "cannot_delete_last_profile" in low:
+        return "无法删除：已改为允许删最后一项；若仍失败请升级 agentx-api 后重试"
+    if "cannot_delete_enabled" in low:
+        return "无法删除当前启用配置：请先启用另一条，或升级 agentx-api（已支持删除时自动切换）"
+    if "base_url_and_model_required" in low:
+        return "请填写 base_url 与模型"
     cleaned = raw
     for ban in (
         "AGENTX_XAI_OAUTH_CLIENT_ID",
@@ -603,11 +609,18 @@ def gui() -> int:
 
             self._name = Adw.EntryRow(title="显示名称")
             grp.add(self._name)
+            # Model: combo of preset choices + free text entry
+            self._model_list = Gtk.StringList()
+            self._model_combo = Adw.ComboRow(title="模型")
+            self._model_combo.set_model(self._model_list)
+            grp.add(self._model_combo)
+            self._model_custom = Adw.EntryRow(title="自定义模型 ID（可选，覆盖上方）")
+            grp.add(self._model_custom)
             self._key = Adw.PasswordEntryRow(title="API Key")
             self._key.set_show_apply_button(False)
             grp.add(self._key)
             self._hint = Gtk.Label(
-                label="OAuth 预设可留空 Key；保存后在列表点「登录」完成设备配对。"
+                label="OAuth 预设可留空 Key；保存后在列表点「登录」完成设备配对。模型可从列表选或手填。"
             )
             self._hint.set_wrap(True)
             self._hint.add_css_class("dim-label")
@@ -642,6 +655,52 @@ def gui() -> int:
                 self._key.set_title("API Key（OAuth 可留空）")
             else:
                 self._key.set_title("API Key")
+            # refill model choices
+            n = self._model_list.get_n_items()
+            if n:
+                try:
+                    self._model_list.splice(0, n, None)
+                except Exception:
+                    # older bindings
+                    for _ in range(n):
+                        try:
+                            self._model_list.remove(0)
+                        except Exception:
+                            break
+            choices = pr.get("model_choices") or []
+            if not isinstance(choices, list):
+                choices = []
+            default_m = str(pr.get("model") or "")
+            seen: set[str] = set()
+            for m in choices:
+                s = str(m).strip()
+                if s and s not in seen:
+                    self._model_list.append(s)
+                    seen.add(s)
+            if default_m and default_m not in seen:
+                self._model_list.append(default_m)
+                seen.add(default_m)
+            if self._model_list.get_n_items() == 0:
+                self._model_list.append(default_m or "（手填下方自定义）")
+            self._model_combo.set_selected(0)
+            if default_m:
+                for i in range(self._model_list.get_n_items()):
+                    if self._model_list.get_string(i) == default_m:
+                        self._model_combo.set_selected(i)
+                        break
+            self._model_custom.set_text("")
+
+        def _selected_model(self) -> str:
+            custom = self._model_custom.get_text().strip()
+            if custom:
+                return custom
+            i = int(self._model_combo.get_selected())
+            if 0 <= i < self._model_list.get_n_items():
+                s = self._model_list.get_string(i)
+                if s and not s.startswith("（"):
+                    return s
+            pr = self._cur_preset()
+            return str(pr.get("model") or "").strip()
 
         def _save(self, *_a: Any) -> None:
             pr = self._cur_preset()
@@ -651,6 +710,10 @@ def gui() -> int:
                 return
             name = self._name.get_text().strip() or str(pr.get("name") or preset_id)
             auth = (pr.get("auth") or "api_key").lower()
+            model = self._selected_model()
+            if not model:
+                self._parent.toast("请选择或填写模型", err=True)
+                return
             existing: set[str] = set()
             try:
                 for p in self._parent.profiles or []:
@@ -663,6 +726,7 @@ def gui() -> int:
                 "id": profile_id,
                 "preset_id": preset_id,
                 "name": name,
+                "model": model,
                 "enable": True,
             }
             if auth:
@@ -930,14 +994,15 @@ def gui() -> int:
                 actions.append(b)
 
             if not enabled:
-                add_btn("启用", lambda: self.enable(pid), suggested=True)
+                add_btn("启用", lambda p=pid: self.enable(p), suggested=True)
             if auth == "oauth":
                 if logged_in:
-                    add_btn("登出", lambda: self.oauth_out(pid))
+                    add_btn("登出", lambda p=pid: self.oauth_out(p))
                 else:
-                    add_btn("登录", lambda: self.oauth_in(pid), suggested=True)
-            add_btn("测试", lambda: self.test(pid))
-            add_btn("删除", lambda: self.delete(pid), dest=True)
+                    add_btn("登录", lambda p=pid: self.oauth_in(p), suggested=True)
+            add_btn("换模型", lambda p=pid, cur=model: self.change_model(p, cur))
+            add_btn("测试", lambda p=pid: self.test(p))
+            add_btn("删除", lambda p=pid: self.delete(p), dest=True)
             frame.append(actions)
             return frame
 
@@ -953,11 +1018,127 @@ def gui() -> int:
                 self.toast(str(e), err=True)
 
         def delete(self, pid: str) -> None:
+            # Confirm via dialog when Adw available
             try:
-                api("DELETE", f"/api/v1/ax/llm/profiles/{pid}")
-                self.reload("已删除")
-            except Exception as e:
-                self.toast(str(e), err=True)
+                dlg = Adw.MessageDialog(
+                    transient_for=self,
+                    heading="删除配置？",
+                    body=f"将删除「{pid}」。若为当前启用，将自动切换到其它配置（或清空）。",
+                )
+                dlg.add_response("cancel", "取消")
+                dlg.add_response("delete", "删除")
+                dlg.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+                dlg.set_default_response("cancel")
+
+                def on_resp(d: Any, resp: str) -> None:
+                    if resp != "delete":
+                        return
+                    try:
+                        api("DELETE", f"/api/v1/ax/llm/profiles/{pid}")
+                        self.reload("已删除")
+                    except Exception as e:
+                        self.toast(humanize(str(e)), err=True)
+
+                dlg.connect("response", on_resp)
+                dlg.present()
+            except Exception:
+                try:
+                    api("DELETE", f"/api/v1/ax/llm/profiles/{pid}")
+                    self.reload("已删除")
+                except Exception as e:
+                    self.toast(humanize(str(e)), err=True)
+
+        def change_model(self, pid: str, current: str) -> None:
+            """Pick model for existing profile (combo from matching preset + free text)."""
+            try:
+                from gi.repository import Adw as _Adw  # type: ignore
+
+                dlg = _Adw.Window(title="选择模型", transient_for=self, modal=True)
+            except Exception:
+                dlg = Gtk.Window(title="选择模型", transient_for=self, modal=True)
+            dlg.set_default_size(420, 220)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.set_margin_top(16)
+            box.set_margin_bottom(16)
+            box.set_margin_start(16)
+            box.set_margin_end(16)
+            # find profile + preset choices
+            prof = next((p for p in self.profiles if str(p.get("id") or "") == pid), {})
+            choices: list[str] = []
+            # match by base_url / name prefix from presets
+            for pr in self.presets:
+                if str(pr.get("base_url") or "") == str(prof.get("base_url") or ""):
+                    mc = pr.get("model_choices") or []
+                    if isinstance(mc, list):
+                        choices = [str(x) for x in mc if str(x).strip()]
+                    if not choices and pr.get("model"):
+                        choices = [str(pr["model"])]
+                    break
+            if current and current not in choices:
+                choices = [current] + choices
+            if not choices:
+                choices = [current or "grok-3"]
+            model_list = Gtk.StringList()
+            for m in choices:
+                model_list.append(m)
+            combo = Adw.ComboRow(title="模型")
+            combo.set_model(model_list)
+            combo.set_selected(0)
+            custom = Adw.EntryRow(title="自定义模型 ID")
+            custom.set_text(current or "")
+            # wrap in preferences-like box
+            try:
+                page = Adw.PreferencesPage()
+                g = Adw.PreferencesGroup()
+                g.add(combo)
+                g.add(custom)
+                page.add(g)
+                box.append(page)
+            except Exception:
+                box.append(Gtk.Label(label="模型"))
+            btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            btn_row.set_halign(Gtk.Align.END)
+            cancel = Gtk.Button(label="取消")
+            save = Gtk.Button(label="保存")
+            save.add_css_class("suggested-action")
+            btn_row.append(cancel)
+            btn_row.append(save)
+            box.append(btn_row)
+
+            def close(*_a: Any) -> None:
+                dlg.destroy()
+
+            def do_save(*_a: Any) -> None:
+                m = custom.get_text().strip()
+                if not m:
+                    i = int(combo.get_selected())
+                    if 0 <= i < model_list.get_n_items():
+                        m = model_list.get_string(i)
+                if not m:
+                    self.toast("模型不能为空", err=True)
+                    return
+                body = {
+                    "id": pid,
+                    "name": str(prof.get("name") or pid),
+                    "model": m,
+                    "enable": bool(prof.get("enabled")),
+                }
+                try:
+                    api("POST", "/api/v1/ax/llm/profiles", body)
+                    dlg.destroy()
+                    self.reload(f"模型已改为 {m}")
+                except Exception as e:
+                    self.toast(humanize(str(e)), err=True)
+
+            cancel.connect("clicked", close)
+            save.connect("clicked", do_save)
+            if hasattr(dlg, "set_content"):
+                dlg.set_content(box)
+            elif hasattr(dlg, "set_child"):
+                dlg.set_child(box)
+            else:
+                dlg.set_default_widget(box)
+            dlg.present()
 
         def test(self, pid: str) -> None:
             try:

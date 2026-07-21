@@ -40,7 +40,14 @@ pub struct PresetView {
     pub protocol: String,
     pub base_url: String,
     pub model: String,
+    /// Suggested models for UI combo (first = default when model empty).
+    #[serde(default)]
+    pub model_choices: Vec<String>,
     pub notes: String,
+}
+
+fn choices(xs: &[&str]) -> Vec<String> {
+    xs.iter().map(|s| (*s).to_string()).collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +105,7 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: "https://api.openai.com/v1".into(),
             model: "gpt-4o".into(),
+            model_choices: choices(&["gpt-4o", "gpt-4o-mini", "gpt-4.1", "o3-mini", "o4-mini"]),
             notes: "platform.openai.com API key".into(),
         },
         PresetView {
@@ -107,6 +115,7 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: "https://api.openai.com/v1".into(),
             model: "gpt-4o".into(),
+            model_choices: choices(&["gpt-4o", "gpt-4o-mini", "gpt-4.1", "o3-mini", "o4-mini"]),
             notes: "ChatGPT/Codex device login: browser + pairing code (CC Switch-compatible). No user env needed.".into(),
         },
         PresetView {
@@ -116,6 +125,11 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "anthropic".into(),
             base_url: "https://api.anthropic.com".into(),
             model: "claude-sonnet-4-20250514".into(),
+            model_choices: choices(&[
+                "claude-sonnet-4-20250514",
+                "claude-opus-4-20250514",
+                "claude-3-5-haiku-latest",
+            ]),
             notes: "console.anthropic.com key — recommended for third-party products".into(),
         },
         PresetView {
@@ -125,6 +139,11 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "anthropic".into(),
             base_url: "https://api.anthropic.com".into(),
             model: "claude-sonnet-4-20250514".into(),
+            model_choices: choices(&[
+                "claude-sonnet-4-20250514",
+                "claude-opus-4-20250514",
+                "claude-3-5-haiku-latest",
+            ]),
             notes: "Claude.ai OAuth (public CLI client): open browser authorize. Prefer anthropic_api for third-party x-api-key if needed.".into(),
         },
         PresetView {
@@ -134,6 +153,7 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: "https://api.x.ai/v1".into(),
             model: "grok-3".into(),
+            model_choices: choices(&["grok-3", "grok-3-mini", "grok-2", "grok-2-vision-1212", "grok-4.5"]),
             notes: "console API key".into(),
         },
         PresetView {
@@ -143,6 +163,7 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: "https://api.x.ai/v1".into(),
             model: "grok-3".into(),
+            model_choices: choices(&["grok-3", "grok-3-mini", "grok-2", "grok-2-vision-1212", "grok-4.5"]),
             notes: "OAuth device login: browser + pairing code (Grok-style). No user env needed.".into(),
         },
         PresetView {
@@ -152,6 +173,7 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: "https://api.deepseek.com/v1".into(),
             model: "deepseek-chat".into(),
+            model_choices: choices(&["deepseek-chat", "deepseek-reasoner"]),
             notes: "OpenAI-compatible; no public OAuth for third-party agents (key only)".into(),
         },
         PresetView {
@@ -161,6 +183,7 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: "http://127.0.0.1:11434/v1".into(),
             model: "llama3".into(),
+            model_choices: choices(&["llama3", "llama3.2", "qwen2.5", "mistral", "codellama"]),
             notes: "api_key can be placeholder ollama".into(),
         },
         PresetView {
@@ -170,6 +193,7 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: String::new(),
             model: String::new(),
+            model_choices: vec![],
             notes: "Any OpenAI-compatible or anthropic protocol + key or custom oauth block".into(),
         },
         PresetView {
@@ -179,6 +203,7 @@ pub fn builtin_presets() -> Vec<PresetView> {
             protocol: "openai_chat".into(),
             base_url: String::new(),
             model: String::new(),
+            model_choices: vec![],
             notes: "Bring issuer/client_id/scopes via profile.oauth; not locked to one vendor".into(),
         },
     ]
@@ -521,13 +546,12 @@ pub fn enable_profile(storage: &Path, id: &str) -> Result<LlmRoutingConfig, Stri
 
 pub fn delete_profile(storage: &Path, id: &str) -> Result<(), String> {
     let mut routing = load_routing(storage);
-    if routing.profiles.len() <= 1 {
-        return Err("cannot_delete_last_profile".into());
-    }
-    if routing.default_profile_id == id {
-        return Err("cannot_delete_enabled_profile_switch_first".into());
-    }
     let before = routing.profiles.len();
+    if !routing.profiles.iter().any(|p| p.id == id) {
+        return Err(format!("profile_not_found: {id}"));
+    }
+    // Allow deleting the enabled profile: auto-switch to another, or clear when last.
+    let was_default = routing.default_profile_id == id;
     routing.profiles.retain(|p| p.id != id);
     if routing.profiles.len() == before {
         return Err(format!("profile_not_found: {id}"));
@@ -535,6 +559,23 @@ pub fn delete_profile(storage: &Path, id: &str) -> Result<(), String> {
     routing.routes.retain(|_, v| v != id);
     for (_, fb) in routing.fallbacks.iter_mut() {
         fb.retain(|x| x != id);
+    }
+    if was_default || !routing.profiles.iter().any(|p| p.id == routing.default_profile_id) {
+        if let Some(next) = routing.profiles.first() {
+            let nid = next.id.clone();
+            routing.default_profile_id = nid.clone();
+            for sc in [
+                Scenario::Conversation,
+                Scenario::Reasoning,
+                Scenario::ToolPlanning,
+                Scenario::Summarization,
+            ] {
+                routing.routes.insert(sc, nid.clone());
+            }
+        } else {
+            routing.default_profile_id.clear();
+            routing.routes.clear();
+        }
     }
     save_routing(storage, &routing)?;
     Ok(())

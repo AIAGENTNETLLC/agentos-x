@@ -1,6 +1,6 @@
 {
   "package_id": "org.agentnet.agentos-x.llm-config.ui",
-  "version": "0.8.1",
+  "version": "0.8.3",
   "name": "模型配置",
   "name_en": "LLM Config",
   "kind": "ui",
@@ -10,7 +10,7 @@
     "agentos-x-desktop",
     "ubuntu-24.04"
   ],
-  "description": "0.8.2 OAuth: async login (no UI freeze), network/browser failure messages, dual-contract poll, multi-browser open. No HTML shell.",
+  "description": "0.8.3: delete profile always; model combo on add/change; fix enabled-delete auto-switch",
   "vendor": "AIAGENTNET LLC",
   "baseline": "DECISION_禁止HTML_Talk壳_LLM配置走AGPK_UI预装_2026-07-19",
   "system_preinstalled": true,
