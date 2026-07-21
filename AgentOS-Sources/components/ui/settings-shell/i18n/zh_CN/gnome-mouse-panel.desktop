@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Mouse & Touchpad
+Name[zh_CN]=鼠标和触摸板
+Comment=Mouse & Touchpad
+Comment[zh_CN]=鼠标和触摸板
+Exec=gnome-control-center mouse
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=mouse

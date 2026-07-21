@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Keyboard
+Name[zh_CN]=键盘
+Comment=Keyboard
+Comment[zh_CN]=键盘
+Exec=gnome-control-center keyboard
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=keyboard

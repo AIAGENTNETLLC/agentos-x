@@ -1,0 +1,11 @@
+[Unit]
+Description=AgentOS OTA discover timer (every 6h + boot)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=6h
+Persistent=true
+Unit=agentos-ota-discover.service
+
+[Install]
+WantedBy=timers.target

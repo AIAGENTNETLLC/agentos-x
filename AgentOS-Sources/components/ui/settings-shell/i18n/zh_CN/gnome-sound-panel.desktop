@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Sound
+Name[zh_CN]=声音
+Comment=Sound
+Comment[zh_CN]=声音
+Exec=gnome-control-center sound
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=sound

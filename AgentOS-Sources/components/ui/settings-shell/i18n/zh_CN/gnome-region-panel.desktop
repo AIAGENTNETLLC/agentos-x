@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Region & Language
+Name[zh_CN]=区域与语言
+Comment=Region & Language
+Comment[zh_CN]=区域与语言
+Exec=gnome-control-center system region
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;

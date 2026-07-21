@@ -1,0 +1,9 @@
+[Unit]
+Description=AgentOS OTA discover (check signed CDN for system updates)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/agentos-ota-discover
+# user session env for notify-send is injected by systemd --user

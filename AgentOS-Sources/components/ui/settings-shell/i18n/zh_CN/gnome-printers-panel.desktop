@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Printers
+Name[zh_CN]=打印机
+Comment=Printers
+Comment[zh_CN]=打印机
+Exec=gnome-control-center printers
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=printers

@@ -1,0 +1,18 @@
+{
+  "package_id": "org.agentnet.agentos-x.system-notify.ui",
+  "version": "1.0.0",
+  "name": "系统通知",
+  "name_en": "System Notify",
+  "kind": "ui",
+  "component_class": "system-ui",
+  "channel": "stable",
+  "os": ["agentos-x-desktop", "ubuntu-24.04"],
+  "description": "Desktop UI for agentx system notify bus: toast, center, deeplink to OTA panel. Subscribes API only.",
+  "vendor": "AIAGENTNET LLC",
+  "baseline": "SPEC_AgentOS_X_系统通知总线_云端到机_2026-07-20",
+  "depends": { "runtime": ["agentx-api"] },
+  "surfaces": {
+    "human": "agentos-system-notify",
+    "agent": "agentx notify *"
+  }
+}

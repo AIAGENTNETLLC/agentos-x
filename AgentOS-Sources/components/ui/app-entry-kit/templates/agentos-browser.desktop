@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Web Browser
+Name[zh_CN]=浏览器
+Comment=Web Browser
+Comment[zh_CN]=浏览器
+Exec=agentos-browser %U
+Icon=agentos-browser
+Terminal=false
+Categories=Network;WebBrowser;
+StartupNotify=true
+Keywords=web;浏览器;

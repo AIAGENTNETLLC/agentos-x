@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[zh_CN]=文件
+Comment=Browse and manage files
+Comment[zh_CN]=浏览和管理文件
+Exec=nautilus --new-window %U
+Icon=agentos-files
+# Prefer AgentOS icon if present
+Terminal=false
+Categories=Utility;Core;FileManager;GNOME;GTK;
+MimeType=inode/directory;application/x-gnome-saved-search;
+StartupNotify=true
+StartupWMClass=org.gnome.Nautilus
+X-GNOME-UsesNotifications=true
+Keywords=folder;manager;explore;disk;filesystem;文件;文件夹;

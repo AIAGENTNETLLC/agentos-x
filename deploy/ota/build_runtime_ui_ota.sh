@@ -8,18 +8,17 @@ set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)"
 VERSION="${VERSION:-1.3.4}"
 BUILD="${BUILD:-2026071914}"
-# Sources 真源（REPO_NAV 2026-07 · AgentOS X/ 摆放 · 独立仓）：
-#   本机优先: /Users/kentlee/project/AgentOS X/AgentOS-Sources
-#   宇:       /srv/agentnet-data/src/AgentOS-Sources*
-#   旧路径仅 fallback
+# Sources 真源（2026-07-21 · 并入 agentos-x · 无独立仓）：
+#   本机: …/agentos-x/AgentOS-Sources（或 symlink AgentOS X/AgentOS-Sources）
+#   宇:   /srv/agentnet-data/src/agentos-x/AgentOS-Sources
+#   旧独立路径仅兼容 fallback
 if [ -z "${AGENTOS_SOURCES:-}" ]; then
   for _src in \
+    "$(cd "$SELF/../.." && pwd)/AgentOS-Sources" \
+    "/Users/kentlee/project/AgentOS X/agentos-x/AgentOS-Sources" \
     "/Users/kentlee/project/AgentOS X/AgentOS-Sources" \
-    "/srv/agentnet-data/src/AgentOS-Sources" \
-    "/srv/agentnet-data/src/AgentOS-Sources-ota" \
-    "$HOME/github-company/AgentOS-Sources" \
-    "/Users/kentlee/github-company/AgentOS-Sources" \
-    "/Users/kentlee/project/AgentOS-Sources"
+    "/srv/agentnet-data/src/agentos-x/AgentOS-Sources" \
+    "/srv/agentnet-data/src/AgentOS-Sources"
   do
     if [ -d "$_src/components/ui" ]; then
       AGENTOS_SOURCES="$_src"
@@ -29,9 +28,9 @@ if [ -z "${AGENTOS_SOURCES:-}" ]; then
 fi
 if [ -z "${AGENTOS_SOURCES:-}" ] || [ ! -d "$AGENTOS_SOURCES/components/ui" ]; then
   echo "ERR: AgentOS-Sources UI missing at ${AGENTOS_SOURCES:-<unset>}" >&2
-  echo "  expected (REPO_NAV): /Users/kentlee/project/AgentOS X/AgentOS-Sources" >&2
-  echo "  or Yu:               /srv/agentnet-data/src/AgentOS-Sources" >&2
-  echo "  or override:         AGENTOS_SOURCES=/path bash $0" >&2
+  echo "  expected in-tree: …/agentos-x/AgentOS-Sources" >&2
+  echo "  or Yu:            /srv/agentnet-data/src/agentos-x/AgentOS-Sources" >&2
+  echo "  or override:      AGENTOS_SOURCES=/path bash $0" >&2
   exit 1
 fi
 echo "  AGENTOS_SOURCES=$AGENTOS_SOURCES"

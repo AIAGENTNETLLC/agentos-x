@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Network
+Name[zh_CN]=网络
+Comment=Network
+Comment[zh_CN]=网络
+Exec=gnome-control-center network
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=network

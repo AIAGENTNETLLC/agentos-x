@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""AgentOS · 已安装应用（Applications）浏览器.
+
+类 macOS「应用程序」/ Launchpad：浏览本机已注册桌面应用并启动。
+真源 = FreeDesktop .desktop（Gio.AppInfo），不是外部包管理器，也不是 AGPK 市场。
+
+用法:
+  agentos-applications              # GUI
+  agentos-applications --list-json  # agent / CLI 列表
+  agentos-applications --launch ID  # 按 desktop-id 启动
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+ICON_MAP_PATHS = (
+    Path("/usr/share/agentos-x/ui/icon-kit/ICON_MAP.json"),
+    Path(__file__).resolve().parent.parent / "ICON_MAP.json",
+    Path("/usr/share/agentos-x/ui/applications-browser/ICON_MAP.json"),
+)
+
+
+def _locale_zh() -> bool:
+    blob = " ".join(
+        [
+            os.environ.get("LANG", ""),
+            os.environ.get("LC_MESSAGES", ""),
+            os.environ.get("LANGUAGE", ""),
+        ]
+    ).lower()
+    return "zh" in blob
+
+
+def load_icon_map() -> dict:
+    for p in ICON_MAP_PATHS:
+        try:
+            if p.is_file():
+                return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+    return {}
+
+
+def resolve_icon_name(app_id: str, raw_icon: str, icon_map: dict) -> str:
+    by_id = icon_map.get("by_desktop_id") or {}
+    by_icon = icon_map.get("by_icon_name") or {}
+    if app_id and app_id in by_id:
+        return by_id[app_id]
+    if raw_icon and raw_icon in by_icon:
+        return by_icon[raw_icon]
+    # strip theme prefixes / sizes
+    if raw_icon:
+        return raw_icon
+    return "application-x-executable"
+
+
+def _categories(info) -> list[str]:
+    cats: list[str] = []
+    try:
+        # DesktopAppInfo
+        if hasattr(info, "get_categories") and info.get_categories():
+            cats = [c for c in info.get_categories().split(";") if c]
+    except Exception:
+        pass
+    return cats
+
+
+def _is_settings_noise(app_id: str, cats: list[str], hide_cat_prefixes: list[str]) -> bool:
+    aid = (app_id or "").lower()
+    if "panel.desktop" in aid or aid.startswith("gnome-") and aid.endswith("-panel.desktop"):
+        return True
+    if aid.startswith("org.gnome.settings") or "control-center" in aid:
+        return True
+    for c in cats:
+        for p in hide_cat_prefixes:
+            if c == p or c.startswith(p + ";") or c.startswith(p):
+                # PackageManager is product (software store) — keep
+                if c == "PackageManager" or "PackageManager" in cats:
+                    if p in ("System", "Settings"):
+                        continue
+                if p in ("Settings", "X-GNOME-Settings-Panel"):
+                    return True
+                if p == "System" and "PackageManager" not in cats and not aid.startswith("agentos-"):
+                    # drop pure System tools that are not product apps
+                    if not any(
+                        x in cats
+                        for x in (
+                            "Utility",
+                            "Network",
+                            "Office",
+                            "Development",
+                            "AudioVideo",
+                            "Game",
+                            "Graphics",
+                        )
+                    ):
+                        return True
+    return False
+
+
+def list_apps(include_hidden: bool = False, dedupe: bool = True) -> list[dict]:
+    """List installed desktop apps for product launcher (not Settings→Apps)."""
+    import gi
+
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio
+
+    icon_map = load_icon_map()
+    hide = set(icon_map.get("dedupe_hide_desktop_ids") or []) if dedupe else set()
+    prefer = set(icon_map.get("dedupe_prefer_desktop_ids") or []) if dedupe else set()
+    hide_cat_prefixes = list(icon_map.get("hide_category_prefixes") or ["X-GNOME-Settings-Panel", "Settings"])
+
+    apps: list[dict] = []
+    for info in Gio.AppInfo.get_all():
+        try:
+            app_id = info.get_id() or ""
+            if dedupe and app_id in hide:
+                continue
+            if not include_hidden:
+                if info.get_nodisplay() or info.get_is_hidden():
+                    continue
+                if hasattr(info, "should_show") and not info.should_show():
+                    continue
+            cats = _categories(info)
+            # Product grid: hide GNOME settings panels & IME noise (unless --all)
+            if not include_hidden and _is_settings_noise(app_id, cats, hide_cat_prefixes):
+                if not app_id.startswith("agentos-") and app_id not in prefer:
+                    continue
+            name = info.get_display_name() or info.get_name() or app_id
+            desc = info.get_description() or ""
+            exec_ = ""
+            if hasattr(info, "get_commandline"):
+                exec_ = info.get_commandline() or ""
+            raw_icon = ""
+            icon = info.get_icon()
+            if icon is not None and hasattr(icon, "to_string"):
+                raw_icon = icon.to_string() or ""
+            # GThemedIcon may be "name1 name2"
+            if raw_icon and " " in raw_icon and not raw_icon.startswith("/"):
+                raw_icon = raw_icon.split()[0]
+            icon_name = resolve_icon_name(app_id, raw_icon, icon_map)
+            apps.append(
+                {
+                    "id": app_id,
+                    "name": name,
+                    "description": desc,
+                    "exec": exec_,
+                    "icon": icon_name,
+                    "icon_raw": raw_icon,
+                    "filename": info.get_filename() or "",
+                    "preferred": app_id in prefer or app_id.startswith("agentos-"),
+                    "categories": cats,
+                }
+            )
+        except Exception:
+            continue
+
+    if dedupe:
+        # Drop stock duplicates when AgentOS preferred exists for same basename exec or name
+        preferred_names = {a["name"].casefold() for a in apps if a.get("preferred")}
+        filtered = []
+        for a in apps:
+            if a.get("preferred") or a["id"] in prefer:
+                filtered.append(a)
+                continue
+            if a["id"].startswith("agentos-"):
+                filtered.append(a)
+                continue
+            # hide non-preferred if same display name as preferred AgentOS entry
+            if a["name"].casefold() in preferred_names and not a["id"].startswith("agentos-"):
+                if any(x.get("preferred") and x["name"].casefold() == a["name"].casefold() for x in apps):
+                    continue
+            filtered.append(a)
+        apps = filtered
+
+    # preferred / agentos first, then A–Z
+    apps.sort(key=lambda a: (0 if a.get("preferred") else 1, (a["name"] or "").casefold()))
+    return apps
+
+
+def launch_app(app_id: str) -> int:
+    import gi
+
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+
+    for info in Gio.AppInfo.get_all():
+        if (info.get_id() or "") == app_id or (info.get_id() or "") == app_id + ".desktop":
+            try:
+                info.launch([], None)
+                return 0
+            except GLib.Error as e:
+                print(f"launch failed: {e}", file=sys.stderr)
+                return 1
+    if app_id.endswith(".desktop") or "/" in app_id:
+        path = app_id
+        if not os.path.isabs(path):
+            for base in (
+                "/usr/share/applications",
+                "/usr/local/share/applications",
+                os.path.expanduser("~/.local/share/applications"),
+            ):
+                cand = os.path.join(base, os.path.basename(path))
+                if os.path.isfile(cand):
+                    path = cand
+                    break
+        info = Gio.DesktopAppInfo.new_from_filename(path)
+        if info:
+            info.launch([], None)
+            return 0
+    print(f"app not found: {app_id}", file=sys.stderr)
+    return 2
+
+
+def load_pixbuf_for_icon(icon_name: str, pixel_size: int = 64):
+    """Resolve themed / file icons to GdkPixbuf at consistent size."""
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gtk, Gdk, GdkPixbuf
+
+    if not icon_name:
+        icon_name = "application-x-executable"
+
+    # absolute path
+    if icon_name.startswith("/") and os.path.isfile(icon_name):
+        try:
+            return GdkPixbuf.Pixbuf.new_from_file_at_size(icon_name, pixel_size, pixel_size)
+        except Exception:
+            pass
+
+    theme = Gtk.IconTheme.get_default()
+    # try direct name, then without .desktop suffix noise
+    candidates = [icon_name]
+    if icon_name.endswith(".desktop"):
+        candidates.append(icon_name[: -len(".desktop")])
+    # common hicolor path fallback
+    for name in candidates:
+        try:
+            if theme.has_icon(name):
+                info = theme.lookup_icon(name, pixel_size, 0)
+                if info:
+                    path = info.get_filename()
+                    if path and os.path.isfile(path):
+                        return GdkPixbuf.Pixbuf.new_from_file_at_size(path, pixel_size, pixel_size)
+                pb = theme.load_icon(name, pixel_size, 0)
+                if pb:
+                    return pb
+        except Exception:
+            continue
+
+    # filesystem fallback under hicolor
+    for size in (128, 64, 256, 48, 512):
+        p = f"/usr/share/icons/hicolor/{size}x{size}/apps/{icon_name}.png"
+        if os.path.isfile(p):
+            try:
+                return GdkPixbuf.Pixbuf.new_from_file_at_size(p, pixel_size, pixel_size)
+            except Exception:
+                pass
+
+    try:
+        return theme.load_icon("application-x-executable", pixel_size, 0)
+    except Exception:
+        return None
+
+
+def run_gui() -> int:
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gtk, Gdk, GLib, Pango
+
+    zh = _locale_zh()
+    title = "应用程序" if zh else "Applications"
+    search_ph = "搜索已安装的应用…" if zh else "Search installed apps…"
+    empty_msg = "没有匹配的应用" if zh else "No matching apps"
+    all_apps = list_apps(include_hidden=False, dedupe=True)
+
+    win = Gtk.Window(title=title)
+    win.set_default_size(920, 680)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    win.connect("destroy", Gtk.main_quit)
+
+    css = b"""
+    window { background: #1D1D1F; }
+    entry { min-height: 36px; }
+    .app-tile { border-radius: 14px; padding: 10px; }
+    .app-tile:hover { background: alpha(#ffffff, 0.08); }
+    .app-name { color: #E8E8ED; font-size: 12px; }
+    .header-title { color: #E8E8ED; font-size: 18px; font-weight: bold; }
+    .count-label { color: #A1A1A6; font-size: 12px; }
+    """
+    provider = Gtk.CssProvider()
+    provider.load_from_data(css)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+
+    root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+    win.add(root)
+
+    header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    header.set_margin_top(16)
+    header.set_margin_bottom(8)
+    header.set_margin_start(20)
+    header.set_margin_end(20)
+    title_l = Gtk.Label(label=title)
+    title_l.get_style_context().add_class("header-title")
+    title_l.set_halign(Gtk.Align.START)
+    header.pack_start(title_l, False, False, 0)
+
+    search = Gtk.SearchEntry()
+    search.set_placeholder_text(search_ph)
+    header.pack_start(search, False, False, 0)
+
+    count_l = Gtk.Label()
+    count_l.get_style_context().add_class("count-label")
+    count_l.set_halign(Gtk.Align.START)
+    header.pack_start(count_l, False, False, 0)
+    root.pack_start(header, False, False, 0)
+
+    scrolled = Gtk.ScrolledWindow()
+    scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    root.pack_start(scrolled, True, True, 0)
+
+    flow = Gtk.FlowBox()
+    flow.set_valign(Gtk.Align.START)
+    flow.set_max_children_per_line(8)
+    flow.set_min_children_per_line(2)
+    flow.set_selection_mode(Gtk.SelectionMode.NONE)
+    flow.set_homogeneous(True)
+    flow.set_margin_start(12)
+    flow.set_margin_end(12)
+    flow.set_margin_bottom(16)
+    flow.set_column_spacing(6)
+    flow.set_row_spacing(6)
+    scrolled.add(flow)
+
+    def make_tile(app: dict) -> Gtk.Button:
+        btn = Gtk.Button()
+        btn.set_relief(Gtk.ReliefStyle.NONE)
+        btn.get_style_context().add_class("app-tile")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_halign(Gtk.Align.CENTER)
+        box.set_valign(Gtk.Align.CENTER)
+
+        img = Gtk.Image()
+        pb = load_pixbuf_for_icon(app.get("icon") or "", 64)
+        if pb is not None:
+            img.set_from_pixbuf(pb)
+        else:
+            img.set_from_icon_name("application-x-executable", Gtk.IconSize.DIALOG)
+        img.set_pixel_size(64)
+        box.pack_start(img, False, False, 0)
+
+        lab = Gtk.Label(label=app["name"])
+        lab.get_style_context().add_class("app-name")
+        lab.set_ellipsize(Pango.EllipsizeMode.END)
+        lab.set_max_width_chars(12)
+        lab.set_lines(2)
+        lab.set_line_wrap(True)
+        lab.set_justify(Gtk.Justification.CENTER)
+        box.pack_start(lab, False, False, 0)
+        btn.add(box)
+
+        def on_click(_b, aid=app["id"], fn=app.get("filename") or ""):
+            key = aid or fn
+            if key:
+                GLib.idle_add(lambda: launch_app(key) or False)
+
+        btn.connect("clicked", on_click)
+        btn.set_tooltip_text(app.get("description") or app["name"])
+        return btn
+
+    def rebuild(filter_text: str = "") -> None:
+        for child in flow.get_children():
+            flow.remove(child)
+        q = (filter_text or "").strip().casefold()
+        n = 0
+        for app in all_apps:
+            if q:
+                blob = f"{app['name']} {app.get('description','')} {app.get('id','')}".casefold()
+                if q not in blob:
+                    continue
+            flow.add(make_tile(app))
+            n += 1
+        if n == 0:
+            empty = Gtk.Label(label=empty_msg)
+            empty.get_style_context().add_class("count-label")
+            flow.add(empty)
+        count_l.set_text(
+            (f"共 {n} 个应用" if zh else f"{n} apps")
+            + (f" · 筛选自 {len(all_apps)}" if q and zh else (f" · of {len(all_apps)}" if q else ""))
+        )
+        flow.show_all()
+
+    search.connect("search-changed", lambda e: rebuild(e.get_text()))
+    rebuild()
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="AgentOS installed applications browser")
+    p.add_argument("--list-json", action="store_true", help="List installed apps as JSON")
+    p.add_argument("--include-hidden", action="store_true", help="Include NoDisplay apps")
+    p.add_argument("--no-dedupe", action="store_true", help="Do not hide stock duplicates")
+    p.add_argument("--launch", metavar="DESKTOP_ID", help="Launch app by desktop id")
+    args = p.parse_args(argv)
+
+    if args.launch:
+        return launch_app(args.launch)
+    if args.list_json:
+        apps = list_apps(include_hidden=args.include_hidden, dedupe=not args.no_dedupe)
+        json.dump({"count": len(apps), "apps": apps}, sys.stdout, ensure_ascii=False, indent=2)
+        print()
+        return 0
+    return run_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

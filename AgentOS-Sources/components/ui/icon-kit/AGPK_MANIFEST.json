@@ -1,0 +1,41 @@
+{
+  "package_id": "org.agentnet.agentos-x.ui.icon-kit",
+  "version": "0.2.0",
+  "name": "AgentOS UI icon kit",
+  "kind": "ui-component",
+  "component_class": "system-ui",
+  "channel": "stable",
+  "os": ["agentos-x-desktop", "ubuntu-24.04"],
+  "description": "0.2.0 rich foundation: full product hicolor set (18 names × 5 sizes), ICON_MAP for Dock/Applications, brand field #24272C + accent #3DF59A",
+  "vendor": "AIAGENTNET LLC",
+  "baseline": "AgentOS Desktop base (24.04) + GNOME 46 · Brand Pack · system via OTA",
+  "not_from_scratch": true,
+  "icons": [
+    "agentos-agentx",
+    "agentos-talk",
+    "agentos-talk-chat",
+    "agentos-im",
+    "agentos-applications",
+    "agentos-files",
+    "agentos-browser",
+    "agentos-settings",
+    "agentos-term",
+    "agentos-forgejo",
+    "agentos-install",
+    "agentos-software",
+    "agentos-llm-config",
+    "agentos-system-update",
+    "agentos-desktop",
+    "agentos-control-center"
+  ],
+  "sizes": [48, 64, 128, 256, 512],
+  "consumers": [
+    "app-entry-kit",
+    "applications-browser",
+    "software-manager",
+    "agentx-llm-config",
+    "settings-panel-system-ota",
+    "dock-agentos"
+  ],
+  "regenerate": "python3 scripts/generate_icons.py (requires Pillow + brand/derived/mark-flat-512.png)"
+}

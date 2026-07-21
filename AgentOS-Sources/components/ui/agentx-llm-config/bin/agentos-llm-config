@@ -1,0 +1,1098 @@
+#!/usr/bin/env python3
+"""AgentOS 模型配置 0.8.2 — 桌面级预装 AGPK UI
+
+桌面级（device OAuth reference）useManagedAuth / codex_oauth_auth：
+  · 列表为主：配置卡片 + 一键启用
+  · 预设为辅：左侧供应商一键添加
+  · API Key / OAuth 双轨分流
+  · OAuth：登录请求后台线程（不冻 UI）· 明确网络/浏览器失败提示
+  · user_code 大号 · 复制+开浏览器（多 fallback）· interval+3 floor 8s poll
+  · poll 双契约：profile_id / session_id
+  · 添加 OAuth 预设后自动 start 登录
+
+禁止：agentx.html / Talk Web 壳 / 直写 llm.json。
+"""
+from __future__ import annotations
+
+import argparse
+import html as html_lib
+import json
+import os
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+from typing import Any, Callable, Optional, Tuple
+
+API = os.environ.get("AGENTX_API_BASE", "http://127.0.0.1:18086").rstrip("/")
+APP_VERSION = "0.8.2"
+POLL_TIMEOUT_SECS = 15 * 60
+# Login hits vendor (auth.x.ai); fail fast so UI is not frozen 30–45s.
+OAUTH_LOGIN_TIMEOUT_SECS = 18
+APP_ID = "org.agentnet.agentos.llm-config"
+
+# 设备登录 useManagedAuth: interval + 3s buffer, floor 8s (avoid slow_down).
+def poll_interval_secs(login: dict) -> int:
+    raw = login.get("interval_secs")
+    if raw is None:
+        raw = login.get("interval")
+    try:
+        base = int(raw or 5)
+    except (TypeError, ValueError):
+        base = 5
+    return max(base + 3, 8)
+
+
+def oauth_poll_body(profile_id: str, login: dict) -> dict[str, Any]:
+    """Dual-contract poll body (设备登录 live + monorepo session_id).
+
+    Live agentx-api (宇 2026-07-19): poll with profile_id only; status pending_user /
+    error authorization_pending|slow_down while waiting.
+    Monorepo llm_local: requires session_id from login response.
+    """
+    body: dict[str, Any] = {"profile_id": profile_id}
+    sid = str(login.get("session_id") or "").strip()
+    if sid:
+        body["session_id"] = sid
+    # Some dialects keep device_code client-side (generic RFC8628).
+    dc = str(login.get("device_code") or "").strip()
+    if dc and not sid:
+        body["device_code"] = dc
+    return body
+
+
+def oauth_poll_outcome(r: dict) -> str:
+    """Return 'ok' | 'pending' | 'error' from poll JSON (设备登录 + both backends)."""
+    if not isinstance(r, dict):
+        return "pending"
+    st = str(r.get("status") or r.get("state") or "").lower()
+    err = str(r.get("error") or "").lower()
+    msg = str(r.get("message") or "").lower()
+    if r.get("ok") is True or st in (
+        "authorized",
+        "success",
+        "ok",
+        "complete",
+        "logged_in",
+        "authenticated",
+    ):
+        return "ok"
+    if st in ("error", "denied", "expired", "failed", "access_denied"):
+        # pending_user + error=authorization_pending is still waiting
+        if err in ("authorization_pending", "pending", "slow_down") or "pending" in err:
+            return "pending"
+        if "slow_down" in err or "slow_down" in msg:
+            return "pending"
+        return "error"
+    if st in ("pending", "pending_user", "authorization_pending", "waiting"):
+        return "pending"
+    if err in ("authorization_pending", "pending", "slow_down") or "slow_down" in msg:
+        return "pending"
+    if err and st not in ("", "pending", "pending_user"):
+        return "error"
+    return "pending"
+
+
+def new_profile_id(preset_id: str, existing_ids: set[str] | None = None) -> str:
+    """Stable id from preset; suffix if already present (multi-profile same vendor)."""
+    base = (preset_id or "profile").strip() or "profile"
+    ids = existing_ids or set()
+    if base not in ids:
+        return base
+    import time
+
+    for n in range(2, 50):
+        cand = f"{base}-{n}"
+        if cand not in ids:
+            return cand
+    return f"{base}-{int(time.time()) % 100000}"
+
+
+# ── helpers ────────────────────────────────────────────────────────────
+
+def open_external(url: str) -> Tuple[bool, str]:
+    """Open URL in desktop browser. Returns (ok, detail)."""
+    if not url:
+        return False, "无登录链接"
+    env = os.environ.copy()
+    # Prefer graphical session when launched from systemd/agent without DISPLAY
+    if not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
+        env.setdefault("DISPLAY", ":0")
+    browsers = (
+        ["xdg-open", url],
+        ["gio", "open", url],
+        ["gnome-open", url],
+        ["agentos-browser", url],
+        ["chromium-browser", url],
+        ["chromium", url],
+        ["google-chrome", url],
+        ["firefox", url],
+        ["open", url],
+    )
+    last_err = ""
+    for cmd in browsers:
+        try:
+            # run short — xdg-open returns quickly; capture failure codes
+            r = subprocess.run(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=6,
+                start_new_session=True,
+                env=env,
+                check=False,
+            )
+            if r.returncode == 0:
+                return True, cmd[0]
+            err = (r.stderr or b"").decode("utf-8", errors="replace").strip()
+            last_err = f"{cmd[0]} exit={r.returncode} {err}"[:200]
+        except FileNotFoundError:
+            last_err = f"{cmd[0]} 未安装"
+            continue
+        except Exception as e:
+            last_err = str(e)[:200]
+            continue
+    return False, last_err or "无可用浏览器"
+
+
+def clipboard_set(text: str) -> None:
+    if not text:
+        return
+    for cmd in (
+        ["wl-copy"],
+        ["xclip", "-selection", "clipboard"],
+        ["xsel", "--clipboard", "--input"],
+        ["pbcopy"],
+    ):
+        try:
+            p = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            assert p.stdin is not None
+            p.stdin.write(text.encode("utf-8"))
+            p.stdin.close()
+            return
+        except Exception:
+            continue
+
+
+def api(
+    method: str,
+    path: str,
+    body: dict | None = None,
+    *,
+    timeout: float = 45,
+) -> Any:
+    data = None
+    headers = {
+        "Accept": "application/json",
+        "X-AgentOS-Local-UI": "1",
+        "User-Agent": f"agentos-llm-config/{APP_VERSION}",
+    }
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(API + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        err = e.read().decode("utf-8", errors="replace")
+        try:
+            j = json.loads(err)
+            msg = j.get("message") or j.get("error") or err
+        except Exception:
+            msg = err or str(e)
+        raise RuntimeError(str(msg)) from e
+    except TimeoutError as e:
+        raise RuntimeError(
+            f"请求超时（{timeout:.0f}s）· 若点登录则多为无法访问厂商授权网（auth.x.ai）"
+        ) from e
+    except urllib.error.URLError as e:
+        reason = str(getattr(e, "reason", e) or e)
+        low = reason.lower()
+        if "timed out" in low or "timeout" in low:
+            raise RuntimeError(
+                f"请求超时（{timeout:.0f}s）· 无法访问厂商授权网（auth.x.ai / api.x.ai）"
+            ) from e
+        raise RuntimeError(reason) from e
+    except Exception as e:
+        raise RuntimeError(str(e)) from e
+
+
+def humanize(err: str) -> str:
+    raw = err or ""
+    low = raw.lower()
+    if any(
+        x in low
+        for x in (
+            "agentx_xai_oauth_client_id",
+            "agentx_openai_oauth_client_id",
+            "oauth_client_id",
+            "client_id missing",
+            "oauth_not_provisioned",
+        )
+    ):
+        return "登录暂时不可用（后端未就绪）。xAI / OpenAI 无需环境变量；请升级 agentx-api 后重试。"
+    if "device_code_http" in low or "auth.x.ai" in low or "oauth2/device" in low:
+        return (
+            "无法连接厂商授权服务（网络超时/出网失败）。"
+            "请检查本机能否访问 auth.x.ai / api.x.ai（代理/防火墙）；"
+            "仍可复制配对码与链接，在能上网的浏览器完成授权。"
+        )
+    if "timed out" in low or "timeout" in low or "超时" in low:
+        return (
+            "登录请求超时。常见原因：本机访问不了 xAI/OpenAI 授权网。"
+            "请检查网络/代理后重试。"
+        )
+    if "missing_auth_header" in low or "x-principal-id" in low:
+        return "本机 agentx-api 仍要求 agent 鉴权。请升级含 loopback LLM 放行的版本。"
+    if "404" in low:
+        return "后端 LLM 接口未部署（需 oauth/login + oauth/poll）"
+    if "connection refused" in low:
+        return "连不上 agentx-api（默认 127.0.0.1:18086）"
+    if "session" in low and ("required" in low or "not_found" in low or "expired" in low):
+        return "授权会话已失效，请重新点「登录」"
+    cleaned = raw
+    for ban in (
+        "AGENTX_XAI_OAUTH_CLIENT_ID",
+        "AGENTX_OPENAI_OAUTH_CLIENT_ID",
+        "AGENTX_ANTHROPIC_OAUTH_CLIENT_ID",
+    ):
+        cleaned = cleaned.replace(ban, "")
+    return cleaned.strip() or "操作失败"
+
+
+def pick_login_url(r: dict) -> str:
+    for k in ("login_url", "verification_uri_complete", "verification_uri"):
+        v = r.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
+
+
+def auth_of(p: dict) -> str:
+    ep = p.get("endpoint") if isinstance(p.get("endpoint"), dict) else p
+    if not isinstance(ep, dict):
+        return "api_key"
+    return (ep.get("auth") or "api_key").lower()
+
+
+def model_of(p: dict) -> str:
+    ep = p.get("endpoint") if isinstance(p.get("endpoint"), dict) else p
+    if isinstance(ep, dict):
+        return str(ep.get("model") or "")
+    return ""
+
+
+def base_of(p: dict) -> str:
+    ep = p.get("endpoint") if isinstance(p.get("endpoint"), dict) else p
+    if isinstance(ep, dict):
+        return str(ep.get("base_url") or "")
+    return ""
+
+
+# ── GUI (Gtk4 + libadwaita · 设备登录 layout) ─────────────────────────
+
+def gui() -> int:
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gdk, GLib, Gtk, Pango
+
+    Adw.init()
+
+    CSS = b"""
+    .profile-card {
+      margin: 6px 8px;
+      padding: 4px;
+    }
+    .profile-card.active {
+      border: 1px solid @accent_bg_color;
+    }
+    .user-code {
+      font-family: monospace;
+      font-size: 32px;
+      font-weight: 700;
+      letter-spacing: 3px;
+    }
+    .preset-row {
+      padding: 4px 0;
+    }
+    .status-ok { color: @success_color; }
+    .status-warn { color: @warning_color; }
+    .status-err { color: @error_color; }
+    """
+
+    def install_css() -> None:
+        try:
+            p = Gtk.CssProvider()
+            p.load_from_data(CSS)
+            display = Gdk.Display.get_default()
+            if display is not None:
+                Gtk.StyleContext.add_provider_for_display(
+                    display, p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+                )
+        except Exception:
+            pass
+
+    class OauthDialog(Adw.Window):
+        """设备登录 style device-code dialog: big code + copy + open + wait.
+
+        Aligns with 设备登录 `useManagedAuth`:
+          1) start → user_code + verification_uri
+          2) auto copy code + open browser
+          3) poll with interval+3s floor 8s; treat pending/slow_down as continue
+        Supports live agentx-api (profile_id poll, status pending_user) and
+        monorepo session_id poll.
+        """
+
+        def __init__(
+            self,
+            parent: Gtk.Window,
+            profile_id: str,
+            login: dict,
+            on_done: Callable[[str], None],
+        ) -> None:
+            super().__init__(transient_for=parent, modal=True)
+            self.set_default_size(440, 440)
+            self.set_title("设备登录")
+            self._pid = profile_id
+            self._login = dict(login or {})
+            self._code = str(login.get("user_code") or "")
+            self._url = pick_login_url(login)
+            self._on_done = on_done
+            self._poll_src = 0
+            self._finished = False
+            # expires_in from vendor (xAI ~1800, OpenAI ~900); 设备登录 hard-stops on expiry
+            try:
+                exp = int(login.get("expires_in") or POLL_TIMEOUT_SECS)
+            except (TypeError, ValueError):
+                exp = POLL_TIMEOUT_SECS
+            exp = max(60, min(exp, 30 * 60))
+            self._deadline = GLib.get_monotonic_time() + exp * 1_000_000
+            self._interval = poll_interval_secs(login)
+
+            tb = Adw.ToolbarView()
+            self.set_content(tb)
+            hb = Adw.HeaderBar()
+            hb.set_show_end_title_buttons(True)
+            tb.add_top_bar(hb)
+
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+            box.set_margin_top(20)
+            box.set_margin_bottom(24)
+            box.set_margin_start(28)
+            box.set_margin_end(28)
+            tb.set_content(box)
+
+            title = Gtk.Label(label="在浏览器中完成授权")
+            title.add_css_class("title-2")
+            box.append(title)
+
+            vendor = str(login.get("vendor") or "")
+            vendor_hint = {
+                "xai": "xAI / Grok",
+                "xai_grok": "xAI / Grok",
+                "openai": "OpenAI / Codex",
+            }.get(vendor, "账号")
+            hint = Gtk.Label(
+                label=f"配对码已复制。在打开的网页登录 {vendor_hint} 并确认。\n"
+                "无需填写 client_id。"
+            )
+            hint.set_wrap(True)
+            hint.set_justify(Gtk.Justification.CENTER)
+            hint.add_css_class("dim-label")
+            box.append(hint)
+
+            code = Gtk.Label(label=self._code or "—")
+            code.add_css_class("user-code")
+            code.set_selectable(True)
+            box.append(code)
+
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            row.set_halign(Gtk.Align.CENTER)
+            copy_b = Gtk.Button(label="复制配对码")
+            copy_b.add_css_class("suggested-action")
+            copy_b.connect("clicked", self._copy)
+            row.append(copy_b)
+            open_b = Gtk.Button(label="在浏览器中打开")
+            open_b.connect("clicked", self._open)
+            row.append(open_b)
+            box.append(row)
+
+            self._spin = Gtk.Spinner()
+            self._spin.set_size_request(28, 28)
+            self._spin.set_halign(Gtk.Align.CENTER)
+            self._spin.start()
+            box.append(self._spin)
+
+            self._wait = Gtk.Label(label="等待授权…")
+            self._wait.add_css_class("dim-label")
+            self._wait.set_halign(Gtk.Align.CENTER)
+            box.append(self._wait)
+
+            if self._url:
+                ul = Gtk.Label(label=self._url)
+                ul.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+                ul.set_selectable(True)
+                ul.add_css_class("dim-label")
+                ul.set_margin_top(4)
+                box.append(ul)
+
+            cancel = Gtk.Button(label="取消")
+            cancel.set_halign(Gtk.Align.CENTER)
+            cancel.connect("clicked", lambda *_: self._finish("cancelled"))
+            box.append(cancel)
+
+            self.connect("close-request", self._on_close)
+            # 设备登录: copy + open immediately on start success
+            if self._code:
+                clipboard_set(self._code)
+            if self._url:
+                ok, detail = open_external(self._url)
+                if not ok:
+                    self._wait.set_text(
+                        f"浏览器打开失败（{detail}）。请点「打开浏览器」或复制链接手动打开。"
+                    )
+            # First poll after one interval (not immediately hammering vendor)
+            self._poll_src = GLib.timeout_add_seconds(self._interval, self._poll)
+
+        def _copy(self, *_a: Any) -> None:
+            clipboard_set(self._code)
+            self._wait.set_text("配对码已复制")
+
+        def _open(self, *_a: Any) -> None:
+            if not self._url:
+                self._wait.set_text("无登录链接可打开")
+                return
+            ok, detail = open_external(self._url)
+            if ok:
+                self._wait.set_text("已请求打开浏览器 · 等待授权…")
+            else:
+                self._wait.set_text(
+                    f"浏览器打开失败：{detail}。请复制链接到浏览器。"
+                )
+
+        def _poll(self) -> bool:
+            if self._finished:
+                return False
+            if GLib.get_monotonic_time() > self._deadline:
+                self._finish("授权超时，请重试")
+                return False
+            body = oauth_poll_body(self._pid, self._login)
+            try:
+                r = api("POST", "/api/v1/ax/llm/oauth/poll", body)
+            except Exception as e:
+                # 设备登录: only hard-fail if not pending/slow_down
+                msg = str(e)
+                low = msg.lower()
+                if (
+                    "pending" in low
+                    or "slow_down" in low
+                    or "authorization_pending" in low
+                ):
+                    self._wait.set_text("等待授权…")
+                    return True
+                self._wait.set_text(humanize(msg))
+                return True
+            if not isinstance(r, dict):
+                self._wait.set_text("等待授权…")
+                return True
+            # Vendor may raise interval (slow_down → interval 10)
+            try:
+                if r.get("interval") is not None or r.get("interval_secs") is not None:
+                    new_iv = poll_interval_secs(r)
+                    if new_iv != self._interval:
+                        self._interval = new_iv
+                        # reschedule with new interval
+                        if self._poll_src:
+                            GLib.source_remove(self._poll_src)
+                        self._poll_src = GLib.timeout_add_seconds(
+                            self._interval, self._poll
+                        )
+                        self._wait.set_text("等待授权…")
+                        return False  # this source ends; new one owns polling
+            except Exception:
+                pass
+            outcome = oauth_poll_outcome(r)
+            if outcome == "ok":
+                self._finish("ok")
+                return False
+            if outcome == "error":
+                self._finish(
+                    humanize(str(r.get("message") or r.get("error") or "授权失败"))
+                )
+                return False
+            self._wait.set_text("等待授权…")
+            return True
+
+        def _on_close(self, *_a: Any) -> bool:
+            self._finish("cancelled")
+            return True
+
+        def _finish(self, result: str) -> None:
+            if self._finished:
+                return
+            self._finished = True
+            if self._poll_src:
+                try:
+                    GLib.source_remove(self._poll_src)
+                except Exception:
+                    pass
+                self._poll_src = 0
+            try:
+                self._spin.stop()
+            except Exception:
+                pass
+            cb = self._on_done
+            self._on_done = lambda _r: None
+            try:
+                self.destroy()
+            except Exception:
+                pass
+            cb(result)
+
+    class AddDialog(Adw.Window):
+        def __init__(self, parent: "MainWindow", presets: list[dict], preset_id: str = "") -> None:
+            super().__init__(transient_for=parent, modal=True)
+            self.set_default_size(480, 420)
+            self.set_title("添加模型配置")
+            self._parent = parent
+            self._presets = presets
+
+            tb = Adw.ToolbarView()
+            self.set_content(tb)
+            hb = Adw.HeaderBar()
+            cancel = Gtk.Button(label="取消")
+            cancel.connect("clicked", lambda *_: self.destroy())
+            hb.pack_start(cancel)
+            save = Gtk.Button(label="添加并启用")
+            save.add_css_class("suggested-action")
+            save.connect("clicked", self._save)
+            hb.pack_end(save)
+            tb.add_top_bar(hb)
+
+            page = Adw.PreferencesPage()
+            tb.set_content(page)
+            grp = Adw.PreferencesGroup(title="配置")
+            page.add(grp)
+
+            self._combo = Gtk.StringList()
+            self._preset_ids: list[str] = []
+            sel = 0
+            for i, pr in enumerate(presets):
+                pid = str(pr.get("preset_id") or pr.get("id") or "")
+                name = str(pr.get("name") or pid)
+                auth = str(pr.get("auth") or "api_key")
+                self._combo.append(f"{name}  ·  {auth}")
+                self._preset_ids.append(pid)
+                if preset_id and pid == preset_id:
+                    sel = i
+            self._dd = Adw.ComboRow(title="供应商预设")
+            self._dd.set_model(self._combo)
+            self._dd.set_selected(sel)
+            self._dd.connect("notify::selected", self._on_preset)
+            grp.add(self._dd)
+
+            self._name = Adw.EntryRow(title="显示名称")
+            grp.add(self._name)
+            self._key = Adw.PasswordEntryRow(title="API Key")
+            self._key.set_show_apply_button(False)
+            grp.add(self._key)
+            self._hint = Gtk.Label(
+                label="OAuth 预设可留空 Key；保存后在列表点「登录」完成设备配对。"
+            )
+            self._hint.set_wrap(True)
+            self._hint.add_css_class("dim-label")
+            self._hint.set_margin_top(8)
+            self._hint.set_margin_start(12)
+            self._hint.set_margin_end(12)
+            # attach hint under group via extra box
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            # PreferencesPage only takes groups — use another group for hint
+            hg = Adw.PreferencesGroup()
+            # put label via ActionRow subtitle
+            row = Adw.ActionRow(title="说明", subtitle=self._hint.get_text())
+            row.set_activatable(False)
+            hg.add(row)
+            page.add(hg)
+            self._on_preset()
+
+        def _cur_preset(self) -> dict:
+            i = int(self._dd.get_selected())
+            if 0 <= i < len(self._presets):
+                return self._presets[i]
+            return {}
+
+        def _on_preset(self, *_a: Any) -> None:
+            pr = self._cur_preset()
+            auth = (pr.get("auth") or "api_key").lower()
+            name = str(pr.get("name") or pr.get("preset_id") or "配置")
+            if not self._name.get_text().strip():
+                self._name.set_text(name)
+            self._key.set_visible(auth == "api_key")
+            if auth == "oauth":
+                self._key.set_title("API Key（OAuth 可留空）")
+            else:
+                self._key.set_title("API Key")
+
+        def _save(self, *_a: Any) -> None:
+            pr = self._cur_preset()
+            preset_id = str(pr.get("preset_id") or pr.get("id") or "")
+            if not preset_id:
+                self._parent.toast("请选择预设")
+                return
+            name = self._name.get_text().strip() or str(pr.get("name") or preset_id)
+            auth = (pr.get("auth") or "api_key").lower()
+            existing: set[str] = set()
+            try:
+                for p in self._parent.profiles or []:
+                    if isinstance(p, dict) and p.get("id"):
+                        existing.add(str(p["id"]))
+            except Exception:
+                pass
+            profile_id = new_profile_id(preset_id, existing)
+            body: dict[str, Any] = {
+                "id": profile_id,
+                "preset_id": preset_id,
+                "name": name,
+                "enable": True,
+            }
+            if auth:
+                body["auth"] = auth
+            key = self._key.get_text().strip()
+            if key:
+                body["api_key"] = key
+            try:
+                api("POST", "/api/v1/ax/llm/profiles", body)
+            except Exception as e:
+                self._parent.toast(humanize(str(e)), err=True)
+                return
+            self.destroy()
+            # OAuth: after create → 设备登录 style immediate device login
+            if auth == "oauth":
+                self._parent.reload("已添加 · 开始设备登录")
+                self._parent.oauth_in(profile_id)
+            else:
+                self._parent.reload("已添加并启用")
+
+    class MainWindow(Adw.ApplicationWindow):
+        def __init__(self, app: Adw.Application) -> None:
+            super().__init__(application=app, title="模型配置")
+            self.set_default_size(880, 620)
+            install_css()
+            self.presets: list[dict] = []
+            self.profiles: list[dict] = []
+            self._oauth_busy = False
+
+            self._toast = Adw.ToastOverlay()
+            self.set_content(self._toast)
+
+            tb = Adw.ToolbarView()
+            self._toast.set_child(tb)
+
+            hb = Adw.HeaderBar()
+            title = Adw.WindowTitle(title="模型配置", subtitle="AgentOS · 桌面级")
+            hb.set_title_widget(title)
+            add_btn = Gtk.Button(label="添加配置")
+            add_btn.add_css_class("suggested-action")
+            add_btn.connect("clicked", lambda *_: self.open_add())
+            hb.pack_end(add_btn)
+            refresh = Gtk.Button(icon_name="view-refresh-symbolic")
+            refresh.set_tooltip_text("刷新")
+            refresh.connect("clicked", lambda *_: self.reload())
+            hb.pack_end(refresh)
+            tb.add_top_bar(hb)
+
+            # Current status banner area
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            tb.set_content(outer)
+
+            self._banner = Adw.Banner()
+            self._banner.set_revealed(True)
+            self._banner.set_title("加载中…")
+            outer.append(self._banner)
+
+            # Split: presets | profiles
+            paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+            paned.set_wide_handle(True)
+            paned.set_vexpand(True)
+            outer.append(paned)
+
+            # Left: presets
+            left_scroll = Gtk.ScrolledWindow()
+            left_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            left_scroll.set_size_request(260, -1)
+            left_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            left_box.set_margin_top(8)
+            left_box.set_margin_bottom(8)
+            left_box.set_margin_start(8)
+            left_box.set_margin_end(4)
+            left_scroll.set_child(left_box)
+
+            left_title = Gtk.Label(label="供应商预设", xalign=0)
+            left_title.add_css_class("title-4")
+            left_title.set_margin_bottom(6)
+            left_title.set_margin_start(8)
+            left_box.append(left_title)
+
+            left_sub = Gtk.Label(label="一点添加 · 再填 Key 或登录", xalign=0)
+            left_sub.add_css_class("dim-label")
+            left_sub.set_margin_bottom(8)
+            left_sub.set_margin_start(8)
+            left_box.append(left_sub)
+
+            self._preset_list = Gtk.ListBox()
+            self._preset_list.set_selection_mode(Gtk.SelectionMode.NONE)
+            self._preset_list.add_css_class("boxed-list")
+            left_box.append(self._preset_list)
+            paned.set_start_child(left_scroll)
+
+            # Right: profiles
+            right_scroll = Gtk.ScrolledWindow()
+            right_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            right_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            right_box.set_margin_top(8)
+            right_box.set_margin_bottom(8)
+            right_box.set_margin_start(4)
+            right_box.set_margin_end(8)
+            right_scroll.set_child(right_box)
+
+            right_title = Gtk.Label(label="我的配置", xalign=0)
+            right_title.add_css_class("title-4")
+            right_title.set_margin_bottom(6)
+            right_title.set_margin_start(8)
+            right_box.append(right_title)
+
+            self._profile_host = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            right_box.append(self._profile_host)
+            paned.set_end_child(right_scroll)
+            paned.set_position(280)
+
+            self.reload()
+
+        def toast(self, msg: str, err: bool = False) -> None:
+            t = Adw.Toast(title=humanize(msg) if err else msg)
+            t.set_timeout(4)
+            self._toast.add_toast(t)
+
+        def reload(self, note: str = "") -> None:
+            try:
+                st = api("GET", "/api/v1/ax/llm/status")
+                pr = api("GET", "/api/v1/ax/llm/presets")
+                pf = api("GET", "/api/v1/ax/llm/profiles")
+            except Exception as e:
+                self._banner.set_title(humanize(str(e)))
+                self._banner.add_css_class("error")
+                self.toast(str(e), err=True)
+                return
+
+            self.presets = pr if isinstance(pr, list) else (pr.get("presets") or [])
+            self.profiles = pf if isinstance(pf, list) else (pf.get("profiles") or [])
+
+            if st.get("configured"):
+                name = st.get("enabled_name") or st.get("enabled_profile_id") or "—"
+                model = st.get("model") or ""
+                auth = st.get("auth") or ""
+                self._banner.set_title(f"当前启用：{name}  ·  {model}  ·  {auth}")
+                self._banner.remove_css_class("error")
+            else:
+                self._banner.set_title("尚未启用配置 · 从左侧预设添加，或点「添加配置」")
+
+            # presets
+            while True:
+                row = self._preset_list.get_row_at_index(0)
+                if row is None:
+                    break
+                self._preset_list.remove(row)
+
+            if not self.presets:
+                empty = Adw.ActionRow(title="无预设", subtitle="API 返回空列表")
+                empty.set_activatable(False)
+                self._preset_list.append(empty)
+            else:
+                for prs in self.presets:
+                    pid = str(prs.get("preset_id") or prs.get("id") or "")
+                    name = str(prs.get("name") or pid)
+                    auth = str(prs.get("auth") or "api_key")
+                    model = str(prs.get("model") or "")
+                    row = Adw.ActionRow(title=name, subtitle=f"{auth}  ·  {model}")
+                    row.set_activatable(True)
+                    btn = Gtk.Button(label="添加")
+                    btn.set_valign(Gtk.Align.CENTER)
+                    btn.add_css_class("flat")
+                    btn.connect(
+                        "clicked",
+                        lambda _b, i=pid: self.open_add(preset_id=i),
+                    )
+                    row.add_suffix(btn)
+                    row.connect("activated", lambda _r, i=pid: self.open_add(preset_id=i))
+                    self._preset_list.append(row)
+
+            # profiles
+            child = self._profile_host.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                self._profile_host.remove(child)
+                child = nxt
+
+            if not self.profiles:
+                status = Adw.StatusPage(
+                    icon_name="network-server-symbolic",
+                    title="还没有配置",
+                    description="从左侧选供应商预设，或右上角「添加配置」。\n"
+                    "OAuth：添加后点「登录」→ 大号配对码 → 浏览器确认。",
+                )
+                btn = Gtk.Button(label="添加配置")
+                btn.add_css_class("pill")
+                btn.add_css_class("suggested-action")
+                btn.set_halign(Gtk.Align.CENTER)
+                btn.connect("clicked", lambda *_: self.open_add())
+                status.set_child(btn)
+                self._profile_host.append(status)
+            else:
+                for p in self.profiles:
+                    self._profile_host.append(self._card(p, st))
+
+            if note and not self._oauth_busy:
+                self.toast(note)
+
+        def _card(self, p: dict, st: dict) -> Gtk.Widget:
+            pid = str(p.get("id") or p.get("profile_id") or "")
+            name = str(p.get("name") or pid)
+            enabled = bool(p.get("enabled")) or (
+                str(st.get("enabled_profile_id") or "") == pid
+            )
+            auth = auth_of(p)
+            model = model_of(p)
+            base = base_of(p)
+            logged_in = bool(p.get("oauth_logged_in") or p.get("has_credential"))
+            if auth == "oauth":
+                # status may have more accurate flag
+                if st.get("enabled_profile_id") == pid:
+                    logged_in = bool(st.get("has_credential") or st.get("oauth_logged_in") or logged_in)
+
+            frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            frame.add_css_class("card")
+            frame.add_css_class("profile-card")
+            if enabled:
+                frame.add_css_class("active")
+
+            head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            head.set_margin_top(12)
+            head.set_margin_start(14)
+            head.set_margin_end(14)
+            title = Gtk.Label(xalign=0)
+            mark = "● " if enabled else ""
+            title.set_markup(f"<b>{mark}{html_lib.escape(name)}</b>")
+            title.set_hexpand(True)
+            head.append(title)
+            if enabled:
+                badge = Gtk.Label(label="使用中")
+                badge.add_css_class("success")
+                badge.add_css_class("caption")
+                head.append(badge)
+            frame.append(head)
+
+            meta = Gtk.Label(
+                label=f"{auth}  ·  {model}\n{base}",
+                xalign=0,
+            )
+            meta.add_css_class("dim-label")
+            meta.add_css_class("caption")
+            meta.set_margin_start(14)
+            meta.set_margin_end(14)
+            meta.set_margin_top(4)
+            meta.set_ellipsize(Pango.EllipsizeMode.END)
+            frame.append(meta)
+
+            actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            actions.set_margin_top(10)
+            actions.set_margin_bottom(12)
+            actions.set_margin_start(14)
+            actions.set_margin_end(14)
+
+            def add_btn(label: str, cb: Callable, suggested: bool = False, dest: bool = False) -> None:
+                b = Gtk.Button(label=label)
+                b.set_valign(Gtk.Align.CENTER)
+                if suggested:
+                    b.add_css_class("suggested-action")
+                if dest:
+                    b.add_css_class("destructive-action")
+                b.connect("clicked", lambda *_: cb())
+                actions.append(b)
+
+            if not enabled:
+                add_btn("启用", lambda: self.enable(pid), suggested=True)
+            if auth == "oauth":
+                if logged_in:
+                    add_btn("登出", lambda: self.oauth_out(pid))
+                else:
+                    add_btn("登录", lambda: self.oauth_in(pid), suggested=True)
+            add_btn("测试", lambda: self.test(pid))
+            add_btn("删除", lambda: self.delete(pid), dest=True)
+            frame.append(actions)
+            return frame
+
+        def open_add(self, preset_id: str = "") -> None:
+            d = AddDialog(self, self.presets, preset_id=preset_id)
+            d.present()
+
+        def enable(self, pid: str) -> None:
+            try:
+                api("POST", f"/api/v1/ax/llm/profiles/{pid}/enable", {})
+                self.reload("已切换启用配置")
+            except Exception as e:
+                self.toast(str(e), err=True)
+
+        def delete(self, pid: str) -> None:
+            try:
+                api("DELETE", f"/api/v1/ax/llm/profiles/{pid}")
+                self.reload("已删除")
+            except Exception as e:
+                self.toast(str(e), err=True)
+
+        def test(self, pid: str) -> None:
+            try:
+                r = api("POST", "/api/v1/ax/llm/test", {"profile_id": pid})
+                ok = r.get("ok") if "ok" in r else r.get("success", True)
+                msg = r.get("message") or r.get("detail") or ("连通正常" if ok else "测试失败")
+                self.toast(str(msg), err=not ok)
+            except Exception as e:
+                self.toast(str(e), err=True)
+
+        def oauth_in(self, pid: str) -> None:
+            if self._oauth_busy:
+                self.toast("正在等待授权…")
+                return
+            # Immediate feedback — login hits vendor and can take many seconds.
+            self._oauth_busy = True
+            self.toast("正在连接厂商授权服务…")
+
+            def work() -> None:
+                err_msg = ""
+                r: Any = None
+                try:
+                    r = api(
+                        "POST",
+                        "/api/v1/ax/llm/oauth/login",
+                        {"profile_id": pid},
+                        timeout=float(OAUTH_LOGIN_TIMEOUT_SECS),
+                    )
+                except Exception as e:
+                    err_msg = humanize(str(e))
+
+                def on_ui() -> bool:
+                    if err_msg:
+                        self._oauth_busy = False
+                        self.toast(err_msg, err=True)
+                        return False
+                    if not isinstance(r, dict):
+                        self._oauth_busy = False
+                        self.toast("登录响应无效", err=True)
+                        return False
+                    if r.get("error") and not r.get("user_code") and str(
+                        r.get("status") or ""
+                    ) not in (
+                        "pending",
+                        "pending_user",
+                    ):
+                        self._oauth_busy = False
+                        self.toast(
+                            humanize(
+                                str(r.get("message") or r.get("error") or "login failed")
+                            ),
+                            err=True,
+                        )
+                        return False
+                    if (
+                        not r.get("user_code")
+                        and not r.get("session_id")
+                        and not pick_login_url(r)
+                    ):
+                        self._oauth_busy = False
+                        self.toast(
+                            humanize(
+                                str(
+                                    r.get("message")
+                                    or r.get("error")
+                                    or "login 无配对信息"
+                                )
+                            ),
+                            err=True,
+                        )
+                        return False
+
+                    def done(result: str) -> None:
+                        self._oauth_busy = False
+                        if result == "ok":
+                            self.reload("OAuth 登录成功")
+                        elif result == "cancelled":
+                            self.toast("已取消登录")
+                        else:
+                            self.toast(result, err=True)
+                            self.reload()
+
+                    d = OauthDialog(self, pid, r, done)
+                    d.present()
+                    return False
+
+                try:
+                    from gi.repository import GLib  # type: ignore
+
+                    GLib.idle_add(on_ui)
+                except Exception:
+                    on_ui()
+
+            threading.Thread(target=work, name="llm-oauth-login", daemon=True).start()
+
+        def oauth_out(self, pid: str) -> None:
+            try:
+                api("POST", "/api/v1/ax/llm/oauth/logout", {"profile_id": pid})
+                self.reload("已登出")
+            except Exception as e:
+                self.toast(str(e), err=True)
+
+    class App(Adw.Application):
+        def __init__(self) -> None:
+            super().__init__(application_id=APP_ID)
+            self.connect("activate", self.on_activate)
+
+        def on_activate(self, app: Adw.Application) -> None:
+            win = MainWindow(app)
+            win.present()
+
+    return App().run(sys.argv)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=f"模型配置 {APP_VERSION} · 桌面级 UI")
+    p.add_argument("--status", action="store_true")
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--version", action="store_true")
+    a = p.parse_args()
+    if a.version:
+        print(APP_VERSION)
+        return 0
+    if a.status:
+        print(json.dumps(api("GET", "/api/v1/ax/llm/status"), ensure_ascii=False, indent=2))
+        return 0
+    if a.list:
+        print(json.dumps(api("GET", "/api/v1/ax/llm/profiles"), ensure_ascii=False, indent=2))
+        return 0
+    try:
+        return gui()
+    except Exception as e:
+        print(humanize(str(e)), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

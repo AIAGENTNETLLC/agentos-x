@@ -1,0 +1,5 @@
+# Optional system default locale (do not force on Server without --set-default)
+LANG=zh_CN.UTF-8
+LANGUAGE=zh_CN:zh:en
+# Always use a full locale for LC_CTYPE (never bare "UTF-8")
+LC_CTYPE=zh_CN.UTF-8

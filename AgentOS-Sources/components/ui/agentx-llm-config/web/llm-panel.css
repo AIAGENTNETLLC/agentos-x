@@ -1,0 +1,191 @@
+/* AgentX LLM panel · list-first (list-first) · AgentOS tokens */
+.llm-status {
+  border: 1px solid rgba(61, 245, 154, 0.25);
+  background: rgba(61, 245, 154, 0.08);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--dim, #86868B);
+}
+.llm-status strong {
+  color: var(--accent, #3DF59A);
+  font-size: 13px;
+  display: block;
+  margin-bottom: 4px;
+}
+.llm-toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.llm-toolbar select,
+.llm-form input,
+.llm-form select {
+  width: 100%;
+  background: var(--bg0, #0C0B0A);
+  border: 1px solid var(--line, #3A3A3C);
+  color: var(--text, #F5F5F7);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.llm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.llm-card {
+  border: 1px solid var(--line, #3A3A3C);
+  background: var(--panel2, #2C2C2E);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  align-items: start;
+}
+.llm-card.enabled {
+  border-color: rgba(61, 245, 154, 0.45);
+  box-shadow: 0 0 0 1px rgba(61, 245, 154, 0.12);
+}
+.llm-card .title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text, #F5F5F7);
+}
+.llm-card .meta {
+  font-size: 11px;
+  color: var(--dim, #86868B);
+  margin-top: 4px;
+  line-height: 1.4;
+  word-break: break-all;
+}
+.llm-badge {
+  display: inline-block;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  margin-right: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--dim, #86868B);
+}
+.llm-badge.on {
+  background: rgba(61, 245, 154, 0.2);
+  color: var(--accent, #3DF59A);
+}
+.llm-card .actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 72px;
+}
+.llm-card .actions button,
+.llm-toolbar button,
+.llm-form button {
+  border: 0;
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  background: var(--line, #3A3A3C);
+  color: var(--text, #F5F5F7);
+}
+.llm-card .actions button.primary,
+.llm-toolbar button.primary,
+.llm-form button.primary {
+  background: var(--accent, #3DF59A);
+  color: var(--accent-ink, #0C0B0A);
+  font-weight: 600;
+}
+.llm-card .actions button.danger {
+  background: rgba(239, 111, 44, 0.25);
+  color: #ffb48a;
+}
+.llm-form {
+  border-top: 1px solid var(--line, #3A3A3C);
+  padding-top: 12px;
+  margin-top: 4px;
+}
+.llm-form h3 {
+  font-size: 13px;
+  margin-bottom: 8px;
+  color: var(--text, #F5F5F7);
+}
+.llm-form label {
+  display: block;
+  font-size: 11px;
+  color: var(--dim, #86868B);
+  margin: 6px 0 4px;
+}
+.llm-form .row-btns {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.llm-form.hidden { display: none; }
+.llm-empty {
+  font-size: 12px;
+  color: var(--dim, #86868B);
+  padding: 16px 8px;
+  text-align: center;
+}
+.llm-fb {
+  font-size: 12px;
+  color: var(--dim, #86868B);
+  min-height: 1.2em;
+  margin-top: 8px;
+}
+.llm-oauth-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 16px;
+}
+.llm-oauth-mask.hidden { display: none; }
+.llm-oauth-card {
+  width: min(420px, 100%);
+  background: var(--panel2, #2C2C2E);
+  border: 1px solid var(--line, #3A3A3C);
+  border-radius: 14px;
+  padding: 16px 18px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+.llm-oauth-card h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  color: var(--text, #F5F5F7);
+}
+.llm-oauth-card .meta {
+  font-size: 12px;
+  color: var(--dim, #86868B);
+  margin: 4px 0;
+  line-height: 1.4;
+}
+.llm-oauth-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: var(--accent, #3DF59A);
+  margin: 6px 0 10px;
+  user-select: all;
+  word-break: break-all;
+}
+.llm-oauth-url {
+  font-size: 12px;
+  color: #0a84ff;
+  word-break: break-all;
+  line-height: 1.4;
+  margin: 0 0 8px;
+  user-select: all;
+}

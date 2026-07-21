@@ -1,0 +1,5 @@
+# Build artifacts (pack-all-ui.sh)
+dist/
+*.tar.gz
+*.tar.gz.sha256
+.DS_Store

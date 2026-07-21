@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+# 设置侧栏：电源与睡眠（含空闲不挂起；改 GNOME sleep-inactive + 说明）
+Name=Power & Sleep
+Name[zh_CN]=电源与睡眠
+Comment=Power, sleep and automatic suspend
+Comment[zh_CN]=电源、睡眠与自动挂起（空闲不挂起为 AgentOS 默认）
+Exec=gnome-control-center power
+Icon=preferences-system-power-symbolic
+Terminal=false
+# 面板桌面文件：侧栏通过 X-GNOME-Settings-Panel 发现；NoDisplay 避免应用网格重复图标
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=power
+Keywords=suspend;sleep;battery;电源;睡眠;挂起;

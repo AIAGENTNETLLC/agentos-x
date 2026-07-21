@@ -9,9 +9,10 @@ AgentOS X 的全部开发从此在本仓进行，不再回 monorepo。
 > 真源 monorepo：`delivery/SOP_AgentOS_X_OTA与ISO同源同步_2026-07-18.md`（若本仓在 monorepo 外，仍以 monorepo delivery 为准）。  
 > 🔴 **每次开发强制技能**：monorepo `.grok/skills/agentnet-system-dev-flow/SKILL.md`（`/agentnet-system-dev-flow`）— **任何升级只走公开 OTA** · **验证完宇回退** · 禁未批准现机落地。  
 > 🔴 **分工（kent 2026-07-19）**：本仓 **系统服务 / OTA / bake / runtime / API** 为主开发面；**Desktop UI** 交 UI 工程师。落地即 **commit + push**（`main` → Forgejo），禁止堆未推改动。  
-> 🔴 **UI 元库真源（kent 2026-07-19 · monorepo clone）**  
-> **优先** `/Users/kentlee/project/AgentOS-Sources`（agent monorepo 嵌套 clone · 推公司 GitHub）；**等价** `/Users/kentlee/github-company/AgentOS-Sources`。  
-> 系统 OTA 打 Desktop UI **必须**从上述路径之一打包；Forgejo = mirror RO。**路径/范围不明先问 kent。**  
+> 🔴 **UI 元库（kent 2026-07-21 · 并入本仓）**  
+> **规范**：本仓 **`AgentOS-Sources/`**（in-tree · 无独立 git）。  
+> 兼容 symlink：`AgentOS X/AgentOS-Sources` → 本仓该目录。宇：`/srv/agentnet-data/src/agentos-x/AgentOS-Sources`。  
+> tip = 本仓 Forgejo **`agentnet/agentos-x`**。禁止再开独立 Sources 仓。  
 
 本仓有公开远端（GitHub）。**只准公开：使用说明 + 故障排查指南**（`docs/` 下中英文档）。
 内部设计稿、架构决策、契约对账、施工方案、工作记忆、delivery gate 报告——**一律不进本仓、不外暴露**。
@@ -36,10 +37,9 @@ AgentOS X 的全部开发从此在本仓进行，不再回 monorepo。
 
 ## 提交纪律
 
-commit 只 stage 自己改动的文件；宇上 build 前先确认在 main。推送到两个远端：
-- GitHub `AIAGENTNETLLC/agentos-x`（公开·release/分发）
-- Forge（内部镜像）
-分支 main-only。
+commit 只 stage 自己改动的文件；宇上 build 前先确认在 main。  
+**只 push 宇 Forgejo** `agentnet/agentos-x`（`origin` / `forge`）。  
+分支 main-only。Sources 改动随本仓 tip，**不**单独 push。
 
 ## 国内构建避坑
 

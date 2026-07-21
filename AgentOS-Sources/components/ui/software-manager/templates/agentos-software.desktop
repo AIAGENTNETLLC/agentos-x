@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Software
+Name[zh_CN]=软件
+Comment=Install software from AGPK market (App Store equivalent)
+Comment[zh_CN]=从 AGPK 包市场安装软件（对标 App Store；不是 apt / Ubuntu Software / 设置→应用）
+Exec=agentos-software
+Icon=agentos-software
+Terminal=false
+# Utility so it shows in product launcher; PackageManager = store role
+Categories=Utility;PackageManager;GNOME;GTK;
+StartupNotify=true
+Keywords=agpk;market;install;software;商店;软件;装包;

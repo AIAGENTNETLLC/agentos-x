@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Mobile Network
+Name[zh_CN]=移动网络
+Comment=Mobile Network
+Comment[zh_CN]=移动网络
+Exec=gnome-control-center wwan
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=wwan

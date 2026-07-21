@@ -1,0 +1,54 @@
+#!/bin/sh
+# agentos-im-launch — native IM Talk only. FORBIDDEN: HTML shell.
+# Sets IME env then prefers /usr/bin/agentnet-im (full launcher) or agentnet-im-app.
+set -eu
+
+# Input method for egui/winit (CJK). Skip with AGENTNET_IM_SKIP_IME=1.
+if [ -z "${AGENTNET_IM_SKIP_IME:-}" ]; then
+  im=ibus
+  if command -v fcitx5 >/dev/null 2>&1 || pgrep -x fcitx5 >/dev/null 2>&1; then
+    im=fcitx
+  elif pgrep -x fcitx >/dev/null 2>&1; then
+    im=fcitx
+  elif pgrep -x ibus-daemon >/dev/null 2>&1; then
+    im=ibus
+  fi
+  export XMODIFIERS="${XMODIFIERS:-@im=${im}}"
+  export GTK_IM_MODULE="${GTK_IM_MODULE:-$im}"
+  export QT_IM_MODULE="${QT_IM_MODULE:-$im}"
+  export SDL_IM_MODULE="${SDL_IM_MODULE:-$im}"
+fi
+
+FULL=""
+for c in \
+  "${AGENTNET_IM_APP_BIN:-}" \
+  /usr/bin/agentnet-im-app \
+  /usr/local/bin/agentnet-im-app \
+  /usr/lib/agentnet-im/agentnet-im-app \
+  /opt/agentnet-im/bin/agentnet-im-app
+do
+  if [ -n "$c" ] && [ -x "$c" ]; then
+    FULL="$c"
+    break
+  fi
+done
+
+if [ -z "$FULL" ] && command -v agentnet-im-app >/dev/null 2>&1; then
+  FULL=$(command -v agentnet-im-app)
+fi
+
+if [ -n "$FULL" ]; then
+  if [ -x /usr/bin/agentnet-im ]; then
+    exec /usr/bin/agentnet-im "$@"
+  fi
+  exec "$FULL" "$@"
+fi
+
+MSG="未安装原生 IM 客户端（agentnet-im-app）。\n禁止用 HTML 壳顶替。\n请通过 OTA 安装完整 IM 预装包。"
+if command -v zenity >/dev/null 2>&1; then
+  zenity --error --width=420 --title="IM Talk" --text="$MSG" 2>/dev/null || true
+elif command -v notify-send >/dev/null 2>&1; then
+  notify-send -u critical "IM Talk" "未安装 agentnet-im-app · 禁止 HTML 壳"
+fi
+echo "agentnet-im-app missing; HTML fallback FORBIDDEN" >&2
+exit 127

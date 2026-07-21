@@ -1,0 +1,31 @@
+{
+  "package_id": "org.agentnet.agentos-x.ui.app-entry-kit",
+  "version": "0.4.2",
+  "name": "App entry & icon kit (AgentOS desktop launchers)",
+  "kind": "ui-component",
+  "component_class": "system-ui",
+  "channel": "stable",
+  "os": [
+    "agentos-x-desktop",
+    "ubuntu-24.04"
+  ],
+  "upstream": {
+    "project": "freedesktop desktop entries + AgentOS icons",
+    "entries": [
+      "agentos-files",
+      "agentos-applications",
+      "agentos-software",
+      "agentos-talk",
+      "agentos-settings",
+      "agentos-browser",
+      "agentos-im",
+      "agentos-term",
+      "agentos-llm-config"
+    ]
+  },
+  "description": "0.4.2: IM Talk Name + agentos-talk Icon; native agentos-im-launch; pairs icon-kit 0.2.0",
+  "vendor": "AIAGENTNET LLC",
+  "adaptation": "ADAPTATION.md",
+  "not_from_scratch": true,
+  "baseline": "AgentOS Desktop base (24.04) + GNOME 46 · system via OTA · software via market"
+}

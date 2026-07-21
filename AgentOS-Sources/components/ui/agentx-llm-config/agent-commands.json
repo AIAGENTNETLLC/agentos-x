@@ -1,0 +1,50 @@
+{
+  "schema": "agpk.agent-commands.v1",
+  "package_id": "org.agentnet.agentos-x.llm-config.ui",
+  "version": "0.7.0",
+  "commands": [
+    {
+      "id": "llm.config.open_ui",
+      "title": "Open LLM Config app",
+      "driver": {
+        "kind": "process",
+        "argv": [
+          "agentos-llm-config"
+        ]
+      }
+    },
+    {
+      "id": "llm.config.status",
+      "title": "LLM status via app CLI",
+      "driver": {
+        "kind": "process",
+        "argv": [
+          "agentos-llm-config",
+          "--status"
+        ]
+      }
+    },
+    {
+      "id": "llm.config.list",
+      "title": "List LLM profiles via app CLI",
+      "driver": {
+        "kind": "process",
+        "argv": [
+          "agentos-llm-config",
+          "--list"
+        ]
+      }
+    },
+    {
+      "id": "llm.config.version",
+      "title": "LLM Config UI version",
+      "driver": {
+        "kind": "process",
+        "argv": [
+          "agentos-llm-config",
+          "--version"
+        ]
+      }
+    }
+  ]
+}

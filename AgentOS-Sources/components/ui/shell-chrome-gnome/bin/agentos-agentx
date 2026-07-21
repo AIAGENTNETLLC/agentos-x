@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""AgentOS · agentos-agentx launcher.
+
+HTML Talk / AgentX WebKit shell FORBIDDEN
+(DECISION_禁止HTML_Talk壳_LLM配置走AGPK_UI预装_2026-07-19).
+
+Product path: open native IM (agentnet-im / agentos-im-launch).
+LLM config: agentos-llm-config (separate preinstalled app).
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+
+
+def _try_im() -> int:
+    for cmd in (
+        ["agentos-im-launch"],
+        ["agentnet-im"],
+        ["agentnet-im-app"],
+    ):
+        bin_path = shutil.which(cmd[0])
+        if not bin_path:
+            continue
+        try:
+            os.execvp(bin_path, [bin_path] + sys.argv[1:])
+        except OSError:
+            continue
+    return 127
+
+
+def _notify_missing() -> None:
+    msg = (
+        "未找到原生 IM 客户端（agentnet-im-app）。\n"
+        "禁止用 HTML Talk 壳（agentx.html / WebKit→18086）顶替。\n\n"
+        "· 对话：安装预装 IM 后从 Dock「IM」或「Talk」打开\n"
+        "· 模型配置：打开「模型配置」（agentos-llm-config）\n"
+    )
+    if shutil.which("zenity"):
+        subprocess.call(
+            [
+                "zenity",
+                "--error",
+                "--width=460",
+                "--title=Talk / AgentX",
+                f"--text={msg}",
+            ]
+        )
+    elif shutil.which("notify-send"):
+        subprocess.call(["notify-send", "-u", "critical", "Talk", msg[:180]])
+    print(msg, file=sys.stderr)
+
+
+def main() -> int:
+    rc = _try_im()
+    if rc != 127:
+        return rc
+    _notify_missing()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

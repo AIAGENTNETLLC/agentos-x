@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Bluetooth
+Name[zh_CN]=蓝牙
+Comment=Bluetooth
+Comment[zh_CN]=蓝牙
+Exec=gnome-control-center bluetooth
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=bluetooth

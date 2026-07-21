@@ -130,5 +130,31 @@ else
   fail=$((fail + 1))
 fi
 
+# data-disk workspace + shared apt cache are mandatory acceleration paths
+if grep -q 'WORK_DIR="${WORK_DIR:-/srv/agentnet-data/iso-bake/work/desktop}"' "$BUILD" \
+  && grep -q 'ISO_OUT:-/srv/agentnet-data/iso-bake/out/agentos-x-desktop.iso' "$BUILD"; then
+  echo "PASS data-disk workspace defaults"
+  pass=$((pass + 1))
+else
+  echo "FAIL Desktop workspace defaults are not on data disk" >&2
+  fail=$((fail + 1))
+fi
+if grep -q -- '--cache-dir="$AGENTOS_APT_ARCHIVES"' "$BUILD"; then
+  echo "PASS Desktop debootstrap shared cache-dir"
+  pass=$((pass + 1))
+else
+  echo "FAIL Desktop debootstrap missing shared cache-dir" >&2
+  fail=$((fail + 1))
+fi
+PREFLIGHT="$SELF/../../gates/preflight-desktop-iso-bake.sh"
+if grep -q 'shared apt A+C pool ready' "$PREFLIGHT" \
+  && grep -q 'shared apt A+C pool empty' "$PREFLIGHT"; then
+  echo "PASS preflight enforces seeded A+C pool"
+  pass=$((pass + 1))
+else
+  echo "FAIL preflight missing A+C seed gate" >&2
+  fail=$((fail + 1))
+fi
+
 echo "SUMMARY pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

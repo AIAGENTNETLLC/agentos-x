@@ -1,0 +1,12 @@
+# MUST NOT appear as user "system update" on AgentOS Desktop.
+# Product: no 外部包管理器 base-update narrative (kent 2026-07-19).
+# Sole entry: Settings → 系统更新 (AgentOS). Future package updates = AgentOS sources only.
+update-manager
+update-manager-core
+update-notifier
+software-properties-gtk
+ubuntu-release-upgrader-gtk
+gnome-software
+unattended-upgrades
+# apt binary may remain for AgentOS-owned sources later — never as Ubuntu Updater UX.
+# mask timers: apt-daily apt-daily-upgrade update-notifier-* unattended-upgrades

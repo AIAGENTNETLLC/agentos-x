@@ -1,0 +1,21 @@
+{
+  "package_id": "org.agentnet.agentos-x.ui.wallpaper-agentos",
+  "version": "0.5.0",
+  "name": "Wallpaper AgentOS",
+  "kind": "ui-component",
+  "component_class": "system-ui",
+  "channel": "stable",
+  "os": ["agentos-x-desktop", "ubuntu-24.04"],
+  "description": "Dual light/dark wallpapers; picture-uri + picture-uri-dark; Appearance panel list",
+  "vendor": "AIAGENTNET LLC",
+  "adaptation": "ADAPTATION.md",
+  "not_from_scratch": true,
+  "assets": [
+    "assets/agentos-default.svg",
+    "assets/agentos-light.svg"
+  ],
+  "gsettings": {
+    "picture-uri": "file:///usr/share/backgrounds/agentos/agentos-light.svg",
+    "picture-uri-dark": "file:///usr/share/backgrounds/agentos/agentos-default.svg"
+  }
+}

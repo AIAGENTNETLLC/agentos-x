@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Model Config
+Name[zh_CN]=模型配置
+Comment=LLM profiles · API Key / OAuth device login (AGPK preinstall UI)
+Comment[zh_CN]=模型配置 · API Key / OAuth 设备配对（系统预装，非 HTML）
+Exec=agentos-llm-config
+Icon=agentos-llm-config
+Terminal=false
+Categories=Settings;Utility;GNOME;GTK;
+StartupNotify=true
+Keywords=llm;model;oauth;ai;模型;配置;大模型;AgentX;

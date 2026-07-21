@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=App Defaults
+Name[zh_CN]=应用默认值
+Comment=Default applications and permissions
+Comment[zh_CN]=默认应用与权限（不是「应用程序」启动器，也不是软件市场）
+Exec=gnome-control-center applications
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=applications

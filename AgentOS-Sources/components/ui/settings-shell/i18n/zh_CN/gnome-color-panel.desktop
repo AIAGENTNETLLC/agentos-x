@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Color
+Name[zh_CN]=色彩
+Comment=Color
+Comment[zh_CN]=色彩
+Exec=gnome-control-center color
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=color

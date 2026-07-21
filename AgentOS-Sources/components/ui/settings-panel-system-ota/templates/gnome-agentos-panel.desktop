@@ -1,0 +1,16 @@
+[Desktop Entry]
+Name=System Update
+Name[zh_CN]=系统更新
+Comment=AgentOS signed system OTA
+Comment[zh_CN]=AgentOS 独立系统更新（签名 OTA）
+Exec=agentos-control-center agentos
+# Translators: Do NOT translate or transliterate this text (this is an icon file name)!
+Icon=agentos-system-update
+Terminal=false
+Type=Application
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;DesktopSettings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;
+OnlyShowIn=GNOME;Unity;
+Keywords=OTA;Upgrade;AgentOS;System;Update;系统更新;升级;
+X-GNOME-Settings-Panel=agentos

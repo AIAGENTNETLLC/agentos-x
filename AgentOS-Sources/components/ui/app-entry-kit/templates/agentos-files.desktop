@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[zh_CN]=文件
+Comment=Files
+Comment[zh_CN]=文件
+Exec=nautilus --new-window %U
+Icon=agentos-files
+Terminal=false
+Categories=Utility;Core;FileManager;GNOME;GTK;
+StartupNotify=true
+Keywords=folder;文件;

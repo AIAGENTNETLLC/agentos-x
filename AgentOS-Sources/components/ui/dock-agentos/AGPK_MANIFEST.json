@@ -1,0 +1,24 @@
+{
+  "package_id": "org.agentnet.agentos-x.ui.dock-agentos",
+  "version": "0.5.0",
+  "name": "Dock (Ubuntu Dock / Dash to Dock)",
+  "kind": "ui-component",
+  "component_class": "system-ui",
+  "channel": "stable",
+  "os": [
+    "agentos-x-desktop",
+    "ubuntu-24.04"
+  ],
+  "upstream": {
+    "project": "gnome-shell-extension-ubuntu-dock",
+    "also": "dash-to-dock",
+    "packages": [
+      "gnome-shell-extension-ubuntu-dock"
+    ]
+  },
+  "description": "Dock favorites 0.5.0 + llm-config pin + IM native; ban HTML Talk",
+  "vendor": "AIAGENTNET LLC",
+  "adaptation": "ADAPTATION.md",
+  "not_from_scratch": true,
+  "baseline": "AgentOS Desktop base (24.04) + GNOME 46 · system via OTA · software via market"
+}

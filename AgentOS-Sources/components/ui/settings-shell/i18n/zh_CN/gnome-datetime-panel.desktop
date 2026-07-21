@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Date & Time
+Name[zh_CN]=日期和时间
+Comment=Date & Time
+Comment[zh_CN]=日期和时间
+Exec=gnome-control-center system datetime
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;

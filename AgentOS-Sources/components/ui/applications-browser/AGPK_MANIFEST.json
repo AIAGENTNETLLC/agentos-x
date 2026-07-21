@@ -1,0 +1,20 @@
+{
+  "package_id": "org.agentnet.agentos-x.ui.applications-browser",
+  "version": "0.2.0",
+  "name": "Applications (installed apps browser)",
+  "kind": "ui-component",
+  "component_class": "system-ui",
+  "channel": "stable",
+  "os": [
+    "agentos-x-desktop",
+    "ubuntu-24.04"
+  ],
+  "description": "Installed apps launcher (macOS Applications). Dock pin #2. Not Settings→Apps. Filters settings/IME noise. · icon-kit 0.2.0 ICON_MAP",
+  "vendor": "AIAGENTNET LLC",
+  "baseline": "AgentOS Desktop base (24.04) + GNOME 46",
+  "not_from_scratch": true,
+  "upstream": {
+    "model": "FreeDesktop desktop entries + Gio.AppInfo (GNOME app grid)",
+    "not": "gnome-software / App Store package list"
+  }
+}

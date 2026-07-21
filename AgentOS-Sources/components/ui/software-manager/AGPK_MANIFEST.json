@@ -1,0 +1,22 @@
+{
+  "package_id": "org.agentnet.agentos-x.ui.software-manager",
+  "version": "0.2.0",
+  "name": "Software (AGPK market)",
+  "kind": "ui-component",
+  "component_class": "system-ui",
+  "channel": "stable",
+  "os": [
+    "agentos-x-desktop",
+    "ubuntu-24.04"
+  ],
+  "description": "Human GUI for AGPK install path: list-options / plan / install / list / remove via agentx agpk. Not apt. Not applications-browser. · Icon agentos-software from icon-kit 0.2.0",
+  "vendor": "AIAGENTNET LLC",
+  "depends_core": "agentx agpk (SPEC 装新软件服务面 A1–A10)",
+  "baseline": "Ubuntu 24.04 + GNOME 46",
+  "not_from_scratch": true,
+  "upstream": {
+    "cli": "agentx agpk",
+    "discovery": "AGPK_SHARE_SOURCES_URL / share …/agpk/sources",
+    "not": "gnome-software / apt / agentx market capability"
+  }
+}

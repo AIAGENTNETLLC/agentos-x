@@ -1,0 +1,59 @@
+#!/bin/sh
+# agentos-theme — light/dark switch + status (user session)
+# Sole path for AgentOS desktop color scheme; Appearance panel still works natively.
+set -eu
+HERE="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
+APPLY=""
+for c in \
+  /usr/share/agentos-x/ui/theme-yaru-agentos/apply.sh \
+  "$HERE/../apply.sh" \
+  "$HERE/apply.sh"
+do
+  if [ -f "$c" ]; then APPLY="$c"; break; fi
+done
+WP_APPLY=""
+for c in \
+  /usr/share/agentos-x/ui/wallpaper-agentos/apply.sh \
+  "$HERE/../../wallpaper-agentos/apply.sh"
+do
+  if [ -f "$c" ]; then WP_APPLY="$c"; break; fi
+done
+
+cmd="${1:-status}"
+case "$cmd" in
+  status|--status)
+    if command -v gsettings >/dev/null 2>&1; then
+      echo "color-scheme=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null || echo '?')"
+      echo "gtk-theme=$(gsettings get org.gnome.desktop.interface gtk-theme 2>/dev/null || echo '?')"
+      echo "icon-theme=$(gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null || echo '?')"
+      echo "accent-color=$(gsettings get org.gnome.desktop.interface accent-color 2>/dev/null || echo '?')"
+      echo "picture-uri=$(gsettings get org.gnome.desktop.background picture-uri 2>/dev/null || echo '?')"
+      echo "picture-uri-dark=$(gsettings get org.gnome.desktop.background picture-uri-dark 2>/dev/null || echo '?')"
+    else
+      echo "gsettings not available"
+      exit 1
+    fi
+    ;;
+  dark|prefer-dark)
+    [ -n "$APPLY" ] && sh "$APPLY" dark
+    [ -n "$WP_APPLY" ] && sh "$WP_APPLY" ensure || true
+    ;;
+  light|prefer-light)
+    [ -n "$APPLY" ] && sh "$APPLY" light
+    [ -n "$WP_APPLY" ] && sh "$WP_APPLY" ensure || true
+    ;;
+  toggle)
+    cur=$(gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null || echo "'prefer-dark'")
+    case "$cur" in
+      *prefer-light*|*default*) exec "$0" dark ;;
+      *) exec "$0" light ;;
+    esac
+    ;;
+  -h|--help|help)
+    echo "Usage: agentos-theme status|dark|light|toggle"
+    ;;
+  *)
+    echo "unknown: $cmd (status|dark|light|toggle)" >&2
+    exit 2
+    ;;
+esac

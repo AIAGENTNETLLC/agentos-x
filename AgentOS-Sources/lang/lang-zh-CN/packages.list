@@ -1,0 +1,26 @@
+# AgentOS X · 简体中文语言包（Ubuntu 24.04 noble）
+# 不替代系统 OTA；仅语言/字体/输入法底座。
+
+# ── 必需：翻译 + locale ──
+language-pack-zh-hans
+language-pack-zh-hans-base
+language-pack-gnome-zh-hans
+language-pack-gnome-zh-hans-base
+locales
+
+# ── 字体（CJK）──
+fonts-noto-cjk
+fonts-wqy-microhei
+fonts-droid-fallback
+
+# ── 输入法 ──
+ibus
+ibus-libpinyin
+ibus-gtk3
+
+# ── 可选重包（默认不装；install.sh 可用 AGENTOS_LANG_HEAVY=1）──
+# locales-all
+# fonts-noto-cjk-extra
+# fonts-wqy-zenhei
+# ibus-gtk4
+# language-selector-common

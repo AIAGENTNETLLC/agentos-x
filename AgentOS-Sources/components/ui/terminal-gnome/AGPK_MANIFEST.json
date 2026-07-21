@@ -1,0 +1,11 @@
+{
+  "package_id": "org.agentnet.agentos-x.ui.terminal-gnome",
+  "version": "0.3.1",
+  "name": "Terminal (GNOME Terminal)",
+  "kind": "ui-component",
+  "component_class": "system-ui",
+  "vendor": "AIAGENTNET LLC",
+  "not_from_scratch": true,
+  "baseline": "AgentOS Desktop base (24.04) + GNOME 46",
+  "description": "Terminal (GNOME Terminal) entry + dark defaults; agentos-term.desktop"
+}

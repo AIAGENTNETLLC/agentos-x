@@ -1,0 +1,131 @@
+{
+  "schema": "agentos.ui.ota.ui-wire.v1",
+  "version": "0.4.10",
+  "panel_id": "agentos",
+  "sole_human_entry": {
+    "path_zh": "设置 → 系统更新",
+    "exec": "agentos-control-center agentos",
+    "desktop": "gnome-agentos-panel.desktop",
+    "sole_button_label_zh": "更新",
+    "sole_button_id": "agentos_ota_apply_button",
+    "sole_handler": "on_agentos_ota_apply_clicked",
+    "forbidden_buttons": [
+      "agentos_ota_check_button",
+      "检查更新",
+      "立即升级",
+      "立即更新"
+    ]
+  },
+  "control_center": {
+    "exec": "agentos-control-center agentos",
+    "desktop": "gnome-agentos-panel.desktop",
+    "system_panel_ota_group": "hidden",
+    "overlay_ui": "overlay/cc-system-panel.ui",
+    "panel_ui_template": "templates/cc-agentos-panel.ui.template",
+    "widgets": [
+      "agentos_ota_group",
+      "agentos_ota_status_row",
+      "agentos_ota_progress_bar",
+      "agentos_ota_progress_row",
+      "agentos_ota_action_row",
+      "agentos_ota_apply_button"
+    ],
+    "handlers": [
+      "on_agentos_ota_apply_clicked"
+    ],
+    "ui_contract": {
+      "human_surface": "sole entry: one 更新 button (check+download+install via agentos-ota-apply); progress bar + short phase text",
+      "apply_must_not": [
+        "pkill control-center",
+        "fire-and-forget without progress",
+        "close panel before apply returns",
+        "show OTA buttons on System hub page",
+        "dump shell logs / sudo / paths into status subtitle",
+        "separate 检查更新 button",
+        "separate 立即升级 button"
+      ],
+      "apply_should": [
+        "spawn agentos-ota-apply async; keep panel open",
+        "poll agentos-ota-status every 1s until apply_state completed|failed",
+        "status_row.subtitle = human_message only",
+        "progress_bar.visible = progress_bar.visible; fraction = percent/100; text = human_message",
+        "on elevating: may show password dialog (pkexec/zenity); keep UI open",
+        "on completed/failed: hide or freeze bar; short human result"
+      ]
+    },
+    "note": "0.4.9 sole human action: only agentos_ota_apply_button. Dual check/apply buttons are FAIL."
+  },
+  "preferred_backend": "privileged-settings ota-apply via sudo -n path-limited NOPASSWD",
+  "elevation_probe": "sudo -n /usr/local/lib/agentos-x/privileged-settings nop",
+  "elevation_probe_forbidden": [
+    "sudo -n true"
+  ],
+  "elevation_order": [
+    "sudo -n /usr/local/lib/agentos-x/privileged-settings nop then ota-apply",
+    "pkexec privileged-settings (admin dialog)",
+    "zenity --password | sudo -S privileged-settings (password dialog fallback)",
+    "root direct"
+  ],
+  "check_order": [
+    "CDN latest.json (user, no elevation)",
+    "agentx-api /api/v1/ax/ota/check fallback"
+  ],
+  "endpoints": {
+    "status": "GET {AGENTX_API_BASE}/api/v1/ax/ota/status",
+    "check": "GET {AGENTX_API_BASE}/api/v1/ax/ota/check",
+    "apply": "POST {AGENTX_API_BASE}/api/v1/ax/ota/apply body={\"confirm\":true}"
+  },
+  "progress_file": "/tmp/agentos-ota-progress.json",
+  "status_shape": {
+    "apply_state": "idle|in_progress|completed|failed|blocked",
+    "phase": "idle|starting|checking|downloading|elevating|applying|completed|failed",
+    "percent": "0-100",
+    "human_message": "short Chinese/EN line for humans",
+    "message": "same as human_message (UI primary)",
+    "progress_bar": {
+      "visible": "bool",
+      "value": "0.0-1.0",
+      "percent": "0-100",
+      "text": "human_message",
+      "indeterminate": "bool optional"
+    },
+    "ui_mode": "progress_bar"
+  },
+  "defaults": {
+    "AGENTX_API_BASE": "http://127.0.0.1:18086",
+    "AGENTOS_OTA_BASE_URL": "https://downloads.aiagentnet.cloud/ota",
+    "AGENTOS_OTA_PRODUCT": "agentx-runtime",
+    "AGENTOS_OTA_CHANNEL": "stable",
+    "AGENTOS_OTA_PUBKEYS": "/etc/agentx/ota/pubkeys.ed25519",
+    "AGENTX_HOME": "/opt/agentx"
+  },
+  "scripts": {
+    "status": "bin/ota-status.sh",
+    "check": "bin/ota-check.sh",
+    "apply": "bin/ota-apply.sh"
+  },
+  "ui_button_map": {
+    "apply": {
+      "script": "bin/ota-apply.sh",
+      "label_zh": "更新",
+      "state_on_start": "starting",
+      "poll_status": "bin/ota-status.sh",
+      "poll_interval_ms": 1000,
+      "requires": "confirm",
+      "keep_panel_open": true,
+      "progress_widget": "agentos_ota_progress_bar",
+      "includes": [
+        "check",
+        "download",
+        "install"
+      ]
+    }
+  },
+  "forbidden_primary": [
+    "non-AgentOS full-upgrade",
+    "update-manager",
+    "pkill agentos-control-center",
+    "software-properties-gtk as OS upgrade",
+    "show technical shell logs in panel"
+  ]
+}

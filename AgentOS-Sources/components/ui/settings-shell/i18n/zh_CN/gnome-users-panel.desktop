@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Users
+Name[zh_CN]=用户
+Comment=Users
+Comment[zh_CN]=用户
+Exec=gnome-control-center system users
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;

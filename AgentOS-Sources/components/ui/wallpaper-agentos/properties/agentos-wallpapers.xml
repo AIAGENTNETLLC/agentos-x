@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<!DOCTYPE wallpapers SYSTEM "gnome-wp-list.dtd">
+<wallpapers>
+  <wallpaper deleted="false">
+    <name>AgentOS Default (Dark)</name>
+    <name xml:lang="zh_CN">AgentOS 默认（深色）</name>
+    <filename>/usr/share/backgrounds/agentos/agentos-default.svg</filename>
+    <filename-dark>/usr/share/backgrounds/agentos/agentos-default.svg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#0C0B0A</pcolor>
+    <scolor>#24272C</scolor>
+  </wallpaper>
+  <wallpaper deleted="false">
+    <name>AgentOS Light</name>
+    <name xml:lang="zh_CN">AgentOS 浅色</name>
+    <filename>/usr/share/backgrounds/agentos/agentos-light.svg</filename>
+    <filename-dark>/usr/share/backgrounds/agentos/agentos-default.svg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#E4E2E1</pcolor>
+    <scolor>#F5F5F7</scolor>
+  </wallpaper>
+  <wallpaper deleted="false">
+    <name>AgentOS Dual (Auto)</name>
+    <name xml:lang="zh_CN">AgentOS 自适应明暗</name>
+    <!-- Light scheme uses light file; dark scheme uses default dark -->
+    <filename>/usr/share/backgrounds/agentos/agentos-light.svg</filename>
+    <filename-dark>/usr/share/backgrounds/agentos/agentos-default.svg</filename-dark>
+    <options>zoom</options>
+    <shade_type>solid</shade_type>
+    <pcolor>#0C0B0A</pcolor>
+    <scolor>#E4E2E1</scolor>
+  </wallpaper>
+</wallpapers>

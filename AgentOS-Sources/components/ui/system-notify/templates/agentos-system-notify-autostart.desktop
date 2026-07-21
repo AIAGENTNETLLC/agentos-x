@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AgentOS System Notify
+Name[zh_CN]=AgentOS 系统通知
+Comment=Poll system notify bus (no CDN)
+Exec=agentos-system-notify
+Icon=software-update-available
+Terminal=false
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=GNOME;Unity;X-Cinnamon;

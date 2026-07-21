@@ -1,0 +1,21 @@
+{
+  "package_id": "org.agentnet.agentos-x.ui.theme-yaru-agentos",
+  "version": "0.4.0",
+  "name": "Theme Yaru (AgentOS desktop)",
+  "kind": "ui-component",
+  "component_class": "system-ui",
+  "channel": "stable",
+  "os": ["agentos-x-desktop", "ubuntu-24.04"],
+  "upstream": {
+    "project": "Yaru (desktop theme)",
+    "packages": ["yaru-theme-gtk", "yaru-theme-icon", "yaru-theme-gnome-shell"]
+  },
+  "description": "Yaru dark/light profiles, color-scheme, accent green, agentos-theme CLI. Brand COLOR_SYSTEM #3DF59A.",
+  "vendor": "AIAGENTNET LLC",
+  "adaptation": "ADAPTATION.md",
+  "not_from_scratch": true,
+  "surfaces": {
+    "human": "Settings → Appearance (native) + agentos-theme dark|light",
+    "agent": "agentos-theme status|dark|light|toggle"
+  }
+}

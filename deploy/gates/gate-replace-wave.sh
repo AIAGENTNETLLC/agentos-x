@@ -31,7 +31,10 @@ pass "CC dual-track DESTDIR smoke"
 [ -f "$AX/deploy/SOURCES_AND_LAYER_INDEX.md" ] || fail "layer index missing"
 SRC=""
 for p in \
+  "$AX/AgentOS-Sources" \
+  "/Users/kentlee/project/AgentOS X/agentos-x/AgentOS-Sources" \
   "/Users/kentlee/project/AgentOS X/AgentOS-Sources" \
+  "/srv/agentnet-data/src/agentos-x/AgentOS-Sources" \
   "$AX/../AgentOS-Sources"
 do
   [ -d "$p/components/ui" ] && SRC="$p" && break

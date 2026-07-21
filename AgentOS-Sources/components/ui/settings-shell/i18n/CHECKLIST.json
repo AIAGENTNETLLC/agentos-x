@@ -1,0 +1,192 @@
+{
+  "schema": "agentos.ui.settings.i18n-checklist.v1",
+  "version": "0.3.2",
+  "baseline": "AgentOS Desktop base (24.04) GNOME 46",
+  "problem": "Live AgentOS settings shows mixed EN panel titles (e.g. Region & Language) while shell is zh_CN",
+  "target": "All user-visible panel titles have Name[zh_CN] via overlay or gettext",
+  "panels": [
+    {
+      "id": "wifi",
+      "en": "Wi-Fi",
+      "zh_CN": "Wi-Fi",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "network",
+      "en": "Network",
+      "zh_CN": "网络",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "bluetooth",
+      "en": "Bluetooth",
+      "zh_CN": "蓝牙",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "wwan",
+      "en": "Mobile Network",
+      "zh_CN": "移动网络",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "online-accounts",
+      "en": "Online Accounts",
+      "zh_CN": "在线账号",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "sharing",
+      "en": "Sharing",
+      "zh_CN": "共享",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "display",
+      "en": "Displays",
+      "zh_CN": "显示器",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "sound",
+      "en": "Sound",
+      "zh_CN": "声音",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "power",
+      "en": "Power",
+      "zh_CN": "电源",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "mouse",
+      "en": "Mouse & Touchpad",
+      "zh_CN": "鼠标和触摸板",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "keyboard",
+      "en": "Keyboard",
+      "zh_CN": "键盘",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "printers",
+      "en": "Printers",
+      "zh_CN": "打印机",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "color",
+      "en": "Color",
+      "zh_CN": "色彩",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "wacom",
+      "en": "Wacom Tablet",
+      "zh_CN": "Wacom 数位板",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "background",
+      "en": "Appearance",
+      "zh_CN": "外观",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "multitasking",
+      "en": "Multitasking",
+      "zh_CN": "多任务",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "notifications",
+      "en": "Notifications",
+      "zh_CN": "通知",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "search",
+      "en": "Search",
+      "zh_CN": "搜索",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "applications",
+      "en": "Apps",
+      "zh_CN": "应用",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "ubuntu",
+      "en": "Desktop Extras",
+      "zh_CN": "桌面附加",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "privacy",
+      "en": "Privacy & Security",
+      "zh_CN": "隐私与安全",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "universal-access",
+      "en": "Accessibility",
+      "zh_CN": "辅助功能",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "system",
+      "en": "System",
+      "zh_CN": "系统",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "region",
+      "en": "Region & Language",
+      "zh_CN": "区域与语言",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "datetime",
+      "en": "Date & Time",
+      "zh_CN": "日期和时间",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "users",
+      "en": "Users",
+      "zh_CN": "用户",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "about",
+      "en": "About",
+      "zh_CN": "关于",
+      "status": "overlay_installed_on_host"
+    },
+    {
+      "id": "agentos",
+      "en": "System Update",
+      "zh_CN": "系统更新",
+      "status": "overlay_installed_on_host"
+    }
+  ],
+  "apply": "install.sh copies i18n/zh_CN/*.desktop into control-center share/applications with higher priority path",
+  "evidence_host_2026_07_18": {
+    "host": "example-server-01",
+    "sidebar_overlays_installed": 28,
+    "name_zh_cn_all_panels": true,
+    "gettext_mo_zh_CN_under_control_center": "missing_or_empty",
+    "residual": "panel_interior_strings_en",
+    "doc": "i18n/RESIDUAL_EN_EVIDENCE_2026-07-18.md"
+  },
+  "interior_gettext": {
+    "status": "mo_installed_0.3.2",
+    "domain": "gnome-control-center-2.0",
+    "path": "/opt/agentos-control-center/share/locale/zh_CN/LC_MESSAGES/gnome-control-center-2.0.mo",
+    "note": "AgentOS custom OTA panel strings may remain EN until binary OTA"
+  }
+}

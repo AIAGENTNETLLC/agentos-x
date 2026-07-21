@@ -1,0 +1,11 @@
+{
+  "package_id": "org.agentnet.agentos-x.ui.window-chrome-gtk",
+  "version": "0.3.1",
+  "name": "Window chrome GTK",
+  "kind": "ui-component",
+  "component_class": "system-ui",
+  "description": "WM button layout, focus, edge-tiling; desktop basics with theme/wallpaper",
+  "vendor": "AIAGENTNET LLC",
+  "not_from_scratch": true,
+  "baseline": "AgentOS Desktop base (24.04) + GNOME 46"
+}

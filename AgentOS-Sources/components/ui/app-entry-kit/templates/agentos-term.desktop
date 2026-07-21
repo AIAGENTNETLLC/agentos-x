@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Name[zh_CN]=终端
+Comment=Terminal
+Comment[zh_CN]=终端
+Exec=gnome-terminal
+Icon=agentos-term
+Terminal=false
+Categories=System;TerminalEmulator;GNOME;GTK;
+StartupNotify=true
+Keywords=shell;终端;

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Applications
+Name[zh_CN]=应用程序
+Comment=Browse and open installed applications (not Settings → Apps)
+Comment[zh_CN]=浏览并打开本机已安装应用（对标 macOS 应用程序/Launchpad；不是「设置→应用」）
+Exec=agentos-applications
+Icon=agentos-applications
+Terminal=false
+Categories=Utility;Core;GNOME;GTK;
+StartupNotify=true
+Keywords=apps;applications;launchpad;程序;应用;软件;

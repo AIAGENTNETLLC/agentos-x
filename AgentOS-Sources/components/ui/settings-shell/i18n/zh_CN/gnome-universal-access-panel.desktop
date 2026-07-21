@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Accessibility
+Name[zh_CN]=辅助功能
+Comment=Accessibility
+Comment[zh_CN]=辅助功能
+Exec=gnome-control-center universal-access
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=universal-access

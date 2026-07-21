@@ -22,10 +22,10 @@ _ax_umount_work() {
 trap '_ax_umount_work' EXIT INT TERM
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
-ISO_OUT="${1:-${ISO_OUT:-$SELF_DIR/../../out/agentos-x-desktop.iso}}"
+ISO_OUT="${1:-${ISO_OUT:-/srv/agentnet-data/iso-bake/out/agentos-x-desktop.iso}}"
 # 中间产物：自检通过后才 atomic mv 到 ISO_OUT；失败删 partial + 收据（禁假绿）
 ISO_PARTIAL="${ISO_OUT}.partial"
-WORK_DIR="${WORK_DIR:-/tmp/agentx-desktop-iso-work}"
+WORK_DIR="${WORK_DIR:-/srv/agentnet-data/iso-bake/work/desktop}"
 # 并发锁：禁止两路 bake 写同一 ISO 路径
 mkdir -p "$(dirname "$ISO_OUT")"
 _BAKE_LOCK="${ISO_OUT}.bake.lock"
@@ -43,6 +43,13 @@ DISTRO="${DISTRO:-ubuntu}"
 MIRROR="${MIRROR:-${AGENTOS_APT_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/ubuntu}}"
 AGENTOS_APT_MIRROR="${AGENTOS_APT_MIRROR:-$MIRROR}"
 AGENTOS_APT_DIRECT="${AGENTOS_APT_DIRECT:-1}"
+APT_CACHE_ENV="$SELF_DIR/../common/apt-cache-env.sh"
+if [ ! -f "$APT_CACHE_ENV" ]; then
+  echo "ERR: missing shared apt cache env $APT_CACHE_ENV" >&2
+  exit 1
+fi
+# shellcheck source=/dev/null
+. "$APT_CACHE_ENV"
 KERNEL_PKG="${KERNEL_PKG:-linux-image-generic}"
 # base-security 钉包真源（NEED 内核/tar/ntfs · 与 OTA agentos-base 同源）
 BASE_SECURITY_DIR="${BASE_SECURITY_DIR:-$SELF_DIR/../base-security}"
@@ -96,9 +103,10 @@ if [ ! -f "$_PREFLIGHT" ]; then
   exit 1
 fi
 # shellcheck disable=SC1090
-export BUILD_DIR AGENTX_BINARY AGENTX_API_BINARY AGENTOS_OTA_PACKAGE AGENTOS_RUNTIME_VERSION
+export BUILD_DIR WORK_DIR ISO_OUT AGENTX_BINARY AGENTX_API_BINARY AGENTOS_OTA_PACKAGE AGENTOS_RUNTIME_VERSION
 export AGENTOS_SHELL_STACK_DEB_DIR AGENTOS_SOURCES IM_DESKTOP_APP_BINARY CONTROL_CENTER_PAYLOAD
-export AGENTOS_CC_BIN TMPDIR
+export AGENTOS_CC_BIN TMPDIR AGENTOS_APT_CACHE_ROOT AGENTOS_APT_ARCHIVES AGENTOS_APT_OFFLINE_POOL
+export AGENTOS_APT_OFFLINE AGENTOS_APT_CLEAN_ARCHIVES AGENTOS_APT_MIRROR AGENTOS_APT_DIRECT
 # 半烤禁令：禁止跳过 preflight；禁止假 stamp
 if [ "${ALLOW_SKIP_PREFLIGHT:-0}" = "1" ] || [ "${SKIP_PREFLIGHT:-0}" = "1" ]; then
   echo "ERR: SKIP/ALLOW_SKIP_PREFLIGHT 被拒绝 — 禁止半烤" >&2
@@ -142,10 +150,17 @@ echo "  MIRROR=$MIRROR APT_DIRECT=${AGENTOS_APT_DIRECT:-1}"
 if [ "${AGENTOS_APT_DIRECT:-1}" = "1" ]; then
   unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy ftp_proxy FTP_PROXY 2>/dev/null || true
 fi
+_DEB_CACHE_ARGS=()
+if [ -n "${AGENTOS_APT_ARCHIVES:-}" ]; then
+  mkdir -p "$AGENTOS_APT_ARCHIVES/partial"
+  _DEB_CACHE_ARGS=(--cache-dir="$AGENTOS_APT_ARCHIVES")
+  echo "  debootstrap cache-dir=$AGENTOS_APT_ARCHIVES"
+fi
 sudo env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy \
   debootstrap \
   --variant=minbase \
   --components=main,universe \
+  "${_DEB_CACHE_ARGS[@]}" \
   --include="$KERNEL_PKG",initramfs-tools,live-boot,live-boot-initramfs-tools,systemd-sysv,udev,busybox,dbus,systemd-resolved,systemd-timesyncd,nftables,util-linux,parted,gdisk,dosfstools,e2fsprogs,rsync,squashfs-tools,efibootmgr,grub2-common,grub-efi-amd64-bin,grub-pc-bin,ca-certificates,curl,jq,openssh-client,openssh-server,passwd,login,libpam-modules,libpam-modules-bin,libpam-runtime,libpam-systemd,ubuntu-keyring,gnupg,gpgv,apt-utils \
   "$SUITE" "$WORK_DIR/rootfs" \
   "$MIRROR"
@@ -491,8 +506,8 @@ fi
 
 
 echo "=== [3cc] AgentOS control-center fork + independent OTA surface (1.2.0) ==="
-# Dual-track: when baking ISO (ISO_VER=kent-only), land tip capability via GATE OTA package
-# (OTA_VER may differ from ISO_VER). Not every OTA requires a new ISO.
+# Dual-track: when baking ISO (ISO_VER=kent-only), assemble the locked tip directly.
+# Never overlay an OTA tar into the ISO. OTA_VER may differ; not every OTA requires a new ISO.
 # Prefer CONTROL_CENTER_PAYLOAD tar / vendor L1 payload; host ws path is fallback only.
 AGENTOS_CC_PREFIX="${AGENTOS_CC_PREFIX:-/opt/agentos-control-center}"
 AGENTOS_CC_BIN="${AGENTOS_CC_BIN-}"
@@ -787,11 +802,10 @@ fi
 _UI_SRC="${AGENTOS_SOURCES_UI:-}"
 for _cand in \
   "$_UI_SRC" \
+  "/Users/kentlee/project/AgentOS X/agentos-x/AgentOS-Sources/components/ui/wallpaper-agentos" \
   "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui/wallpaper-agentos" \
-  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/wallpaper-agentos" \
-  "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui/wallpaper-agentos" \
-  "$HOME/github-company/AgentOS-Sources/components/ui/wallpaper-agentos" \
-  "/Users/kentlee/github-company/AgentOS-Sources/components/ui/wallpaper-agentos"
+  "/srv/agentnet-data/src/agentos-x/AgentOS-Sources/components/ui/wallpaper-agentos" \
+  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/wallpaper-agentos"
 do
   if [ -n "$_cand" ] && [ -f "$_cand/assets/agentos-default.svg" ]; then
     sudo install -D -m 644 "$_cand/assets/agentos-default.svg" \
@@ -809,11 +823,10 @@ done
 _OTA_UI="${AGENTOS_SOURCES_OTA_UI:-}"
 for _cand in \
   "$_OTA_UI" \
+  "/Users/kentlee/project/AgentOS X/agentos-x/AgentOS-Sources/components/ui/settings-panel-system-ota" \
   "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui/settings-panel-system-ota" \
-  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/settings-panel-system-ota" \
-  "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui/settings-panel-system-ota" \
-  "$HOME/github-company/AgentOS-Sources/components/ui/settings-panel-system-ota" \
-  "/Users/kentlee/github-company/AgentOS-Sources/components/ui/settings-panel-system-ota"
+  "/srv/agentnet-data/src/agentos-x/AgentOS-Sources/components/ui/settings-panel-system-ota" \
+  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/settings-panel-system-ota"
 do
   if [ -n "$_cand" ] && [ -x "$_cand/bin/ota-check.sh" ]; then
     sudo mkdir -p "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/bin"
@@ -837,12 +850,10 @@ done
 _LLM_UI="${AGENTOS_SOURCES_LLM_UI:-}"
 for _cand in \
   "$_LLM_UI" \
+  "/Users/kentlee/project/AgentOS X/agentos-x/AgentOS-Sources/components/ui/agentx-llm-config" \
   "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui/agentx-llm-config" \
-  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/agentx-llm-config" \
-  "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui/agentx-llm-config" \
-  "$HOME/github-company/AgentOS-Sources/components/ui/agentx-llm-config" \
-  "/Users/kentlee/github-company/AgentOS-Sources/components/ui/agentx-llm-config" \
-  "/Users/kentlee/project/AgentOS-Sources/components/ui/agentx-llm-config"
+  "/srv/agentnet-data/src/agentos-x/AgentOS-Sources/components/ui/agentx-llm-config" \
+  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/agentx-llm-config"
 do
   if [ -n "$_cand" ] && [ -x "$_cand/bin/agentos-llm-config" ]; then
     sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/ui/agentx-llm-config/bin" \
@@ -884,11 +895,10 @@ done
 _SHELL_UI="${AGENTOS_SOURCES_SETTINGS_SHELL:-}"
 for _cand in \
   "$_SHELL_UI" \
+  "/Users/kentlee/project/AgentOS X/agentos-x/AgentOS-Sources/components/ui/settings-shell" \
   "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui/settings-shell" \
-  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/settings-shell" \
-  "/srv/agentnet-data/src/AgentOS-Sources-ota/components/ui/settings-shell" \
-  "$HOME/github-company/AgentOS-Sources/components/ui/settings-shell" \
-  "/Users/kentlee/github-company/AgentOS-Sources/components/ui/settings-shell"
+  "/srv/agentnet-data/src/agentos-x/AgentOS-Sources/components/ui/settings-shell" \
+  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/settings-shell"
 do
   if [ -n "$_cand" ] && [ -f "$_cand/panel-registry.json" ]; then
     # registry on rootfs
@@ -928,10 +938,10 @@ done
 _LANG_SRC="${AGENTOS_SOURCES_LANG_ZH:-}"
 for _cand in \
   "$_LANG_SRC" \
+  "/Users/kentlee/project/AgentOS X/agentos-x/AgentOS-Sources/lang/lang-zh-CN" \
   "/Users/kentlee/project/AgentOS X/AgentOS-Sources/lang/lang-zh-CN" \
-  "/srv/agentnet-data/src/AgentOS-Sources/lang/lang-zh-CN" \
-  "$HOME/github-company/AgentOS-Sources/lang/lang-zh-CN" \
-  "/Users/kentlee/github-company/AgentOS-Sources/lang/lang-zh-CN"
+  "/srv/agentnet-data/src/agentos-x/AgentOS-Sources/lang/lang-zh-CN" \
+  "/srv/agentnet-data/src/AgentOS-Sources/lang/lang-zh-CN"
 do
   if [ -n "$_cand" ] && [ -f "$_cand/packages.list" ]; then
     sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/lang/zh-CN"
@@ -952,10 +962,7 @@ _SOURCES_ROOT=""
 for _sr in \
   "${AGENTOS_SOURCES:-}" \
   "/Users/kentlee/project/AgentOS X/AgentOS-Sources" \
-  "/srv/agentnet-data/src/AgentOS-Sources" \
-  "/srv/agentnet-data/src/AgentOS-Sources-ota" \
-  "$HOME/github-company/AgentOS-Sources" \
-  "/Users/kentlee/github-company/AgentOS-Sources"
+  "/srv/agentnet-data/src/AgentOS-Sources"
 do
   if [ -n "$_sr" ] && [ -f "$_sr/scripts/install-all-ui.sh" ] && [ -d "$_sr/components/ui" ]; then
     _SOURCES_ROOT="$_sr"

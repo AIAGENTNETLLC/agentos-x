@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Appearance
+Name[zh_CN]=外观
+Comment=Background, dark/light style, and accent
+Comment[zh_CN]=桌面背景、明暗外观与强调色
+Exec=gnome-control-center background
+Icon=agentos-desktop
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=background
+Keywords=Background;Wallpaper;Appearance;Dark;Light;Theme;壁纸;背景;外观;深色;浅色;主题;

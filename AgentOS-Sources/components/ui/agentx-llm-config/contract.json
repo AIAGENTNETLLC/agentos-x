@@ -1,0 +1,135 @@
+{
+  "schema": "agentos.ui.llm.contract.v1",
+  "version": "0.8.0",
+  "auth_local_desktop": {
+    "header": "X-AgentOS-Local-UI: 1",
+    "backend": "agentx-api llm_local_ui_open when bind is loopback (AGENTX_LLM_LOCAL_UI)",
+    "note": "Desktop UI does not send agent HMAC; loopback-only API gate."
+  },
+  "spec_ref": "delivery/SPEC_AgentOS_X_LLM配置优化_CCSwitch对标_后端UI分工_2026-07-19.md",
+  "api_base_default": "http://127.0.0.1:18086",
+  "endpoints": {
+    "status": {
+      "method": "GET",
+      "path": "/api/v1/ax/llm/status"
+    },
+    "presets": {
+      "method": "GET",
+      "path": "/api/v1/ax/llm/presets"
+    },
+    "profiles_list": {
+      "method": "GET",
+      "path": "/api/v1/ax/llm/profiles"
+    },
+    "profiles_upsert": {
+      "method": "POST",
+      "path": "/api/v1/ax/llm/profiles"
+    },
+    "profile_enable": {
+      "method": "POST",
+      "path": "/api/v1/ax/llm/profiles/{id}/enable"
+    },
+    "profile_delete": {
+      "method": "DELETE",
+      "path": "/api/v1/ax/llm/profiles/{id}"
+    },
+    "test": {
+      "method": "POST",
+      "path": "/api/v1/ax/llm/test"
+    },
+    "oauth_login": {
+      "method": "POST",
+      "path": "/api/v1/ax/llm/oauth/login",
+      "body": {
+        "profile_id": "<id>"
+      },
+      "response_ui_fields": [
+        "status",
+        "profile_id",
+        "session_id",
+        "user_code",
+        "login_url",
+        "verification_uri",
+        "verification_uri_complete",
+        "open_browser",
+        "interval_secs",
+        "expires_in",
+        "vendor",
+        "message"
+      ]
+    },
+    "oauth_poll": {
+      "method": "POST",
+      "path": "/api/v1/ax/llm/oauth/poll",
+      "body": {
+        "profile_id": "<id>",
+        "session_id": "<sid>"
+      },
+      "status": [
+        "pending",
+        "authorized",
+        "error"
+      ]
+    },
+    "oauth_logout": {
+      "method": "POST",
+      "path": "/api/v1/ax/llm/oauth/logout",
+      "body": {
+        "profile_id": "<id>"
+      }
+    },
+    "legacy_config_get": {
+      "method": "GET",
+      "path": "/api/v1/ax/llm-config"
+    },
+    "legacy_config_post": {
+      "method": "POST",
+      "path": "/api/v1/ax/llm-config"
+    }
+  },
+  "oauth_ui_rules": {
+    "open_browser_prefer": [
+      "login_url",
+      "verification_uri_complete",
+      "verification_uri"
+    ],
+    "display_code": "user_code",
+    "poll_required_fields": [
+      "profile_id",
+      "session_id"
+    ],
+    "poll_timeout_secs": 900,
+    "min_interval_secs": 2,
+    "zero_env_vendors": [
+      "xai",
+      "openai"
+    ],
+    "forbid_client_id_prompt": true,
+    "forbid_env_copy": [
+      "AGENTX_XAI_OAUTH_CLIENT_ID",
+      "AGENTX_OPENAI_OAUTH_CLIENT_ID"
+    ]
+  },
+  "ui_must_not": [
+    "write llm.json",
+    "write llm_routing.json",
+    "echo api_key or oauth tokens",
+    "invent field names not in SPEC",
+    "agentx.html",
+    "talk.html",
+    "WebKit Talk shell",
+    "embed in agentx-api web",
+    "ask user for AGENTX_*_OAUTH_CLIENT_ID",
+    "call vendor OAuth URLs directly"
+  ],
+  "ui_surfaces": [
+    "agentos-llm-config desktop app"
+  ],
+  "delivery": "AGPK UI system preinstall org.agentnet.agentos-x.llm-config.ui",
+  "ui_design": {
+    "reference": "设备登录 (device OAuth reference)",
+    "toolkit": "Gtk4 + libadwaita",
+    "layout": "left presets · right profile cards · OAuth device dialog",
+    "oauth": "user_code large monospace · copy · open browser · spinner wait · poll"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "package_id": "org.agentnet.agentos-x.llm-config.ui",
+  "version": "0.8.1",
+  "name": "模型配置",
+  "name_en": "LLM Config",
+  "kind": "ui",
+  "component_class": "system-ui",
+  "channel": "stable",
+  "os": [
+    "agentos-x-desktop",
+    "ubuntu-24.04"
+  ],
+  "description": "0.8.2 OAuth: async login (no UI freeze), network/browser failure messages, dual-contract poll, multi-browser open. No HTML shell.",
+  "vendor": "AIAGENTNET LLC",
+  "baseline": "DECISION_禁止HTML_Talk壳_LLM配置走AGPK_UI预装_2026-07-19",
+  "system_preinstalled": true,
+  "preinstall_immutable": true,
+  "removable": false,
+  "depends": {
+    "runtime": [
+      "agentx-api"
+    ]
+  },
+  "surfaces": {
+    "human": "agentos-llm-config",
+    "agent": "agent-commands.json"
+  },
+  "forbidden": [
+    "agentx.html",
+    "宇热更",
+    "direct write llm.json"
+  ]
+}

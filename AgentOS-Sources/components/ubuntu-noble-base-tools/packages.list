@@ -1,0 +1,17 @@
+# Ubuntu 24.04 (noble) common CLI — install via apt when mirrors available
+ca-certificates
+curl
+wget
+git
+jq
+unzip
+zip
+rsync
+openssh-client
+less
+tree
+htop
+tmux
+vim-tiny
+sqlite3
+postgresql-client

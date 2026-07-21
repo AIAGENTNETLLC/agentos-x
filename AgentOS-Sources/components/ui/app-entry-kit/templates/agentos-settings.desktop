@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[zh_CN]=系统设置
+Comment=AgentOS System Settings
+Comment[zh_CN]=AgentOS 系统设置
+Exec=agentos-settings
+TryExec=agentos-settings
+Icon=agentos-settings
+Terminal=false
+Categories=Settings;GNOME;GTK;
+StartupNotify=true
+Keywords=preferences;设置;系统设置;

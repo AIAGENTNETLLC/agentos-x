@@ -1,0 +1,3 @@
+# optional base packages (image usually preinstalls)
+nautilus
+# install.sh only apt if binary missing; never product upgrade path

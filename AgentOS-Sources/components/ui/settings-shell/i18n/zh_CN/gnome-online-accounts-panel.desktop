@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Online Accounts
+Name[zh_CN]=在线账号
+Comment=Online Accounts
+Comment[zh_CN]=在线账号
+Exec=gnome-control-center online-accounts
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-AccountSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=online-accounts
+Hidden=true

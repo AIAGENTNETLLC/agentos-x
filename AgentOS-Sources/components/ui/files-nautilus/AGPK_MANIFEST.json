@@ -1,0 +1,11 @@
+{
+  "package_id": "org.agentnet.agentos-x.ui.files-nautilus",
+  "version": "0.3.1",
+  "name": "Files (Nautilus)",
+  "kind": "ui-component",
+  "component_class": "system-ui",
+  "vendor": "AIAGENTNET LLC",
+  "not_from_scratch": true,
+  "baseline": "AgentOS Desktop base (24.04) + GNOME 46",
+  "description": "Files (Nautilus) entry + gsettings defaults; AgentOS agentos-files.desktop"
+}

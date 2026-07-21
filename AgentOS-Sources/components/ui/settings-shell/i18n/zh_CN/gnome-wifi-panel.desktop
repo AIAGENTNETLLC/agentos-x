@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi
+Name[zh_CN]=Wi-Fi
+Comment=Wi-Fi
+Comment[zh_CN]=Wi-Fi
+Exec=gnome-control-center wifi
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=wifi

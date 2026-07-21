@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=IM Talk
+Name[zh_CN]=IM Talk
+Comment=IM Talk · native client (agentnet-im-app). HTML shell FORBIDDEN.
+Comment[zh_CN]=IM Talk · 原生客户端。禁止 HTML 壳。
+TryExec=agentnet-im-app
+Exec=agentos-im-launch %u
+Icon=agentos-talk
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupNotify=true
+StartupWMClass=agentnet.im
+Keywords=im;talk;chat;Talk;AgentNet;对话;即时通讯;
+NoDisplay=false

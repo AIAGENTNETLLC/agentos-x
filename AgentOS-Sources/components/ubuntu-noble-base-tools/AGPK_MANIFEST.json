@@ -1,0 +1,10 @@
+{
+  "package_id": "org.agentnet.agentos-x.component.ubuntu-noble-base-tools",
+  "version": "0.1.0",
+  "name": "Ubuntu Noble base tools",
+  "kind": "component",
+  "channel": "stable",
+  "os": ["agentos-x-desktop", "agentos-x-server", "ubuntu-24.04"],
+  "description": "Ubuntu Noble base tools — AgentOS modular source package (meta + install helpers)",
+  "vendor": "AIAGENTNET LLC"
+}

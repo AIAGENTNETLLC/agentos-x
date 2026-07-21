@@ -1,0 +1,389 @@
+{
+  "schema": "agentos.ui.settings.panel-registry.v1",
+  "version": "0.2.1",
+  "source_baseline": {
+    "os": "Ubuntu 24.04 LTS Noble",
+    "gnome_shell": "46.0",
+    "control_center": "46.0.1",
+    "host_survey": "agentos-x 2026-07-18",
+    "ia_audit": "delivery/AUDIT_AgentOS_X_AgentX与设置信息架构梳理_2026-07-19.md",
+    "binary": "/opt/agentos-control-center/bin/agentos-control-center",
+    "wrapper": "agentos-settings"
+  },
+  "iron_rules": [
+    "System update UI = AgentOS signed OTA only (sole human entry)",
+    "No 外部包管理器 base-update UX — never 第三方系统更新器 upgrade as product path",
+    "Future 外部包管理器 if any = AgentOS-owned sources, still same 系统更新 entry",
+    "Adapt GNOME panels; do not rewrite from scratch",
+    "IA: OTA single primary entry = agentos panel; do not dual-write full OTA in AgentX",
+    "IA: Settings owns desktop; AgentX owns chat+LLM+host summary"
+  ],
+  "ia_notes": {
+    "date": "2026-07-19",
+    "rename_candidates": {
+      "applications": "应用默认值 / App Defaults — not 应用程序 launcher"
+    },
+    "demote_sidebar": ["online-accounts", "sharing", "ubuntu"],
+    "primary_agentos_entry": "agentos"
+  },
+  "categories": [
+    {
+      "id": "network",
+      "name": {
+        "en": "Network",
+        "zh_CN": "网络"
+      }
+    },
+    {
+      "id": "devices",
+      "name": {
+        "en": "Devices",
+        "zh_CN": "设备"
+      }
+    },
+    {
+      "id": "appearance",
+      "name": {
+        "en": "Appearance & Apps",
+        "zh_CN": "外观与应用"
+      }
+    },
+    {
+      "id": "privacy",
+      "name": {
+        "en": "Privacy",
+        "zh_CN": "隐私"
+      }
+    },
+    {
+      "id": "system",
+      "name": {
+        "en": "System",
+        "zh_CN": "系统"
+      }
+    }
+  ],
+  "panels": [
+    {
+      "id": "wifi",
+      "desktop": "gnome-wifi-panel.desktop",
+      "exec": "gnome-control-center wifi",
+      "name": {
+        "en": "Wi-Fi",
+        "zh_CN": "Wi-Fi"
+      },
+      "category": "network",
+      "mature_ref": "M3"
+    },
+    {
+      "id": "network",
+      "desktop": "gnome-network-panel.desktop",
+      "exec": "gnome-control-center network",
+      "name": {
+        "en": "Network",
+        "zh_CN": "网络"
+      },
+      "category": "network",
+      "mature_ref": "M3"
+    },
+    {
+      "id": "bluetooth",
+      "desktop": "gnome-bluetooth-panel.desktop",
+      "exec": "gnome-control-center bluetooth",
+      "name": {
+        "en": "Bluetooth",
+        "zh_CN": "蓝牙"
+      },
+      "category": "network",
+      "mature_ref": "M3"
+    },
+    {
+      "id": "wwan",
+      "desktop": "gnome-wwan-panel.desktop",
+      "exec": "gnome-control-center wwan",
+      "name": {
+        "en": "Mobile Network",
+        "zh_CN": "移动网络"
+      },
+      "category": "network",
+      "mature_ref": "M3"
+    },
+    {
+      "id": "online-accounts",
+      "desktop": "gnome-online-accounts-panel.desktop",
+      "exec": "gnome-control-center online-accounts",
+      "name": {
+        "en": "Online Accounts",
+        "zh_CN": "在线账号"
+      },
+      "category": "network",
+      "mature_ref": "M3",
+      "sidebar_priority": "demote",
+      "agentos_note": "IA-5: low value for AgentOS first ship; keep searchable"
+    },
+    {
+      "id": "sharing",
+      "desktop": "gnome-sharing-panel.desktop",
+      "exec": "gnome-control-center sharing",
+      "name": {
+        "en": "Sharing",
+        "zh_CN": "共享"
+      },
+      "category": "network",
+      "mature_ref": "M3",
+      "sidebar_priority": "demote",
+      "agentos_note": "IA-5: demote Ubuntu sharing narrative"
+    },
+    {
+      "id": "display",
+      "desktop": "gnome-display-panel.desktop",
+      "exec": "gnome-control-center display",
+      "name": {
+        "en": "Displays",
+        "zh_CN": "显示器"
+      },
+      "category": "devices",
+      "mature_ref": "M4"
+    },
+    {
+      "id": "sound",
+      "desktop": "gnome-sound-panel.desktop",
+      "exec": "gnome-control-center sound",
+      "name": {
+        "en": "Sound",
+        "zh_CN": "声音"
+      },
+      "category": "devices",
+      "mature_ref": "M4"
+    },
+    {
+      "id": "power",
+      "desktop": "gnome-power-panel.desktop",
+      "exec": "gnome-control-center power",
+      "name": {
+        "en": "Power & Sleep",
+        "zh_CN": "电源与睡眠"
+      },
+      "category": "devices",
+      "mature_ref": "M4",
+      "agentos_note": "UI maps GNOME power/sleep-inactive; OS team owns suspend/power-cut mechanism"
+    },
+    {
+      "id": "mouse",
+      "desktop": "gnome-mouse-panel.desktop",
+      "exec": "gnome-control-center mouse",
+      "name": {
+        "en": "Mouse & Touchpad",
+        "zh_CN": "鼠标和触摸板"
+      },
+      "category": "devices",
+      "mature_ref": "M4"
+    },
+    {
+      "id": "keyboard",
+      "desktop": "gnome-keyboard-panel.desktop",
+      "exec": "gnome-control-center keyboard",
+      "name": {
+        "en": "Keyboard",
+        "zh_CN": "键盘"
+      },
+      "category": "devices",
+      "mature_ref": "M4"
+    },
+    {
+      "id": "printers",
+      "desktop": "gnome-printers-panel.desktop",
+      "exec": "gnome-control-center printers",
+      "name": {
+        "en": "Printers",
+        "zh_CN": "打印机"
+      },
+      "category": "devices",
+      "mature_ref": "M4"
+    },
+    {
+      "id": "color",
+      "desktop": "gnome-color-panel.desktop",
+      "exec": "gnome-control-center color",
+      "name": {
+        "en": "Color",
+        "zh_CN": "色彩"
+      },
+      "category": "devices",
+      "mature_ref": "M4"
+    },
+    {
+      "id": "wacom",
+      "desktop": "gnome-wacom-panel.desktop",
+      "exec": "gnome-control-center wacom",
+      "name": {
+        "en": "Wacom Tablet",
+        "zh_CN": "Wacom 数位板"
+      },
+      "category": "devices",
+      "mature_ref": "M4"
+    },
+    {
+      "id": "background",
+      "desktop": "gnome-background-panel.desktop",
+      "exec": "gnome-control-center background",
+      "name": {
+        "en": "Appearance",
+        "zh_CN": "外观"
+      },
+      "category": "appearance",
+      "mature_ref": "M5"
+    },
+    {
+      "id": "multitasking",
+      "desktop": "gnome-multitasking-panel.desktop",
+      "exec": "gnome-control-center multitasking",
+      "name": {
+        "en": "Multitasking",
+        "zh_CN": "多任务"
+      },
+      "category": "appearance",
+      "mature_ref": "M5"
+    },
+    {
+      "id": "notifications",
+      "desktop": "gnome-notifications-panel.desktop",
+      "exec": "gnome-control-center notifications",
+      "name": {
+        "en": "Notifications",
+        "zh_CN": "通知"
+      },
+      "category": "appearance",
+      "mature_ref": "M14"
+    },
+    {
+      "id": "search",
+      "desktop": "gnome-search-panel.desktop",
+      "exec": "gnome-control-center search",
+      "name": {
+        "en": "Search",
+        "zh_CN": "搜索"
+      },
+      "category": "appearance",
+      "mature_ref": "M2"
+    },
+    {
+      "id": "applications",
+      "desktop": "gnome-applications-panel.desktop",
+      "exec": "gnome-control-center applications",
+      "name": {
+        "en": "App Defaults",
+        "zh_CN": "应用默认值"
+      },
+      "category": "appearance",
+      "mature_ref": "M2",
+      "agentos_note": "GNOME default apps/permissions — NOT applications-browser launcher; NOT AGPK market"
+    },
+    {
+      "id": "ubuntu",
+      "desktop": "gnome-ubuntu-panel.desktop",
+      "exec": "gnome-control-center ubuntu",
+      "name": {
+        "en": "Desktop Extras",
+        "zh_CN": "桌面附加"
+      },
+      "category": "appearance",
+      "mature_ref": "M5",
+      "agentos_note": "demote/hide; no 第三方系统更新器 as system update",
+      "sidebar_priority": "demote"
+    },
+    {
+      "id": "privacy",
+      "desktop": "gnome-privacy-panel.desktop",
+      "exec": "gnome-control-center privacy",
+      "name": {
+        "en": "Privacy & Security",
+        "zh_CN": "隐私与安全"
+      },
+      "category": "privacy",
+      "mature_ref": "M11"
+    },
+    {
+      "id": "universal-access",
+      "desktop": "gnome-universal-access-panel.desktop",
+      "exec": "gnome-control-center universal-access",
+      "name": {
+        "en": "Accessibility",
+        "zh_CN": "辅助功能"
+      },
+      "category": "privacy",
+      "mature_ref": "M11"
+    },
+    {
+      "id": "system",
+      "desktop": "gnome-system-panel.desktop",
+      "exec": "gnome-control-center system",
+      "name": {
+        "en": "System",
+        "zh_CN": "系统"
+      },
+      "category": "system",
+      "mature_ref": "M6"
+    },
+    {
+      "id": "region",
+      "desktop": "gnome-region-panel.desktop",
+      "exec": "gnome-control-center system region",
+      "name": {
+        "en": "Region & Language",
+        "zh_CN": "区域与语言"
+      },
+      "category": "system",
+      "mature_ref": "M6"
+    },
+    {
+      "id": "datetime",
+      "desktop": "gnome-datetime-panel.desktop",
+      "exec": "gnome-control-center system datetime",
+      "name": {
+        "en": "Date & Time",
+        "zh_CN": "日期和时间"
+      },
+      "category": "system",
+      "mature_ref": "M6"
+    },
+    {
+      "id": "users",
+      "desktop": "gnome-users-panel.desktop",
+      "exec": "gnome-control-center system users",
+      "name": {
+        "en": "Users",
+        "zh_CN": "用户"
+      },
+      "category": "system",
+      "mature_ref": "M6"
+    },
+    {
+      "id": "about",
+      "desktop": "gnome-about-panel.desktop",
+      "exec": "gnome-control-center system about",
+      "name": {
+        "en": "About",
+        "zh_CN": "关于"
+      },
+      "category": "system",
+      "mature_ref": "M6"
+    },
+    {
+      "id": "agentos",
+      "desktop": "gnome-agentos-panel.desktop",
+      "exec": "agentos-control-center agentos",
+      "name": {
+        "en": "System Update",
+        "zh_CN": "系统更新"
+      },
+      "category": "system",
+      "mature_ref": "M7",
+      "x_gnome_settings_panel": "agentos",
+      "update_channel": "signed_ota_not_apt",
+      "sidebar_priority": "primary",
+      "agentos_note": "IA: sole human primary for OTA; AgentX must deep-link here not reimplement full flow"
+    }
+  ]
+}
+

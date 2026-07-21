@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3840" height="2160" viewBox="0 0 3840 2160">
+  <!-- AgentOS dark desktop · Brand COLOR_SYSTEM canvas #0C0B0A · accent #3DF59A · field #24272C -->
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#0C0B0A"/>
+      <stop offset="45%" style="stop-color:#1D1D1F"/>
+      <stop offset="100%" style="stop-color:#24272C"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="72%" cy="28%" r="48%">
+      <stop offset="0%" style="stop-color:#3DF59A;stop-opacity:0.32"/>
+      <stop offset="55%" style="stop-color:#3DF59A;stop-opacity:0.08"/>
+      <stop offset="100%" style="stop-color:#3DF59A;stop-opacity:0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="18%" cy="78%" r="40%">
+      <stop offset="0%" style="stop-color:#CACACA;stop-opacity:0.08"/>
+      <stop offset="100%" style="stop-color:#CACACA;stop-opacity:0"/>
+    </radialGradient>
+  </defs>
+  <rect width="3840" height="2160" fill="url(#bg)"/>
+  <rect width="3840" height="2160" fill="url(#glow)"/>
+  <rect width="3840" height="2160" fill="url(#glow2)"/>
+  <!-- triangular continuous knot simplified mark -->
+  <g transform="translate(1920,1020) scale(4.5)" opacity="0.94">
+    <path d="M0,-80 L69,-40 L69,40 L0,80 L-69,40 L-69,-40 Z"
+          fill="none" stroke="#CACACA" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M0,-48 L42,-24 L42,24 L0,48 L-42,24 L-42,-24 Z"
+          fill="none" stroke="#3DF59A" stroke-width="5" stroke-linejoin="round"/>
+  </g>
+  <text x="1920" y="1620" text-anchor="middle" font-family="Noto Sans CJK SC, Noto Sans, system-ui, sans-serif"
+        font-size="52" fill="#A1A1A6" letter-spacing="10">AgentOS X</text>
+  <text x="1920" y="1700" text-anchor="middle" font-family="Noto Sans CJK SC, Noto Sans, system-ui, sans-serif"
+        font-size="28" fill="#787878" letter-spacing="4">Desktop</text>
+</svg>

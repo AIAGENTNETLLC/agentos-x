@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Search
+Name[zh_CN]=搜索
+Comment=Search
+Comment[zh_CN]=搜索
+Exec=gnome-control-center search
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=search

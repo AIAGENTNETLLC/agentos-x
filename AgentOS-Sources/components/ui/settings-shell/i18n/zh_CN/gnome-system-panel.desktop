@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=System
+Name[zh_CN]=系统
+Comment=System
+Comment[zh_CN]=系统
+Exec=gnome-control-center system
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;

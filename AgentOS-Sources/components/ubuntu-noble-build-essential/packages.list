@@ -1,0 +1,10 @@
+build-essential
+pkg-config
+libssl-dev
+cmake
+ninja-build
+autoconf
+automake
+libtool
+clang
+lld

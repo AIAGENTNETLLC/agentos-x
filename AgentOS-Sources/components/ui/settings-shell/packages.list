@@ -1,0 +1,13 @@
+# packages.list · documentation only
+# ⚠️ install.sh MUST NOT apt-get install gnome-control-center on AgentOS Desktop.
+
+# Expected: AgentOS fork at /opt/agentos-control-center (LOCALEDIR=.../share/locale)
+# gettext: vendored i18n/locale/zh_CN/LC_MESSAGES/gnome-control-center-2.0.mo
+#   upstream source: language-pack-gnome-zh-hans-base (FOSS · Ubuntu)
+
+# Optional theme (safe):
+yaru-theme-gtk
+yaru-theme-icon
+
+# Optional host langpack fallback (if vendored mo missing):
+# language-pack-gnome-zh-hans-base

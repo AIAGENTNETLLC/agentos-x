@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Multitasking
+Name[zh_CN]=多任务
+Comment=Multitasking
+Comment[zh_CN]=多任务
+Exec=gnome-control-center multitasking
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=multitasking

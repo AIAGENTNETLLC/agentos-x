@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3840" height="2160" viewBox="0 0 3840 2160">
+  <!-- AgentOS light desktop · panel-warm #E4E2E1 · accent #3DF59A · ink #1D1D1F -->
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#F5F5F7"/>
+      <stop offset="50%" style="stop-color:#E4E2E1"/>
+      <stop offset="100%" style="stop-color:#BFB7B3"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="70%" cy="25%" r="45%">
+      <stop offset="0%" style="stop-color:#3DF59A;stop-opacity:0.22"/>
+      <stop offset="100%" style="stop-color:#3DF59A;stop-opacity:0"/>
+    </radialGradient>
+  </defs>
+  <rect width="3840" height="2160" fill="url(#bg)"/>
+  <rect width="3840" height="2160" fill="url(#glow)"/>
+  <g transform="translate(1920,1020) scale(4.5)" opacity="0.9">
+    <path d="M0,-80 L69,-40 L69,40 L0,80 L-69,40 L-69,-40 Z"
+          fill="none" stroke="#787878" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M0,-48 L42,-24 L42,24 L0,48 L-42,24 L-42,-24 Z"
+          fill="none" stroke="#1D1D1F" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M0,-48 L42,-24 L42,24 L0,48 L-42,24 L-42,-24 Z"
+          fill="none" stroke="#3DF59A" stroke-width="3" stroke-linejoin="round" opacity="0.85"/>
+  </g>
+  <text x="1920" y="1620" text-anchor="middle" font-family="Noto Sans CJK SC, Noto Sans, system-ui, sans-serif"
+        font-size="52" fill="#1D1D1F" letter-spacing="10">AgentOS X</text>
+  <text x="1920" y="1700" text-anchor="middle" font-family="Noto Sans CJK SC, Noto Sans, system-ui, sans-serif"
+        font-size="28" fill="#86868B" letter-spacing="4">Desktop</text>
+</svg>

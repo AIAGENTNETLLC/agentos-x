@@ -15,13 +15,13 @@
 #
 # 用法（仅 kent 已批 ISO 发版时）:
 #   export AGENTOS_RUNTIME_VERSION=OTA_VER   # 可选戳
-#   export AGENTOS_SOURCES=/srv/agentnet-data/src/AgentOS-Sources
-#   export AGENTOS_SOURCES_REMOTE=forgejo
+#   export AGENTOS_SOURCES=/srv/agentnet-data/src/agentos-x/AgentOS-Sources
+#   # tip 对账走 agentos-x remote（默认 forgejo/forge/origin → agentnet/agentos-x）
 #   bash deploy/gates/preflight-desktop-iso-bake.sh
 #
 # 环境变量:
 #   AGENTX_BINARY · AGENTX_API_BINARY · AGENTOS_RUNTIME_VERSION（可选戳）
-#   AGENTOS_SHELL_STACK_DEB_DIR · AGENTOS_SOURCES（远端 tip · clean）
+#   AGENTOS_SHELL_STACK_DEB_DIR · AGENTOS_SOURCES（in-tree · agentos-x tip clean）
 #   IM · CONTROL_CENTER_PAYLOAD · BUILD_DIR · SELF_DIR
 #
 # 禁止: ALLOW_SKIP_PREFLIGHT=1 跳过；禁止 bake 调用 apply-ota-package-into-rootfs
@@ -40,13 +40,27 @@ warn(){ REPORT+=("  [WARN] $*"); echo "  [WARN] $*"; }
 SELF_DIR="$(cd "$(dirname "$0")/../desktop-image" && pwd)"
 GATES_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="${BUILD_DIR:-$(cd "$SELF_DIR/../.." && pwd)}"
+WORK_DIR="${WORK_DIR:-/srv/agentnet-data/iso-bake/work/desktop}"
+ISO_OUT="${ISO_OUT:-/srv/agentnet-data/iso-bake/out/agentos-x-desktop.iso}"
 SHELL_DEB_DIR="${AGENTOS_SHELL_STACK_DEB_DIR:-/srv/agentnet-data/dev/debs/agentos-shell-stack}"
+APT_CACHE_ENV="$SELF_DIR/../common/apt-cache-env.sh"
+if [ -f "$APT_CACHE_ENV" ]; then
+  # shellcheck source=/dev/null
+  . "$APT_CACHE_ENV"
+else
+  AGENTOS_APT_CACHE_ROOT="${AGENTOS_APT_CACHE_ROOT:-/srv/agentnet-data/dev/caches/apt}"
+  AGENTOS_APT_ARCHIVES="${AGENTOS_APT_ARCHIVES:-$AGENTOS_APT_CACHE_ROOT/archives}"
+  AGENTOS_APT_OFFLINE_POOL="${AGENTOS_APT_OFFLINE_POOL:-$AGENTOS_APT_CACHE_ROOT/offline-pool}"
+fi
 
 echo "=============================================="
 echo " PRE-FLIGHT Desktop ISO bake (fail-closed)"
 echo "=============================================="
 echo "  BUILD_DIR=$BUILD_DIR"
 echo "  SELF_DIR=$SELF_DIR"
+echo "  WORK_DIR=$WORK_DIR"
+echo "  ISO_OUT=$ISO_OUT"
+echo "  APT_CACHE_ROOT=$AGENTOS_APT_CACHE_ROOT"
 echo "  time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo ""
 
@@ -76,6 +90,35 @@ case "${TMPDIR:-/tmp}" in
     ok "TMPDIR=${TMPDIR:-/tmp} (not host /srv path)"
     ;;
 esac
+case "$WORK_DIR" in
+  /srv/agentnet-data/iso-bake/work/*|/srv/agentnet-data/iso-bake/work-*)
+    ok "WORK_DIR on bake data disk: $WORK_DIR"
+    ;;
+  *)
+    bad "WORK_DIR must be standard /srv/agentnet-data/iso-bake/work/... or task-unique /srv/agentnet-data/iso-bake/work-* (got $WORK_DIR)"
+    ;;
+esac
+case "$ISO_OUT" in
+  /srv/agentnet-data/iso-bake/out/*.iso)
+    ok "ISO_OUT on bake data disk: $ISO_OUT"
+    ;;
+  *)
+    bad "ISO_OUT must be /srv/agentnet-data/iso-bake/out/*.iso (got $ISO_OUT)"
+    ;;
+esac
+if [ "$AGENTOS_APT_CACHE_ROOT" != "/srv/agentnet-data/dev/caches/apt" ]; then
+  bad "APT cache root must use shared data-disk pool /srv/agentnet-data/dev/caches/apt (got $AGENTOS_APT_CACHE_ROOT)"
+elif [ ! -d "$AGENTOS_APT_ARCHIVES" ] || [ ! -d "$AGENTOS_APT_OFFLINE_POOL" ]; then
+  bad "shared apt A+C pool missing — run deploy/common/seed-apt-pool.sh before bake"
+else
+  _APT_ARCHIVE_N=$(find "$AGENTOS_APT_ARCHIVES" -maxdepth 1 -name '*.deb' 2>/dev/null | wc -l | tr -d ' ')
+  _APT_POOL_N=$(find "$AGENTOS_APT_OFFLINE_POOL" -maxdepth 1 -name '*.deb' 2>/dev/null | wc -l | tr -d ' ')
+  if [ $((_APT_ARCHIVE_N + _APT_POOL_N)) -gt 0 ]; then
+    ok "shared apt A+C pool ready: archives=$_APT_ARCHIVE_N offline_pool=$_APT_POOL_N"
+  else
+    bad "shared apt A+C pool empty — seed it before long bake"
+  fi
+fi
 
 # ── P1 · 烤盘脚本齐套 ──────────────────────────────────────────────────────
 echo "--- P1 bake scripts ---"
@@ -321,30 +364,45 @@ if [ -n "$_gs" ]; then
   fi
 fi
 
-# ── P5 · AgentOS-Sources UI 全量 + 必须 = 远端 tip ─────────────────────────
-echo "--- P5 AgentOS-Sources install-all-ui + remote tip ---"
-# 铁律（kent）：烤盘 UI 必须是远端 tip，不是工作区随便 checkout / 不是「文件齐就行」
-# 本机只认项目内独立 git；宇只认数据盘源码树。禁止扫描旧 clone 或猜路径。
-# Forgejo agentnet/AgentOS-Sources 是远端 tip 权威；GitHub 不参与烤盘 tip 对账。
-_LOCAL_SOURCES="/Users/kentlee/project/AgentOS X/AgentOS-Sources"
-_YU_SOURCES="/srv/agentnet-data/src/AgentOS-Sources"
+# ── P5 · AgentOS-Sources UI 全量 + 随 agentos-x tip（2026-07-21 并入）──────
+echo "--- P5 AgentOS-Sources (in-tree agentos-x) install-all-ui + agentos-x tip ---"
+# 铁律（kent 2026-07-21）：Sources **不再独立 git**；目录挂在 agentos-x 仓内。
+# tip 权威 = Forgejo agentnet/agentos-x；禁止再对账独立 AgentOS-Sources 仓。
+# 规范路径（本机 / 宇）：
+_LOCAL_SOURCES_IN="/Users/kentlee/project/AgentOS X/agentos-x/AgentOS-Sources"
+_LOCAL_SOURCES_LINK="/Users/kentlee/project/AgentOS X/AgentOS-Sources" # symlink → agentos-x/AgentOS-Sources
+_YU_SOURCES_IN="/srv/agentnet-data/src/agentos-x/AgentOS-Sources"
+_YU_SOURCES_LINK="/srv/agentnet-data/src/AgentOS-Sources"
 if [ -n "${AGENTOS_SOURCES:-}" ]; then
   _SOURCES="$AGENTOS_SOURCES"
-elif [ -d "$_LOCAL_SOURCES" ]; then
-  _SOURCES="$_LOCAL_SOURCES"
+elif [ -d "$_LOCAL_SOURCES_IN" ]; then
+  _SOURCES="$_LOCAL_SOURCES_IN"
+elif [ -d "$_LOCAL_SOURCES_LINK" ]; then
+  _SOURCES="$_LOCAL_SOURCES_LINK"
+elif [ -d "$_YU_SOURCES_IN" ]; then
+  _SOURCES="$_YU_SOURCES_IN"
 else
-  _SOURCES="$_YU_SOURCES"
+  _SOURCES="$_YU_SOURCES_LINK"
 fi
-case "$_SOURCES" in
-  "$_LOCAL_SOURCES"|"$_YU_SOURCES") ;;
-  *)
-    bad "AgentOS-Sources path is not canonical: $_SOURCES (allowed: $_LOCAL_SOURCES or $_YU_SOURCES)"
-    ;;
-esac
+# resolve symlink for canonical check
+_SOURCES_REAL=$(cd "$_SOURCES" 2>/dev/null && pwd -P || echo "$_SOURCES")
+_OK_PATH=0
+for _cand in "$_LOCAL_SOURCES_IN" "$_YU_SOURCES_IN"; do
+  _cand_real=$(cd "$_cand" 2>/dev/null && pwd -P || true)
+  [ -n "$_cand_real" ] && [ "$_SOURCES_REAL" = "$_cand_real" ] && _OK_PATH=1
+done
+# also allow symlink parents that resolve to in-tree
+for _cand in "$_LOCAL_SOURCES_LINK" "$_YU_SOURCES_LINK"; do
+  _cand_real=$(cd "$_cand" 2>/dev/null && pwd -P || true)
+  [ -n "$_cand_real" ] && [ "$_SOURCES_REAL" = "$_cand_real" ] && _OK_PATH=1
+done
+if [ "$_OK_PATH" != "1" ]; then
+  bad "AgentOS-Sources path not in-tree agentos-x: $_SOURCES (need …/agentos-x/AgentOS-Sources or symlink)"
+fi
 if [ ! -f "$_SOURCES/scripts/install-all-ui.sh" ] || [ ! -d "$_SOURCES/components/ui" ]; then
-  bad "AgentOS-Sources missing at canonical path $_SOURCES (need scripts/install-all-ui.sh + components/ui)"
+  bad "AgentOS-Sources missing at $_SOURCES (need scripts/install-all-ui.sh + components/ui)"
 else
-  ok "Sources root=$_SOURCES"
+  ok "Sources root=$_SOURCES (in agentos-x tree)"
   _ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota system-notify files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
   _miss=0
   for c in $_ORDER; do
@@ -355,52 +413,58 @@ else
   done
   [ "$_miss" = "0" ] && ok "all 14 UI components have install.sh"
 
-  # --- 远端 tip 硬门禁 ---
-  if [ ! -d "$_SOURCES/.git" ] && [ ! -f "$_SOURCES/.git" ]; then
-    bad "AgentOS-Sources is not a git checkout — cannot verify remote tip ($_SOURCES)"
+  # tip = parent agentos-x git (Sources has no .git)
+  _AX_GIT="${BUILD_DIR:-}"
+  if [ -z "$_AX_GIT" ] || { [ ! -d "${_AX_GIT}/.git" ] && [ ! -f "${_AX_GIT}/.git" ]; }; then
+    _AX_GIT=$(cd "$_SOURCES/.." 2>/dev/null && pwd -P)
+  fi
+  if [ ! -d "${_AX_GIT}/.git" ] && [ ! -f "${_AX_GIT}/.git" ]; then
+    bad "cannot find agentos-x git root above Sources ($_SOURCES → $_AX_GIT)"
   else
-    _SRC_REMOTE="${AGENTOS_SOURCES_REMOTE:-forgejo}"
+    _SRC_REMOTE="${AGENTOS_SOURCES_REMOTE:-${AGENTOS_AX_REMOTE:-}}"
+    # prefer forgejo / forge / origin that points to agentos-x
+    if [ -z "$_SRC_REMOTE" ]; then
+      for _r in forgejo forge origin; do
+        _u=$(git -C "$_AX_GIT" remote get-url "$_r" 2>/dev/null || true)
+        if printf '%s' "$_u" | grep -Eq '(192\.168\.1\.50|127\.0\.0\.1):3000/agentnet/agentos-x'; then
+          _SRC_REMOTE="$_r"; break
+        fi
+      done
+    fi
     _SRC_BRANCH="${AGENTOS_SOURCES_BRANCH:-main}"
-    _SRC_REMOTE_URL=$(git -C "$_SOURCES" remote get-url "$_SRC_REMOTE" 2>/dev/null || echo "")
-    # redact user:pass@ for logs; tip host may be 192.0.2.10 or 127.0.0.1 (宇本机)
+    _SRC_REMOTE_URL=$(git -C "$_AX_GIT" remote get-url "$_SRC_REMOTE" 2>/dev/null || echo "")
     _SRC_REMOTE_URL_SAFE=$(printf '%s' "$_SRC_REMOTE_URL" | sed -E 's#(://[^:/@]+:)[^@]+@#\1***@#g')
     if [ -z "$_SRC_REMOTE_URL" ]; then
-      bad "AgentOS-Sources missing tip-authoritative remote '$_SRC_REMOTE' — cannot verify Forgejo tip"
-    elif ! printf '%s' "$_SRC_REMOTE_URL" | grep -Eq '(192\.168\.1\.50|127\.0\.0\.1):3000/agentnet/AgentOS-Sources'; then
-      bad "AgentOS-Sources remote '$_SRC_REMOTE' is not tip-authoritative Forgejo repo: $_SRC_REMOTE_URL_SAFE"
+      bad "agentos-x missing Forgejo remote for tip check (need forgejo/forge/origin → agentnet/agentos-x)"
+    elif ! printf '%s' "$_SRC_REMOTE_URL" | grep -Eq '(192\.168\.1\.50|127\.0\.0\.1):3000/agentnet/agentos-x'; then
+      bad "agentos-x remote '$_SRC_REMOTE' is not Forgejo agentos-x: $_SRC_REMOTE_URL_SAFE"
     else
-      ok "Sources authoritative remote=$_SRC_REMOTE ($_SRC_REMOTE_URL_SAFE)"
-      _local_sha=$(git -C "$_SOURCES" rev-parse HEAD 2>/dev/null || echo "")
-      _local_short=$(git -C "$_SOURCES" rev-parse --short HEAD 2>/dev/null || echo "?")
+      ok "Sources tip via agentos-x remote=$_SRC_REMOTE ($_SRC_REMOTE_URL_SAFE)"
+      _local_sha=$(git -C "$_AX_GIT" rev-parse HEAD 2>/dev/null || echo "")
+      _local_short=$(git -C "$_AX_GIT" rev-parse --short HEAD 2>/dev/null || echo "?")
       if [ -z "$_local_sha" ]; then
-        bad "cannot rev-parse HEAD in $_SOURCES"
+        bad "cannot rev-parse agentos-x HEAD in $_AX_GIT"
       else
-        ok "Sources local HEAD=$_local_short ($_local_sha)"
-        # fetch remote tip (fail-closed if network/auth fails)
-        if ! git -C "$_SOURCES" fetch --quiet "$_SRC_REMOTE" "$_SRC_BRANCH" 2>/tmp/agentos-sources-fetch.err; then
-          bad "git fetch $_SRC_REMOTE $_SRC_BRANCH failed — refuse bake without remote tip (see /tmp/agentos-sources-fetch.err)"
-          if [ -f /tmp/agentos-sources-fetch.err ]; then
-            echo "         $(head -3 /tmp/agentos-sources-fetch.err | tr '\n' ' ')" >&2
-          fi
+        ok "agentos-x (+Sources) local HEAD=$_local_short"
+        if ! git -C "$_AX_GIT" fetch --quiet "$_SRC_REMOTE" "$_SRC_BRANCH" 2>/tmp/agentos-ax-fetch.err; then
+          bad "git fetch $_SRC_REMOTE $_SRC_BRANCH failed — refuse bake (see /tmp/agentos-ax-fetch.err)"
         else
-          _remote_sha=$(git -C "$_SOURCES" rev-parse "FETCH_HEAD" 2>/dev/null \
-            || git -C "$_SOURCES" rev-parse "$_SRC_REMOTE/$_SRC_BRANCH" 2>/dev/null \
-            || echo "")
-          _remote_short=$(git -C "$_SOURCES" rev-parse --short "$_remote_sha" 2>/dev/null || echo "?")
+          _remote_sha=$(git -C "$_AX_GIT" rev-parse "FETCH_HEAD" 2>/dev/null \
+            || git -C "$_AX_GIT" rev-parse "$_SRC_REMOTE/$_SRC_BRANCH" 2>/dev/null || echo "")
+          _remote_short=$(git -C "$_AX_GIT" rev-parse --short "$_remote_sha" 2>/dev/null || echo "?")
           if [ -z "$_remote_sha" ]; then
-            bad "cannot resolve remote tip after fetch $_SRC_REMOTE/$_SRC_BRANCH"
+            bad "cannot resolve agentos-x remote tip"
           elif [ "$_local_sha" = "$_remote_sha" ]; then
-            ok "Sources == remote tip $_SRC_REMOTE/$_SRC_BRANCH @ $_remote_short"
+            ok "agentos-x+Sources == tip $_SRC_REMOTE/$_SRC_BRANCH @ $_remote_short"
           else
-            bad "Sources HEAD $_local_short != authoritative tip $_remote_short ($_SRC_REMOTE/$_SRC_BRANCH) — stop and report kent; do not reset/stash/clean automatically"
+            bad "agentos-x HEAD $_local_short != tip $_remote_short — stop and report kent"
           fi
-          # tracked, staged and untracked changes all refuse; never mutate user work.
-          _SRC_STATUS=$(git -C "$_SOURCES" status --porcelain 2>/dev/null || echo "STATUS_ERROR")
-          if [ -n "$_SRC_STATUS" ]; then
-            bad "AgentOS-Sources working tree not clean — stop and report kent; do not reset/stash/clean automatically"
-            printf '%s\n' "$_SRC_STATUS" | sed 's/^/         /' >&2
+          _AX_STATUS=$(git -C "$_AX_GIT" status --porcelain 2>/dev/null || echo "STATUS_ERROR")
+          if [ -n "$_AX_STATUS" ]; then
+            bad "agentos-x working tree not clean (includes Sources) — stop and report kent"
+            printf '%s\n' "$_AX_STATUS" | sed 's/^/         /' >&2
           else
-            ok "Sources working tree clean"
+            ok "agentos-x (+Sources) working tree clean"
           fi
         fi
       fi

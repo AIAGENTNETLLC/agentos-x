@@ -1,0 +1,26 @@
+{
+  "schema": "agentos.ui.dock.favorites.v1",
+  "version": "0.4.0",
+  "position": "BOTTOM",
+  "extension_ids": [
+    "ubuntu-dock@ubuntu.com",
+    "dash-to-dock@micxgx.gmail.com"
+  ],
+  "favorite_apps": [
+    "agentos-files.desktop",
+    "agentos-applications.desktop",
+    "agentos-software.desktop",
+    "agentos-im.desktop",
+    "agentos-browser.desktop",
+    "agentos-term.desktop",
+    "agentos-settings.desktop"
+  ],
+  "gsettings_key": "org.gnome.shell favorite-apps",
+  "notes": [
+    "Mirrors dock-agentos defaults; icon-kit 0.2.0 for all product Icons.",
+    "software = AGPK market; applications = installed apps browser.",
+    "No HTML Talk shell on Dock."
+  ],
+  "mature_ref": "M1",
+  "baseline": "AgentOS Desktop base (24.04) + GNOME 46 · UI base foundation"
+}

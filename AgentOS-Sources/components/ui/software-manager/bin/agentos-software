@@ -1,0 +1,881 @@
+#!/usr/bin/env python3
+"""AgentOS · 软件商店（AGPK 市场 UI）
+
+装新软件主路径 = agentx agpk（share 发现），不是 apt / Ubuntu Software / applications-browser。
+
+用法:
+  agentos-software                 # GUI
+  agentos-software --list-market   # JSON 市场可选项
+  agentos-software --list-installed
+  agentos-software --install package_id@version
+  agentos-software --remove package_id
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+
+def _locale_zh() -> bool:
+    blob = " ".join(
+        [
+            os.environ.get("LANG", ""),
+            os.environ.get("LC_MESSAGES", ""),
+            os.environ.get("LANGUAGE", ""),
+        ]
+    ).lower()
+    return "zh" in blob
+
+
+def find_agentx() -> str:
+    candidates = [
+        os.environ.get("AGENTX_BIN", ""),
+        "/srv/agentnet-data/src/agentos-x/target/release/agentx",
+        "/usr/local/bin/agentx",
+        "/opt/agentx/bin/agentx",
+        shutil.which("agentx") or "",
+    ]
+    for c in candidates:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    raise FileNotFoundError("agentx binary not found (set AGENTX_BIN)")
+
+
+def find_agentx_home() -> str:
+    """Prefer home that has main human_session (Desktop product: /opt/agentx).
+
+    Default CLI home ~/.agentx is often guest → install fails with approval_required.
+    """
+    env_home = (os.environ.get("AGENTX_HOME") or "").strip()
+    candidates: list[str] = []
+    if env_home:
+        candidates.append(env_home)
+    candidates.extend(
+        [
+            "/opt/agentx",
+            os.path.expanduser("~/.agentx"),
+            "/var/lib/agentx",
+        ]
+    )
+    # Prefer directory with main session
+    for h in candidates:
+        if not h:
+            continue
+        sess = Path(h) / "human_session.json"
+        if sess.is_file():
+            try:
+                role = json.loads(sess.read_text(encoding="utf-8")).get("role")
+                if role == "main":
+                    return h
+            except Exception:
+                pass
+    for h in candidates:
+        if h and Path(h).is_dir():
+            return h
+    return os.path.expanduser("~/.agentx")
+
+
+def humanize_error(err: str, code: int = 0, data: dict | None = None) -> str:
+    """Map agentx/agpk errors to short Chinese (or EN) user text — never dump raw JSON as primary."""
+    zh = _locale_zh()
+    blob = (err or "").strip()
+    if data and isinstance(data, dict):
+        blob = blob or str(data.get("error") or data.get("message") or "")
+    low = blob.lower()
+
+    def pick(zh_s: str, en_s: str) -> str:
+        return zh_s if zh else en_s
+
+    if "guest cannot install" in low or (
+        "approval_required" in low and "main account" in low
+    ):
+        return pick(
+            "需要主账号登录后才能安装。请打开 Talk/AgentX 用网站账号登录，再重试安装。",
+            "Main account required. Sign in via Talk/AgentX, then retry.",
+        )
+    if "approval_required" in low:
+        return pick("需要确认批准才能安装。", "Approval required to install.")
+    if "unsigned" in low or "ack-unsigned" in low or "ack_unsigned" in low:
+        return pick(
+            "未签名包需要确认信任（已在商店内勾选确认）。",
+            "Unsigned package needs explicit acknowledgment.",
+        )
+    if "digest" in low or "invalid_package" in low or "sha256" in low:
+        return pick(
+            "包校验失败（制品摘要与备案不一致或包损坏）。请换其它包或等市场修复。",
+            "Package verify failed (digest mismatch). Try another package.",
+        )
+    if "not_found" in low:
+        return pick("市场目录中找不到该包/版本。", "Package not found in catalog.")
+    if "download" in low or "network" in low:
+        return pick("下载失败，请检查网络后重试。", "Download failed. Check network.")
+    if "immutable" in low or "preinstall" in low:
+        return pick("预装/系统包不可卸载或不可覆盖。", "Preinstall/system package is immutable.")
+    if "timeout" in low or code == 124:
+        return pick("操作超时，请重试。", "Timed out. Please retry.")
+    # strip "Error: " prefix
+    if blob.startswith("Error:"):
+        blob = blob[6:].strip()
+    if not blob:
+        return pick(f"安装失败（退出码 {code}）", f"Failed (exit {code})")
+    # one line
+    return blob.split("\n")[0][:240]
+
+
+def run_agentx(args: list[str], timeout: int = 120) -> tuple[int, str, str]:
+    bin_ = find_agentx()
+    home = find_agentx_home()
+    env = os.environ.copy()
+    env["AGENTX_HOME"] = home
+    # inject --home after binary if not already present
+    cmd = [bin_, "--home", home, *args]
+    try:
+        p = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+        )
+        return p.returncode, p.stdout or "", p.stderr or ""
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+
+
+def extract_json(blob: str) -> Any:
+    """Parse pure JSON or dual text+JSON (list-options)."""
+    blob = (blob or "").strip()
+    if not blob:
+        raise ValueError("empty output")
+    try:
+        return json.loads(blob)
+    except json.JSONDecodeError:
+        pass
+    # walk for first parseable object from each '{'
+    for i, ch in enumerate(blob):
+        if ch != "{":
+            continue
+        try:
+            return json.loads(blob[i:])
+        except json.JSONDecodeError:
+            continue
+    # array
+    for i, ch in enumerate(blob):
+        if ch != "[":
+            continue
+        try:
+            return json.loads(blob[i:])
+        except json.JSONDecodeError:
+            continue
+    raise ValueError("no JSON object in agentx output")
+
+
+def list_market(query: str | None = None) -> dict:
+    args = ["agpk", "list-options"]
+    if query:
+        args.extend(["--query", query])
+    code, out, err = run_agentx(args, timeout=90)
+    if code != 0 and not out:
+        return {"ok": False, "error": err or f"exit {code}", "options": [], "gate_id": None}
+    try:
+        data = extract_json(out)
+    except ValueError as e:
+        return {"ok": False, "error": str(e), "raw": out[:500], "options": [], "gate_id": None}
+    msg = data.get("message") if isinstance(data, dict) else None
+    opts = []
+    gate_id = None
+    if isinstance(data, dict):
+        gate_id = data.get("gate_id")
+        if isinstance(msg, dict):
+            opts = msg.get("options") or []
+            gate_id = gate_id or msg.get("gate_id")
+        opts = opts or data.get("options") or []
+    return {
+        "ok": True,
+        "gate_id": gate_id,
+        "options": opts,
+        "count": len(opts),
+        "agentx": find_agentx(),
+    }
+
+
+def list_installed() -> dict:
+    code, out, err = run_agentx(["agpk", "list"], timeout=60)
+    if code != 0 and not out:
+        return {"ok": False, "error": err or f"exit {code}", "packages": []}
+    try:
+        data = extract_json(out)
+    except ValueError as e:
+        return {"ok": False, "error": str(e), "packages": []}
+    pkgs = data if isinstance(data, list) else data.get("packages") or data.get("installed") or []
+    return {"ok": True, "packages": pkgs, "count": len(pkgs)}
+
+
+def plan_pkg(ref: str) -> dict:
+    code, out, err = run_agentx(["agpk", "plan", ref], timeout=90)
+    try:
+        data = extract_json(out) if out else {}
+    except ValueError:
+        data = {"raw": out, "stderr": err}
+    data = data if isinstance(data, dict) else {"raw": data}
+    data["ok"] = code == 0
+    data["exit_code"] = code
+    if code != 0 and "error" not in data:
+        data["error"] = err.strip() or f"exit {code}"
+    return data
+
+
+def install_pkg(ref: str, approve: bool = True, ack_unsigned: bool = True) -> dict:
+    args = ["agpk", "install", ref]
+    if approve:
+        args.append("--approve")
+    if ack_unsigned:
+        args.extend(["-y"])
+    code, out, err = run_agentx(args, timeout=300)
+    data: dict[str, Any] = {}
+    if out.strip():
+        try:
+            parsed = extract_json(out)
+            if isinstance(parsed, dict):
+                data = parsed
+            else:
+                data = {"result": parsed}
+        except ValueError:
+            data = {}
+    # success JSON often has ok true nested
+    ok_flag = data.get("ok")
+    if ok_flag is None and isinstance(data.get("receipt"), dict):
+        ok_flag = data["receipt"].get("ok")
+    if ok_flag is None and isinstance(data.get("package"), dict) and code == 0:
+        ok_flag = True
+    data["ok"] = code == 0 and ok_flag is not False
+    data["exit_code"] = code
+    data["agentx_home"] = find_agentx_home()
+    if not data["ok"]:
+        raw_err = err.strip() or str(data.get("error") or data.get("message") or "")
+        data["error_raw"] = raw_err
+        data["error"] = humanize_error(raw_err, code, data)
+    return data
+
+
+def remove_pkg(package_id: str, approve: bool = True) -> dict:
+    args = ["agpk", "remove", package_id]
+    if approve:
+        args.append("--approve")
+    args.append("-y")
+    code, out, err = run_agentx(args, timeout=120)
+    data: dict[str, Any] = {}
+    if out.strip():
+        try:
+            parsed = extract_json(out)
+            if isinstance(parsed, dict):
+                data = parsed
+        except ValueError:
+            pass
+    data["ok"] = code == 0
+    data["exit_code"] = code
+    if not data["ok"]:
+        raw_err = err.strip() or str(data.get("error") or "")
+        data["error_raw"] = raw_err
+        data["error"] = humanize_error(raw_err, code, data)
+    return data
+
+
+def run_gui() -> int:
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, Gdk, GLib, Pango
+
+    zh = _locale_zh()
+    title = "软件" if zh else "Software"
+    tab_market = "市场" if zh else "Market"
+    tab_inst = "已安装" if zh else "Installed"
+    search_ph = "搜索包名 / package_id…" if zh else "Search packages…"
+    btn_refresh = "刷新" if zh else "Refresh"
+    btn_install = "安装" if zh else "Install"
+    btn_remove = "卸载" if zh else "Remove"
+    btn_plan = "计划" if zh else "Plan"
+    empty_m = "暂无市场条目（检查网络 / AGPK_SHARE_SOURCES_URL）" if zh else "No market options"
+    empty_i = "无已装 AGPK 包（不含预装也可显示）" if zh else "No installed packages"
+    col_name = "名称" if zh else "Name"
+    confirm_title = "确认安装" if zh else "Confirm install"
+    unsigned_note = (
+        "该包未带 AHCP 签名。继续安装即表示你信任该厂商与制品。"
+        if zh
+        else "Package is unsigned (AHCP). Continue only if you trust the vendor."
+    )
+
+    win = Gtk.Window(title=title)
+    win.set_default_size(920, 680)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    win.connect("destroy", Gtk.main_quit)
+
+    css = b"""
+    window { background: #1D1D1F; }
+    .header-title { color: #E8E8ED; font-size: 18px; font-weight: bold; }
+    .dim { color: #A1A1A6; font-size: 12px; }
+    .row-title { color: #F5F5F7; font-size: 14px; font-weight: 600; }
+    .badge { color: #3DF59A; font-size: 11px; }
+    .warn { color: #EF6F2C; font-size: 11px; }
+    """
+    provider = Gtk.CssProvider()
+    provider.load_from_data(css)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+
+    root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+    win.add(root)
+
+    header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    header.set_margin_top(14)
+    header.set_margin_bottom(8)
+    header.set_margin_start(16)
+    header.set_margin_end(16)
+    ht = Gtk.Label(label=title)
+    ht.get_style_context().add_class("header-title")
+    ht.set_halign(Gtk.Align.START)
+    header.pack_start(ht, True, True, 0)
+    status = Gtk.Label(label="")
+    status.get_style_context().add_class("dim")
+    status.set_halign(Gtk.Align.END)
+    header.pack_end(status, False, False, 0)
+    root.pack_start(header, False, False, 0)
+
+    sub = Gtk.Label(
+        label=("AGPK 包市场 · 非 apt · 非「应用程序」启动器" if zh else "AGPK market · not apt · not app launcher")
+    )
+    sub.get_style_context().add_class("dim")
+    sub.set_halign(Gtk.Align.START)
+    sub.set_margin_start(16)
+    sub.set_margin_bottom(8)
+    root.pack_start(sub, False, False, 0)
+
+    nb = Gtk.Notebook()
+    root.pack_start(nb, True, True, 0)
+
+    # ── Market tab ──
+    market_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    market_box.set_margin_start(12)
+    market_box.set_margin_end(12)
+    market_box.set_margin_bottom(12)
+    search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    search = Gtk.SearchEntry()
+    search.set_placeholder_text(search_ph)
+    search_row.pack_start(search, True, True, 0)
+    refresh_btn = Gtk.Button(label=btn_refresh)
+    search_row.pack_end(refresh_btn, False, False, 0)
+    market_box.pack_start(search_row, False, False, 0)
+
+    scroll_m = Gtk.ScrolledWindow()
+    scroll_m.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    market_box.pack_start(scroll_m, True, True, 0)
+    list_m = Gtk.ListBox()
+    list_m.set_selection_mode(Gtk.SelectionMode.SINGLE)
+    scroll_m.add(list_m)
+
+    action_m = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    plan_btn = Gtk.Button(label=btn_plan)
+    install_btn = Gtk.Button(label=btn_install)
+    install_btn.get_style_context().add_class("suggested-action")
+    action_m.pack_end(install_btn, False, False, 0)
+    action_m.pack_end(plan_btn, False, False, 0)
+    market_box.pack_start(action_m, False, False, 0)
+    detail_m = Gtk.Label(label="")
+    detail_m.set_line_wrap(True)
+    detail_m.set_xalign(0)
+    detail_m.get_style_context().add_class("dim")
+    market_box.pack_start(detail_m, False, False, 0)
+
+    # Install progress (macOS-like: spinner + pulse bar + stage text)
+    progress_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    progress_box.set_margin_top(4)
+    progress_box.set_no_show_all(True)
+    prog_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    spinner = Gtk.Spinner()
+    prog_row.pack_start(spinner, False, False, 0)
+    stage_lab = Gtk.Label(label="")
+    stage_lab.set_halign(Gtk.Align.START)
+    stage_lab.get_style_context().add_class("row-title")
+    prog_row.pack_start(stage_lab, True, True, 0)
+    progress_box.pack_start(prog_row, False, False, 0)
+    pbar = Gtk.ProgressBar()
+    pbar.set_show_text(True)
+    pbar.set_text("")
+    progress_box.pack_start(pbar, False, False, 0)
+    market_box.pack_start(progress_box, False, False, 0)
+
+    nb.append_page(market_box, Gtk.Label(label=tab_market))
+
+    # ── Installed tab ──
+    inst_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    inst_box.set_margin_start(12)
+    inst_box.set_margin_end(12)
+    inst_box.set_margin_bottom(12)
+    refresh_i = Gtk.Button(label=btn_refresh)
+    inst_box.pack_start(refresh_i, False, False, 0)
+    scroll_i = Gtk.ScrolledWindow()
+    scroll_i.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    inst_box.pack_start(scroll_i, True, True, 0)
+    list_i = Gtk.ListBox()
+    list_i.set_selection_mode(Gtk.SelectionMode.SINGLE)
+    scroll_i.add(list_i)
+    remove_btn = Gtk.Button(label=btn_remove)
+    inst_box.pack_start(remove_btn, False, False, 0)
+    nb.append_page(inst_box, Gtk.Label(label=tab_inst))
+
+    state: dict[str, Any] = {
+        "options": [],
+        "packages": [],
+        "busy": False,
+        "pulse_id": 0,
+        "stage_i": 0,
+    }
+
+    stages_zh = [
+        "准备…",
+        "解析目录 / 计划…",
+        "下载制品…",
+        "校验摘要…",
+        "解压并注册…",
+        "完成",
+    ]
+    stages_en = [
+        "Preparing…",
+        "Planning…",
+        "Downloading…",
+        "Verifying…",
+        "Extracting & registering…",
+        "Done",
+    ]
+    stages = stages_zh if zh else stages_en
+
+    def set_status(text: str) -> None:
+        status.set_text(text)
+
+    def progress_start(ref: str) -> None:
+        progress_box.set_no_show_all(False)
+        progress_box.show_all()
+        spinner.start()
+        state["stage_i"] = 0
+        stage_lab.set_text(f"{stages[0]}  {ref}")
+        pbar.set_fraction(0.05)
+        pbar.set_text("5%")
+        pbar.pulse()
+
+        def pulse() -> bool:
+            if not state.get("busy"):
+                return False
+            pbar.pulse()
+            # advance stage labels on a timer (visual; real agentx is single-shot)
+            i = min(state["stage_i"] + 1, len(stages) - 2)
+            state["stage_i"] = i
+            frac = min(0.15 + i * 0.15, 0.9)
+            pbar.set_fraction(frac)
+            pbar.set_text(f"{int(frac * 100)}%")
+            stage_lab.set_text(f"{stages[i]}  {ref}")
+            return True
+
+        if state.get("pulse_id"):
+            GLib.source_remove(state["pulse_id"])
+        state["pulse_id"] = GLib.timeout_add(700, pulse)
+
+    def progress_finish(ok: bool, msg: str) -> None:
+        if state.get("pulse_id"):
+            try:
+                GLib.source_remove(state["pulse_id"])
+            except Exception:
+                pass
+            state["pulse_id"] = 0
+        spinner.stop()
+        if ok:
+            stage_lab.set_text(stages[-1] + "  ·  " + msg)
+            pbar.set_fraction(1.0)
+            pbar.set_text("100%")
+        else:
+            stage_lab.set_text(("失败 · " if zh else "Failed · ") + msg)
+            pbar.set_fraction(0.0)
+            pbar.set_text("")
+
+        def hide() -> bool:
+            progress_box.hide()
+            return False
+
+        GLib.timeout_add(1800 if ok else 3200, hide)
+
+    def clear_list(lb: Gtk.ListBox) -> None:
+        for c in lb.get_children():
+            lb.remove(c)
+
+    def row_for_option(opt: dict) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow()
+        row.opt = opt  # type: ignore[attr-defined]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(8)
+        box.set_margin_bottom(8)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        title = opt.get("title") or opt.get("package_id") or "?"
+        lab = Gtk.Label(label=title)
+        lab.set_halign(Gtk.Align.START)
+        lab.get_style_context().add_class("row-title")
+        lab.set_ellipsize(Pango.EllipsizeMode.END)
+        box.pack_start(lab, False, False, 0)
+        pid = opt.get("package_id") or ""
+        ver = opt.get("version") or ""
+        meta = f"{pid}  ·  {ver}"
+        if opt.get("installed"):
+            meta += "  ·  " + ("已安装" if zh else "installed")
+        if not opt.get("ahcp_signed", True):
+            meta += "  ·  " + ("未签名" if zh else "unsigned")
+        ml = Gtk.Label(label=meta)
+        ml.set_halign(Gtk.Align.START)
+        ml.get_style_context().add_class("dim" if opt.get("ahcp_signed", True) else "warn")
+        ml.set_ellipsize(Pango.EllipsizeMode.END)
+        box.pack_start(ml, False, False, 0)
+        summ = (opt.get("summary") or "")[:160]
+        if summ:
+            sl = Gtk.Label(label=summ)
+            sl.set_halign(Gtk.Align.START)
+            sl.get_style_context().add_class("dim")
+            sl.set_ellipsize(Pango.EllipsizeMode.END)
+            sl.set_max_width_chars(80)
+            box.pack_start(sl, False, False, 0)
+        row.add(box)
+        return row
+
+    def row_for_pkg(pkg: dict) -> Gtk.ListBoxRow:
+        row = Gtk.ListBoxRow()
+        row.pkg = pkg  # type: ignore[attr-defined]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(8)
+        box.set_margin_bottom(8)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        name = pkg.get("name") or pkg.get("package_id") or "?"
+        lab = Gtk.Label(label=name)
+        lab.set_halign(Gtk.Align.START)
+        lab.get_style_context().add_class("row-title")
+        box.pack_start(lab, False, False, 0)
+        path = str(pkg.get("install_path") or "")
+        meta = f"{pkg.get('package_id','')}  ·  {pkg.get('version','')}  ·  {pkg.get('source','')}"
+        # PATH preinstall that is often Ubuntu snap stub — surface clearly
+        if path in ("chromium-browser", "chromium") or path.endswith("chromium-browser"):
+            meta += "  ·  " + ("PATH 登记（可能为 snap 空壳，桌面请用 epiphany）" if zh else "PATH entry (may be snap stub)")
+        ml = Gtk.Label(label=meta)
+        ml.set_halign(Gtk.Align.START)
+        ml.get_style_context().add_class("warn" if "chromium" in path else "dim")
+        box.pack_start(ml, False, False, 0)
+        row.add(box)
+        return row
+
+    def selected_option() -> dict | None:
+        row = list_m.get_selected_row()
+        if row is None:
+            return None
+        return getattr(row, "opt", None)
+
+    def selected_pkg() -> dict | None:
+        row = list_i.get_selected_row()
+        if row is None:
+            return None
+        return getattr(row, "pkg", None)
+
+    def fill_market(query: str = "") -> None:
+        set_status(("加载市场…" if zh else "Loading market…"))
+
+        def work() -> bool:
+            data = list_market(query.strip() or None)
+            state["options"] = data.get("options") or []
+
+            def ui() -> bool:
+                clear_list(list_m)
+                opts = state["options"]
+                if not data.get("ok"):
+                    set_status(data.get("error") or "error")
+                    empty = Gtk.Label(label=empty_m + f"\n{data.get('error','')}")
+                    empty.get_style_context().add_class("dim")
+                    r = Gtk.ListBoxRow()
+                    r.add(empty)
+                    list_m.add(r)
+                elif not opts:
+                    empty = Gtk.Label(label=empty_m)
+                    empty.get_style_context().add_class("dim")
+                    r = Gtk.ListBoxRow()
+                    r.add(empty)
+                    list_m.add(r)
+                    set_status("0")
+                else:
+                    for o in opts:
+                        list_m.add(row_for_option(o))
+                    set_status(
+                        (f"市场 {len(opts)} 项 · gate={data.get('gate_id') or '—'}" if zh else f"{len(opts)} options")
+                    )
+                list_m.show_all()
+                return False
+
+            GLib.idle_add(ui)
+            return False
+
+        GLib.idle_add(lambda: (work() or False))
+
+    def fill_installed() -> None:
+        set_status(("加载已装…" if zh else "Loading installed…"))
+
+        def work() -> bool:
+            data = list_installed()
+            state["packages"] = data.get("packages") or []
+
+            def ui() -> bool:
+                clear_list(list_i)
+                pkgs = state["packages"]
+                if not data.get("ok"):
+                    set_status(data.get("error") or "error")
+                elif not pkgs:
+                    empty = Gtk.Label(label=empty_i)
+                    empty.get_style_context().add_class("dim")
+                    r = Gtk.ListBoxRow()
+                    r.add(empty)
+                    list_i.add(r)
+                    set_status("0")
+                else:
+                    for p in pkgs:
+                        list_i.add(row_for_pkg(p))
+                    set_status((f"已装 {len(pkgs)}" if zh else f"{len(pkgs)} installed"))
+                list_i.show_all()
+                return False
+
+            GLib.idle_add(ui)
+            return False
+
+        GLib.idle_add(lambda: (work() or False))
+
+    def on_select_m(_lb, row) -> None:
+        if row is None or not hasattr(row, "opt"):
+            return
+        o = row.opt
+        lines = [
+            f"{o.get('package_id')}@{o.get('version')}",
+            o.get("summary") or "",
+            f"source={o.get('source')}  signed={o.get('ahcp_signed')}  risk={o.get('risk_flag','')}",
+            o.get("security_prompt") or "",
+        ]
+        detail_m.set_text("\n".join([x for x in lines if x]))
+
+    def do_plan(_b) -> None:
+        o = selected_option()
+        if not o:
+            return
+        ref = f"{o.get('package_id')}@{o.get('version')}"
+        set_status((f"plan {ref}…" if zh else f"plan {ref}…"))
+
+        def work() -> bool:
+            r = plan_pkg(ref)
+
+            def ui() -> bool:
+                if r.get("ok"):
+                    lines = [
+                        f"{r.get('package_id') or o.get('package_id')}@{r.get('version') or o.get('version')}",
+                        ("需要批准" if r.get("requires_approval") else ""),
+                        ("未签名 · 安装时需确认" if r.get("requires_unsigned_ack") else ("已签名" if zh else "signed")),
+                        r.get("security_prompt") or "",
+                    ]
+                    detail_m.set_text("\n".join([x for x in lines if x]))
+                    set_status("plan ok")
+                else:
+                    err = humanize_error(
+                        str(r.get("error") or r.get("raw") or ""),
+                        int(r.get("exit_code") or 1),
+                        r if isinstance(r, dict) else None,
+                    )
+                    detail_m.set_text(err)
+                    set_status(err)
+                return False
+
+            GLib.idle_add(ui)
+            return False
+
+        GLib.idle_add(lambda: (work() or False))
+
+    def do_install(_b) -> None:
+        o = selected_option()
+        if not o or state.get("busy"):
+            return
+        ref = f"{o.get('package_id')}@{o.get('version')}"
+        dlg = Gtk.MessageDialog(
+            transient_for=win,
+            flags=0,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.OK_CANCEL,
+            text=f"{confirm_title}\n{ref}",
+        )
+        if not o.get("ahcp_signed", True):
+            dlg.format_secondary_text(unsigned_note)
+        else:
+            dlg.format_secondary_text(o.get("summary") or "")
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.OK:
+            return
+        state["busy"] = True
+        set_status((f"安装 {ref}…" if zh else f"Installing {ref}…"))
+        install_btn.set_sensitive(False)
+        plan_btn.set_sensitive(False)
+        progress_start(ref)
+
+        def work() -> None:
+            r = install_pkg(ref, approve=True, ack_unsigned=True)
+
+            def ui() -> bool:
+                state["busy"] = False
+                install_btn.set_sensitive(True)
+                plan_btn.set_sensitive(True)
+                if r.get("ok"):
+                    path = ""
+                    if isinstance(r.get("package"), dict):
+                        path = r["package"].get("install_path") or ""
+                    detail_m.set_text(
+                        (("已安装到 " if zh else "Installed at ") + path)
+                        if path
+                        else (("安装成功" if zh else "Installed OK"))
+                    )
+                    progress_finish(True, ("安装成功" if zh else "OK"))
+                    set_status(("安装成功" if zh else "Installed OK"))
+                    fill_installed()
+                    fill_market(search.get_text())
+                else:
+                    err = r.get("error") or humanize_error("", r.get("exit_code") or 1, r)
+                    detail_m.set_text(err)
+                    progress_finish(False, str(err)[:80])
+                    set_status(err)
+                    # human dialog — no raw JSON wall
+                    dlg_e = Gtk.MessageDialog(
+                        transient_for=win,
+                        flags=0,
+                        message_type=Gtk.MessageType.ERROR,
+                        buttons=Gtk.ButtonsType.OK,
+                        text=("安装失败" if zh else "Install failed"),
+                    )
+                    dlg_e.format_secondary_text(err)
+                    dlg_e.run()
+                    dlg_e.destroy()
+                return False
+
+            GLib.idle_add(ui)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def do_remove(_b) -> None:
+        p = selected_pkg()
+        if not p or state.get("busy"):
+            return
+        if p.get("immutable"):
+            set_status(("预装不可卸载" if zh else "immutable preinstall"))
+            return
+        pid = p.get("package_id") or ""
+        dlg = Gtk.MessageDialog(
+            transient_for=win,
+            flags=0,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.OK_CANCEL,
+            text=(f"卸载 {pid}？" if zh else f"Remove {pid}?"),
+        )
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.OK:
+            return
+        state["busy"] = True
+        set_status((f"卸载 {pid}…" if zh else f"Removing {pid}…"))
+
+        def work() -> bool:
+            r = remove_pkg(pid)
+
+            def ui() -> bool:
+                state["busy"] = False
+                set_status("remove ok" if r.get("ok") else (r.get("error") or "fail"))
+                fill_installed()
+                fill_market(search.get_text())
+                return False
+
+            GLib.idle_add(ui)
+            return False
+
+        GLib.timeout_add(50, lambda: (work() or False))
+
+    list_m.connect("row-selected", on_select_m)
+    refresh_btn.connect("clicked", lambda *_: fill_market(search.get_text()))
+    refresh_i.connect("clicked", lambda *_: fill_installed())
+    search.connect("activate", lambda *_: fill_market(search.get_text()))
+    plan_btn.connect("clicked", do_plan)
+    install_btn.connect("clicked", do_install)
+    remove_btn.connect("clicked", do_remove)
+
+    try:
+        ax = find_agentx()
+        home = find_agentx_home()
+        set_status(f"home={home}")
+        # session hint under subtitle
+        sess = Path(home) / "human_session.json"
+        role = "guest"
+        if sess.is_file():
+            try:
+                role = json.loads(sess.read_text(encoding="utf-8")).get("role") or "guest"
+            except Exception:
+                pass
+        if role != "main":
+            sub.set_text(
+                ("当前为访客 · 安装前请在 Talk 登录主账号 · AGPK 非 apt"
+                 if zh
+                 else "Guest session · sign in via Talk before install")
+            )
+        else:
+            sub.set_text(
+                ("AGPK 包市场 · 主账号已登录 · 非 apt · 非「应用程序」启动器"
+                 if zh
+                 else "AGPK market · main session · not apt")
+            )
+    except Exception as e:
+        set_status(str(e))
+
+    fill_market()
+    fill_installed()
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="AgentOS AGPK software market UI")
+    p.add_argument("--list-market", action="store_true")
+    p.add_argument("--list-installed", action="store_true")
+    p.add_argument("--install", metavar="ID@VER")
+    p.add_argument("--remove", metavar="PACKAGE_ID")
+    p.add_argument("--query", default="")
+    args = p.parse_args(argv)
+
+    if args.list_market:
+        print(json.dumps(list_market(args.query or None), ensure_ascii=False, indent=2))
+        return 0
+    if args.list_installed:
+        print(json.dumps(list_installed(), ensure_ascii=False, indent=2))
+        return 0
+    if args.install:
+        print(json.dumps(install_pkg(args.install), ensure_ascii=False, indent=2))
+        return 0
+    if args.remove:
+        print(json.dumps(remove_pkg(args.remove), ensure_ascii=False, indent=2))
+        return 0
+    return run_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

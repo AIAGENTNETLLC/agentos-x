@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentOS Settings Panel",
+  "type": "object",
+  "required": [
+    "id",
+    "exec",
+    "name",
+    "category"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "desktop": {
+      "type": "string"
+    },
+    "exec": {
+      "type": "string"
+    },
+    "name": {
+      "type": "object",
+      "properties": {
+        "en": {
+          "type": "string"
+        },
+        "zh_CN": {
+          "type": "string"
+        }
+      }
+    },
+    "category": {
+      "type": "string"
+    },
+    "mature_ref": {
+      "type": "string"
+    },
+    "x_gnome_settings_panel": {
+      "type": "string"
+    },
+    "update_channel": {
+      "type": "string"
+    }
+  }
+}

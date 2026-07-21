@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Sharing
+Name[zh_CN]=共享
+Comment=Sharing
+Comment[zh_CN]=共享
+Exec=gnome-control-center sharing
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+OnlyShowIn=GNOME;
+X-GNOME-Settings-Panel=sharing
+Hidden=true

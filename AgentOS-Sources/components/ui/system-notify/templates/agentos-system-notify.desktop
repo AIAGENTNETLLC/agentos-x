@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=System Notifications
+Name[zh_CN]=系统通知
+Comment=AgentOS system update notifications
+Comment[zh_CN]=AgentOS 系统更新与通知中心
+Exec=agentos-system-notify --center
+Icon=software-update-available
+Terminal=false
+Type=Application
+Categories=System;Settings;
+Keywords=notify;update;ota;通知;更新;
