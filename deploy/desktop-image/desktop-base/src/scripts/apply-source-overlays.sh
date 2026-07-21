@@ -131,6 +131,34 @@ fi
 mkdir -p "$(R /etc/skel/.config)"
 echo "  OK session source agentos-x"
 
+# ── 3b) NetworkManager: ethernet managed + default wired (DHCP) ───────
+# package-set only pulls NM packages; without conf/profile, settings wired UI breaks.
+_NM_SRC="$SRC/network-manager"
+if [ -d "$_NM_SRC" ]; then
+  mkdir -p "$(R /etc/NetworkManager/conf.d)" "$(R /etc/NetworkManager/system-connections)"
+  if [ -f "$_NM_SRC/10-globally-managed-devices.conf" ]; then
+    # Own stock path (Ubuntu may ship unmanaged eth-only policy)
+    divert_and_install /etc/NetworkManager/conf.d/10-globally-managed-devices.conf \
+      "$_NM_SRC/10-globally-managed-devices.conf"
+    echo "  OK NM conf: 10-globally-managed-devices (ethernet managed)"
+  else
+    echo "  ERR missing 10-globally-managed-devices.conf" >&2
+    exit 1
+  fi
+  if [ -f "$_NM_SRC/AgentOS-Wired.nmconnection" ]; then
+    # NM requires 0600 or it ignores system-connections files
+    install -m 600 "$_NM_SRC/AgentOS-Wired.nmconnection" \
+      "$(R /etc/NetworkManager/system-connections/AgentOS-Wired.nmconnection)"
+    echo "  OK NM default wired profile AgentOS-Wired (DHCP autoconnect)"
+  else
+    echo "  ERR missing AgentOS-Wired.nmconnection" >&2
+    exit 1
+  fi
+else
+  echo "  ERR missing src/network-manager/" >&2
+  exit 1
+fi
+
 # ── 4) gschema overrides (source) ─────────────────────────────────────
 mkdir -p "$(R /usr/share/glib-2.0/schemas)"
 install -m 644 "$SRC/schemas/90_agentos-desktop.gschema.override" \

@@ -1,0 +1,16 @@
+[connection]
+id=AgentOS Wired
+uuid=a0e50100-0001-4000-8000-000000000001
+type=ethernet
+autoconnect=true
+autoconnect-priority=100
+autoconnect-retries=-1
+
+[ethernet]
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+addr-gen-mode=default

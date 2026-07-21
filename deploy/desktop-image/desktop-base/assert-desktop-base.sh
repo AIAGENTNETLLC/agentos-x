@@ -33,6 +33,25 @@ _mode_ubuntu="$(P /usr/share/gnome-shell/modes/ubuntu.json)"
 [ -f "$_mode_agentos" ] || fail "missing /usr/share/gnome-shell/modes/agentos.json (shell mode → black UI)"
 [ -f "$_mode_ubuntu" ] || fail "missing /usr/share/gnome-shell/modes/ubuntu.json (compat for ubuntu.desktop)"
 [ -f "$(P /usr/share/gnome-shell/theme/AgentOS/gnome-shell.css)" ] || fail "missing AgentOS gnome-shell.css source"
+
+# NetworkManager: package-set alone is not enough — ethernet must be managed + default wired profile
+_nm_conf="$(P /etc/NetworkManager/conf.d/10-globally-managed-devices.conf)"
+_nm_wired="$(P /etc/NetworkManager/system-connections/AgentOS-Wired.nmconnection)"
+if [ ! -f "$_nm_conf" ]; then
+  fail "missing NM 10-globally-managed-devices.conf (ethernet not under NM → settings wired broken)"
+elif ! grep -q 'except:type:ethernet' "$_nm_conf"; then
+  fail "NM managed-devices conf missing except:type:ethernet"
+fi
+if [ ! -f "$_nm_wired" ]; then
+  fail "missing AgentOS-Wired.nmconnection (no default DHCP wired profile)"
+else
+  # NM ignores profiles that are world-readable
+  _mode=$(stat -c '%a' "$_nm_wired" 2>/dev/null || stat -f '%OLp' "$_nm_wired" 2>/dev/null || echo "")
+  if [ -n "$_mode" ] && [ "$_mode" != "600" ] && [ "$_mode" != "0600" ]; then
+    fail "AgentOS-Wired.nmconnection mode=$_mode (must be 600)"
+  fi
+  grep -q 'method=auto' "$_nm_wired" || fail "AgentOS-Wired must use ipv4 method=auto (DHCP default)"
+fi
 [ -f "$(P /usr/share/glib-2.0/schemas/90_agentos-desktop.gschema.override)" ] || fail "missing gschema override source"
 if [ -f "$(P /etc/agentx/desktop-base.manifest)" ]; then
   grep -q 'manufactured=1' "$(P /etc/agentx/desktop-base.manifest)" \

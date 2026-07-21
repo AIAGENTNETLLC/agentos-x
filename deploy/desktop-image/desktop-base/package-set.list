@@ -85,6 +85,10 @@ fcitx5
 fcitx5-chinese-addons
 
 # network / audio
+# Network stack: packages alone insufficient — bake also installs
+#   conf.d/10-globally-managed-devices.conf  (ethernet under NM)
+#   system-connections/AgentOS-Wired.nmconnection (default DHCP wired)
+# via desktop-base/src/network-manager + apply-source-overlays (assert-desktop-base)
 network-manager
 network-manager-gnome
 pipewire
