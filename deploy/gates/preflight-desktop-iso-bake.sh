@@ -15,7 +15,8 @@
 #
 # 用法（仅 kent 已批 ISO 发版时）:
 #   export AGENTOS_RUNTIME_VERSION=OTA_VER   # 可选戳
-#   export AGENTOS_SOURCES=… tip clean
+#   export AGENTOS_SOURCES=/srv/agentnet-data/src/AgentOS-Sources
+#   export AGENTOS_SOURCES_REMOTE=forgejo
 #   bash deploy/gates/preflight-desktop-iso-bake.sh
 #
 # 环境变量:
@@ -323,21 +324,25 @@ fi
 # ── P5 · AgentOS-Sources UI 全量 + 必须 = 远端 tip ─────────────────────────
 echo "--- P5 AgentOS-Sources install-all-ui + remote tip ---"
 # 铁律（kent）：烤盘 UI 必须是远端 tip，不是工作区随便 checkout / 不是「文件齐就行」
-# 默认 remote=origin branch=main；可用 AGENTOS_SOURCES_REMOTE / AGENTOS_SOURCES_BRANCH 覆盖
-_SOURCES=""
-for _sr in \
-  "${AGENTOS_SOURCES:-}" \
-  "/Users/kentlee/project/AgentOS X/AgentOS-Sources" \
-  "/srv/agentnet-data/src/AgentOS-Sources" \
-  "$BUILD_DIR/../AgentOS-Sources"
-do
-  if [ -n "$_sr" ] && [ -f "$_sr/scripts/install-all-ui.sh" ] && [ -d "$_sr/components/ui" ]; then
-    _SOURCES="$_sr"
-    break
-  fi
-done
-if [ -z "$_SOURCES" ]; then
-  bad "AgentOS-Sources not found (need scripts/install-all-ui.sh + components/ui)"
+# 本机只认项目内独立 git；宇只认数据盘源码树。禁止扫描旧 clone 或猜路径。
+# Forgejo agentnet/AgentOS-Sources 是远端 tip 权威；GitHub 不参与烤盘 tip 对账。
+_LOCAL_SOURCES="/Users/kentlee/project/AgentOS X/AgentOS-Sources"
+_YU_SOURCES="/srv/agentnet-data/src/AgentOS-Sources"
+if [ -n "${AGENTOS_SOURCES:-}" ]; then
+  _SOURCES="$AGENTOS_SOURCES"
+elif [ -d "$_LOCAL_SOURCES" ]; then
+  _SOURCES="$_LOCAL_SOURCES"
+else
+  _SOURCES="$_YU_SOURCES"
+fi
+case "$_SOURCES" in
+  "$_LOCAL_SOURCES"|"$_YU_SOURCES") ;;
+  *)
+    bad "AgentOS-Sources path is not canonical: $_SOURCES (allowed: $_LOCAL_SOURCES or $_YU_SOURCES)"
+    ;;
+esac
+if [ ! -f "$_SOURCES/scripts/install-all-ui.sh" ] || [ ! -d "$_SOURCES/components/ui" ]; then
+  bad "AgentOS-Sources missing at canonical path $_SOURCES (need scripts/install-all-ui.sh + components/ui)"
 else
   ok "Sources root=$_SOURCES"
   _ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota system-notify files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
@@ -354,19 +359,15 @@ else
   if [ ! -d "$_SOURCES/.git" ] && [ ! -f "$_SOURCES/.git" ]; then
     bad "AgentOS-Sources is not a git checkout — cannot verify remote tip ($_SOURCES)"
   else
-    _SRC_REMOTE="${AGENTOS_SOURCES_REMOTE:-}"
+    _SRC_REMOTE="${AGENTOS_SOURCES_REMOTE:-forgejo}"
     _SRC_BRANCH="${AGENTOS_SOURCES_BRANCH:-main}"
-    if [ -z "$_SRC_REMOTE" ]; then
-      for _r in origin github forgejo; do
-        if git -C "$_SOURCES" remote get-url "$_r" >/dev/null 2>&1; then
-          _SRC_REMOTE="$_r"
-          break
-        fi
-      done
-    fi
-    if [ -z "$_SRC_REMOTE" ]; then
-      bad "AgentOS-Sources has no git remote (origin/github/forgejo) — cannot verify tip"
+    _SRC_REMOTE_URL=$(git -C "$_SOURCES" remote get-url "$_SRC_REMOTE" 2>/dev/null || echo "")
+    if [ -z "$_SRC_REMOTE_URL" ]; then
+      bad "AgentOS-Sources missing tip-authoritative remote '$_SRC_REMOTE' — cannot verify Forgejo tip"
+    elif ! printf '%s' "$_SRC_REMOTE_URL" | grep -Eq '192\.168\.1\.50:3000/agentnet/AgentOS-Sources(\.git)?$'; then
+      bad "AgentOS-Sources remote '$_SRC_REMOTE' is not tip-authoritative Forgejo repo: $_SRC_REMOTE_URL"
     else
+      ok "Sources authoritative remote=$_SRC_REMOTE ($_SRC_REMOTE_URL)"
       _local_sha=$(git -C "$_SOURCES" rev-parse HEAD 2>/dev/null || echo "")
       _local_short=$(git -C "$_SOURCES" rev-parse --short HEAD 2>/dev/null || echo "?")
       if [ -z "$_local_sha" ]; then
@@ -389,13 +390,13 @@ else
           elif [ "$_local_sha" = "$_remote_sha" ]; then
             ok "Sources == remote tip $_SRC_REMOTE/$_SRC_BRANCH @ $_remote_short"
           else
-            bad "Sources HEAD $_local_short != remote tip $_remote_short ($_SRC_REMOTE/$_SRC_BRANCH) — must checkout remote tip before bake"
-            echo "         fix: git -C \"$_SOURCES\" fetch $_SRC_REMOTE && git -C \"$_SOURCES\" checkout $_SRC_BRANCH && git -C \"$_SOURCES\" reset --hard $_SRC_REMOTE/$_SRC_BRANCH" >&2
+            bad "Sources HEAD $_local_short != authoritative tip $_remote_short ($_SRC_REMOTE/$_SRC_BRANCH) — stop and report kent; do not reset/stash/clean automatically"
           fi
-          # dirty tree also refuse (not a clean tip)
-          if ! git -C "$_SOURCES" diff --quiet 2>/dev/null \
-            || ! git -C "$_SOURCES" diff --cached --quiet 2>/dev/null; then
-            bad "AgentOS-Sources working tree dirty — bake requires clean remote tip checkout"
+          # tracked, staged and untracked changes all refuse; never mutate user work.
+          _SRC_STATUS=$(git -C "$_SOURCES" status --porcelain 2>/dev/null || echo "STATUS_ERROR")
+          if [ -n "$_SRC_STATUS" ]; then
+            bad "AgentOS-Sources working tree not clean — stop and report kent; do not reset/stash/clean automatically"
+            printf '%s\n' "$_SRC_STATUS" | sed 's/^/         /' >&2
           else
             ok "Sources working tree clean"
           fi
