@@ -386,6 +386,20 @@ mkdir -p /etc/agentx
 echo "installed=1" > /etc/agentx/install-to-disk.done
 date -u +%Y-%m-%dT%H:%M:%SZ >> /etc/agentx/install-to-disk.done
 echo "[install-to-disk] post-install: not-live · autoinstall disabled ✓"
+
+# 5g) 产品服务 re-enable + 硬断言（烤盘 wants 若丢 rsync / 静默失败 → 装盘收口）
+# 关键：NetworkManager · agentx-daemon · agentx-api · gdm · default=graphical
+_sys_assert=/usr/local/lib/agentos-x/assert-desktop-systemd-enable.sh
+if [[ ! -f "$_sys_assert" ]]; then
+  _sys_assert=/usr/local/lib/agentx/assert-desktop-systemd-enable.sh
+fi
+if [[ ! -f "$_sys_assert" ]]; then
+  echo "[install-to-disk][ERR] assert-desktop-systemd-enable.sh 未烤入目标盘" >&2
+  exit 1
+fi
+ROOTFS=/ bash "$_sys_assert" enable \
+  || { echo "[install-to-disk][ERR] Desktop systemd enable/assert 失败" >&2; exit 1; }
+echo "[install-to-disk] Desktop systemd enable PASS ✓"
 CHROOT
 
 # ── 6. 收尾 ────────────────────────────────────────────────────────────────────
@@ -393,5 +407,5 @@ sync
 for m in dev/pts dev proc sys run; do umount -lf "$TARGET/$m" 2>/dev/null || true; done
 umount -lf "$TARGET/boot/efi" 2>/dev/null || true
 umount -lf "$TARGET" 2>/dev/null || true
-log "完成：AgentOS X 桌面已装到 $DISK（seed 内核 · 非 live initrd · GRUB Found linux · setuid 过闸）。"
+log "完成：AgentOS X 桌面已装到 $DISK（seed 内核 · 非 live initrd · GRUB Found linux · setuid · systemd enable 过闸）。"
 log "移除 ISO 后从磁盘启动（UEFI 或 BIOS）。"

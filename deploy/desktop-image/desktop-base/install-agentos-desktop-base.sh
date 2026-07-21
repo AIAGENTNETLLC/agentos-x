@@ -146,6 +146,20 @@ if [ "$SHELL_MODE" = "product" ]; then
     echo "     build with vendor/agentos-shell-stack/scripts/pack-agentos-shell-stack.sh on Yu" >&2
     exit 1
   fi
+  # 最小 +agentos.N（与 preflight P4 / pack AGENTOS_SHELL_STACK_REV 对齐 · 默认 5）
+  AGENTOS_SHELL_MIN_REV="${AGENTOS_SHELL_MIN_REV:-5}"
+  _ax_shell_rev() { printf '%s' "$(basename "$1")" | sed -n 's/.*+agentos\.\([0-9][0-9]*\).*/\1/p' | head -1; }
+  _mr=$(_ax_shell_rev "$MUT_DEB")
+  _gr=$(_ax_shell_rev "$GS_DEB")
+  if [ -z "${_mr:-}" ] || [ "$_mr" -lt "$AGENTOS_SHELL_MIN_REV" ]; then
+    echo "ERR: agentos-mutter rev +agentos.${_mr:-?} < min +agentos.$AGENTOS_SHELL_MIN_REV ($(basename "$MUT_DEB"))" >&2
+    exit 1
+  fi
+  if [ -z "${_gr:-}" ] || [ "$_gr" -lt "$AGENTOS_SHELL_MIN_REV" ]; then
+    echo "ERR: agentos-gnome-shell rev +agentos.${_gr:-?} < min +agentos.$AGENTOS_SHELL_MIN_REV ($(basename "$GS_DEB"))" >&2
+    exit 1
+  fi
+  echo "  shell rev gate: mutter=+agentos.$_mr gnome-shell=+agentos.$_gr (min=$AGENTOS_SHELL_MIN_REV)"
   mkdir -p "$ROOTFS/var/cache/agentos-shell-stack"
   cp -a "$MUT_DEB" "$GS_DEB" "$ROOTFS/var/cache/agentos-shell-stack/"
   echo "  staged shell debs: $(basename "$MUT_DEB") $(basename "$GS_DEB")"

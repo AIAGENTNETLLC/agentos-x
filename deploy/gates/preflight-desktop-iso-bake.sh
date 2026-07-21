@@ -84,6 +84,7 @@ for f in \
   "$SELF_DIR/build-desktop-iso.sh" \
   "$SELF_DIR/install-to-disk.sh" \
   "$SELF_DIR/assert-rootfs-setuid.sh" \
+  "$SELF_DIR/assert-desktop-systemd-enable.sh" \
   "$SELF_DIR/apply-ota-package-into-rootfs.sh" \
   "$SELF_DIR/desktop-base/install-agentos-desktop-base.sh" \
   "$SELF_DIR/desktop-base/package-set.list" \
@@ -106,6 +107,32 @@ if [ -f "$SELF_DIR/install-to-disk.sh" ]; then
     ok "install-to-disk: seed + setuid assert + update-initramfs present"
   else
     bad "install-to-disk missing seed/setuid/update-initramfs gates"
+  fi
+  if grep -q 'assert-desktop-systemd-enable' "$SELF_DIR/install-to-disk.sh" \
+    && grep -q 'DESKTOP_SYSTEMD_ENABLE_PASS\|Desktop systemd enable' "$SELF_DIR/install-to-disk.sh"; then
+    ok "install-to-disk: Desktop systemd enable re-assert present"
+  else
+    bad "install-to-disk missing assert-desktop-systemd-enable re-assert"
+  fi
+  if grep -q 'systemctl enable NetworkManager.service || true' "$SELF_DIR/build-desktop-iso.sh" 2>/dev/null \
+    || grep -q 'systemctl enable agentx-daemon.service || true' "$SELF_DIR/build-desktop-iso.sh" 2>/dev/null \
+    || grep -q 'systemctl enable gdm.service 2>/dev/null || systemctl enable gdm3.service 2>/dev/null || true' "$SELF_DIR/build-desktop-iso.sh" 2>/dev/null; then
+    bad "build-desktop-iso still soft-skips required systemctl enable (|| true)"
+  else
+    ok "build-desktop-iso: required enables not soft-skipped with || true"
+  fi
+  if grep -q 'assert-desktop-systemd-enable' "$SELF_DIR/build-desktop-iso.sh"; then
+    ok "build-desktop-iso: assert-desktop-systemd-enable wired"
+  else
+    bad "build-desktop-iso missing assert-desktop-systemd-enable"
+  fi
+  # Only inspect real mksquashfs command lines (not comments mentioning -e proc ban)
+  _mk_cmd=$(grep -E '^\s*(sudo )?mksquashfs' -A3 "$SELF_DIR/build-desktop-iso.sh" | tr '\n' ' ')
+  if printf '%s' "$_mk_cmd" | grep -q -- '-e boot' \
+    && ! printf '%s' "$_mk_cmd" | grep -Eq -- '-e proc|-e sys|-e dev|-e run'; then
+    ok "build-desktop-iso: mksquashfs only -e boot (no -e proc/sys/dev/run on cmd)"
+  else
+    bad "build-desktop-iso mksquashfs exclude risk (must only -e boot on command)"
   fi
   # seed 优先（install-boot 在 medium 之前）
   if grep -n 'install-boot' "$SELF_DIR/install-to-disk.sh" | head -1 | grep -q .; then
@@ -280,6 +307,33 @@ _id=$(ls -1 "$SHELL_DEB_DIR"/agentos-desktop-identity_*.deb 2>/dev/null | sort -
 [ -n "$_mut" ] && ok "deb $(basename "$_mut")" || bad "missing agentos-mutter deb in $SHELL_DEB_DIR"
 [ -n "$_gs" ]  && ok "deb $(basename "$_gs")"  || bad "missing agentos-gnome-shell deb in $SHELL_DEB_DIR"
 [ -n "$_id" ]  && ok "deb $(basename "$_id")"  || bad "missing agentos-desktop-identity deb in $SHELL_DEB_DIR"
+# 最小修订号：+agentos.N · N≥5（pack 脚本 AGENTOS_SHELL_STACK_REV / ldd 事故 2026-07-20/21）
+# 禁止 agentos.4 及更旧进烤盘（装后 shell 缺库 → 桌面起不来）
+AGENTOS_SHELL_MIN_REV="${AGENTOS_SHELL_MIN_REV:-5}"
+_shell_rev_of() {
+  # basename …+agentos.4.deb → 4
+  printf '%s' "$1" | sed -n 's/.*+agentos\.\([0-9][0-9]*\).*/\1/p' | head -1
+}
+if [ -n "$_mut" ]; then
+  _mr=$(_shell_rev_of "$(basename "$_mut")")
+  if [ -z "${_mr:-}" ]; then
+    bad "agentos-mutter deb missing +agentos.N revision: $(basename "$_mut")"
+  elif [ "$_mr" -lt "$AGENTOS_SHELL_MIN_REV" ]; then
+    bad "agentos-mutter +agentos.$_mr < min +agentos.$AGENTOS_SHELL_MIN_REV ($(basename "$_mut"))"
+  else
+    ok "agentos-mutter rev +agentos.$_mr ≥ +agentos.$AGENTOS_SHELL_MIN_REV"
+  fi
+fi
+if [ -n "$_gs" ]; then
+  _gr=$(_shell_rev_of "$(basename "$_gs")")
+  if [ -z "${_gr:-}" ]; then
+    bad "agentos-gnome-shell deb missing +agentos.N revision: $(basename "$_gs")"
+  elif [ "$_gr" -lt "$AGENTOS_SHELL_MIN_REV" ]; then
+    bad "agentos-gnome-shell +agentos.$_gr < min +agentos.$AGENTOS_SHELL_MIN_REV ($(basename "$_gs"))"
+  else
+    ok "agentos-gnome-shell rev +agentos.$_gr ≥ +agentos.$AGENTOS_SHELL_MIN_REV"
+  fi
+fi
 
 # ── P5 · AgentOS-Sources UI 全量 + 必须 = 远端 tip ─────────────────────────
 echo "--- P5 AgentOS-Sources install-all-ui + remote tip ---"

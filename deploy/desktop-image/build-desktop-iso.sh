@@ -273,6 +273,15 @@ if [ ! -f "$SELF_DIR/assert-rootfs-setuid.sh" ]; then
 fi
 sudo install -D -m 755 "$SELF_DIR/assert-rootfs-setuid.sh" \
   "$WORK_DIR/rootfs/usr/local/lib/agentx/assert-rootfs-setuid.sh"
+if [ ! -f "$SELF_DIR/assert-desktop-systemd-enable.sh" ]; then
+  echo "ERR: missing $SELF_DIR/assert-desktop-systemd-enable.sh" >&2
+  exit 1
+fi
+# 装盘 chroot 路径（双路径，install-to-disk 会找）
+sudo install -D -m 755 "$SELF_DIR/assert-desktop-systemd-enable.sh" \
+  "$WORK_DIR/rootfs/usr/local/lib/agentx/assert-desktop-systemd-enable.sh"
+sudo install -D -m 755 "$SELF_DIR/assert-desktop-systemd-enable.sh" \
+  "$WORK_DIR/rootfs/usr/local/lib/agentos-x/assert-desktop-systemd-enable.sh"
 # 无人值守：cmdline agentx.autoinstall=<disk|auto> 才执行；装好后从磁盘启动 no-op
 sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentx/autoinstall-guard.sh" >/dev/null <<'AIEOF'
 #!/usr/bin/env bash
@@ -1098,24 +1107,40 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
     "UsePAM yes" \
     > /etc/ssh/sshd_config.d/99-agentos-x-ssh.conf
   chmod 644 /etc/ssh/sshd_config.d/99-agentos-x-ssh.conf
-  systemctl enable ssh.service 2>/dev/null || systemctl enable sshd.service 2>/dev/null || true
+  # SSH: try both names; at least one must succeed (Desktop 远程排障)
+  if ! systemctl enable ssh.service 2>/dev/null && ! systemctl enable sshd.service 2>/dev/null; then
+    echo "ERR: [5] systemctl enable ssh/sshd failed" >&2
+    exit 1
+  fi
   mkdir -p /opt/agentx /home/agentx
   chown -R agentx:agentx /opt/agentx /home/agentx
 
   systemctl disable systemd-networkd.service 2>/dev/null || true
-  systemctl enable NetworkManager.service || true
-  systemctl enable systemd-resolved.service || true
-  systemctl enable systemd-timesyncd.service || true
-  systemctl enable agentx-api.service || true
-  systemctl enable agentx-daemon.service || true
-  systemctl enable agentx-autoinstall.service || true
+  # 产品硬门禁：关键服务 enable 失败必须炸烤盘（禁止 || true 吞掉）
+  systemctl enable NetworkManager.service \
+    || { echo "ERR: [5] enable NetworkManager.service failed" >&2; exit 1; }
+  systemctl enable systemd-resolved.service \
+    || { echo "ERR: [5] enable systemd-resolved.service failed" >&2; exit 1; }
+  systemctl enable systemd-timesyncd.service \
+    || { echo "ERR: [5] enable systemd-timesyncd.service failed" >&2; exit 1; }
+  systemctl enable agentx-api.service \
+    || { echo "ERR: [5] enable agentx-api.service failed" >&2; exit 1; }
+  systemctl enable agentx-daemon.service \
+    || { echo "ERR: [5] enable agentx-daemon.service failed" >&2; exit 1; }
+  systemctl enable agentx-autoinstall.service \
+    || { echo "ERR: [5] enable agentx-autoinstall.service failed" >&2; exit 1; }
+  # optional product services — log only
   systemctl enable office-suite-api.service 2>/dev/null || true
   systemctl enable agentx-notify-poll.timer 2>/dev/null || true
   # 不默认 deny-all 防火墙（保证 :22）
   systemctl disable agentx-firewall.service 2>/dev/null || true
   systemctl mask agentx-firewall.service 2>/dev/null || true
-  systemctl enable gdm.service 2>/dev/null || systemctl enable gdm3.service 2>/dev/null || true
-  systemctl set-default graphical.target
+  if ! systemctl enable gdm.service 2>/dev/null && ! systemctl enable gdm3.service 2>/dev/null; then
+    echo "ERR: [5] enable gdm.service/gdm3.service failed" >&2
+    exit 1
+  fi
+  systemctl set-default graphical.target \
+    || { echo "ERR: [5] set-default graphical.target failed" >&2; exit 1; }
 
   # GDM 自动登录 agentx + 钉死产品会话 agentos-x（非 ubuntu.desktop）
   mkdir -p /etc/gdm3 /var/lib/AccountsService/users
@@ -1148,6 +1173,17 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   chown agentx:agentx /home/agentx/.dmrc 2>/dev/null || true
 '
 for m in dev sys proc; do sudo umount -lf "$WORK_DIR/rootfs/$m" 2>/dev/null || true; done
+
+echo "=== [5a] Desktop systemd enable 硬门禁（wants + default.target）==="
+# 与 install-to-disk 共用 assert-desktop-systemd-enable.sh；缺 wants 禁止进 [7] squash
+_ASSERT_SYS="$SELF_DIR/assert-desktop-systemd-enable.sh"
+if [ ! -f "$_ASSERT_SYS" ]; then
+  echo "ERR: missing $_ASSERT_SYS" >&2
+  exit 1
+fi
+ROOTFS="$WORK_DIR/rootfs" bash "$_ASSERT_SYS" assert \
+  || { echo "ERR: [5a] Desktop systemd enable assert FAIL — refuse bake" >&2; exit 1; }
+echo "  [OK]   [5a] DESKTOP_SYSTEMD_ENABLE_PASS"
 
 echo "=== [5b] GNOME favorites / 产品启动器（FINAL 01 底栏信息架构）==="
 # dconf user defaults for agentx
@@ -1742,6 +1778,13 @@ check "autoinstall-guard" "$ROOTFS/usr/local/lib/agentx/autoinstall-guard.sh"
 check "autoinstall unit" "$ROOTFS/etc/systemd/system/agentx-autoinstall.service"
 check "autoinstall enabled" "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentx-autoinstall.service"
 check "install wizard desktop" "$ROOTFS/usr/share/applications/agentos-install-to-disk.desktop"
+# Desktop 服务 enable 再验（与 [5a] 双保险 · 禁止 wants 丢失仍出盘）
+if ROOTFS="$ROOTFS" bash "$SELF_DIR/assert-desktop-systemd-enable.sh" assert; then
+  printf '  [OK]   desktop systemd enable (default graphical + gdm + agentx + NM)\n'
+else
+  printf '  [MISS] desktop systemd enable assert failed\n'
+  CHECK_OK=0
+fi
 # 键环/PAM 进 ISO（不靠装完再 apt）
 for _pkg in ubuntu-keyring gnupg gpgv libpam-modules libpam-runtime libpam-systemd; do
   if sudo chroot "$ROOTFS" dpkg-query -W -f='${Status}' "$_pkg" 2>/dev/null | grep -q 'install ok installed'; then
