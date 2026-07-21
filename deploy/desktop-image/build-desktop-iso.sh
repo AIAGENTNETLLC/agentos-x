@@ -1387,6 +1387,39 @@ sudo chmod 644 "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot/"* 2>/dev/null |
 echo "  install-boot seed kver=$KVER"
 
 echo "=== [7] squashfs ==="
+# 铁律（2026-07-21 双事故）：
+# 1) mksquashfs 前必须卸掉 chroot bind。仍挂 host /proc → 扫 kcore(~128T) 静默挂死数小时。
+# 2) 卸挂后必须保留空目录 /dev /proc /sys /run 进 squash。
+#    禁止 -e proc/sys/dev/run（会整目录剔除）→ 装盘后 pivot 报
+#    「mounting /dev on /root/dev failed: No such file or directory」→ kernel panic kill init。
+for m in rootfs/dev/pts rootfs/dev rootfs/sys rootfs/proc rootfs/run; do
+  sudo umount -lf "$WORK_DIR/$m" 2>/dev/null || true
+done
+if mount | grep -F "$WORK_DIR/rootfs" | grep -Eq ' (proc|sysfs|devtmpfs|devpts|tmpfs) '; then
+  echo "ERR: [7] rootfs still has host binds after umount — refuse mksquashfs" >&2
+  mount | grep -F "$WORK_DIR/rootfs" || true
+  exit 1
+fi
+# 空挂载点目录必须存在（装盘/initramfs pivot 依赖）
+sudo install -d -m 755 \
+  "$WORK_DIR/rootfs/dev" \
+  "$WORK_DIR/rootfs/proc" \
+  "$WORK_DIR/rootfs/sys" \
+  "$WORK_DIR/rootfs/run" \
+  "$WORK_DIR/rootfs/tmp"
+# 最小节点：无 console 时部分 init 会找不到 /dev/console
+if [ ! -e "$WORK_DIR/rootfs/dev/console" ]; then
+  sudo mknod -m 600 "$WORK_DIR/rootfs/dev/console" c 5 1 2>/dev/null || true
+fi
+if [ ! -e "$WORK_DIR/rootfs/dev/null" ]; then
+  sudo mknod -m 666 "$WORK_DIR/rootfs/dev/null" c 1 3 2>/dev/null || true
+fi
+if [ ! -e "$WORK_DIR/rootfs/dev/zero" ]; then
+  sudo mknod -m 666 "$WORK_DIR/rootfs/dev/zero" c 1 5 2>/dev/null || true
+fi
+if [ ! -e "$WORK_DIR/rootfs/dev/tty" ]; then
+  sudo mknod -m 666 "$WORK_DIR/rootfs/dev/tty" c 5 0 2>/dev/null || true
+fi
 # 再次钉死顶层 owner（install-boot 等步骤后）
 sudo chown root:root "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
 sudo chmod 755 "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
@@ -1404,9 +1437,24 @@ case "$_SQUASH_COMP" in
     exit 1
     ;;
 esac
-echo "  mksquashfs comp=$_SQUASH_COMP processors=$_SQUASH_PROCS"
+# 硬闸：空挂载点必须在 rootfs 上（禁止 -e 掉它们）
+for _mp in dev proc sys run; do
+  if [ ! -d "$WORK_DIR/rootfs/$_mp" ]; then
+    echo "ERR: [7] missing mountpoint dir rootfs/$_mp — refuse mksquashfs" >&2
+    exit 1
+  fi
+done
+# 硬闸：禁止把仍挂着的虚拟 fs 打进盘（二次确认无 kcore）
+if [ -e "$WORK_DIR/rootfs/proc/kcore" ]; then
+  echo "ERR: [7] rootfs/proc/kcore still present after umount — refuse mksquashfs" >&2
+  exit 1
+fi
+echo "  mksquashfs comp=$_SQUASH_COMP processors=$_SQUASH_PROCS (exclude boot only; keep empty dev/proc/sys/run)"
+# -e boot：内核/initrd 由 [8] 另拷 ISO 介质侧；装盘走 install-boot seed
+# 禁止 -e proc/sys/dev/run — 空目录必须进 squash
 sudo mksquashfs "$WORK_DIR/rootfs" "$WORK_DIR/iso/live/filesystem.squashfs" \
-  "${_SQUASH_EXTRA[@]}" -processors "$_SQUASH_PROCS" -e boot -noappend
+  "${_SQUASH_EXTRA[@]}" -processors "$_SQUASH_PROCS" \
+  -e boot -noappend
 
 echo "=== [8] kernel + initrd（ISO 介质侧 · live / GRUB 安装菜单）==="
 # 铁律：GRUB 必须能从 ISO9660 读到内核。hybrid ISO 的 EFI 小分区上没有 vmlinuz，
