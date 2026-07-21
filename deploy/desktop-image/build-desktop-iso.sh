@@ -432,30 +432,44 @@ if [ -e "$WORK_DIR/rootfs/usr/bin/cosmic-applet-agentx" ]; then
   sudo rm -f "$WORK_DIR/rootfs/usr/bin/cosmic-applet-agentx" || true
 fi
 
-echo "=== [3b2] AgentX web UI (hotload path /usr/share/agentos-x/web) ==="
+echo "=== [3b2] AgentX web ops pages (hotload /usr/share/agentos-x/web) ==="
+# 真源：DECISION_禁止HTML_Talk壳_LLM配置走AGPK_UI预装_2026-07-19
+# 产品 Talk/IM/LLM UI ≠ agentx.html；盘上只允许 index.html + firstboot.html
+# system-ui-install 同规：禁装 agentx.html/talk.html 产品壳
 WEB_SRC=""
 for cand in \
   "$BUILD_DIR/apps/agentx-api/src/web" \
   "$SELF_DIR/../../apps/agentx-api/src/web"
 do
-  if [ -f "$cand/agentx.html" ]; then WEB_SRC="$cand"; break; fi
+  if [ -f "$cand/index.html" ] || [ -f "$cand/firstboot.html" ]; then
+    WEB_SRC="$cand"
+    break
+  fi
 done
-if [ -n "$WEB_SRC" ]; then
-  sudo install -D -m 644 "$WEB_SRC/agentx.html" \
-    "$WORK_DIR/rootfs/usr/share/agentos-x/web/agentx.html"
-  if [ -f "$WEB_SRC/firstboot.html" ]; then
-    sudo install -D -m 644 "$WEB_SRC/firstboot.html" \
-      "$WORK_DIR/rootfs/usr/share/agentos-x/web/firstboot.html"
-  fi
-  if [ -f "$WEB_SRC/index.html" ]; then
-    sudo install -D -m 644 "$WEB_SRC/index.html" \
-      "$WORK_DIR/rootfs/usr/share/agentos-x/web/index.html"
-  fi
-  echo "  web UI from $WEB_SRC"
-else
-  echo "ERR: agentx.html missing under apps/agentx-api/src/web" >&2
+if [ -z "$WEB_SRC" ]; then
+  echo "ERR: product web pages missing (need index.html and/or firstboot.html under apps/agentx-api/src/web)" >&2
   exit 1
 fi
+sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/web"
+for f in index.html firstboot.html; do
+  if [ -f "$WEB_SRC/$f" ]; then
+    sudo install -D -m 644 "$WEB_SRC/$f" "$WORK_DIR/rootfs/usr/share/agentos-x/web/$f"
+  fi
+done
+# 显式剥离退役产品 HTML 壳（即使源树仍有 stub）
+for bad in agentx.html talk.html; do
+  if sudo test -f "$WORK_DIR/rootfs/usr/share/agentos-x/web/$bad"; then
+    sudo mv -f "$WORK_DIR/rootfs/usr/share/agentos-x/web/$bad" \
+      "$WORK_DIR/rootfs/usr/share/agentos-x/web/${bad}.forbidden-by-agentos" 2>/dev/null \
+      || sudo rm -f "$WORK_DIR/rootfs/usr/share/agentos-x/web/$bad"
+  fi
+done
+if ! sudo test -f "$WORK_DIR/rootfs/usr/share/agentos-x/web/index.html" \
+  && ! sudo test -f "$WORK_DIR/rootfs/usr/share/agentos-x/web/firstboot.html"; then
+  echo "ERR: neither index.html nor firstboot.html landed in rootfs web" >&2
+  exit 1
+fi
+echo "  web ops pages from $WEB_SRC (product Talk HTML shells forbidden)"
 
 echo "=== [3b3] FINAL dock icons + Chinese launchers ==="
 if [ -x "$SELF_DIR/install-final-dock.sh" ] || [ -f "$SELF_DIR/install-final-dock.sh" ]; then
@@ -1715,8 +1729,21 @@ check "agentx" "$ROOTFS/usr/local/bin/agentx"
 check "agentx-api" "$ROOTFS/usr/local/bin/agentx-api"
 check "agentos-agentx" "$ROOTFS/usr/local/bin/agentos-agentx"
 check "AgentX.desktop" "$ROOTFS/usr/share/applications/net.agentnet.AgentX.desktop"
-check "agentx.html" "$ROOTFS/usr/share/agentos-x/web/agentx.html"
+# 产品 web：index.html / firstboot.html（DECISION 2026-07-19 · 禁止 agentx.html 当交付）
+if sudo test -f "$ROOTFS/usr/share/agentos-x/web/index.html"; then
+  printf '  [OK]   index.html (product web)\n'
+else
+  printf '  [MISS] index.html → %s\n' "$ROOTFS/usr/share/agentos-x/web/index.html"
+  CHECK_OK=0
+fi
 check "firstboot.html" "$ROOTFS/usr/share/agentos-x/web/firstboot.html"
+# 退役壳不得以产品文件名存在
+if sudo test -f "$ROOTFS/usr/share/agentos-x/web/agentx.html"; then
+  printf '  [MISS] agentx.html must not ship as product (DECISION 2026-07-19)\n'
+  CHECK_OK=0
+else
+  printf '  [OK]   agentx.html absent as product path\n'
+fi
 check "productize" "$ROOTFS/usr/local/bin/agentos-desktop-productize"
 check "privileged-settings" "$ROOTFS/usr/local/lib/agentos-x/privileged-settings"
 check "ssh drop-in" "$ROOTFS/etc/ssh/sshd_config.d/99-agentos-x-ssh.conf"
