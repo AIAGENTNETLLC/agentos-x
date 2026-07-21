@@ -1,13 +1,14 @@
 [Desktop Entry]
 Type=Application
-Name=AgentNet IM
-Name[zh_CN]=IM
-Comment=AgentNet IM Desktop
+Name=IM Talk
+Name[zh_CN]=IM Talk
+Comment=IM Talk · compat (hidden; use agentos-talk.desktop)
 Exec=/usr/bin/agentnet-im %u
-Icon=agentos-im
+Icon=agentos-talk
 Terminal=false
 Categories=Network;InstantMessaging;
 StartupNotify=true
 StartupWMClass=agentnet.im
 MimeType=x-scheme-handler/agentnet-im;
-Keywords=im;chat;agent;
+NoDisplay=true
+Hidden=true

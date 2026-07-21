@@ -12,4 +12,5 @@ Categories=Network;InstantMessaging;
 StartupNotify=true
 StartupWMClass=agentnet.im
 Keywords=im;talk;chat;Talk;AgentNet;对话;即时通讯;
+# 唯一可见产品入口（agentos-im / agentnet-im 仅兼容 NoDisplay）
 NoDisplay=false

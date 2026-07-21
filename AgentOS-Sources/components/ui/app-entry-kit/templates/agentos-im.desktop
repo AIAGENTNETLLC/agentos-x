@@ -2,8 +2,8 @@
 Type=Application
 Name=IM Talk
 Name[zh_CN]=IM Talk
-Comment=IM Talk · native client
-Comment[zh_CN]=IM Talk 原生客户端
+Comment=IM Talk · compat id (hidden; use agentos-talk.desktop)
+Comment[zh_CN]=兼容入口（隐藏；请用 agentos-talk）
 TryExec=agentnet-im-app
 Exec=agentos-im-launch %u
 Icon=agentos-talk
@@ -12,4 +12,6 @@ Categories=Network;InstantMessaging;
 StartupNotify=true
 StartupWMClass=agentnet.im
 MimeType=x-scheme-handler/agentnet-im;
-Keywords=im;talk;chat;AgentNet;
+# 禁止双图标：网格/Dock 只显示 agentos-talk.desktop
+NoDisplay=true
+Hidden=true

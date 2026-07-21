@@ -1,6 +1,6 @@
 {
   "package_id": "org.agentnet.agentos-x.ui.app-entry-kit",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "name": "App entry & icon kit (AgentOS desktop launchers)",
   "kind": "ui-component",
   "component_class": "system-ui",
@@ -23,7 +23,7 @@
       "agentos-llm-config"
     ]
   },
-  "description": "0.4.2: IM Talk Name + agentos-talk Icon; native agentos-im-launch; pairs icon-kit 0.2.0",
+  "description": "0.4.3: IM Talk sole visible entry agentos-talk; agentos-im/agentnet-im NoDisplay",
   "vendor": "AIAGENTNET LLC",
   "adaptation": "ADAPTATION.md",
   "not_from_scratch": true,

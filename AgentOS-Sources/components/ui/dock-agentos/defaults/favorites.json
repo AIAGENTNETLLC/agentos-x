@@ -10,7 +10,7 @@
     "agentos-files.desktop",
     "agentos-applications.desktop",
     "agentos-software.desktop",
-    "agentos-im.desktop",
+    "agentos-talk.desktop",
     "agentos-llm-config.desktop",
     "agentos-browser.desktop",
     "agentos-term.desktop",
@@ -20,7 +20,7 @@
   "notes": [
     "1) applications + software 独立 Dock；禁止缩进设置。",
     "2) agentos-llm-config = 系统预装 AGPK UI「模型配置」钉 Dock（不可卸）。",
-    "3) Talk HTML 壳禁止；Talk 入口 = 原生 IM（agentos-im / agentos-im-launch）。",
+    "3) Talk HTML 壳禁止；IM Talk 唯一可见入口 = agentos-talk.desktop（agentos-im/agentnet-im NoDisplay）。",
     "4) 全部 Icon= 走 icon-kit 0.2.0（agentos-*）。",
     "5) DECISION_禁止HTML_Talk壳_LLM配置走AGPK_UI预装_2026-07-19"
   ],

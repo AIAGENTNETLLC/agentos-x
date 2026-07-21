@@ -29,7 +29,7 @@ pick_browser_desktop() {
 
 BROWSER_DESKTOP="$(pick_browser_desktop)"
 if [ -f /usr/share/applications/agentos-files.desktop ]; then
-  FAVS="['agentos-files.desktop', 'agentos-term.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-im.desktop']"
+  FAVS="['agentos-files.desktop', 'agentos-term.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-talk.desktop']"
 else
   FAVS="['org.gnome.Nautilus.desktop', 'org.gnome.Terminal.desktop', 'org.gnome.Settings.desktop', '${BROWSER_DESKTOP}', 'agentnet-im.desktop']"
 fi

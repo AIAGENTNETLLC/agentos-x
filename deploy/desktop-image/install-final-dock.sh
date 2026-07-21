@@ -87,36 +87,49 @@ StartupWMClass=Firefox
 MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
 EOF
 
+# 唯一可见入口 agentos-talk；agentos-im / agentnet-im 隐藏兼容
+cat > /tmp/agentos-talk.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=IM Talk
+Name[zh_CN]=IM Talk
+Comment=IM Talk · native client
+Exec=agentos-im-launch %u
+TryExec=agentnet-im-app
+Icon=agentos-talk
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupNotify=true
+StartupWMClass=agentnet.im
+Keywords=im;talk;chat;
+NoDisplay=false
+EOF
+
 cat > /tmp/agentos-im.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=IM
-Name[zh_CN]=IM
-Comment=AgentNet IM
-Exec=/usr/bin/agentnet-im %u
-TryExec=/usr/bin/agentnet-im-app
-Icon=agentos-im
+Name=IM Talk
+Exec=agentos-im-launch %u
+TryExec=agentnet-im-app
+Icon=agentos-talk
 Terminal=false
 Categories=Network;InstantMessaging;
 StartupNotify=true
 StartupWMClass=agentnet.im
 MimeType=x-scheme-handler/agentnet-im;
+NoDisplay=true
+Hidden=true
 EOF
 
 install -D -m 644 /tmp/agentos-files.desktop "$APP_DIR/agentos-files.desktop"
 install -D -m 644 /tmp/agentos-term.desktop "$APP_DIR/agentos-term.desktop"
 install -D -m 644 /tmp/agentos-settings.desktop "$APP_DIR/agentos-settings.desktop"
 install -D -m 644 /tmp/agentos-browser.desktop "$APP_DIR/agentos-browser.desktop"
+install -D -m 644 /tmp/agentos-talk.desktop "$APP_DIR/agentos-talk.desktop"
 install -D -m 644 /tmp/agentos-im.desktop "$APP_DIR/agentos-im.desktop"
-
-# Keep agentnet-im.desktop in sync (gio/mime)
 install -D -m 644 /tmp/agentos-im.desktop "$APP_DIR/agentnet-im.desktop" 2>/dev/null || true
-if [ -f /usr/share/applications/agentnet-im.desktop ]; then
-  sed -i 's/^StartupWMClass=.*/StartupWMClass=agentnet.im/' /usr/share/applications/agentnet-im.desktop 2>/dev/null || true
-  sed -i 's|^Exec=.*|Exec=/usr/bin/agentnet-im %u|' /usr/share/applications/agentnet-im.desktop 2>/dev/null || true
-fi
 
-for n in agentos-files agentos-term agentos-settings agentos-browser agentos-im; do
+for n in agentos-files agentos-term agentos-settings agentos-browser agentos-talk; do
   install_icon "$n"
 done
 

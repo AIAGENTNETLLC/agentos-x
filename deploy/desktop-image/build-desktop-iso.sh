@@ -663,7 +663,7 @@ sudo bash "$WORK_DIR/rootfs/usr/local/bin/agentos-disable-ubuntu-update-surface.
 sudo mkdir -p "$WORK_DIR/rootfs/etc/dconf/db/local.d" "$WORK_DIR/rootfs/etc/dconf/db/local.d/locks"
 sudo tee "$WORK_DIR/rootfs/etc/dconf/db/local.d/00-agentos-dock" >/dev/null <<'DCONF'
 [org/gnome/shell]
-favorite-apps=['agentos-files.desktop', 'agentos-talk.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-im.desktop', 'agentos-term.desktop']
+favorite-apps=['agentos-files.desktop', 'agentos-talk.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-term.desktop']
 DCONF
 sudo tee "$WORK_DIR/rootfs/etc/dconf/db/local.d/locks/00-agentos-dock" >/dev/null <<'LOCK'
 /org/gnome/shell/favorite-apps
@@ -1275,7 +1275,7 @@ EOF
 sudo tee "$WORK_DIR/rootfs/etc/dconf/db/local.d/00-agentos-desktop" >/dev/null <<'EOF'
 [org/gnome/shell]
 # FINAL 01 bottom dock five keys (agentos-* monochrome wrappers preferred)
-favorite-apps=['agentos-files.desktop', 'agentos-talk.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-im.desktop', 'agentos-term.desktop']
+favorite-apps=['agentos-files.desktop', 'agentos-talk.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-term.desktop']
 
 [org/gnome/shell/extensions/dash-to-dock]
 dock-position='BOTTOM'
@@ -1908,7 +1908,7 @@ check "SOURCES.md" "$ROOTFS/etc/agentx/SOURCES.md"
 check "agentnet-im-app" "$ROOTFS/usr/bin/agentnet-im-app"
 check "agentnet-im launcher" "$ROOTFS/usr/bin/agentnet-im"
 check "agentos-browser" "$ROOTFS/usr/local/bin/agentos-browser"
-check "agentos-im.desktop" "$ROOTFS/usr/share/applications/agentos-im.desktop"
+check "agentos-talk.desktop" "$ROOTFS/usr/share/applications/agentos-talk.desktop"
 check "agentos-browser.desktop" "$ROOTFS/usr/share/applications/agentos-browser.desktop"
 check "ISO partial" "$ISO_PARTIAL"
 # Browser binary must exist (not just desktop stub)

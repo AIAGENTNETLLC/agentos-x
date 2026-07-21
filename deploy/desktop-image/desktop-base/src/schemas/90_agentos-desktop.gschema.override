@@ -25,7 +25,8 @@ color-shading-type='solid'
 
 [org.gnome.shell]
 # Align with bake dconf 00-agentos-desktop / FINAL dock keys
-favorite-apps=['agentos-files.desktop', 'agentos-talk.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-im.desktop', 'agentos-term.desktop']
+# IM Talk 唯一入口 agentos-talk（agentos-im / agentnet-im 隐藏兼容 id）
+favorite-apps=['agentos-files.desktop', 'agentos-talk.desktop', 'agentos-settings.desktop', 'agentos-browser.desktop', 'agentos-term.desktop']
 disable-user-extensions=false
 # Prefer AgentOS session modes when available
 # app-picker-view left default
