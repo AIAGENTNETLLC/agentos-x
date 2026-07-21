@@ -104,5 +104,31 @@ else
   fail=$((fail + 1))
 fi
 
+# receipt after self-check + flock + partial
+BUILD="$SELF/../build-desktop-iso.sh"
+sc=$(grep -n '自检（禁止 COSMIC' "$BUILD" | head -1 | cut -d: -f1)
+rc=$(grep -n 'ISO_RECEIPT_PASS' "$BUILD" | head -1 | cut -d: -f1)
+if [ -n "$sc" ] && [ -n "$rc" ] && [ "$sc" -lt "$rc" ]; then
+  echo "PASS self-check line $sc before receipt line $rc"
+  pass=$((pass + 1))
+else
+  echo "FAIL receipt order sc=$sc rc=$rc" >&2
+  fail=$((fail + 1))
+fi
+if grep -q 'flock -n' "$BUILD" && grep -q '\.partial' "$BUILD"; then
+  echo "PASS flock + partial promote"
+  pass=$((pass + 1))
+else
+  echo "FAIL missing flock/partial" >&2
+  fail=$((fail + 1))
+fi
+if grep -q 'self-check failed — discard partial' "$BUILD"; then
+  echo "PASS self-check fail discards partial/receipt"
+  pass=$((pass + 1))
+else
+  echo "FAIL self-check fail does not discard" >&2
+  fail=$((fail + 1))
+fi
+
 echo "SUMMARY pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

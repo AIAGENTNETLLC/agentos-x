@@ -134,6 +134,20 @@ if [ -f "$SELF_DIR/install-to-disk.sh" ]; then
   else
     bad "build-desktop-iso mksquashfs exclude risk (must only -e boot on command)"
   fi
+  # 自检必须在 ISO_RECEIPT_PASS 之前（防失败盘假收据）
+  _sc_line=$(grep -n '自检（禁止 COSMIC\|自检（禁止 COSMIC 产品真源 · 先于收据）' "$SELF_DIR/build-desktop-iso.sh" | head -1 | cut -d: -f1)
+  _rc_line=$(grep -n 'ISO_RECEIPT_PASS' "$SELF_DIR/build-desktop-iso.sh" | head -1 | cut -d: -f1)
+  if [ -n "${_sc_line:-}" ] && [ -n "${_rc_line:-}" ] && [ "$_sc_line" -lt "$_rc_line" ]; then
+    ok "build-desktop-iso: self-check before ISO_RECEIPT_PASS (lines $_sc_line < $_rc_line)"
+  else
+    bad "build-desktop-iso: self-check must run before ISO_RECEIPT_PASS (got sc=$_sc_line rc=$_rc_line)"
+  fi
+  if grep -q 'flock -n' "$SELF_DIR/build-desktop-iso.sh" \
+    && grep -q '\.partial' "$SELF_DIR/build-desktop-iso.sh"; then
+    ok "build-desktop-iso: flock + partial ISO promote"
+  else
+    bad "build-desktop-iso missing flock and/or .partial atomic promote"
+  fi
   # seed 优先（install-boot 在 medium 之前）
   if grep -n 'install-boot' "$SELF_DIR/install-to-disk.sh" | head -1 | grep -q .; then
     _seed_line=$(grep -n 'local seed=/usr/lib/agentos-x/install-boot\|seed=/usr/lib/agentos-x/install-boot' "$SELF_DIR/install-to-disk.sh" | head -1 | cut -d: -f1)

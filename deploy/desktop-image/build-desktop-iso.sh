@@ -23,7 +23,18 @@ trap '_ax_umount_work' EXIT INT TERM
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 ISO_OUT="${1:-${ISO_OUT:-$SELF_DIR/../../out/agentos-x-desktop.iso}}"
+# 中间产物：自检通过后才 atomic mv 到 ISO_OUT；失败删 partial + 收据（禁假绿）
+ISO_PARTIAL="${ISO_OUT}.partial"
 WORK_DIR="${WORK_DIR:-/tmp/agentx-desktop-iso-work}"
+# 并发锁：禁止两路 bake 写同一 ISO 路径
+mkdir -p "$(dirname "$ISO_OUT")"
+_BAKE_LOCK="${ISO_OUT}.bake.lock"
+exec 9>"$_BAKE_LOCK"
+if ! flock -n 9; then
+  echo "ERR: another Desktop bake holds $_BAKE_LOCK — refuse concurrent bake" >&2
+  exit 1
+fi
+echo "  bake lock: $_BAKE_LOCK (flock held)"
 SUITE="${SUITE:-noble}"
 DISTRO="${DISTRO:-ubuntu}"
 # Build-time only Ubuntu pool (debootstrap/apt during bake). NOT product system-update source.
@@ -1616,31 +1627,35 @@ if ! grep -q 'search --no-floppy --set=root --file /boot/vmlinuz' "$WORK_DIR/iso
   echo "ERR: iso/boot/grub/grub.cfg missing kernel search — refuse mkrescue" >&2
   exit 1
 fi
-if ! sudo grub-mkrescue --output="$ISO_OUT" "$WORK_DIR/iso" 2>&1; then
+# 写 partial，禁止先落最终路径 + 假收据（2026-07-21 事故）
+rm -f "$ISO_PARTIAL" "${ISO_OUT}.RECEIPT.txt" "${ISO_OUT}.sha256"
+if ! sudo grub-mkrescue --output="$ISO_PARTIAL" "$WORK_DIR/iso" 2>&1; then
   echo "ERR: grub-mkrescue failed — ISO not written (check mtools/mformat/xorriso)" >&2
+  rm -f "$ISO_PARTIAL"
   exit 1
 fi
-if [ ! -s "$ISO_OUT" ]; then
-  echo "ERR: ISO_OUT missing or empty after grub-mkrescue: $ISO_OUT" >&2
+if [ ! -s "$ISO_PARTIAL" ]; then
+  echo "ERR: ISO_PARTIAL missing or empty after grub-mkrescue: $ISO_PARTIAL" >&2
   exit 1
 fi
-_iso_sz=$(stat -c%s "$ISO_OUT" 2>/dev/null || stat -f%z "$ISO_OUT")
+_iso_sz=$(stat -c%s "$ISO_PARTIAL" 2>/dev/null || stat -f%z "$ISO_PARTIAL")
 if [ "${_iso_sz:-0}" -lt 100000000 ]; then
   echo "ERR: ISO too small (${_iso_sz}B) — refuse" >&2
+  rm -f "$ISO_PARTIAL"
   exit 1
 fi
-echo "  [OK]   grub-mkrescue → $ISO_OUT (${_iso_sz}B)"
+echo "  [OK]   grub-mkrescue → $ISO_PARTIAL (${_iso_sz}B) (pending self-check)"
 # ── 出盘后：ISO 内必须真有 kernel + 保留 search 配置 ──
 echo "=== [9b] ISO 介质 GRUB/kernel 硬闸 ==="
 _iso_chk_fail=0
 if command -v xorriso >/dev/null 2>&1; then
-  if ! xorriso -indev "$ISO_OUT" -find /boot/vmlinuz -exec report_lba -- 2>/dev/null | grep -q .; then
+  if ! xorriso -indev "$ISO_PARTIAL" -find /boot/vmlinuz -exec report_lba -- 2>/dev/null | grep -q .; then
     echo "ERR: ISO missing /boot/vmlinuz (xorriso)" >&2
     _iso_chk_fail=1
   else
     echo "  [OK]   ISO contains /boot/vmlinuz"
   fi
-  if ! xorriso -indev "$ISO_OUT" -find /boot/initrd.img -exec report_lba -- 2>/dev/null | grep -q .; then
+  if ! xorriso -indev "$ISO_PARTIAL" -find /boot/initrd.img -exec report_lba -- 2>/dev/null | grep -q .; then
     echo "ERR: ISO missing /boot/initrd.img (xorriso)" >&2
     _iso_chk_fail=1
   else
@@ -1648,8 +1663,8 @@ if command -v xorriso >/dev/null 2>&1; then
   fi
   # extract grub.cfg and require search
   _gcfg_tmp=$(mktemp)
-  if xorriso -osirrox on -indev "$ISO_OUT" -extract /boot/grub/grub.cfg "$_gcfg_tmp" 2>/dev/null \
-    || xorriso -osirrox on -indev "$ISO_OUT" -extract /boot/grub/grub.cfg "$_gcfg_tmp" 2>/dev/null; then
+  if xorriso -osirrox on -indev "$ISO_PARTIAL" -extract /boot/grub/grub.cfg "$_gcfg_tmp" 2>/dev/null \
+    || xorriso -osirrox on -indev "$ISO_PARTIAL" -extract /boot/grub/grub.cfg "$_gcfg_tmp" 2>/dev/null; then
     if grep -q 'search --no-floppy --set=root --file /boot/vmlinuz' "$_gcfg_tmp" \
       && grep -q 'agentx.autoinstall=auto' "$_gcfg_tmp"; then
       echo "  [OK]   ISO grub.cfg has search + autoinstall"
@@ -1660,7 +1675,7 @@ if command -v xorriso >/dev/null 2>&1; then
   else
     # fallback: mount-less check via isoinfo
     if command -v isoinfo >/dev/null 2>&1; then
-      if isoinfo -i "$ISO_OUT" -l 2>/dev/null | grep -qi 'VMLINUZ'; then
+      if isoinfo -i "$ISO_PARTIAL" -l 2>/dev/null | grep -qi 'VMLINUZ'; then
         echo "  [OK]   ISO lists VMLINUZ (isoinfo)"
       else
         echo "ERR: cannot extract grub.cfg and no VMLINUZ via isoinfo" >&2
@@ -1672,7 +1687,7 @@ if command -v xorriso >/dev/null 2>&1; then
   fi
   rm -f "$_gcfg_tmp"
 elif command -v isoinfo >/dev/null 2>&1; then
-  if isoinfo -i "$ISO_OUT" -l 2>/dev/null | grep -qi 'VMLINUZ'; then
+  if isoinfo -i "$ISO_PARTIAL" -l 2>/dev/null | grep -qi 'VMLINUZ'; then
     echo "  [OK]   ISO lists VMLINUZ (isoinfo)"
   else
     echo "ERR: ISO does not list VMLINUZ (isoinfo)" >&2
@@ -1683,61 +1698,13 @@ else
 fi
 if [ "$_iso_chk_fail" -ne 0 ]; then
   echo "ERR: ISO GRUB/kernel gate failed — refuse deliverable" >&2
+  rm -f "$ISO_PARTIAL" "${ISO_OUT}.RECEIPT.txt" "${ISO_OUT}.sha256"
   exit 1
 fi
 echo "  [OK]   ISO GRUB/kernel gate PASS"
 
-# ── [9c] 出盘对账收据（强制 · 禁止只口头报 sha）──────────────────────────
-# 事故：agent 救援 mkrescue 后只跑一次 sha256sum、未落盘收据、未二次对账就报 hash。
-echo "=== [9c] ISO 出盘对账收据（双次 sha256 + 落盘）==="
-if [ ! -f "$ISO_OUT" ]; then
-  echo "ERR: [9c] ISO_OUT missing: $ISO_OUT" >&2
-  exit 1
-fi
-_iso_sz=$(stat -c%s "$ISO_OUT" 2>/dev/null || stat -f%z "$ISO_OUT")
-_iso_mtime=$(stat -c %y "$ISO_OUT" 2>/dev/null || stat -f %Sm "$ISO_OUT")
-if ! command -v sha256sum >/dev/null 2>&1; then
-  echo "ERR: [9c] sha256sum missing — cannot seal ISO receipt" >&2
-  exit 1
-fi
-_h1=$(sha256sum "$ISO_OUT" | awk '{print $1}')
-_h2=$(sha256sum "$ISO_OUT" | awk '{print $1}')
-if [ -z "$_h1" ] || [ "$_h1" != "$_h2" ]; then
-  echo "ERR: [9c] sha256 mismatch or empty (h1=$_h1 h2=$_h2) — refuse" >&2
-  exit 1
-fi
-# 介质内路径再点一次（与 [9b] 双保险）
-if command -v xorriso >/dev/null 2>&1; then
-  xorriso -indev "$ISO_OUT" -find /live/filesystem.squashfs -exec report_lba -- 2>/dev/null | grep -q . \
-    || { echo "ERR: [9c] ISO missing /live/filesystem.squashfs" >&2; exit 1; }
-fi
-_receipt="${ISO_OUT}.RECEIPT.txt"
-_shafile="${ISO_OUT}.sha256"
-{
-  echo "AgentOS_X_ISO_RECEIPT_v1"
-  echo "ts_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "iso_path=$ISO_OUT"
-  echo "size_bytes=${_iso_sz}"
-  echo "mtime_host=${_iso_mtime}"
-  echo "sha256=${_h1}"
-  echo "sha256_verify=${_h2}"
-  echo "sha256_match=yes"
-  echo "host=$(hostname -f 2>/dev/null || hostname)"
-  echo "work_dir=${WORK_DIR:-}"
-  echo "runtime_version=${AGENTOS_RUNTIME_VERSION:-}"
-  echo "ota_package=${AGENTOS_OTA_PACKAGE:-}"
-} | tee "$_receipt"
-printf '%s  %s\n' "$_h1" "$(basename "$ISO_OUT")" | tee "$_shafile"
-# 用 .sha256 文件再验一次
-if ! (cd "$(dirname "$ISO_OUT")" && sha256sum -c "$(basename "$_shafile")"); then
-  echo "ERR: [9c] sha256sum -c failed — refuse" >&2
-  exit 1
-fi
-echo "  [OK]   [9c] RECEIPT sealed: $_receipt"
-echo "  [OK]   [9c] sha256=$_h1 size=${_iso_sz}"
-echo "ISO_RECEIPT_PASS sha256=$_h1"
-
-echo "=== 自检（禁止 COSMIC 产品真源）==="
+# ── 自检必须在 [9c] 收据之前（2026-07-21：先收据后自检 → 失败盘假绿）──
+echo "=== 自检（禁止 COSMIC 产品真源 · 先于收据）==="
 ROOTFS="$WORK_DIR/rootfs"
 CHECK_OK=1
 check() {
@@ -1857,7 +1824,7 @@ check "agentnet-im launcher" "$ROOTFS/usr/bin/agentnet-im"
 check "agentos-browser" "$ROOTFS/usr/local/bin/agentos-browser"
 check "agentos-im.desktop" "$ROOTFS/usr/share/applications/agentos-im.desktop"
 check "agentos-browser.desktop" "$ROOTFS/usr/share/applications/agentos-browser.desktop"
-check "ISO" "$ISO_OUT"
+check "ISO partial" "$ISO_PARTIAL"
 # Browser binary must exist (not just desktop stub)
 BROWSER_OK=0
 for b in \
@@ -1937,11 +1904,64 @@ else
   printf '  [MISS] GNOME desktop system markers\n'
   CHECK_OK=0
 fi
-ls -lah "$ISO_OUT"
-file "$ISO_OUT" || true
-if [ "$CHECK_OK" -eq 1 ]; then
-  echo "✅ AgentOS X Desktop ISO ready (AgentOS desktop-base manufacture · no COSMIC · no stock ubuntu-desktop meta)"
-else
-  echo "❌ self-check failed" >&2
+ls -lah "$ISO_PARTIAL"
+file "$ISO_PARTIAL" || true
+if [ "$CHECK_OK" -ne 1 ]; then
+  echo "❌ self-check failed — discard partial ISO and any receipt (no ISO_RECEIPT_PASS)" >&2
+  rm -f "$ISO_PARTIAL" "${ISO_OUT}.RECEIPT.txt" "${ISO_OUT}.sha256" "$ISO_OUT"
   exit 1
 fi
+
+# 自检全绿 → atomic 晋升最终路径，再封 [9c] 收据
+echo "=== [9c] ISO 出盘对账收据（自检通过后 · 双次 sha256 + 落盘）==="
+mv -f "$ISO_PARTIAL" "$ISO_OUT"
+if [ ! -f "$ISO_OUT" ]; then
+  echo "ERR: [9c] ISO_OUT missing after promote: $ISO_OUT" >&2
+  exit 1
+fi
+_iso_sz=$(stat -c%s "$ISO_OUT" 2>/dev/null || stat -f%z "$ISO_OUT")
+_iso_mtime=$(stat -c %y "$ISO_OUT" 2>/dev/null || stat -f %Sm "$ISO_OUT")
+if ! command -v sha256sum >/dev/null 2>&1; then
+  echo "ERR: [9c] sha256sum missing — cannot seal ISO receipt" >&2
+  rm -f "$ISO_OUT"
+  exit 1
+fi
+_h1=$(sha256sum "$ISO_OUT" | awk '{print $1}')
+_h2=$(sha256sum "$ISO_OUT" | awk '{print $1}')
+if [ -z "$_h1" ] || [ "$_h1" != "$_h2" ]; then
+  echo "ERR: [9c] sha256 mismatch or empty (h1=$_h1 h2=$_h2) — refuse" >&2
+  rm -f "$ISO_OUT"
+  exit 1
+fi
+if command -v xorriso >/dev/null 2>&1; then
+  xorriso -indev "$ISO_OUT" -find /live/filesystem.squashfs -exec report_lba -- 2>/dev/null | grep -q . \
+    || { echo "ERR: [9c] ISO missing /live/filesystem.squashfs" >&2; rm -f "$ISO_OUT"; exit 1; }
+fi
+_receipt="${ISO_OUT}.RECEIPT.txt"
+_shafile="${ISO_OUT}.sha256"
+{
+  echo "AgentOS_X_ISO_RECEIPT_v1"
+  echo "ts_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "iso_path=$ISO_OUT"
+  echo "size_bytes=${_iso_sz}"
+  echo "mtime_host=${_iso_mtime}"
+  echo "sha256=${_h1}"
+  echo "sha256_verify=${_h2}"
+  echo "sha256_match=yes"
+  echo "host=$(hostname -f 2>/dev/null || hostname)"
+  echo "work_dir=${WORK_DIR:-}"
+  echo "runtime_version=${AGENTOS_RUNTIME_VERSION:-}"
+  echo "ota_package=${AGENTOS_OTA_PACKAGE:-}"
+  echo "git_pin=$(cd "${BUILD_DIR:-$SELF_DIR/../..}" 2>/dev/null && git rev-parse HEAD 2>/dev/null || echo unknown)"
+  echo "self_check=PASS"
+} | tee "$_receipt"
+printf '%s  %s\n' "$_h1" "$(basename "$ISO_OUT")" | tee "$_shafile"
+if ! (cd "$(dirname "$ISO_OUT")" && sha256sum -c "$(basename "$_shafile")"); then
+  echo "ERR: [9c] sha256sum -c failed — refuse" >&2
+  rm -f "$ISO_OUT" "$_receipt" "$_shafile"
+  exit 1
+fi
+echo "  [OK]   [9c] RECEIPT sealed: $_receipt"
+echo "  [OK]   [9c] sha256=$_h1 size=${_iso_sz}"
+echo "ISO_RECEIPT_PASS sha256=$_h1"
+echo "✅ AgentOS X Desktop ISO ready (self-check PASS · receipt after self-check · no COSMIC)"
