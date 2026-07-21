@@ -1,6 +1,11 @@
 #!/bin/bash
 # AgentOS X Desktop productization vs FINAL 01/13
 # Run as user agentx with session bus (login session), or from bake into dconf system db.
+#
+# 🔴 用户外观持久化（kent 2026-07-21）：
+#   壁纸 / 明暗 / gtk-theme / 字体 等 **只在首次** 写入出厂默认。
+#   之后设置里改的必须保留；禁止每次登录 productize 强写盖掉。
+#   强制重置：rm ~/.config/agentos-x/appearance-defaults.applied 后重登，或 AGENTOS_FORCE_APPEARANCE=1
 set -euo pipefail
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -8,8 +13,16 @@ export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUN
 export DISPLAY="${DISPLAY:-:0}"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
 
-# ── FINAL 01 底栏五键：文件 · 终端 · 设置 · 浏览器 · IM ──
-# AgentX 不进 dock（FINAL 为右侧浮层/独立窗）；登录 autostart 打开。
+CONF_DIR="${HOME}/.config/agentos-x"
+mkdir -p "$CONF_DIR"
+APPEARANCE_STAMP="${CONF_DIR}/appearance-defaults.applied"
+DOCK_STAMP="${CONF_DIR}/dock-defaults.applied"
+FORCE_APPEARANCE=0
+if [ "${AGENTOS_FORCE_APPEARANCE:-0}" = "1" ]; then
+  FORCE_APPEARANCE=1
+fi
+
+# ── Dock / favorites：仅首次（或 force）──
 pick_browser_desktop() {
   for d in \
     firefox_firefox.desktop \
@@ -34,58 +47,72 @@ else
   FAVS="['org.gnome.Nautilus.desktop', 'org.gnome.Terminal.desktop', 'org.gnome.Settings.desktop', '${BROWSER_DESKTOP}', 'agentnet-im.desktop']"
 fi
 
-gsettings set org.gnome.shell favorite-apps "$FAVS" || true
+if [ ! -f "$DOCK_STAMP" ] || [ "$FORCE_APPEARANCE" = "1" ]; then
+  gsettings set org.gnome.shell favorite-apps "$FAVS" || true
 
-if command -v gnome-extensions >/dev/null 2>&1; then
-  gnome-extensions enable ubuntu-dock@ubuntu.com 2>/dev/null || true
-  gnome-extensions enable dash-to-dock@micxgx.gmail.com 2>/dev/null || true
+  if command -v gnome-extensions >/dev/null 2>&1; then
+    gnome-extensions enable ubuntu-dock@ubuntu.com 2>/dev/null || true
+    gnome-extensions enable dash-to-dock@micxgx.gmail.com 2>/dev/null || true
+  fi
+
+  if gsettings list-schemas 2>/dev/null | grep -q dash-to-dock; then
+    SCHEMA=org.gnome.shell.extensions.dash-to-dock
+    gsettings set "$SCHEMA" dock-position 'BOTTOM' || true
+    gsettings set "$SCHEMA" extend-height false || true
+    gsettings set "$SCHEMA" dock-fixed true || true
+    gsettings set "$SCHEMA" transparency-mode 'FIXED' || true
+    gsettings set "$SCHEMA" background-opacity 0.72 || true
+    gsettings set "$SCHEMA" dash-max-icon-size 48 || true
+    gsettings set "$SCHEMA" show-trash false || true
+    gsettings set "$SCHEMA" show-mounts false || true
+    gsettings set "$SCHEMA" show-show-apps-button false || true
+    gsettings set "$SCHEMA" show-running false || true
+    gsettings set "$SCHEMA" show-favorites true || true
+    gsettings set "$SCHEMA" always-center-icons true || true
+    gsettings set "$SCHEMA" multi-monitor true || true
+    gsettings set "$SCHEMA" autohide false || true
+    gsettings set "$SCHEMA" require-pressure-to-show false || true
+    gsettings set "$SCHEMA" intellihide false || true
+    gsettings set "$SCHEMA" isolate-workspaces false || true
+    gsettings set "$SCHEMA" apply-custom-theme true || true
+    gsettings set "$SCHEMA" custom-theme-shrink true || true
+    gsettings set "$SCHEMA" disable-overview-on-startup true || true
+    dconf write /org/gnome/shell/extensions/dash-to-dock/dock-position "'BOTTOM'" 2>/dev/null || true
+    dconf write /org/gnome/shell/extensions/dash-to-dock/extend-height false 2>/dev/null || true
+    dconf write /org/gnome/shell/extensions/dash-to-dock/show-trash false 2>/dev/null || true
+  fi
+  date -Iseconds >"$DOCK_STAMP" 2>/dev/null || touch "$DOCK_STAMP"
+  echo "PRODUCTIZE: dock defaults applied (first login)"
+else
+  echo "PRODUCTIZE: dock defaults skipped (user stamp $DOCK_STAMP)"
 fi
 
-if gsettings list-schemas 2>/dev/null | grep -q dash-to-dock; then
-  SCHEMA=org.gnome.shell.extensions.dash-to-dock
-  gsettings set "$SCHEMA" dock-position 'BOTTOM' || true
-  gsettings set "$SCHEMA" extend-height false || true
-  gsettings set "$SCHEMA" dock-fixed true || true
-  gsettings set "$SCHEMA" transparency-mode 'FIXED' || true
-  gsettings set "$SCHEMA" background-opacity 0.72 || true
-  gsettings set "$SCHEMA" dash-max-icon-size 48 || true
-  gsettings set "$SCHEMA" show-trash false || true
-  gsettings set "$SCHEMA" show-mounts false || true
-  gsettings set "$SCHEMA" show-show-apps-button false || true
-  gsettings set "$SCHEMA" show-running false || true
-  gsettings set "$SCHEMA" show-favorites true || true
-  gsettings set "$SCHEMA" always-center-icons true || true
-  gsettings set "$SCHEMA" multi-monitor true || true
-  gsettings set "$SCHEMA" autohide false || true
-  gsettings set "$SCHEMA" require-pressure-to-show false || true
-  gsettings set "$SCHEMA" intellihide false || true
-  gsettings set "$SCHEMA" isolate-workspaces false || true
-  gsettings set "$SCHEMA" apply-custom-theme true || true
-  gsettings set "$SCHEMA" custom-theme-shrink true || true
-  gsettings set "$SCHEMA" disable-overview-on-startup true || true
-  dconf write /org/gnome/shell/extensions/dash-to-dock/dock-position "'BOTTOM'" 2>/dev/null || true
-  dconf write /org/gnome/shell/extensions/dash-to-dock/extend-height false 2>/dev/null || true
-  dconf write /org/gnome/shell/extensions/dash-to-dock/show-trash false 2>/dev/null || true
+# ── 外观（主题/壁纸/颜色）：仅首次 ──
+if [ ! -f "$APPEARANCE_STAMP" ] || [ "$FORCE_APPEARANCE" = "1" ]; then
+  gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' || true
+  gsettings set org.gnome.desktop.interface font-name 'Noto Sans CJK SC 11' || true
+  gsettings set org.gnome.desktop.interface document-font-name 'Noto Sans CJK SC 11' || true
+  gsettings set org.gnome.desktop.interface monospace-font-name 'Noto Sans Mono CJK SC 11' || true
+  gsettings set org.gnome.desktop.interface gtk-theme 'Yaru-dark' || true
+  gsettings set org.gnome.desktop.interface icon-theme 'Yaru' || true
+  gsettings set org.gnome.desktop.interface clock-show-seconds false || true
+  gsettings set org.gnome.desktop.wm.preferences button-layout 'close,minimize,maximize:' || true
+  gsettings set org.gnome.desktop.background picture-options 'none' || true
+  gsettings set org.gnome.desktop.background primary-color '#1D1D1F' || true
+  gsettings set org.gnome.desktop.background secondary-color '#1D1D1F' || true
+  gsettings set org.gnome.desktop.background color-shading-type 'solid' || true
+  if [ "${AGENTOS_USE_WALLPAPER:-0}" = "1" ] && [ -f /usr/share/backgrounds/agentos-x/wallpaper.png ]; then
+    gsettings set org.gnome.desktop.background picture-uri 'file:///usr/share/backgrounds/agentos-x/wallpaper.png' || true
+    gsettings set org.gnome.desktop.background picture-uri-dark 'file:///usr/share/backgrounds/agentos-x/wallpaper.png' || true
+    gsettings set org.gnome.desktop.background picture-options 'zoom' || true
+  fi
+  date -Iseconds >"$APPEARANCE_STAMP" 2>/dev/null || touch "$APPEARANCE_STAMP"
+  echo "PRODUCTIZE: appearance defaults applied (first login)"
+else
+  echo "PRODUCTIZE: appearance defaults skipped (user stamp $APPEARANCE_STAMP)"
 fi
 
-gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' || true
-gsettings set org.gnome.desktop.interface font-name 'Noto Sans CJK SC 11' || true
-gsettings set org.gnome.desktop.interface document-font-name 'Noto Sans CJK SC 11' || true
-gsettings set org.gnome.desktop.interface monospace-font-name 'Noto Sans Mono CJK SC 11' || true
-gsettings set org.gnome.desktop.interface gtk-theme 'Yaru-dark' || true
-gsettings set org.gnome.desktop.interface icon-theme 'Yaru' || true
-gsettings set org.gnome.desktop.interface clock-show-seconds false || true
-gsettings set org.gnome.desktop.wm.preferences button-layout 'close,minimize,maximize:' || true
-gsettings set org.gnome.desktop.background picture-options 'none' || true
-gsettings set org.gnome.desktop.background primary-color '#1D1D1F' || true
-gsettings set org.gnome.desktop.background secondary-color '#1D1D1F' || true
-gsettings set org.gnome.desktop.background color-shading-type 'solid' || true
-if [ "${AGENTOS_USE_WALLPAPER:-0}" = "1" ] && [ -f /usr/share/backgrounds/agentos-x/wallpaper.png ]; then
-  gsettings set org.gnome.desktop.background picture-uri 'file:///usr/share/backgrounds/agentos-x/wallpaper.png' || true
-  gsettings set org.gnome.desktop.background picture-uri-dark 'file:///usr/share/backgrounds/agentos-x/wallpaper.png' || true
-  gsettings set org.gnome.desktop.background picture-options 'zoom' || true
-fi
-
+# Always: product policy (not user appearance)
 gsettings set com.ubuntu.update-notifier no-show-notifications true 2>/dev/null || true
 gsettings set com.ubuntu.update-notifier show-apport-crashes false 2>/dev/null || true
 gsettings set org.gnome.desktop.notifications show-banners false 2>/dev/null || true || true
@@ -138,15 +165,20 @@ LC_MESSAGES=zh_CN.UTF-8
 LC_CTYPE=zh_CN.UTF-8
 EOF
 
-# AgentOS UI meta-lib apply (theme/dock/window/shell) — dual-track with AgentOS-Sources
+# AgentOS UI meta-lib apply — **ensure only** after first appearance stamp
+# (theme/wallpaper must not force defaults every login)
 if [ -x /usr/local/bin/agentos-apply-system-ui ]; then
-  /usr/local/bin/agentos-apply-system-ui || true
+  AGENTOS_UI_APPLY_MODE=ensure /usr/local/bin/agentos-apply-system-ui || true
 elif [ -x /usr/share/agentos-x/ui/shell-chrome-gnome/apply.sh ]; then
   for _a in theme-yaru-agentos window-chrome-gtk shell-chrome-gnome dock-agentos; do
-    [ -x "/usr/share/agentos-x/ui/$_a/apply.sh" ] && sh "/usr/share/agentos-x/ui/$_a/apply.sh" || true
+    if [ -x "/usr/share/agentos-x/ui/$_a/apply.sh" ]; then
+      sh "/usr/share/agentos-x/ui/$_a/apply.sh" ensure 2>/dev/null \
+        || sh "/usr/share/agentos-x/ui/$_a/apply.sh" || true
+    fi
   done
 fi
 
 echo "PRODUCTIZE_OK favs=$(gsettings get org.gnome.shell favorite-apps 2>/dev/null)"
 echo "dock=$(gsettings get org.gnome.shell.extensions.dash-to-dock dock-position 2>/dev/null || echo n/a)"
 echo "browser_desktop=$BROWSER_DESKTOP"
+echo "appearance_stamp=$APPEARANCE_STAMP dock_stamp=$DOCK_STAMP"

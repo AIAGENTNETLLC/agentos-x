@@ -16,6 +16,14 @@ if ! command -v gsettings >/dev/null 2>&1; then
   exit 0
 fi
 
+mode="${1:-ensure}"
+STAMP="${HOME}/.config/agentos-x/dock-defaults.applied"
+if [ "$mode" = "ensure" ] && [ -f "$STAMP" ] && [ "${AGENTOS_FORCE_APPEARANCE:-0}" != "1" ]; then
+  echo "dock-agentos: skip favorites/dock keys (user stamp $STAMP)"
+  echo "dock-agentos apply done (ensure skip)"
+  exit 0
+fi
+
 if [ -f "$FAV" ] && command -v python3 >/dev/null 2>&1; then
   python3 - "$FAV" <<'PY' || echo "NOTE: favorite-apps not writable in this session (may need desktop user dbus)"
 import json, subprocess, sys
@@ -25,11 +33,9 @@ apps = fav.get("favorite_apps") or []
 inner = ", ".join(f"'{a}'" for a in apps)
 r = subprocess.run(["gsettings", "set", "org.gnome.shell", "favorite-apps", f"[{inner}]"], capture_output=True, text=True)
 if r.returncode != 0:
-    # read-back: already matching is OK
     cur = subprocess.run(["gsettings", "get", "org.gnome.shell", "favorite-apps"], capture_output=True, text=True)
     print("favorites set rc=", r.returncode, "stderr=", (r.stderr or "").strip()[:120])
     print("favorites current=", (cur.stdout or "").strip())
-    # do not hard-fail apply (ssh/headless may lock shell keys)
     sys.exit(0)
 print("favorites ok", apps)
 PY
@@ -44,5 +50,9 @@ if [ -f "$INI" ]; then
     [ -n "$schema" ] && [ -n "$key" ] || continue
     gsettings set "$schema" "$key" "$val" 2>/dev/null && echo "OK $schema $key" || echo "SKIP $schema $key"
   done < "$INI"
+fi
+mkdir -p "${HOME}/.config/agentos-x"
+if [ ! -f "$STAMP" ]; then
+  date -Iseconds >"$STAMP" 2>/dev/null || touch "$STAMP"
 fi
 echo "dock-agentos apply done"

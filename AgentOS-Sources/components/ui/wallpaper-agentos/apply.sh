@@ -35,18 +35,38 @@ should_set=0
 case "$mode" in
   force|reset|install) should_set=1 ;;
   ensure|*)
-    cur=$(gsettings get org.gnome.desktop.background picture-uri 2>/dev/null || echo "")
-    curd=$(gsettings get org.gnome.desktop.background picture-uri-dark 2>/dev/null || echo "")
-    case "$cur$curd" in
-      *agentos*) should_set=0; echo "OK wallpaper already AgentOS (ensure)" ;;
-      *ubuntu*|*warty*|*noble*|*gnome-default*|"''"|*file:///usr/share/backgrounds/gnome*)
-        should_set=1 ;;
-      *)
-        # empty or unknown — set AgentOS defaults on first apply
-        should_set=1 ;;
-    esac
-    # force set if dark uri empty
-    if [ -z "$curd" ] || [ "$curd" = "''" ]; then should_set=1; fi
+    # 用户已改过外观 → 永不覆盖（与 productize appearance stamp 对齐）
+    if [ -f "${HOME}/.config/agentos-x/appearance-defaults.applied" ] \
+      && [ "${AGENTOS_FORCE_APPEARANCE:-0}" != "1" ]; then
+      echo "OK wallpaper ensure skip (user appearance stamp)"
+      should_set=0
+    else
+      cur=$(gsettings get org.gnome.desktop.background picture-uri 2>/dev/null || echo "")
+      curd=$(gsettings get org.gnome.desktop.background picture-uri-dark 2>/dev/null || echo "")
+      case "$cur$curd" in
+        *agentos*) should_set=0; echo "OK wallpaper already AgentOS (ensure)" ;;
+        *ubuntu*|*warty*|*noble*|*gnome-default*|"''"|*file:///usr/share/backgrounds/gnome*)
+          should_set=1 ;;
+        *file:///home/*|*file:///var/home/*|*file:///media/*|*file:///mnt/*)
+          # 用户自选路径 — 保留
+          should_set=0; echo "OK wallpaper custom user path kept" ;;
+        *)
+          # 其它未知但非空 URI — 视为用户/管理员已设，ensure 不盖
+          if [ -n "$cur" ] && [ "$cur" != "''" ]; then
+            should_set=0; echo "OK wallpaper existing non-stock kept: $cur"
+          else
+            should_set=1
+          fi
+          ;;
+      esac
+      if [ -z "$curd" ] || [ "$curd" = "''" ]; then
+        if [ "$should_set" -eq 0 ] && [ -n "$cur" ] && [ "$cur" != "''" ]; then
+          : # keep
+        else
+          should_set=1
+        fi
+      fi
+    fi
     ;;
 esac
 

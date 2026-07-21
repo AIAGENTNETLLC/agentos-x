@@ -1,29 +1,39 @@
 #!/bin/sh
 # Apply all desktop UI meta-lib gsettings packs (user session).
-# Order: theme (dark/light) → wallpaper dual URI → window → shell → dock → apps
+# Default mode=ensure：主题/壁纸/dock 在用户已改过之后不再强写。
+# force：AGENTOS_UI_APPLY_MODE=force 或首参 force
 set -eu
 ROOT="${AGENTOS_UI_ROOT:-/usr/share/agentos-x/ui}"
-# Dev fallback: tree next to this script
 DEV_UI="$(CDPATH= cd -- "$(dirname "$0")/../components/ui" 2>/dev/null && pwd || true)"
-echo "apply-system-ui-desktop (ROOT=$ROOT)"
+MODE="${AGENTOS_UI_APPLY_MODE:-${1:-ensure}}"
+echo "apply-system-ui-desktop (ROOT=$ROOT MODE=$MODE)"
 
 apply_one() {
   c="$1"
+  extra="${2:-}"
   if [ -x "$ROOT/$c/apply.sh" ]; then
     echo "=== $c ==="
-    sh "$ROOT/$c/apply.sh" || echo "WARN $c apply failed"
+    # shellcheck disable=SC2086
+    sh "$ROOT/$c/apply.sh" $extra || echo "WARN $c apply failed"
   elif [ -n "$DEV_UI" ] && [ -x "$DEV_UI/$c/apply.sh" ]; then
     echo "=== $c (dev tree) ==="
-    sh "$DEV_UI/$c/apply.sh" || true
+    # shellcheck disable=SC2086
+    sh "$DEV_UI/$c/apply.sh" $extra || true
   else
     echo "SKIP $c (no apply.sh)"
   fi
 }
 
-# Desktop basics first
-for c in theme-yaru-agentos wallpaper-agentos window-chrome-gtk shell-chrome-gnome \
-         dock-agentos files-nautilus terminal-gnome; do
+# theme/wallpaper/dock respect ensure; shell-chrome still applies policy keys (update-notifier etc.)
+for c in theme-yaru-agentos wallpaper-agentos; do
+  apply_one "$c" "$MODE"
+done
+for c in window-chrome-gtk shell-chrome-gnome; do
+  apply_one "$c"
+done
+apply_one "dock-agentos" "$MODE"
+for c in files-nautilus terminal-gnome; do
   apply_one "$c"
 done
 echo "apply-system-ui-desktop done"
-echo "tip: agentos-theme dark|light · 设置→外观 切换明暗时壁纸自动跟 picture-uri(-dark)"
+echo "tip: 用户改壁纸/主题后重启应保留；强制出厂: AGENTOS_FORCE_APPEARANCE=1 或删 ~/.config/agentos-x/*-defaults.applied"
