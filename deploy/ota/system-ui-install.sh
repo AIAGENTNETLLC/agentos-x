@@ -77,9 +77,8 @@ if [ "${AGENTOS_UI_SKIP_SHELL_ASSERT:-0}" != "1" ]; then
   fi
 fi
 
-bash "$UI_ROOT/scripts/install-all-ui.sh"
-
-# --- control-center 定版设置壳（同包一体 · UI 交接 §3/§〇 U4）---
+# ── tip 纵向 B：先 CC 落 /opt，再 install-all-ui 叠层（禁旧 payload 最后盖掉 tip UI）──
+# kent 2026-07-21：OTA = tip 完整合入，不是选层标签。
 CC_ROOT=""
 for cand in \
   "$HERE/../control-center" \
@@ -94,7 +93,7 @@ do
   fi
 done
 if [ -n "$CC_ROOT" ]; then
-  echo "system-ui-install: control-center ROOT=$CC_ROOT"
+  echo "system-ui-install: control-center FIRST ROOT=$CC_ROOT"
   if [ -x "$CC_ROOT/install.sh" ]; then
     bash "$CC_ROOT/install.sh"
   elif [ -x "$HERE/../control-center/install.sh" ]; then
@@ -109,6 +108,9 @@ if [ -n "$CC_ROOT" ]; then
 else
   echo "system-ui-install: WARN no control-center in package (U4 may FAIL)" >&2
 fi
+
+echo "system-ui-install: install-all-ui AFTER control-center (tip UI on final /opt)"
+bash "$UI_ROOT/scripts/install-all-ui.sh"
 
 # Web assets (firstboot/ops only). FORBIDDEN as product Talk/IM/LLM UI:
 #   agentx.html · talk.html · WebKit→18086  (DECISION 2026-07-19)
@@ -199,6 +201,27 @@ do
     break
   fi
 done
+
+# ── tip 纵向合入（productize / locale / IM / system-update 双路径 · 硬门禁）──
+TIP_V=""
+for cand in \
+  "$HERE/../tip-vertical/install.sh" \
+  "$(pwd)/tip-vertical/install.sh" \
+  "$HERE/tip-vertical-install.sh" \
+  "$(cd "$(dirname "$0")" && pwd)/tip-vertical-install.sh"
+do
+  if [ -f "$cand" ]; then TIP_V="$cand"; break; fi
+done
+if [ -n "$TIP_V" ]; then
+  echo "system-ui-install: tip-vertical → $TIP_V"
+  bash "$TIP_V" || {
+    echo "system-ui-install: ERR tip-vertical-install failed — refuse Completed" >&2
+    exit 1
+  }
+else
+  echo "system-ui-install: ERR tip-vertical-install.sh missing in package — tip full vertical required" >&2
+  exit 1
+fi
 
 # Stamp versions — 单源：AGENTOS_OTA_VERSION → 包根 META.json.version → 不写死假版本
 # 禁止默认 1.3.x：升到 N+1 时默认 N 会盖错戳（U2 FAIL）

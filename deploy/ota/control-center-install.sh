@@ -136,6 +136,35 @@ DESK
   echo "control-center-install: product entry → agentos-settings"
 fi
 
+# 系统更新入口：/opt 与 /usr/share 双写对齐（tip 纵向 B）
+for dsrc in \
+  "$ROOT/opt/agentos-control-center/share/applications/agentos-system-update.desktop" \
+  "$ROOT/../tip-vertical/share/applications/agentos-system-update.desktop" \
+  "$ROOT/share/applications/agentos-system-update.desktop"
+do
+  if [ -f "$dsrc" ]; then
+    mkdir -p "$(T /usr/share/applications)" "$(T /usr/local/share/applications)" \
+      "$(T /opt/agentos-control-center/share/applications)"
+    install -m 644 "$dsrc" "$(T /usr/share/applications)/agentos-system-update.desktop"
+    install -m 644 "$dsrc" "$(T /usr/local/share/applications)/agentos-system-update.desktop"
+    install -m 644 "$dsrc" "$(T /opt/agentos-control-center/share/applications)/agentos-system-update.desktop"
+    echo "control-center-install: system-update desktop → /opt + /usr/share"
+    break
+  fi
+done
+for bsrc in \
+  "$ROOT/opt/agentos-control-center/bin/agentos-system-update" \
+  "$ROOT/../tip-vertical/bin/agentos-system-update" \
+  "$ROOT/bin/agentos-system-update"
+do
+  if [ -x "$bsrc" ]; then
+    install -D -m 755 "$bsrc" "$(T /usr/local/bin)/agentos-system-update"
+    mkdir -p "$(T /opt/agentos-control-center/bin)"
+    install -D -m 755 "$bsrc" "$(T /opt/agentos-control-center/bin)/agentos-system-update"
+    break
+  fi
+done
+
 mkdir -p "$(T /etc/agentx)"
 if [ -f "$ROOT/META.json" ]; then
   install -m 644 "$ROOT/META.json" "$(T /etc/agentx/control-center-ota.json)"

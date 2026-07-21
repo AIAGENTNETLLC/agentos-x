@@ -264,6 +264,117 @@ else
   echo "WARN: no agentx-api binary — LLM UI may 404 until API upgraded" >&2
 fi
 
+# ── tip 纵向 B：productize / locale / IM / system-update 对齐（与 ISO bake 同源）──
+# 目标：OTA = tip 完整合入（底层 OS → UI），不是选层标签。
+AX_ROOT="$(cd "$SELF/../.." && pwd)"
+DESK_IMG="$SELF/../desktop-image"
+mkdir -p "$STAGE/tip-vertical/bin" "$STAGE/tip-vertical/usr/bin" \
+  "$STAGE/tip-vertical/share/applications" "$STAGE/tip-vertical/xdg/autostart"
+install -m 755 "$SELF/tip-vertical-install.sh" "$STAGE/tip-vertical/install.sh"
+# also on system-ui for discovery
+install -m 755 "$SELF/tip-vertical-install.sh" "$STAGE/system-ui/tip-vertical-install.sh" 2>/dev/null || true
+
+PROD_SH="$DESK_IMG/agentos-desktop-productize.sh"
+LOC_SH="$DESK_IMG/agentos-sync-user-locale.sh"
+[ -f "$LOC_SH" ] || LOC_SH="$DESK_IMG/desktop-base/src/scripts/agentos-sync-user-locale.sh"
+if [ ! -f "$PROD_SH" ]; then
+  echo "ERR: tip vertical requires $PROD_SH" >&2
+  exit 1
+fi
+if [ ! -f "$LOC_SH" ]; then
+  echo "ERR: tip vertical requires sync-locale script" >&2
+  exit 1
+fi
+install -m 755 "$PROD_SH" "$STAGE/tip-vertical/bin/agentos-desktop-productize"
+install -m 755 "$LOC_SH" "$STAGE/tip-vertical/bin/agentos-sync-user-locale"
+install -m 755 "$PROD_SH" "$STAGE/tip-vertical/agentos-desktop-productize.sh"
+install -m 755 "$LOC_SH" "$STAGE/tip-vertical/agentos-sync-user-locale.sh"
+# system-update from Sources
+SU_DESK="$AGENTOS_SOURCES/components/ui/settings-panel-system-ota/templates/agentos-system-update.desktop"
+SU_BIN="$AGENTOS_SOURCES/components/ui/settings-panel-system-ota/bin/agentos-system-update"
+if [ -f "$SU_DESK" ]; then
+  install -m 644 "$SU_DESK" "$STAGE/tip-vertical/share/applications/agentos-system-update.desktop"
+fi
+if [ -x "$SU_BIN" ]; then
+  install -m 755 "$SU_BIN" "$STAGE/tip-vertical/bin/agentos-system-update"
+fi
+# IM binary (required for tip full vertical)
+IM_INCLUDED=0
+IM_BIN="${AGENTNET_IM_APP_BIN:-}"
+if [ -z "$IM_BIN" ] || [ ! -x "$IM_BIN" ]; then
+  for _im in \
+    "/srv/agentnet-data/ws/agentos-x/target/release/agentnet-im-app" \
+    "/srv/agentnet-data/ws/agent-build/im-linux-desktop-target/release/agentnet-im-app" \
+    "$AX_ROOT/../desktop-preinstall/usr/bin/agentnet-im-app" \
+    "$SELF/../desktop-preinstall/usr/bin/agentnet-im-app"
+  do
+    if [ -x "$_im" ]; then IM_BIN="$_im"; break; fi
+  done
+fi
+if [ -n "${IM_BIN:-}" ] && [ -x "$IM_BIN" ]; then
+  install -m 755 "$IM_BIN" "$STAGE/tip-vertical/usr/bin/agentnet-im-app"
+  install -m 755 "$IM_BIN" "$STAGE/tip-vertical/bin/agentnet-im-app"
+  IM_INCLUDED=1
+  echo "OK: tip-vertical IM binary staged ($(stat -c%s "$IM_BIN" 2>/dev/null || echo ?))"
+else
+  echo "ERR: tip full vertical requires agentnet-im-app (set AGENTNET_IM_APP_BIN=)" >&2
+  exit 1
+fi
+
+# 在打包前把 tip settings-shell 叠进 staged control-center（/opt 树与 tip 对齐）
+if [ "$CC_INCLUDED" = "1" ] && [ -x "$STAGE/control-center/opt/agentos-control-center/bin/agentos-control-center" ]; then
+  export AGENTOS_CONTROL_CENTER_PREFIX="$STAGE/control-center/opt/agentos-control-center"
+  export AGENTOS_UI_REGISTRY_DIR="$STAGE/control-center/opt/agentos-control-center/share/agentos-x/ui/settings-shell"
+  mkdir -p "$AGENTOS_UI_REGISTRY_DIR" \
+    "$STAGE/control-center/opt/agentos-control-center/share/applications"
+  if [ -f "$AGENTOS_SOURCES/components/ui/settings-shell/install.sh" ]; then
+    # install.sh expects live paths under PREFIX; run with DEST-like prefix only if script supports —
+    # settings-shell uses CC_PREFIX for applications; run in subshell with PATH
+    (
+      set +e
+      # copy overlays into staged share
+      if [ -d "$AGENTOS_SOURCES/components/ui/settings-shell/i18n/zh_CN" ]; then
+        for f in "$AGENTOS_SOURCES"/components/ui/settings-shell/i18n/zh_CN/*.desktop; do
+          [ -f "$f" ] || continue
+          base=$(basename "$f")
+          tgt="$STAGE/control-center/opt/agentos-control-center/share/applications/$base"
+          if [ ! -f "$tgt" ]; then
+            install -m 644 "$f" "$tgt"
+          fi
+        done
+      fi
+      if [ -f "$SU_DESK" ]; then
+        install -m 644 "$SU_DESK" \
+          "$STAGE/control-center/opt/agentos-control-center/share/applications/agentos-system-update.desktop"
+      fi
+      if [ -x "$SU_BIN" ]; then
+        install -m 755 "$SU_BIN" \
+          "$STAGE/control-center/opt/agentos-control-center/bin/agentos-system-update"
+      fi
+    )
+    echo "OK: tip overlay applied into staged control-center (/opt tree)"
+  fi
+fi
+
+# pack-time gate: required tip-vertical materials
+for req in \
+  "$STAGE/tip-vertical/install.sh" \
+  "$STAGE/tip-vertical/bin/agentos-desktop-productize" \
+  "$STAGE/tip-vertical/bin/agentos-sync-user-locale" \
+  "$STAGE/tip-vertical/usr/bin/agentnet-im-app"
+do
+  if [ ! -e "$req" ]; then
+    echo "ERR: tip-vertical pack gate missing $req" >&2
+    exit 1
+  fi
+done
+if [ ! -f "$STAGE/tip-vertical/share/applications/agentos-system-update.desktop" ] \
+  && [ ! -f "$STAGE/control-center/opt/agentos-control-center/share/applications/agentos-system-update.desktop" ]; then
+  echo "ERR: system-update desktop missing in tip-vertical and control-center" >&2
+  exit 1
+fi
+echo "OK: tip-vertical pack gate PASS (productize+locale+IM+system-update)"
+
 SOURCES_TIP_SHORT="$(cat "$STAGE/system-ui/SOURCES_REV.txt" 2>/dev/null || echo unknown)"
 SOURCES_TIP_FULL="$(cat "$STAGE/system-ui/SOURCES_REV_FULL.txt" 2>/dev/null || echo unknown)"
 CC_SHA=""
@@ -275,14 +386,17 @@ cat >"$STAGE/META.json" <<EOF
   "product": "agentx-runtime",
   "version": "$VERSION",
   "build": $BUILD,
-  "kind": "runtime+system-ui+control-center+agentx-api",
-  "sources_tip": "AgentOS-Sources@${SOURCES_TIP_SHORT}",
+  "kind": "tip-full-vertical",
+  "ota_goal": "B-tip-complete-vertical",
+  "sources_tip": "agentos-x@${SOURCES_TIP_SHORT}",
   "sources_sha_full": "${SOURCES_TIP_FULL}",
   "control_center_included": ${CC_INCLUDED},
   "control_center_sha256": "${CC_SHA}",
   "agentx_api_included": ${API_INCLUDED},
-  "includes": ["bin/agentx", "bin/agentx-api", "system-ui", "control-center", "web", "browser-launch"],
-  "notes": "LLM multi-profile API; AGPK agentx-llm-config; shell-chrome masks Ubuntu apt UX; no HTML Talk product UI"
+  "im_binary_included": ${IM_INCLUDED},
+  "tip_vertical": ["productize", "sync-locale", "im-preinstall", "system-update-dual-path", "settings-shell-post-cc"],
+  "includes": ["bin/agentx", "bin/agentx-api", "system-ui", "control-center", "tip-vertical", "base", "web", "browser-launch"],
+  "notes": "OTA tip full vertical: base+shell+UI+CC+productize+locale+IM; not selective layers"
 }
 EOF
 
