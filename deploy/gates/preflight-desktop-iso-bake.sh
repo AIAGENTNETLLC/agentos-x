@@ -362,12 +362,14 @@ else
     _SRC_REMOTE="${AGENTOS_SOURCES_REMOTE:-forgejo}"
     _SRC_BRANCH="${AGENTOS_SOURCES_BRANCH:-main}"
     _SRC_REMOTE_URL=$(git -C "$_SOURCES" remote get-url "$_SRC_REMOTE" 2>/dev/null || echo "")
+    # redact user:pass@ for logs; tip host may be 192.0.2.10 or 127.0.0.1 (宇本机)
+    _SRC_REMOTE_URL_SAFE=$(printf '%s' "$_SRC_REMOTE_URL" | sed -E 's#(://[^:/@]+:)[^@]+@#\1***@#g')
     if [ -z "$_SRC_REMOTE_URL" ]; then
       bad "AgentOS-Sources missing tip-authoritative remote '$_SRC_REMOTE' — cannot verify Forgejo tip"
-    elif ! printf '%s' "$_SRC_REMOTE_URL" | grep -Eq '192\.168\.1\.50:3000/agentnet/AgentOS-Sources(\.git)?$'; then
-      bad "AgentOS-Sources remote '$_SRC_REMOTE' is not tip-authoritative Forgejo repo: $_SRC_REMOTE_URL"
+    elif ! printf '%s' "$_SRC_REMOTE_URL" | grep -Eq '(192\.168\.1\.50|127\.0\.0\.1):3000/agentnet/AgentOS-Sources'; then
+      bad "AgentOS-Sources remote '$_SRC_REMOTE' is not tip-authoritative Forgejo repo: $_SRC_REMOTE_URL_SAFE"
     else
-      ok "Sources authoritative remote=$_SRC_REMOTE ($_SRC_REMOTE_URL)"
+      ok "Sources authoritative remote=$_SRC_REMOTE ($_SRC_REMOTE_URL_SAFE)"
       _local_sha=$(git -C "$_SOURCES" rev-parse HEAD 2>/dev/null || echo "")
       _local_short=$(git -C "$_SOURCES" rev-parse --short HEAD 2>/dev/null || echo "?")
       if [ -z "$_local_sha" ]; then
