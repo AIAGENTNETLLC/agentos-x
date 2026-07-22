@@ -744,6 +744,98 @@ else
   fi
 fi
 
+# ── P12 · A/B OTA 装盘链路产物（新增 · AX-OTA 集成）─────────────────────────
+echo "--- P12 A/B OTA install chain artifacts ---"
+# A/B 装盘器 + common lib
+for f in \
+  "$SELF_DIR/install-to-disk-ab.sh" \
+  "$SELF_DIR/../lib/agentos-common.sh" \
+  "$SELF_DIR/edition-profile-desktop.json" \
+  "$SELF_DIR/../rauc/generate-system-conf.sh" \
+  "$SELF_DIR/../rauc/setup-grub-ab.sh" \
+  "$SELF_DIR/../rauc/grub-slot.cfg.tmpl" \
+  "$SELF_DIR/../rauc/rauc-key-setup.sh" \
+  "$SELF_DIR/../data/setup-btrfs-subvolumes.sh" \
+  "$SELF_DIR/../data/mount-data-subvolumes.sh" \
+  "$SELF_DIR/../data/pg-safe-snapshot.sh" \
+  "$SELF_DIR/../data/pg-restore-snapshot.sh" \
+  "$SELF_DIR/../recovery/build-recovery-image.sh" \
+  "$SELF_DIR/../recovery/recovery-entry.sh" \
+  "$SELF_DIR/../recovery/export-diagnostics.sh"
+do
+  if [ -f "$f" ]; then
+    ok "A/B artifact $(basename "$f")"
+  else
+    bad "missing A/B artifact: $f"
+  fi
+done
+
+# install-to-disk-ab.sh 必须支持 squashfs 输入（避免 ISO 膨胀）
+if grep -q 'ROOTFS_IMG_TYPE.*squashfs' "$SELF_DIR/install-to-disk-ab.sh" 2>/dev/null; then
+  ok "install-to-disk-ab: squashfs input supported"
+else
+  bad "install-to-disk-ab: missing squashfs input support (ROOTFS_IMG_TYPE)"
+fi
+
+# install-to-disk-ab.sh 必须有多路径 source（rootfs 内 + 开发环境）
+if grep -q '/usr/local/lib/agentos-x/agentos-common.sh' "$SELF_DIR/install-to-disk-ab.sh" 2>/dev/null; then
+  ok "install-to-disk-ab: multi-path agentos-common.sh source"
+else
+  bad "install-to-disk-ab: missing multi-path source for agentos-common.sh"
+fi
+
+# install-to-disk-ab.sh 必须生成 RAUC system.conf
+if grep -q 'generate-system-conf.sh' "$SELF_DIR/install-to-disk-ab.sh" 2>/dev/null; then
+  ok "install-to-disk-ab: RAUC system.conf generation wired"
+else
+  bad "install-to-disk-ab: missing RAUC system.conf generation"
+fi
+
+# build-desktop-iso.sh 必须有 A/B 集成段
+_B="$SELF_DIR/build-desktop-iso.sh"
+for _seg in '\[3install-ab\]' '\[3ctrl\]' '\[3rauc\]' '\[3data\]' '\[7\.5ab\]'; do
+  if grep -q "$_seg" "$_B" 2>/dev/null; then
+    ok "build-desktop-iso: A/B segment $_seg present"
+  else
+    bad "build-desktop-iso: missing A/B segment $_seg"
+  fi
+done
+
+# build-desktop-iso.sh autoinstall-guard 必须走 A/B 优先
+if grep -q 'install-to-disk-ab.sh' "$_B" 2>/dev/null \
+  && grep -q 'fallback.*install-to-disk.sh' "$_B" 2>/dev/null; then
+  ok "build-desktop-iso: autoinstall-guard A/B-first + single-slot fallback"
+else
+  bad "build-desktop-iso: autoinstall-guard missing A/B-first fallback logic"
+fi
+
+# agentos-updated + agentos-boot-commit 源码目录
+_AX_ROOT="$(cd "$SELF_DIR/../.." && pwd)"
+for d in \
+  "$_AX_ROOT/apps/agentos-updated" \
+  "$_AX_ROOT/apps/agentos-boot-commit"
+do
+  if [ -d "$d" ] && [ -f "$d/Cargo.toml" ]; then
+    ok "A/B control plane source: $(basename "$d")"
+  else
+    bad "missing A/B control plane source: $d/Cargo.toml"
+  fi
+done
+
+# agentos-updated/agentos-boot-commit 二进制（在宇上编译后存在）
+_AGENTOS_UPDATED="${AGENTOS_UPDATED_BINARY:-$_AX_ROOT/target/release/agentos-updated}"
+_AGENTOS_BOOT_COMMIT="${AGENTOS_BOOT_COMMIT_BINARY:-$_AX_ROOT/target/release/agentos-boot-commit}"
+if [ -x "$_AGENTOS_UPDATED" ]; then
+  ok "agentos-updated binary present"
+else
+  warn "agentos-updated binary not built (will fail at bake [3ctrl] if missing)"
+fi
+if [ -x "$_AGENTOS_BOOT_COMMIT" ]; then
+  ok "agentos-boot-commit binary present"
+else
+  warn "agentos-boot-commit binary not built (will fail at bake [3ctrl] if missing)"
+fi
+
 # ── 汇总 ──────────────────────────────────────────────────────────────────
 echo ""
 echo "=============================================="

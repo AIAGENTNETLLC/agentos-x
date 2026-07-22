@@ -312,6 +312,7 @@ sudo install -D -m 755 "$SELF_DIR/assert-desktop-systemd-enable.sh" \
 sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentx/autoinstall-guard.sh" >/dev/null <<'AIEOF'
 #!/usr/bin/env bash
 # Desktop 无人值守装盘守卫：cmdline agentx.autoinstall=<disk|auto> 触发
+# 默认走 A/B 装盘器（install-to-disk-ab.sh），若 A/B 产物缺失则 fallback 旧单槽
 set -uo pipefail
 CMDLINE="$(cat /proc/cmdline 2>/dev/null || true)"
 DISK=""
@@ -320,12 +321,56 @@ for tok in $CMDLINE; do
 done
 [[ -z "$DISK" ]] && exit 0
 echo "[autoinstall] 触发无人值守装盘 → ${DISK}"
-if /usr/local/lib/agentx/install-to-disk.sh "$DISK"; then
-  echo "[autoinstall] 装盘成功，3s 后 poweroff（请移除 ISO 后从磁盘启动）"
-  sleep 3; systemctl poweroff
+
+# 探测 ISO 介质挂载路径（live-boot 标准）
+ISO_MEDIUM=""
+for cand in /run/live/medium /live /cdrom /run/initramfs/live; do
+  if [ -d "$cand" ]; then ISO_MEDIUM="$cand"; break; fi
+done
+
+# A/B 装盘器 + 产物检查
+AB_INSTALLER="/usr/local/lib/agentos-x/install-to-disk-ab.sh"
+AB_DIR="${ISO_MEDIUM}/install-ab"
+# rootfs image：优先 ext4，否则用 live squashfs（install-to-disk-ab.sh 支持 squashfs 输入）
+AB_ROOTFS=""
+if [ -f "${AB_DIR}/rootfs.ext4" ]; then
+  AB_ROOTFS="${AB_DIR}/rootfs.ext4"
+elif [ -f "${ISO_MEDIUM}/live/filesystem.squashfs" ]; then
+  AB_ROOTFS="${ISO_MEDIUM}/live/filesystem.squashfs"
+elif [ -f "${ISO_MEDIUM}/casper/filesystem.squashfs" ]; then
+  AB_ROOTFS="${ISO_MEDIUM}/casper/filesystem.squashfs"
+fi
+if [ -x "$AB_INSTALLER" ] && [ -n "$AB_ROOTFS" ] \
+  && [ -f "${AB_DIR}/recovery.squashfs" ] \
+  && [ -f "${AB_DIR}/edition-profile.json" ] \
+  && [ -d "${AB_DIR}/boot-artifacts" ]; then
+  echo "[autoinstall] A/B 模式：install-to-disk-ab.sh (rootfs=${AB_ROOTFS})"
+  TARGET_DISK="$DISK"
+  if [ "$DISK" = "auto" ]; then
+    TARGET_DISK="$(lsblk -dnpo NAME,TYPE,SIZE | awk '$2=="disk" {print $1; exit}')"
+    [ -n "$TARGET_DISK" ] || { echo "[autoinstall][ERR] 无法自动探测磁盘"; exit 1; }
+  fi
+  if bash "$AB_INSTALLER" \
+    --disk "$TARGET_DISK" \
+    --edition-profile "${AB_DIR}/edition-profile.json" \
+    --rootfs-image "$AB_ROOTFS" \
+    --boot-artifacts "${AB_DIR}/boot-artifacts" \
+    --recovery-image "${AB_DIR}/recovery.squashfs"; then
+    echo "[autoinstall] A/B 装盘成功，3s 后 poweroff（请移除 ISO 后从磁盘启动）"
+    sleep 3; systemctl poweroff
+  else
+    echo "[autoinstall][ERR] A/B 装盘失败，保留 live 供排查"
+    exit 1
+  fi
 else
-  echo "[autoinstall][ERR] 装盘失败，保留 live 供排查"
-  exit 1
+  echo "[autoinstall] A/B 产物缺失，fallback 旧单槽 install-to-disk.sh"
+  if /usr/local/lib/agentx/install-to-disk.sh "$DISK"; then
+    echo "[autoinstall] 装盘成功，3s 后 poweroff（请移除 ISO 后从磁盘启动）"
+    sleep 3; systemctl poweroff
+  else
+    echo "[autoinstall][ERR] 装盘失败，保留 live 供排查"
+    exit 1
+  fi
 fi
 AIEOF
 sudo chmod 755 "$WORK_DIR/rootfs/usr/local/lib/agentx/autoinstall-guard.sh"
@@ -386,6 +431,235 @@ Categories=System;Settings;
 Keywords=install;disk;setup;
 DESK
 echo "  install-to-disk.sh + autoinstall unit + wizard desktop 已烤入"
+
+echo "=== [3install-ab] A/B 装盘器 + shell pool common lib + edition profile ==="
+# A/B 装盘器（install-to-disk-ab.sh）+ common library + edition profile + data 脚本
+# 这些脚本在 live 系统内被 autoinstall-guard 调用，也在 rootfs_a 内供 recovery 使用
+_AB_SRC="$SELF_DIR/install-to-disk-ab.sh"
+_COMMON_SRC="$SELF_DIR/../lib/agentos-common.sh"
+_EDITION_PROFILE_SRC="$SELF_DIR/edition-profile-desktop.json"
+_SETUP_BTRFS_SRC="$SELF_DIR/../data/setup-btrfs-subvolumes.sh"
+_MOUNT_DATA_SRC="$SELF_DIR/../data/mount-data-subvolumes.sh"
+_PG_SAFE_SNAP_SRC="$SELF_DIR/../data/pg-safe-snapshot.sh"
+_PG_RESTORE_SNAP_SRC="$SELF_DIR/../data/pg-restore-snapshot.sh"
+
+require_file "$_AB_SRC" "install-to-disk-ab.sh"
+require_file "$_COMMON_SRC" "agentos-common.sh"
+require_file "$_EDITION_PROFILE_SRC" "edition-profile-desktop.json"
+
+# install-to-disk-ab.sh → /usr/local/lib/agentos-x/install-to-disk-ab.sh
+sudo install -D -m 755 "$_AB_SRC" \
+  "$WORK_DIR/rootfs/usr/local/lib/agentos-x/install-to-disk-ab.sh"
+sudo ln -sf /usr/local/lib/agentos-x/install-to-disk-ab.sh \
+  "$WORK_DIR/rootfs/usr/local/bin/agentos-install-to-disk-ab"
+
+# agentos-common.sh → 两个位置（兼容相对路径 source + 绝对路径 source）
+# 1. /usr/local/lib/agentos-x/agentos-common.sh（recovery-entry.sh 绝对路径）
+# 2. /usr/local/lib/agentos-common.sh（install-to-disk-ab.sh 相对路径 ../lib/）
+sudo install -D -m 644 "$_COMMON_SRC" \
+  "$WORK_DIR/rootfs/usr/local/lib/agentos-x/agentos-common.sh"
+sudo install -D -m 644 "$_COMMON_SRC" \
+  "$WORK_DIR/rootfs/usr/local/lib/agentos-common.sh"
+
+# edition-profile-desktop.json → /etc/agentos-x/edition-profile.json
+sudo install -D -m 644 "$_EDITION_PROFILE_SRC" \
+  "$WORK_DIR/rootfs/etc/agentos-x/edition-profile.json"
+
+# data 脚本 → /usr/local/lib/agentos-x/
+for _ds in "$_SETUP_BTRFS_SRC" "$_MOUNT_DATA_SRC" "$_PG_SAFE_SNAP_SRC" "$_PG_RESTORE_SNAP_SRC"; do
+  if [ -f "$_ds" ]; then
+    sudo install -D -m 755 "$_ds" \
+      "$WORK_DIR/rootfs/usr/local/lib/agentos-x/$(basename "$_ds")"
+  else
+    echo "  WARN: missing data script $(basename "$_ds")" >&2
+  fi
+done
+
+# 安装 btrfs-progs（install-to-disk-ab.sh 需要 mkfs.btrfs + btrfs subvolume）
+sudo chroot "$WORK_DIR/rootfs" apt-get install -y --no-install-recommends btrfs-progs 2>/dev/null || \
+  echo "  WARN: btrfs-progs install failed (install-to-disk-ab will fail without it)" >&2
+
+echo "  [3install-ab] install-to-disk-ab.sh + agentos-common.sh + edition-profile + data scripts 已烤入"
+
+echo "=== [3ctrl] A/B 控制面：agentos-updated + agentos-boot-commit + systemd units ==="
+# agentos-updated（D-Bus OTA 控制面守护进程）
+AGENTOS_UPDATED_BINARY="${AGENTOS_UPDATED_BINARY:-$BUILD_DIR/target/release/agentos-updated}"
+AGENTOS_BOOT_COMMIT_BINARY="${AGENTOS_BOOT_COMMIT_BINARY:-$BUILD_DIR/target/release/agentos-boot-commit}"
+
+if [ -x "$AGENTOS_UPDATED_BINARY" ]; then
+  sudo install -D -m 755 "$AGENTOS_UPDATED_BINARY" \
+    "$WORK_DIR/rootfs/usr/local/bin/agentos-updated"
+  echo "  agentos-updated binary: $AGENTOS_UPDATED_BINARY"
+else
+  echo "ERR: AGENTOS_UPDATED_BINARY not found or not executable: ${AGENTOS_UPDATED_BINARY}" >&2
+  echo "  build on Yu: cargo build --release -p agentos-updated" >&2
+  exit 1
+fi
+
+if [ -x "$AGENTOS_BOOT_COMMIT_BINARY" ]; then
+  sudo install -D -m 755 "$AGENTOS_BOOT_COMMIT_BINARY" \
+    "$WORK_DIR/rootfs/usr/local/bin/agentos-boot-commit"
+  echo "  agentos-boot-commit binary: $AGENTOS_BOOT_COMMIT_BINARY"
+else
+  echo "ERR: AGENTOS_BOOT_COMMIT_BINARY not found or not executable: ${AGENTOS_BOOT_COMMIT_BINARY}" >&2
+  echo "  build on Yu: cargo build --release -p agentos-boot-commit" >&2
+  exit 1
+fi
+
+# agentos-updated systemd unit
+_UPDATED_SVC_SRC="$SELF_DIR/../../apps/agentos-updated/agentos-updated.service"
+if [ -f "$_UPDATED_SVC_SRC" ]; then
+  sudo install -D -m 644 "$_UPDATED_SVC_SRC" \
+    "$WORK_DIR/rootfs/etc/systemd/system/agentos-updated.service"
+else
+  sudo tee "$WORK_DIR/rootfs/etc/systemd/system/agentos-updated.service" >/dev/null <<'EOF'
+[Unit]
+Description=AgentOS X OTA Update Daemon
+After=systemd-udevd.service dbus.service
+Wants=rauc.service
+After=rauc.service
+
+[Service]
+Type=dbus
+BusName=cloud.aiagentnet.UpdateManager
+ExecStart=/usr/local/bin/agentos-updated
+Restart=on-failure
+RestartSec=5
+User=root
+StateDirectory=agentos-update
+CacheDirectory=agentos-update/downloads
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/agentos-update /var/cache/agentos-update
+NoNewPrivileges=true
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+fi
+
+# agentos-boot-commit systemd unit
+_BOOT_COMMIT_SVC_SRC="$SELF_DIR/../../apps/agentos-boot-commit/agentos-boot-commit.service"
+if [ -f "$_BOOT_COMMIT_SVC_SRC" ]; then
+  sudo install -D -m 644 "$_BOOT_COMMIT_SVC_SRC" \
+    "$WORK_DIR/rootfs/etc/systemd/system/agentos-boot-commit.service"
+else
+  sudo tee "$WORK_DIR/rootfs/etc/systemd/system/agentos-boot-commit.service" >/dev/null <<'EOF'
+[Unit]
+Description=AgentOS X Boot Commit (first-boot health gate)
+Type=oneshot
+TimeoutStartSec=300
+RemainAfterExit=yes
+Before=systemd-user-sessions.service
+After=agentos-updated.service
+
+[Service]
+ExecStart=/usr/local/bin/agentos-boot-commit
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
+EOF
+fi
+
+# D-Bus service activation file（D-Bus 自动激活 agentos-updated）
+sudo mkdir -p "$WORK_DIR/rootfs/usr/share/dbus-1/system-services"
+sudo tee "$WORK_DIR/rootfs/usr/share/dbus-1/system-services/cloud.aiagentnet.UpdateManager.service" >/dev/null <<'EOF'
+[D-BUS Service]
+Name=cloud.aiagentnet.UpdateManager
+Exec=/usr/local/bin/agentos-updated
+User=root
+SystemdService=agentos-updated.service
+EOF
+
+# enable 服务
+sudo mkdir -p "$WORK_DIR/rootfs/etc/systemd/system/multi-user.target.wants"
+sudo ln -sf ../agentos-updated.service \
+  "$WORK_DIR/rootfs/etc/systemd/system/multi-user.target.wants/agentos-updated.service"
+sudo ln -sf ../agentos-boot-commit.service \
+  "$WORK_DIR/rootfs/etc/systemd/system/multi-user.target.wants/agentos-boot-commit.service"
+
+echo "  [3ctrl] agentos-updated + agentos-boot-commit + D-Bus service + systemd units 已烤入"
+
+echo "=== [3rauc] RAUC + system.conf 生成器 + keyring + grub-ab ==="
+# 安装 RAUC 包
+sudo chroot "$WORK_DIR/rootfs" apt-get install -y --no-install-recommends rauc 2>/dev/null || \
+  echo "  WARN: rauc package install failed (OTA verify will not work)" >&2
+
+# RAUC key 生成（desktop_testing channel · 测试用自签 CA）
+_RAUC_KEY_SETUP="$SELF_DIR/../rauc/rauc-key-setup.sh"
+_RAUC_KEY_DIR="$WORK_DIR/rauc-keys"
+_RAUC_CA_PEM="$_RAUC_KEY_DIR/rauc-ca.pem"
+_RAUC_CERT_PEM="$_RAUC_KEY_DIR/rauc-cert.pem"
+_RAUC_KEY_PEM="$_RAUC_KEY_DIR/rauc-key.pem"
+
+if [ ! -f "$_RAUC_CA_PEM" ]; then
+  if [ -f "$_RAUC_KEY_SETUP" ]; then
+    echo "  generating RAUC test keys (desktop_testing channel)..."
+    bash "$_RAUC_KEY_SETUP" \
+      --key-dir "$_RAUC_KEY_DIR" \
+      --common-name "agentos-x-desktop-test" \
+      --validity-days 365 \
+      --offline-root false 2>/dev/null || \
+      echo "  WARN: rauc-key-setup.sh failed; RAUC key generation skipped" >&2
+  else
+    echo "  WARN: rauc-key-setup.sh not found; RAUC key generation skipped" >&2
+  fi
+fi
+
+# 烤入 RAUC CA cert 到 rootfs trust store
+if [ -f "$_RAUC_CA_PEM" ]; then
+  sudo install -D -m 644 "$_RAUC_CA_PEM" \
+    "$WORK_DIR/rootfs/etc/rauc/keyring/rauc-ca.pem"
+  # 也放到 /usr/local/lib/agentos-x/（install-to-disk-ab.sh 装盘时取用）
+  sudo install -D -m 644 "$_RAUC_CA_PEM" \
+    "$WORK_DIR/rootfs/usr/local/lib/agentos-x/rauc-ca.pem"
+  echo "  RAUC CA cert: $_RAUC_CA_PEM → rootfs /etc/rauc/keyring/"
+else
+  echo "  WARN: rauc-ca.pem not found; RAUC verify will not work" >&2
+fi
+
+# 烤入 RAUC 脚本到 /usr/local/lib/agentos-x/
+for _rs in \
+  "$SELF_DIR/../rauc/generate-system-conf.sh" \
+  "$SELF_DIR/../rauc/setup-grub-ab.sh" \
+  "$SELF_DIR/../rauc/grub-slot.cfg.tmpl"
+do
+  if [ -f "$_rs" ]; then
+    sudo install -D -m 755 "$_rs" \
+      "$WORK_DIR/rootfs/usr/local/lib/agentos-x/$(basename "$_rs")"
+  else
+    echo "  WARN: missing RAUC script $(basename "$_rs")" >&2
+  fi
+done
+
+echo "  [3rauc] RAUC + system.conf generator + keyring + grub-ab scripts 已烤入"
+
+echo "=== [3data] data subvolume mount service + migration scripts ==="
+# agentos-data-mount.service（首启时挂载 data subvolumes）
+sudo tee "$WORK_DIR/rootfs/etc/systemd/system/agentos-data-mount.service" >/dev/null <<'EOF'
+[Unit]
+Description=AgentOS X Data Subvolume Mount (Btrfs bind-mounts)
+After=local-fs.target
+Before=agentx-daemon.service agentos-updated.service
+ConditionPathExists=/usr/local/lib/agentos-x/mount-data-subvolumes.sh
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/agentos-x/mount-data-subvolumes.sh
+RemainAfterExit=yes
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo ln -sf ../agentos-data-mount.service \
+  "$WORK_DIR/rootfs/etc/systemd/system/multi-user.target.wants/agentos-data-mount.service"
+
+echo "  [3data] agentos-data-mount.service 已烤入"
 
 echo "=== [3im] IM Desktop（硬需求 · 无 stub）==="
 if [ ! -x "$IM_DESKTOP_APP_BINARY" ] && [ -x "$DESKTOP_PREINSTALL_DIR/usr/bin/agentnet-im-app" ]; then
@@ -1580,6 +1854,79 @@ sudo mksquashfs "$WORK_DIR/rootfs" "$WORK_DIR/iso/live/filesystem.squashfs" \
   "${_SQUASH_EXTRA[@]}" -processors "$_SQUASH_PROCS" \
   -e boot -noappend
 
+echo "=== [7.5ab] A/B 装盘产物 → ISO 介质侧 /install-ab/ ==="
+# install-to-disk-ab.sh 需要的产物：boot-artifacts + recovery.squashfs + edition-profile
+# rootfs 用 live squashfs（autoinstall-guard.sh 自动探测 /live/filesystem.squashfs）
+_AB_ISO_DIR="$WORK_DIR/iso/install-ab"
+sudo mkdir -p "$_AB_ISO_DIR/boot-artifacts"
+
+# boot-artifacts: vmlinuz + initrd + KVER + VERSION + modules
+if [ -n "${KVER:-}" ]; then
+  sudo cp -a "$WORK_DIR/rootfs/boot/vmlinuz-$KVER" "$_AB_ISO_DIR/boot-artifacts/vmlinuz-$KVER"
+  sudo cp -a "$WORK_DIR/rootfs/boot/vmlinuz-$KVER" "$_AB_ISO_DIR/boot-artifacts/vmlinuz"
+  if [ -f "$WORK_DIR/rootfs/boot/initrd.img-$KVER" ]; then
+    sudo cp -a "$WORK_DIR/rootfs/boot/initrd.img-$KVER" "$_AB_ISO_DIR/boot-artifacts/initrd.img-$KVER"
+    sudo cp -a "$WORK_DIR/rootfs/boot/initrd.img-$KVER" "$_AB_ISO_DIR/boot-artifacts/initrd.img"
+  fi
+  printf '%s\n' "$KVER" | sudo tee "$_AB_ISO_DIR/boot-artifacts/KVER" >/dev/null
+else
+  echo "ERR: [7.5ab] KVER not set — cannot assemble boot-artifacts" >&2
+  exit 1
+fi
+
+# VERSION（用于 install-to-disk-ab.sh 的 --version 参数）
+_AB_VERSION="${AGENTOS_RUNTIME_VERSION:-x.0.2test}"
+printf '%s\n' "$_AB_VERSION" | sudo tee "$_AB_ISO_DIR/boot-artifacts/VERSION" >/dev/null
+
+# modules（若 rootfs 有 /lib/modules/<kver>）
+if [ -d "$WORK_DIR/rootfs/lib/modules/$KVER" ]; then
+  sudo mkdir -p "$_AB_ISO_DIR/boot-artifacts/modules"
+  sudo cp -a "$WORK_DIR/rootfs/lib/modules/$KVER" "$_AB_ISO_DIR/boot-artifacts/modules/"
+fi
+
+# edition-profile.json
+sudo cp -a "$SELF_DIR/edition-profile-desktop.json" "$_AB_ISO_DIR/edition-profile.json"
+
+# recovery.squashfs（调 build-recovery-image.sh）
+_RECOVERY_BUILDER="$SELF_DIR/../recovery/build-recovery-image.sh"
+_RECOVERY_ENTRY="$SELF_DIR/../recovery/recovery-entry.sh"
+if [ -f "$_RECOVERY_BUILDER" ] && [ -f "$_RECOVERY_ENTRY" ]; then
+  echo "  building recovery.squashfs..."
+  _RECOVERY_KEY_DIR="${_RAUC_KEY_DIR:-$WORK_DIR/rauc-keys}"
+  bash "$_RECOVERY_BUILDER" \
+    --output-dir "$_AB_ISO_DIR" \
+    --recovery-entry "$_RECOVERY_ENTRY" \
+    --key-dir "$_RECOVERY_KEY_DIR" \
+    --version "$_AB_VERSION" \
+    --edition desktop 2>/dev/null || \
+    echo "  WARN: build-recovery-image.sh failed; recovery.squashfs not built" >&2
+else
+  echo "  WARN: build-recovery-image.sh or recovery-entry.sh missing; recovery.squashfs not built" >&2
+fi
+
+# 硬闸：A/B 产物必须存在（否则 autoinstall-guard fallback 旧单槽）
+_AB_FAIL=0
+for _af in \
+  "$_AB_ISO_DIR/boot-artifacts/vmlinuz-$KVER" \
+  "$_AB_ISO_DIR/boot-artifacts/initrd.img-$KVER" \
+  "$_AB_ISO_DIR/boot-artifacts/KVER" \
+  "$_AB_ISO_DIR/boot-artifacts/VERSION" \
+  "$_AB_ISO_DIR/edition-profile.json"
+do
+  if ! sudo test -s "$_af"; then
+    echo "ERR: [7.5ab] A/B artifact missing/empty: $_af" >&2
+    _AB_FAIL=1
+  fi
+done
+if ! sudo test -f "$_AB_ISO_DIR/recovery.squashfs"; then
+  echo "  WARN: [7.5ab] recovery.squashfs missing — A/B recovery menuentry will fail" >&2
+fi
+if [ "$_AB_FAIL" -ne 0 ]; then
+  echo "ERR: [7.5ab] A/B artifacts incomplete — refuse to ship ISO" >&2
+  exit 1
+fi
+echo "  [7.5ab] A/B 装盘产物就绪 (boot-artifacts + edition-profile + recovery.squashfs)"
+
 echo "=== [8] kernel + initrd（ISO 介质侧 · live / GRUB 安装菜单）==="
 # 铁律：GRUB 必须能从 ISO9660 读到内核。hybrid ISO 的 EFI 小分区上没有 vmlinuz，
 # 若 grub.cfg 不 search 设 root → 「error: file '/boot/vmlinuz' not found」。
@@ -1835,6 +2182,32 @@ check "autoinstall-guard" "$ROOTFS/usr/local/lib/agentx/autoinstall-guard.sh"
 check "autoinstall unit" "$ROOTFS/etc/systemd/system/agentx-autoinstall.service"
 check "autoinstall enabled" "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentx-autoinstall.service"
 check "install wizard desktop" "$ROOTFS/usr/share/applications/agentos-install-to-disk.desktop"
+# A/B 装盘器 + 控制面 + RAUC 产物检查
+check "install-to-disk-ab.sh" "$ROOTFS/usr/local/lib/agentos-x/install-to-disk-ab.sh"
+check "agentos-common.sh (abs)" "$ROOTFS/usr/local/lib/agentos-x/agentos-common.sh"
+check "agentos-common.sh (rel)" "$ROOTFS/usr/local/lib/agentos-common.sh"
+check "edition-profile.json" "$ROOTFS/etc/agentos-x/edition-profile.json"
+check "agentos-updated binary" "$ROOTFS/usr/local/bin/agentos-updated"
+check "agentos-boot-commit binary" "$ROOTFS/usr/local/bin/agentos-boot-commit"
+check "agentos-updated.service" "$ROOTFS/etc/systemd/system/agentos-updated.service"
+check "agentos-boot-commit.service" "$ROOTFS/etc/systemd/system/agentos-boot-commit.service"
+check "D-Bus UpdateManager service" "$ROOTFS/usr/share/dbus-1/system-services/cloud.aiagentnet.UpdateManager.service"
+check "agentos-updated enabled" "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentos-updated.service"
+check "agentos-boot-commit enabled" "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentos-boot-commit.service"
+check "RAUC CA cert" "$ROOTFS/etc/rauc/keyring/rauc-ca.pem"
+check "generate-system-conf.sh" "$ROOTFS/usr/local/lib/agentos-x/generate-system-conf.sh"
+check "setup-grub-ab.sh" "$ROOTFS/usr/local/lib/agentos-x/setup-grub-ab.sh"
+check "setup-btrfs-subvolumes.sh" "$ROOTFS/usr/local/lib/agentos-x/setup-btrfs-subvolumes.sh"
+check "mount-data-subvolumes.sh" "$ROOTFS/usr/local/lib/agentos-x/mount-data-subvolumes.sh"
+check "agentos-data-mount.service" "$ROOTFS/etc/systemd/system/agentos-data-mount.service"
+check "agentos-data-mount enabled" "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentos-data-mount.service"
+# ISO 介质侧 A/B 装盘产物
+check "AB boot-artifacts vmlinuz" "$WORK_DIR/iso/install-ab/boot-artifacts/vmlinuz"
+check "AB boot-artifacts initrd" "$WORK_DIR/iso/install-ab/boot-artifacts/initrd.img"
+check "AB boot-artifacts KVER" "$WORK_DIR/iso/install-ab/boot-artifacts/KVER"
+check "AB boot-artifacts VERSION" "$WORK_DIR/iso/install-ab/boot-artifacts/VERSION"
+check "AB edition-profile.json" "$WORK_DIR/iso/install-ab/edition-profile.json"
+check "AB recovery.squashfs" "$WORK_DIR/iso/install-ab/recovery.squashfs"
 # Desktop 服务 enable 再验（与 [5a] 双保险 · 禁止 wants 丢失仍出盘）
 if ROOTFS="$ROOTFS" bash "$SELF_DIR/assert-desktop-systemd-enable.sh" assert; then
   printf '  [OK]   desktop systemd enable (default graphical + gdm + agentx + NM)\n'

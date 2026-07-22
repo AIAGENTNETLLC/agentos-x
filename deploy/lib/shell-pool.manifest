@@ -31,6 +31,42 @@ role = "installer"
 digest = ""  # 待 A/B 改造后回填
 
 [[scripts]]
+name = "desktop-install-to-disk-ab"
+path = "deploy/desktop-image/install-to-disk-ab.sh"
+role = "installer-ab"
+digest = ""  # A/B 裸盘装盘器（AX-OTA-01）
+
+[[scripts]]
+name = "rauc-key-setup"
+path = "deploy/rauc/rauc-key-setup.sh"
+role = "rauc-key"
+digest = ""  # AX-OTA-04
+
+[[scripts]]
+name = "setup-grub-ab"
+path = "deploy/rauc/setup-grub-ab.sh"
+role = "rauc-grub"
+digest = ""  # AX-OTA-04
+
+[[scripts]]
+name = "build-recovery-image"
+path = "deploy/recovery/build-recovery-image.sh"
+role = "recovery-build"
+digest = ""  # AX-OTA-05
+
+[[scripts]]
+name = "setup-btrfs-subvolumes"
+path = "deploy/data/setup-btrfs-subvolumes.sh"
+role = "data-btrfs"
+digest = ""  # AX-OTA-03
+
+[[scripts]]
+name = "mount-data-subvolumes"
+path = "deploy/data/mount-data-subvolumes.sh"
+role = "data-mount"
+digest = ""  # AX-OTA-03
+
+[[scripts]]
 name = "server-install-to-disk"
 path = "deploy/server-image/install-to-disk.sh"
 role = "installer"

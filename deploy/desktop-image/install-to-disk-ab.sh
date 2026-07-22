@@ -28,7 +28,12 @@
 # 危险：清空目标磁盘。需 root。
 set -euo pipefail
 
-source "$(dirname "$0")/../lib/agentos-common.sh"
+# agentos-common.sh 路径查找（优先 rootfs 绝对路径，回退开发环境相对路径）
+if [[ -f /usr/local/lib/agentos-x/agentos-common.sh ]]; then
+    source /usr/local/lib/agentos-x/agentos-common.sh
+else
+    source "$(dirname "$0")/../lib/agentos-common.sh"
+fi
 
 # ── 参数解析 ─────────────────────────────────────────────────────────────────
 DISK=""
@@ -270,18 +275,52 @@ mkfs.btrfs -f -L "${DATA_LABEL}" "${P_DATA}" >/dev/null
 
 agentos_log_ok "install_to_disk_ab_format" "ESP + rootfs_b + data formatted"
 
-# ── 3. 写 rootfs-image → rootfs_a（dd + resize2fs 扩到分区尺寸）──────────────
+# ── 3. 写 rootfs-image → rootfs_a ────────────────────────────────────────────
 agentos_log_info "install_to_disk_ab_write_rootfs" \
     "src=${ROOTFS_IMAGE} dst=${P_ROOTFS_A}"
 ROOTFS_IMG_SIZE="$(stat -c '%s' "${ROOTFS_IMAGE}" 2>/dev/null || stat -f '%z' "${ROOTFS_IMAGE}")"
-dd if="${ROOTFS_IMAGE}" of="${P_ROOTFS_A}" bs=8M status=none conv=fsync
-# 扩展 ext4 到分区全尺寸（rootfs image 通常比 partition 小）
-if command -v resize2fs >/dev/null 2>&1; then
-    e2fsck -f -y "${P_ROOTFS_A}" >/dev/null 2>&1 || true
-    resize2fs "${P_ROOTFS_A}" >/dev/null 2>&1 || true
+
+# 检测 rootfs image 类型：ext4 镜像 dd 直写，squashfs 先 mkfs.ext4 再 unsquashfs
+ROOTFS_IMG_TYPE=""
+if file -b "${ROOTFS_IMAGE}" 2>/dev/null | grep -qi 'squashfs'; then
+    ROOTFS_IMG_TYPE="squashfs"
+elif file -b "${ROOTFS_IMAGE}" 2>/dev/null | grep -qi 'ext4\|ext2\|ext3'; then
+    ROOTFS_IMG_TYPE="ext4"
+else
+    case "${ROOTFS_IMAGE}" in
+        *.squashfs|*.sfs) ROOTFS_IMG_TYPE="squashfs" ;;
+        *)                ROOTFS_IMG_TYPE="ext4" ;;
+    esac
 fi
+
+TARGET=/mnt/agentos-target
+if [[ "${ROOTFS_IMG_TYPE}" == "squashfs" ]]; then
+    agentos_log_info "install_to_disk_ab_write_rootfs" "squashfs mode: mkfs.ext4 + unsquashfs"
+    mkfs.ext4 -F -L "${ROOTFS_A_LABEL}" "${P_ROOTFS_A}" >/dev/null
+    agentos_mount_slot "${P_ROOTFS_A}" "${TARGET}"
+    if command -v unsquashfs >/dev/null 2>&1; then
+        unsquashfs -f -d "${TARGET}" "${ROOTFS_IMAGE}" 2>/dev/null || \
+            die "unsquashfs failed: ${ROOTFS_IMAGE} → ${TARGET}"
+    else
+        die "unsquashfs not found (install squashfs-tools)"
+    fi
+    # 扩展 ext4 到分区全尺寸
+    agentos_umount_slot "${TARGET}"
+    if command -v resize2fs >/dev/null 2>&1; then
+        e2fsck -f -y "${P_ROOTFS_A}" >/dev/null 2>&1 || true
+        resize2fs "${P_ROOTFS_A}" >/dev/null 2>&1 || true
+    fi
+else
+    # ext4 镜像：dd 直写 + resize2fs
+    dd if="${ROOTFS_IMAGE}" of="${P_ROOTFS_A}" bs=8M status=none conv=fsync
+    if command -v resize2fs >/dev/null 2>&1; then
+        e2fsck -f -y "${P_ROOTFS_A}" >/dev/null 2>&1 || true
+        resize2fs "${P_ROOTFS_A}" >/dev/null 2>&1 || true
+    fi
+fi
+
 agentos_log_ok "install_to_disk_ab_write_rootfs" \
-    "rootfs_a written src_size=${ROOTFS_IMG_SIZE} dst=${P_ROOTFS_A}"
+    "rootfs_a written type=${ROOTFS_IMG_TYPE} src_size=${ROOTFS_IMG_SIZE} dst=${P_ROOTFS_A}"
 
 # ── 4. 挂载 rootfs_a → 复制 boot artifacts 到 /boot ───────────────────────────
 TARGET=/mnt/agentos-target
@@ -440,6 +479,48 @@ done
 agentos_log_ok "install_to_disk_ab_btrfs" \
     "subvolumes: ${DATA_SUBVOLUMES[*]}"
 agentos_umount_slot "${DATA_MNT}"
+
+# ── 9.5. RAUC system.conf + data subvolumes setup ───────────────────────────
+# 生成 RAUC system.conf（声明 A/B slot + keyring），供 agentos-updated 使用
+RAUC_CONF_DST="${TARGET}/etc/rauc/system.conf"
+RAUC_KEYRING_DST="${TARGET}/etc/rauc/keyring"
+mkdir -p "${TARGET}/etc/rauc/keyring"
+
+# 复制 RAUC CA cert 到 rootfs_a trust store（装盘后 rauc 验签依赖）
+if [[ -f /usr/local/lib/agentos-x/rauc-ca.pem ]]; then
+    cp -a /usr/local/lib/agentos-x/rauc-ca.pem "${RAUC_KEYRING_DST}/rauc-ca.pem"
+elif [[ -f /etc/rauc/keyring/rauc-ca.pem ]]; then
+    cp -a /etc/rauc/keyring/rauc-ca.pem "${RAUC_KEYRING_DST}/rauc-ca.pem"
+fi
+
+# 调用 generate-system-conf.sh 生成 system.conf
+GEN_SYSCONF="/usr/local/lib/agentos-x/generate-system-conf.sh"
+if [[ -f "${GEN_SYSCONF}" ]]; then
+    bash "${GEN_SYSCONF}" \
+        --output "${RAUC_CONF_DST}" \
+        --edition "${EDITION}" \
+        --arch "$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" \
+        --hardware-class "generic" \
+        --slot-a-device "${P_ROOTFS_A}" \
+        --slot-b-device "${P_ROOTFS_B}" \
+        --bootloader "grub" \
+        --trust-store-dir "${RAUC_KEYRING_DST}" \
+        --recovery-device "${P_RECOVERY}" 2>/dev/null || \
+        agentos_log_warn "install_to_disk_ab_rauc" "generate-system-conf.sh failed; system.conf will need manual setup"
+    agentos_log_ok "install_to_disk_ab_rauc" "system.conf generated at ${RAUC_CONF_DST}"
+else
+    agentos_log_warn "install_to_disk_ab_rauc" "generate-system-conf.sh not found; system.conf not generated"
+fi
+
+# 调用 setup-btrfs-subvolumes.sh（若可用，做完整子卷 + fstab + bind-map）
+SETUP_BTRFS="/usr/local/lib/agentos-x/setup-btrfs-subvolumes.sh"
+if [[ -f "${SETUP_BTRFS}" ]]; then
+    bash "${SETUP_BTRFS}" \
+        --data-device "${P_DATA}" \
+        --mount-point "${DATA_MNT}" \
+        --edition-profile "${EDITION_PROFILE}" 2>/dev/null || \
+        agentos_log_warn "install_to_disk_ab_btrfs_setup" "setup-btrfs-subvolumes.sh failed; subvolumes may be incomplete"
+fi
 
 # ── 10. 收尾：sync + umount ──────────────────────────────────────────────────
 sync
