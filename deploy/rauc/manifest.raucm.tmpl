@@ -1,0 +1,42 @@
+# AgentOS X — RAUC bundle manifest 模板
+#
+# 由 deploy/rauc/create-bundle.sh 在打包时实例化。
+# 变量 ${var} 由 composition.lock.json + 命令行参数注入。
+#
+# 契约要点：
+#   - [update].compatible 与 RAUC system.conf [system].compatible 严格一致
+#     （agentos-x-${edition}-${arch}-${hardware_class}）
+#   - [image.rootfs] 是必填 slot；[image.bootloader] 可选（hooks=pre-install
+#     使 RAUC 在写 rootfs 前先刷新 bootloader/efi）
+#   - [agentos] 段是 AgentOS 扩展：RAUC 会忽略未知段，但 bundle 内保留
+#     供 agentos-updated 在验签后读取（composition_lock / health_contract /
+#     sbom / provenance / 数据 schema 迁移范围 / rollback_safe 等）
+#   - sha256/size 字段在 create-bundle.sh 实例化时由实算回填
+[update]
+compatible=agentos-x-${edition}-${arch}-${hardware_class}
+version=${ota_ver}
+
+[bundle]
+format=plain
+
+[image.rootfs]
+filename=rootfs.ext4
+sha256=${rootfs_sha256}
+size=${rootfs_size}
+
+[image.bootloader]
+filename=bootloader.efi
+sha256=${bootloader_sha256}
+size=${bootloader_size}
+hooks=pre-install
+
+# AgentOS 扩展（RAUC 会忽略未知段，但 bundle 内保留）
+[agentos]
+composition_lock=composition.lock.json
+health_contract=health-contract.json
+sbom=sbom.spdx.json
+provenance=provenance.json
+data_schema_from=${data_schema_from}
+data_schema_to=${data_schema_to}
+migration_id=${migration_id}
+rollback_safe=${rollback_safe}

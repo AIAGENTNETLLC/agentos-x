@@ -1,0 +1,210 @@
+{
+  "schema": "agentos.real_device_acceptance_checklist/v1",
+  "description": "AgentOS X 真机公开 OTA 验收检查清单 — Task 22",
+  "editions": ["desktop", "server"],
+  "checklist": [
+    {
+      "id": "RDA-001",
+      "category": "preflight",
+      "item": "设备型号确认（/sys/class/dmi/id/product_name 可读）",
+      "verification": "preflight-real-device.sh --edition <desktop|server> 报告 device_model 字段非 unknown",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-002",
+      "category": "preflight",
+      "item": "磁盘布局为 A/B + Data + Recovery + ESP（6 分区 GPT）",
+      "verification": "preflight 报告 disk_layout_ab_data=true（lsblk PARTLABEL 含 agentos-root-a/b/data）",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-003",
+      "category": "preflight",
+      "item": "网络连通性（agentnet.ink 后端可达）",
+      "verification": "preflight 报告 network_agentnet_ink=true（curl https://agentnet.ink/health 200）",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-004",
+      "category": "preflight",
+      "item": "设备证书/密钥存在（/etc/agentos/identity.json + /etc/agentos/certs）",
+      "verification": "preflight 报告 device_identity_certs=true",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-005",
+      "category": "preflight",
+      "item": "PostgreSQL 数据存在（/data/@postgres 目录）",
+      "verification": "preflight 报告 pg_data_present=true",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-006",
+      "category": "preflight",
+      "item": "AGPK 列表非空（/data/@agpk 至少 1 个包）",
+      "verification": "preflight 报告 agpk_list_nonempty=true 且 count>0",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-007",
+      "category": "preflight",
+      "item": "RAUC 命令可用",
+      "verification": "preflight 报告 rauc_available=true（command -v rauc）",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-100",
+      "category": "ota_flow",
+      "item": "channel manifest 拉取成功（HTTPS 200）",
+      "verification": "test-{edition}-real-device.sh 报告 fetch_manifest=pass",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-101",
+      "category": "ota_flow",
+      "item": "外层 Ed25519 签名验证通过（生产 pubkey）",
+      "verification": "报告 verify_ed25519=pass（python3 cryptography 验签 OK）",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-102",
+      "category": "ota_flow",
+      "item": "RAUC bundle 下载成功 + sha256 校验通过",
+      "verification": "报告 download_bundle=pass（sha256 匹配 manifest.bundle.sha256）",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-103",
+      "category": "ota_flow",
+      "item": "内层 RAUC X.509/CMS 签名验证通过（生产 trust store）",
+      "verification": "报告 verify_bundle_x509=pass（rauc --keyring=<prod> verify OK）",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-104",
+      "category": "ota_flow",
+      "item": "RAUC install 到 inactive slot 成功",
+      "verification": "报告 rauc_install=pass（rauc install <bundle> 退出 0）",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-105",
+      "category": "ota_flow",
+      "item": "单次 reboot 后新 slot 启动（/proc/cmdline agentos.slot=B）",
+      "verification": "reboot 后 current_slot=B（人工确认或脚本 --resume）",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-106",
+      "category": "ota_flow",
+      "item": "boot-commit 健康门禁通过（5 分钟内 mark good）",
+      "verification": "报告 health_gate_boot_commit=pass（systemctl is-active agentos-boot-commit）",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-200",
+      "category": "desktop_health",
+      "item": "桌面 Display Manager 启动成功（GDM/LightDM/SDDM）",
+      "verification": "systemctl is-active display-manager.service",
+      "required": true,
+      "applies_to": ["desktop"]
+    },
+    {
+      "id": "RDA-201",
+      "category": "desktop_health",
+      "item": "Control Center D-Bus API 响应正常",
+      "verification": "gdbus call --system --dest org.agentos.ControlCenter GetHealth 返回 healthy",
+      "required": true,
+      "applies_to": ["desktop"]
+    },
+    {
+      "id": "RDA-202",
+      "category": "desktop_health",
+      "item": "UI 冒烟测试通过（窗口管理器 + 任务栏 + 桌面图标）",
+      "verification": "UI smoke 脚本退出 0",
+      "required": true,
+      "applies_to": ["desktop"]
+    },
+    {
+      "id": "RDA-300",
+      "category": "server_health",
+      "item": "agentx HTTP API 健康端点响应 200",
+      "verification": "报告 health_gate_agentx_api=pass（curl http://127.0.0.1:<port>/health）",
+      "required": true,
+      "applies_to": ["server"]
+    },
+    {
+      "id": "RDA-301",
+      "category": "server_health",
+      "item": "PostgreSQL 服务活跃（systemctl is-active postgresql）",
+      "verification": "报告 health_gate_postgres=pass",
+      "required": true,
+      "applies_to": ["server"]
+    },
+    {
+      "id": "RDA-302",
+      "category": "server_health",
+      "item": "物理网卡 carrier 检测（至少 1 个 NIC up）",
+      "verification": "报告 health_gate_nic=pass（/sys/class/net/*/carrier=1）",
+      "required": true,
+      "applies_to": ["server"]
+    },
+    {
+      "id": "RDA-400",
+      "category": "rollback",
+      "item": "回滚测试：rauc status mark-bad + reboot → 旧 slot 启动",
+      "verification": "回滚后 /proc/cmdline agentos.slot=<原 slot>，系统版本回到旧版",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-401",
+      "category": "rollback",
+      "item": "回滚后数据一致性（/data/@agentos-state/version.json 与旧 slot 匹配）",
+      "verification": "data_version 与旧 slot 期望版本一致",
+      "required": true,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-500",
+      "category": "restore",
+      "item": "验收后恢复基线（所有 slot mark-good + grubenv 重置 + 临时文件清理）",
+      "verification": "restore-baseline.sh 报告 all_pass=true",
+      "required": false,
+      "applies_to": ["desktop", "server"]
+    },
+    {
+      "id": "RDA-501",
+      "category": "restore",
+      "item": "服务重启健康（agentx + postgresql 重新启动）",
+      "verification": "restore 报告 restart_agentx=pass 且 restart_postgres=pass",
+      "required": false,
+      "applies_to": ["desktop", "server"]
+    }
+  ],
+  "acceptance_criteria": {
+    "all_required_pass": true,
+    "description": "所有 required=true 的检查项必须通过，方可签发真机验收通过结论"
+  },
+  "usage": {
+    "orchestrator": "run-real-device-acceptance.sh --edition <desktop|server> --channel-url <url> --ed25519-pubkey <pub.pem> --rauc-trust-store <dir> [--dry-run]",
+    "preflight": "preflight-real-device.sh --edition <desktop|server> [--dry-run]",
+    "desktop_test": "test-desktop-real-device.sh --channel-url <url> --ed25519-pubkey <pub.pem> --rauc-trust-store <dir> [--dry-run]",
+    "server_test": "test-server-real-device.sh --channel-url <url> --ed25519-pubkey <pub.pem> --rauc-trust-store <dir> [--dry-run]",
+    "restore": "restore-baseline.sh [--dry-run]"
+  }
+}

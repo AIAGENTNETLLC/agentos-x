@@ -1,0 +1,23 @@
+[package]
+name = "agentos-update-core"
+version = "0.1.0"
+edition = "2021"
+description = "AgentOS X OTA update contract layer — schema, state machine, API trait, error codes for full-stack atomic A/B updates."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+async-trait = "0.1"
+thiserror = "1"
+ed25519-dalek = "2"
+base64 = "0.22"
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["stream", "rustls-tls"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt", "rt-multi-thread", "macros", "net", "time"] }
+futures-util = "0.3"
+# Service layer (rauc_client, orchestrator) talks to RAUC over D-Bus.
+zbus = { version = "4", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+tempfile = "3"

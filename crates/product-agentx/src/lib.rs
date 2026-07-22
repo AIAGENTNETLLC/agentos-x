@@ -127,5 +127,7 @@ pub mod system;
 pub mod tool_executor;
 pub mod trace;
 pub mod upgrade;
+/// Phase 4: D-Bus client for agentos-updated (talks to the OTA control-plane daemon).
+pub mod upgrade_dbus_client;
 pub mod usb_storage;
 pub mod watchdog;

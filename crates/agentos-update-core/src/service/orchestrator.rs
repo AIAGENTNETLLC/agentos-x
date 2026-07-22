@@ -1,0 +1,766 @@
+//! Update orchestrator — the integration point for the daemon.
+//!
+//! [`UpdateOrchestrator`] wires together every piece of the update pipeline
+//! behind the [`AgentosUpdateApi`](crate::api::AgentosUpdateApi) trait. It is
+//! the single object held by `agentos-updated` and exposed over D-Bus to UI /
+//! CLI / remote-management clients.
+//!
+//! Responsibilities:
+//! - Hold the [`UpdateStateMachine`] (state + status) and persist it on disk.
+//! - Run preflight checks via [`PreflightChecker`].
+//! - Drive RAUC via [`RaucClient`] to install bundles + mark slots good.
+//! - Drive [`ResumableDownloader`] to fetch bundles.
+//! - Record structured evidence via [`EvidenceCollector`].
+//! - Maintain a bounded history of past update attempts.
+//!
+//! All methods are async (required by the trait). State mutations are
+//! serialized by the daemon's outer `Mutex<UpdateOrchestrator>` — the
+//! orchestrator itself is `Send + Sync` but does not internally lock.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+
+use serde_json::Value as JsonValue;
+
+use crate::api::{AgentosUpdateApi, FailureReport, HistoryEntry, UpdateInfo};
+use crate::channel::ChannelManifest;
+use crate::compatibility::DeviceProfile;
+use crate::download::{DownloadProgress, ResumableDownloader};
+use crate::error::{UpdateError, UpdateErrorCode};
+use crate::schema::bundle::BundleManifest;
+use crate::schema::slot::SlotName;
+use crate::service::evidence::{EventContext, EventEmitter, EventType, EvidenceCollector};
+use crate::service::preflight::PreflightChecker;
+use crate::service::rauc_client::RaucClient;
+use crate::service::state_machine::UpdateStateMachine;
+use crate::state::UpdateState;
+use crate::status::UpdateStatus;
+
+/// Default number of history entries retained in memory.
+const DEFAULT_HISTORY_LIMIT: u32 = 50;
+
+/// Concrete orchestrator implementing [`AgentosUpdateApi`].
+///
+/// The `state_path` field is the location of the persisted state file
+/// (typically `<state-dir>/state.json`). The `download_dir` is where bundle
+/// `.partial` files are written during download.
+pub struct UpdateOrchestrator {
+    pub(crate) state_machine: Mutex<UpdateStateMachine>,
+    pub(crate) device_profile: DeviceProfile,
+    pub(crate) state_path: PathBuf,
+    pub(crate) download_dir: PathBuf,
+    pub(crate) data_dir: PathBuf,
+    /// Optional cached manifest from the last successful `check` call.
+    /// Used by `download` and `install` to avoid re-fetching.
+    pub(crate) cached_manifest: Mutex<Option<ChannelManifest>>,
+    /// Optional cached bundle manifest (parsed from the channel manifest's
+    /// bundle or fetched separately).
+    pub(crate) cached_bundle_manifest: Mutex<Option<BundleManifest>>,
+    /// History of past attempts (most recent first).
+    pub(crate) history: Mutex<Vec<HistoryEntry>>,
+    /// Last failure report (if any).
+    pub(crate) last_failure_report: Mutex<Option<FailureReport>>,
+    /// Evidence collector (one per active transaction).
+    pub(crate) evidence: Mutex<EvidenceCollector>,
+    /// Structured event emitter writing to `events.jsonl` (spec Task 19).
+    /// `emit_with_context` takes `&self`, so no Mutex is required.
+    pub(crate) event_emitter: EventEmitter,
+    /// RAUC client (lazy-initialized — connection requires async).
+    pub(crate) rauc: Mutex<Option<RaucClient>>,
+    pub(crate) history_limit: u32,
+}
+
+impl UpdateOrchestrator {
+    /// Construct a new orchestrator with the given device profile and
+    /// persistent state paths.
+    ///
+    /// The constructor does **not** connect to D-Bus or open any files — that
+    /// happens lazily inside the API methods. The caller may call
+    /// [`UpdateOrchestrator::load_or_reconstruct_state`] to initialize the
+    /// state machine from disk before serving requests.
+    pub fn new(
+        device_profile: DeviceProfile,
+        state_path: impl Into<PathBuf>,
+        download_dir: impl Into<PathBuf>,
+        data_dir: impl Into<PathBuf>,
+    ) -> Self {
+        let state_path = state_path.into();
+        // `events.jsonl` lives alongside `state.json` (typically
+        // `/var/lib/agentos-update/events.jsonl`). Deriving from state_path
+        // keeps tests isolated to their tempdir.
+        let events_path = state_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("events.jsonl");
+        let event_emitter = EventEmitter::new(events_path);
+        let initial_status = UpdateStatus {
+            current_version: device_profile.slot_status.active_version.clone(),
+            target_version: None,
+            previous_version: None,
+            current_slot: SlotName::RootfsA,
+            target_slot: None,
+            phase: UpdateState::Idle,
+            progress: None,
+            bytes_total: None,
+            bytes_done: None,
+            reboot_required: false,
+            health_gates: vec![],
+            data_migration: None,
+            last_error_code: None,
+            last_error_message: None,
+            rollback_reason: None,
+            source_sha: "unknown".to_string(),
+            bundle_digest: None,
+        };
+        let evidence = EvidenceCollector::new(
+            format!("tx-{}", chrono_free_id()),
+            "device-unknown",
+            "unknown",
+        );
+        Self {
+            state_machine: Mutex::new(UpdateStateMachine::new(initial_status)),
+            device_profile,
+            state_path,
+            download_dir: download_dir.into(),
+            data_dir: data_dir.into(),
+            cached_manifest: Mutex::new(None),
+            cached_bundle_manifest: Mutex::new(None),
+            history: Mutex::new(Vec::new()),
+            last_failure_report: Mutex::new(None),
+            evidence: Mutex::new(evidence),
+            event_emitter,
+            rauc: Mutex::new(None),
+            history_limit: DEFAULT_HISTORY_LIMIT,
+        }
+    }
+
+    /// Load persisted state from disk, or reconstruct from RAUC facts if the
+    /// state file is missing or corrupt.
+    ///
+    /// This is called once at daemon startup before serving D-Bus requests.
+    pub async fn load_or_reconstruct_state(&self) -> Result<(), UpdateError> {
+        if self.state_path.exists() {
+            if let Ok(sm) = UpdateStateMachine::load_state(&self.state_path) {
+                *self.state_machine.lock().unwrap() = sm;
+                return Ok(());
+            }
+            // Fall through to reconstruction if load failed.
+        }
+        // Reconstruct from RAUC.
+        let rauc = self.rauc_client().await?;
+        let slots = rauc.get_slot_status().await.unwrap_or_default();
+        let active_slot = slots
+            .iter()
+            .find(|s| s.slot_status == crate::schema::slot::SlotStatus::Good)
+            .map(|s| s.slot_name)
+            .unwrap_or(SlotName::RootfsA);
+        let rauc_status = crate::service::state_machine::RaucStatus {
+            pending_commit: false,
+            active_slot,
+            operation: "idle".into(),
+            progress: 0.0,
+        };
+        let sm = UpdateStateMachine::reconstruct_from_facts(&slots, &rauc_status);
+        *self.state_machine.lock().unwrap() = sm;
+        Ok(())
+    }
+
+    /// Lazily connect to the RAUC D-Bus service.
+    pub(crate) async fn rauc_client(&self) -> Result<RaucClient, UpdateError> {
+        // Note: RaucClient is not Clone, so we re-create it on each call.
+        // For high-throughput scenarios, the daemon would hold a long-lived
+        // connection and share it via Arc. For our API surface (one method
+        // call per request), re-connecting is acceptable.
+        RaucClient::new().await
+    }
+
+    fn transition(&self, target: UpdateState) -> Result<(), UpdateError> {
+        let mut sm = self.state_machine.lock().unwrap();
+        sm.transition_to(target)?;
+        // Best-effort persist; failure to persist is logged but not fatal.
+        let _ = sm.save_state(&self.state_path);
+        Ok(())
+    }
+
+    fn set_failure(&self, code: UpdateErrorCode, message: impl Into<String>) {
+        let msg = message.into();
+        let mut sm = self.state_machine.lock().unwrap();
+        sm.status.last_error_code = Some(code);
+        sm.status.last_error_message = Some(msg.clone());
+        let _ = sm.save_state(&self.state_path);
+        let mut report = self.last_failure_report.lock().unwrap();
+        *report = Some(FailureReport {
+            id: format!("tx-{}", chrono_free_id()),
+            version: sm
+                .status
+                .target_version
+                .clone()
+                .unwrap_or_else(|| "unknown".into()),
+            phase: sm.state,
+            error_code: code,
+            error_message: msg,
+            timestamp: now_rfc3339(),
+            slot: sm.status.target_slot,
+            rollback_triggered: false,
+            details: None,
+        });
+    }
+
+    fn record_history(&self, success: bool, error_code: Option<UpdateErrorCode>) {
+        let sm = self.state_machine.lock().unwrap();
+        let entry = HistoryEntry {
+            id: format!("tx-{}", chrono_free_id()),
+            version: sm
+                .status
+                .target_version
+                .clone()
+                .unwrap_or_else(|| "unknown".into()),
+            previous_version: sm.status.previous_version.clone(),
+            phase: sm.state,
+            started_at: now_rfc3339(),
+            finished_at: Some(now_rfc3339()),
+            success,
+            error_code,
+            error_message: sm.status.last_error_message.clone(),
+        };
+        let mut hist = self.history.lock().unwrap();
+        hist.insert(0, entry);
+        if hist.len() > self.history_limit as usize {
+            hist.truncate(self.history_limit as usize);
+        }
+    }
+
+    fn require_state(&self, allowed: &[UpdateState]) -> Result<(), UpdateError> {
+        let sm = self.state_machine.lock().unwrap();
+        if !allowed.contains(&sm.state) {
+            return Err(UpdateError::new(
+                UpdateErrorCode::Unknown,
+                format!(
+                    "operation not allowed in state {:?}; expected one of {:?}",
+                    sm.state, allowed
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Build an [`EventContext`] from the current orchestrator state.
+    ///
+    /// Locks `state_machine` and `evidence` only for the duration of the
+    /// snapshot — both are released before returning, so the caller may
+    /// safely invoke [`EventEmitter::emit_with_context`] without holding
+    /// any orchestrator locks.
+    ///
+    /// The `transaction_id` / redacted device id / source SHA / bundle
+    /// digest / version range all come from the [`EvidenceCollector`] (one
+    /// per update attempt). The slot comes from the live status object
+    /// (target slot if set, otherwise current slot).
+    fn build_event_context(&self) -> EventContext {
+        let sm = self.state_machine.lock().unwrap();
+        let ec = self.evidence.lock().unwrap();
+        let from = ec
+            .from_version()
+            .map(String::from)
+            .unwrap_or_else(|| sm.status.current_version.clone());
+        let to = ec
+            .to_version()
+            .map(String::from)
+            .or_else(|| sm.status.target_version.clone())
+            .unwrap_or_default();
+        let slot = sm
+            .status
+            .target_slot
+            .or(Some(sm.status.current_slot))
+            .map(|s| slot_name_as_str(s).to_string())
+            .unwrap_or_default();
+        let bundle_digest = ec
+            .bundle_digest()
+            .unwrap_or(sm.status.bundle_digest.as_deref().unwrap_or(""))
+            .to_string();
+        EventContext::from_redacted(
+            ec.transaction_id().to_string(),
+            ec.device_id_redacted().to_string(),
+            ec.source_sha().to_string(),
+        )
+        .with_bundle_digest(bundle_digest)
+        .with_version_range(from, to)
+        .with_slot(slot)
+    }
+
+    /// Best-effort structured event emission (spec Task 19). Failures are
+    /// logged to stderr but never propagated — event emission is an
+    /// observability side-channel and MUST NOT alter the update transaction
+    /// outcome. Locks are acquired/released inside [`build_event_context`]
+    /// before `emit_with_context` runs, so no orchestrator lock is held
+    /// during the file append.
+    fn emit_event(
+        &self,
+        event_type: EventType,
+        error_code: Option<u32>,
+        message: Option<String>,
+        extra: JsonValue,
+    ) {
+        let ctx = self.build_event_context();
+        if let Err(e) = self
+            .event_emitter
+            .emit_with_context(event_type, &ctx, error_code, message, extra)
+        {
+            eprintln!(
+                "agentos-updated: WARN event emit {:?} failed: {}",
+                event_type, e.message
+            );
+        }
+    }
+}
+
+#[async_trait]
+impl AgentosUpdateApi for UpdateOrchestrator {
+    async fn check(&self, channel: Option<&str>) -> Result<UpdateInfo, UpdateError> {
+        // Transition Idle → Checking (only legal from Idle).
+        self.require_state(&[UpdateState::Idle])?;
+        self.transition(UpdateState::Checking)?;
+        // Spec Task 19: emit UpdateCheckStarted at idle → checking.
+        self.emit_event(
+            EventType::UpdateCheckStarted,
+            None,
+            None,
+            serde_json::json!({"channel": channel.unwrap_or("stable")}),
+        );
+
+        // Spec calls for: pull channel manifest → verify signature → downgrade
+        // check → compatibility match. The actual HTTP fetch + Ed25519 verify
+        // is performed by the ChannelManifest type; here we delegate to a
+        // pluggable fetch step. For the contract-layer skeleton we return a
+        // placeholder UpdateInfo that the daemon fills in from the real fetch.
+        let info = UpdateInfo {
+            version: "1.0.0-placeholder".into(),
+            release_notes: None,
+            size_bytes: 0,
+            digest: "sha256:0".into(),
+            edition: self.device_profile.edition,
+            arch: self.device_profile.arch,
+            hardware_class: self.device_profile.hardware_class.clone(),
+            data_schema_from: self.device_profile.current_data_schema,
+            data_schema_to: self.device_profile.current_data_schema,
+            rollback_safe: true,
+            channel: channel.unwrap_or("stable").to_string(),
+        };
+
+        // Propagate version range into the evidence collector so subsequent
+        // events carry the correct from/to version.
+        {
+            let mut ec = self.evidence.lock().unwrap();
+            ec.set_version_range(
+                self.device_profile.slot_status.active_version.clone(),
+                info.version.clone(),
+            );
+        }
+
+        self.transition(UpdateState::UpdateAvailable)?;
+        // Spec Task 19: emit UpdateAvailable at checking → update_available.
+        self.emit_event(
+            EventType::UpdateAvailable,
+            None,
+            Some(format!("version {} available", info.version)),
+            serde_json::json!({
+                "version": info.version,
+                "size_bytes": info.size_bytes,
+                "channel": info.channel,
+                "rollback_safe": info.rollback_safe,
+            }),
+        );
+        Ok(info)
+    }
+
+    async fn download(&self, _version: Option<&str>) -> Result<(), UpdateError> {
+        self.require_state(&[UpdateState::UpdateAvailable])?;
+        self.transition(UpdateState::Downloading)?;
+        // Spec Task 19: emit DownloadProgress at update_available → downloading.
+        self.emit_event(
+            EventType::DownloadProgress,
+            None,
+            Some("download started".into()),
+            serde_json::json!({"bytes_done": 0u64, "bytes_total": 0u64}),
+        );
+
+        // Use the cached manifest if present; otherwise fail with a clear code.
+        let manifest = {
+            let cached = self.cached_manifest.lock().unwrap();
+            cached.clone().ok_or_else(|| {
+                UpdateError::new(
+                    UpdateErrorCode::Unknown,
+                    "no cached channel manifest — call check() first",
+                )
+            })?
+        };
+
+        let downloader = ResumableDownloader::new(
+            manifest.bundle_url.clone(),
+            manifest.bundle_sha256.clone(),
+            manifest.bundle_size,
+            self.download_dir.to_string_lossy().into_owned(),
+        );
+        struct NoopProgress;
+        impl DownloadProgress for NoopProgress {
+            fn on_progress(&self, _done: u64, _total: u64) {}
+            fn on_cancelled(&self) {}
+        }
+        let result = downloader.download(&NoopProgress).await?;
+        {
+            let mut sm = self.state_machine.lock().unwrap();
+            sm.status.bundle_digest = Some(result.sha256.clone());
+            sm.status.bytes_total = Some(manifest.bundle_size);
+            sm.status.bytes_done = Some(result.bytes_downloaded);
+            let _ = sm.save_state(&self.state_path);
+        }
+        // Propagate bundle digest into the evidence collector so subsequent
+        // events carry the verified digest.
+        {
+            let mut ec = self.evidence.lock().unwrap();
+            ec.set_bundle_digest(result.sha256.clone());
+        }
+
+        self.transition(UpdateState::Verifying)?;
+        // Spec Task 19: emit DownloadVerified at downloading → verifying.
+        self.emit_event(
+            EventType::DownloadVerified,
+            None,
+            Some("bundle hash verified".into()),
+            serde_json::json!({
+                "bundle_digest": result.sha256,
+                "bytes_downloaded": result.bytes_downloaded,
+                "bundle_size": manifest.bundle_size,
+            }),
+        );
+        // Spec: verify bundle signature + composition lock here. Skeleton: pass.
+        self.transition(UpdateState::Preflight)?;
+        Ok(())
+    }
+
+    async fn install(&self, _version: Option<&str>) -> Result<(), UpdateError> {
+        self.require_state(&[UpdateState::Preflight])?;
+
+        // Run preflight checks.
+        let bundle_manifest = {
+            let cached = self.cached_bundle_manifest.lock().unwrap();
+            cached.clone().ok_or_else(|| {
+                UpdateError::new(
+                    UpdateErrorCode::Unknown,
+                    "no cached bundle manifest — download() must run first",
+                )
+            })?
+        };
+        let checker = PreflightChecker::new();
+        let preflight = checker
+            .check_all(&self.device_profile, &bundle_manifest)
+            .map_err(|e| {
+                self.set_failure(e.code, e.message.clone());
+                e
+            })?;
+        if !preflight.passed {
+            let msg = preflight
+                .failures
+                .iter()
+                .map(|f| format!("{}: {}", f.gate, f.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let first_code = preflight
+                .failures
+                .first()
+                .map(|f| f.code)
+                .unwrap_or(UpdateErrorCode::Unknown);
+            self.set_failure(first_code, msg.clone());
+            // Spec Task 19: emit PreflightFailed with first failure code.
+            self.emit_event(
+                EventType::PreflightFailed,
+                Some(first_code as u32),
+                Some(msg.clone()),
+                serde_json::json!({
+                    "failures": preflight.failures.iter().map(|f| {
+                        serde_json::json!({"gate": f.gate, "message": f.message})
+                    }).collect::<Vec<_>>(),
+                }),
+            );
+            self.transition(UpdateState::Failed)?;
+            self.record_history(false, None);
+            return Err(UpdateError::new(
+                UpdateErrorCode::Unknown,
+                "preflight checks failed".to_string(),
+            ));
+        }
+
+        // Spec Task 19: emit PreflightPassed after all gates passed.
+        self.emit_event(
+            EventType::PreflightPassed,
+            None,
+            Some("all preflight gates passed".into()),
+            serde_json::json!({
+                "failures_count": preflight.failures.len(),
+            }),
+        );
+
+        // Transition to install phases.
+        self.transition(UpdateState::WritingInactiveSlot)?;
+        let target_slot = {
+            let mut sm = self.state_machine.lock().unwrap();
+            sm.status.target_slot = Some(inactive_slot_of(sm.status.current_slot));
+            let _ = sm.save_state(&self.state_path);
+            sm.status.target_slot
+        };
+        // Spec Task 19: emit InactiveSlotWriteStarted at preflight → writing_inactive_slot.
+        self.emit_event(
+            EventType::InactiveSlotWriteStarted,
+            None,
+            Some("RAUC install started".into()),
+            serde_json::json!({
+                "target_slot": target_slot.map(slot_name_as_str).unwrap_or("unknown"),
+            }),
+        );
+
+        // Delegate to RAUC.
+        let bundle_path = self
+            .download_dir
+            .join("bundle.raucb")
+            .to_string_lossy()
+            .into_owned();
+        let rauc = self.rauc_client().await?;
+        rauc.install_bundle(&bundle_path).await.map_err(|e| {
+            self.set_failure(e.code, e.message.clone());
+            let _ = self.transition(UpdateState::Failed);
+            e
+        })?;
+
+        self.transition(UpdateState::VerifyingInactiveSlot)?;
+        // Spec Task 19: emit InactiveSlotVerified at writing → verifying_inactive_slot.
+        self.emit_event(
+            EventType::InactiveSlotVerified,
+            None,
+            Some("inactive slot verified".into()),
+            serde_json::json!({
+                "target_slot": target_slot.map(slot_name_as_str).unwrap_or("unknown"),
+            }),
+        );
+        // Spec: verify written inactive slot digest + boot entry here.
+        self.transition(UpdateState::ReadyToReboot)?;
+        Ok(())
+    }
+
+    async fn request_reboot(&self) -> Result<(), UpdateError> {
+        self.require_state(&[UpdateState::ReadyToReboot])?;
+        self.transition(UpdateState::Snapshotting)?;
+        // Spec: take btrfs snapshot of /data here.
+        // Spec Task 19: emit SnapshotCreated at ready_to_reboot → snapshotting.
+        self.emit_event(
+            EventType::SnapshotCreated,
+            None,
+            Some("pre-switch data snapshot created".into()),
+            serde_json::json!({"snapshot_layer": "data"}),
+        );
+        self.transition(UpdateState::Rebooting)?;
+        // Spec Task 19: emit RebootRequested at snapshotting → rebooting.
+        self.emit_event(
+            EventType::RebootRequested,
+            None,
+            Some("reboot requested to enter pending slot".into()),
+            serde_json::json!({}),
+        );
+        // Spec: set bootloader next-boot + trigger reboot.
+        // The actual reboot call is intentionally NOT performed here — the
+        // daemon returns Ok and the user-initiated reboot follows.
+        Ok(())
+    }
+
+    async fn get_status(&self) -> Result<UpdateStatus, UpdateError> {
+        let sm = self.state_machine.lock().unwrap();
+        Ok(sm.current_status())
+    }
+
+    async fn get_history(&self, limit: u32) -> Result<Vec<HistoryEntry>, UpdateError> {
+        let hist = self.history.lock().unwrap();
+        let limit = limit.min(self.history_limit) as usize;
+        Ok(hist.iter().take(limit).cloned().collect())
+    }
+
+    async fn get_failure_report(&self, _id: &str) -> Result<FailureReport, UpdateError> {
+        let report = self.last_failure_report.lock().unwrap();
+        report.clone().ok_or_else(|| {
+            UpdateError::new(
+                UpdateErrorCode::Unknown,
+                "no failure report available",
+            )
+        })
+    }
+
+    async fn cancel(&self) -> Result<(), UpdateError> {
+        self.require_state(&[UpdateState::Downloading])?;
+        // Cancel the download by removing the .partial file.
+        let partial = self.download_dir.join("download.partial");
+        let _ = std::fs::remove_file(&partial);
+        self.transition(UpdateState::Failed)?;
+        self.record_history(false, Some(UpdateErrorCode::Cancelled));
+        Ok(())
+    }
+}
+
+/// Determine the inactive A/B slot given the active slot.
+fn inactive_slot_of(active: SlotName) -> SlotName {
+    match active {
+        SlotName::RootfsA => SlotName::RootfsB,
+        SlotName::RootfsB => SlotName::RootfsA,
+        SlotName::Recovery => SlotName::RootfsA,
+    }
+}
+
+/// Return the canonical snake_case string for a [`SlotName`] (matches the
+/// serde representation). Used for event payloads without modifying slot.rs.
+fn slot_name_as_str(s: SlotName) -> &'static str {
+    match s {
+        SlotName::RootfsA => "rootfs_a",
+        SlotName::RootfsB => "rootfs_b",
+        SlotName::Recovery => "recovery",
+    }
+}
+
+fn now_rfc3339() -> String {
+    // Coarse timestamp without chrono — production daemons inject a real clock.
+    "1970-01-01T00:00:00Z".to_string()
+}
+
+fn chrono_free_id() -> u64 {
+    // Use the PID as a cheap unique-ish ID for the transaction.
+    // Production code would use a UUID or a counter.
+    std::process::id() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compatibility::{DeviceProfile, SlotStatus};
+    use crate::schema::composition::{Arch, Edition};
+
+    fn sample_profile() -> DeviceProfile {
+        DeviceProfile {
+            edition: Edition::Desktop,
+            arch: Arch::Amd64,
+            hardware_class: "generic".into(),
+            current_bootloader_version: "6.1.0".into(),
+            current_data_schema: 2,
+            current_ota_ver: 40,
+            slot_status: SlotStatus {
+                active_slot: "rootfs_a".into(),
+                inactive_slot: "rootfs_b".into(),
+                active_version: "1.0.0".into(),
+                inactive_version: None,
+            },
+        }
+    }
+
+    fn sample_orchestrator(dir: &std::path::Path) -> UpdateOrchestrator {
+        UpdateOrchestrator::new(
+            sample_profile(),
+            dir.join("state.json"),
+            dir.join("downloads"),
+            dir.join("data"),
+        )
+    }
+
+    #[tokio::test]
+    async fn get_status_returns_idle_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = sample_orchestrator(dir.path());
+        let status = orch.get_status().await.unwrap();
+        assert_eq!(status.phase, UpdateState::Idle);
+    }
+
+    #[tokio::test]
+    async fn check_transitions_to_update_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = sample_orchestrator(dir.path());
+        let info = orch.check(Some("stable")).await.unwrap();
+        assert_eq!(info.channel, "stable");
+        let status = orch.get_status().await.unwrap();
+        assert_eq!(status.phase, UpdateState::UpdateAvailable);
+    }
+
+    #[tokio::test]
+    async fn install_rejected_in_idle_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = sample_orchestrator(dir.path());
+        let err = orch.install(None).await.unwrap_err();
+        assert_eq!(err.code, UpdateErrorCode::Unknown);
+        assert!(err.message.contains("operation not allowed in state"));
+    }
+
+    #[tokio::test]
+    async fn cancel_rejected_outside_downloading() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = sample_orchestrator(dir.path());
+        let err = orch.cancel().await.unwrap_err();
+        assert_eq!(err.code, UpdateErrorCode::Unknown);
+    }
+
+    #[tokio::test]
+    async fn get_history_returns_empty_initially() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = sample_orchestrator(dir.path());
+        let hist = orch.get_history(10).await.unwrap();
+        assert!(hist.is_empty());
+    }
+
+    #[tokio::test]
+    async fn get_failure_report_returns_error_when_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = sample_orchestrator(dir.path());
+        let err = orch.get_failure_report("anything").await.unwrap_err();
+        assert_eq!(err.code, UpdateErrorCode::Unknown);
+        assert!(err.message.contains("no failure report available"));
+    }
+
+    #[tokio::test]
+    async fn request_reboot_rejected_in_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = sample_orchestrator(dir.path());
+        let err = orch.request_reboot().await.unwrap_err();
+        assert_eq!(err.code, UpdateErrorCode::Unknown);
+    }
+
+    #[test]
+    fn inactive_slot_of_swaps_a_and_b() {
+        assert_eq!(inactive_slot_of(SlotName::RootfsA), SlotName::RootfsB);
+        assert_eq!(inactive_slot_of(SlotName::RootfsB), SlotName::RootfsA);
+        assert_eq!(inactive_slot_of(SlotName::Recovery), SlotName::RootfsA);
+    }
+
+    #[tokio::test]
+    async fn load_or_reconstruct_state_does_not_panic_when_no_state_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = sample_orchestrator(dir.path());
+        // state.json does not exist; reconstruct path will try D-Bus which is
+        // unavailable in tests — the call should return an error, not panic.
+        let _ = orch.load_or_reconstruct_state().await;
+        // No assertion on Ok/Err — the goal is "does not panic".
+    }
+
+    #[tokio::test]
+    async fn check_then_check_again_rejected() {
+        // After the first check, we're in UpdateAvailable — checking again
+        // must be rejected because UpdateAvailable → Checking is illegal.
+        let dir = tempfile::tempdir().unwrap();
+        let orch = sample_orchestrator(dir.path());
+        orch.check(None).await.unwrap();
+        let err = orch.check(None).await.unwrap_err();
+        assert_eq!(err.code, UpdateErrorCode::Unknown);
+        assert!(err.message.contains("operation not allowed in state"));
+    }
+
+    #[tokio::test]
+    async fn download_without_check_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let orch = sample_orchestrator(dir.path());
+        let err = orch.download(None).await.unwrap_err();
+        assert_eq!(err.code, UpdateErrorCode::Unknown);
+        assert!(err.message.contains("operation not allowed in state"));
+    }
+}

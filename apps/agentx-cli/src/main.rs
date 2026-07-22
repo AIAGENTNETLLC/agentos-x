@@ -1,3 +1,4 @@
+mod commands;
 mod oauth;
 
 use clap::{Parser, Subcommand};
@@ -82,22 +83,13 @@ enum Commands {
         #[arg(long, default_value = "standalone")]
         mode: String,
     },
-    /// Runtime 包升级。生产路径必须带 --ota-manifest（Ed25519 验签+拒降级）；无签名则拒绝。
+    /// Runtime / OS 升级入口。子命令 `check/download/install/status/reboot/
+    /// history/diagnostics/cancel` 走 D-Bus 调用 `agentos-updated`（共享状态机，
+    /// 新的 A/B 原子 OTA 路径）。`legacy` 子命令保留旧 tar 覆盖式 `UpgradeExecutor`
+    /// 作为只读迁移与诊断通道（过渡期）。
     Upgrade {
-        #[arg(long)]
-        to_version: String,
-        /// 已下载的 runtime 制品路径（二进制/包）
-        #[arg(long)]
-        package: Option<std::path::PathBuf>,
-        /// 签名 manifest JSON：product/channel/version/build/artifact_sha256/artifact_size/download_url + signature
-        #[arg(long)]
-        ota_manifest: Option<std::path::PathBuf>,
-        /// 显式允许降级（默认拒）
-        #[arg(long, default_value_t = false)]
-        force_downgrade: bool,
-        /// 仅测试：允许无 OTA 签名的本地计划（默认 false）
-        #[arg(long, default_value_t = false)]
-        allow_unsigned: bool,
+        #[command(subcommand)]
+        action: UpgradeAction,
     },
     Rollback,
     Version,
@@ -295,6 +287,50 @@ enum Commands {
     Notify {
         #[command(subcommand)]
         action: NotifyAction,
+    },
+}
+
+/// `agentx upgrade <action>` 子命令枚举。
+///
+/// 前 8 个子命令（check/download/install/status/reboot/history/diagnostics/cancel）
+/// 走 D-Bus 调用 `agentos-updated`（`cloud.aiagentnet.UpdateManager`），与 Desktop UI
+/// 共享同一状态机；`legacy` 保留旧 tar 覆盖式 `UpgradeExecutor` 作为只读迁移与诊断通道
+/// （过渡期保留，不再承担新版本 apply）。
+#[derive(Subcommand)]
+enum UpgradeAction {
+    /// 检查 channel 是否有可用更新（`agentos-updated` Check D-Bus method）。
+    Check(commands::upgrade_check::UpgradeCheckArgs),
+    /// 下载 OTA bundle 到本地缓存（`agentos-updated` Download D-Bus method）。
+    Download(commands::upgrade_download::UpgradeDownloadArgs),
+    /// 把已下载的 bundle 写入 inactive A/B 槽并 verify（`agentos-updated` Install）。
+    Install(commands::upgrade_install::UpgradeInstallArgs),
+    /// 显示当前 OTA 状态（`agentos-updated` GetStatus；七类 phase 全覆盖）。
+    Status(commands::upgrade_status::UpgradeStatusArgs),
+    /// 请求重启进入新槽（`agentos-updated` RequestReboot；默认需 `--yes` 确认）。
+    Reboot(commands::upgrade_reboot::UpgradeRebootArgs),
+    /// 列出最近的升级历史（`agentos-updated` GetHistory）。
+    History(commands::upgrade_history::UpgradeHistoryArgs),
+    /// 导出指定 update attempt 的失败诊断报告（`agentos-updated` GetFailureReport）。
+    Diagnostics(commands::upgrade_diagnostics::UpgradeDiagnosticsArgs),
+    /// 取消进行中的下载（`agentos-updated` Cancel；仅下载阶段允许）。
+    Cancel(commands::upgrade_cancel::UpgradeCancelArgs),
+    /// Legacy tar 覆盖式 OTA（`UpgradeExecutor`），仅作过渡期只读迁移与诊断通道，
+    /// 不再承担新版本 apply。生产路径应使用 `check/download/install/...` 子命令。
+    Legacy {
+        #[arg(long)]
+        to_version: String,
+        /// 已下载的 runtime 制品路径（二进制/包）
+        #[arg(long)]
+        package: Option<std::path::PathBuf>,
+        /// 签名 manifest JSON：product/channel/version/build/artifact_sha256/artifact_size/download_url + signature
+        #[arg(long)]
+        ota_manifest: Option<std::path::PathBuf>,
+        /// 显式允许降级（默认拒）
+        #[arg(long, default_value_t = false)]
+        force_downgrade: bool,
+        /// 仅测试：允许无 OTA 签名的本地计划（默认 false）
+        #[arg(long, default_value_t = false)]
+        allow_unsigned: bool,
     },
 }
 
@@ -2975,110 +3011,153 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 }
             );
         }
-        Commands::Upgrade {
-            to_version,
-            package,
-            ota_manifest,
-            force_downgrade,
-            allow_unsigned,
-        } => {
-            // T1: disk stamps beat identity (often stuck at 1.0.0)
-            let current_version = {
-                let mut v = None;
-                for stamp in [
-                    std::path::Path::new("/opt/agentx/version"),
-                    std::path::Path::new("/etc/agentx/version"),
-                    home.join("version").as_path(),
-                ] {
-                    if let Ok(s) = std::fs::read_to_string(stamp) {
-                        let s = s.trim().to_string();
-                        if !s.is_empty() {
-                            v = Some(s);
-                            break;
+        Commands::Upgrade { action } => {
+            // Dispatch to either the new D-Bus backed subcommands
+            // (check/download/install/status/reboot/history/diagnostics/cancel) which share
+            // the `agentos-updated` state machine, or the Legacy tar-OTA path preserved
+            // as read-only migration / diagnostic channel.
+            match action {
+                UpgradeAction::Check(args) => {
+                    let code = commands::upgrade_check::run(&args).await;
+                    std::process::exit(code);
+                }
+                UpgradeAction::Download(args) => {
+                    let code = commands::upgrade_download::run(&args).await;
+                    std::process::exit(code);
+                }
+                UpgradeAction::Install(args) => {
+                    let code = commands::upgrade_install::run(&args).await;
+                    std::process::exit(code);
+                }
+                UpgradeAction::Status(args) => {
+                    let code = commands::upgrade_status::run(&args).await;
+                    std::process::exit(code);
+                }
+                UpgradeAction::Reboot(args) => {
+                    let code = commands::upgrade_reboot::run(&args).await;
+                    std::process::exit(code);
+                }
+                UpgradeAction::History(args) => {
+                    let code = commands::upgrade_history::run(&args).await;
+                    std::process::exit(code);
+                }
+                UpgradeAction::Diagnostics(args) => {
+                    let code = commands::upgrade_diagnostics::run(&args).await;
+                    std::process::exit(code);
+                }
+                UpgradeAction::Cancel(args) => {
+                    let code = commands::upgrade_cancel::run(&args).await;
+                    std::process::exit(code);
+                }
+                UpgradeAction::Legacy {
+                    to_version,
+                    package,
+                    ota_manifest,
+                    force_downgrade,
+                    allow_unsigned,
+                } => {
+                    // Legacy tar-OTA path (UpgradeExecutor). Retained as read-only migration
+                    // / diagnostic channel during the transition window; new A/B atomic OTA
+                    // path goes through `agentos-updated` via the subcommands above.
+                    // T1: disk stamps beat identity (often stuck at 1.0.0)
+                    let current_version = {
+                        let mut v = None;
+                        for stamp in [
+                            std::path::Path::new("/opt/agentx/version"),
+                            std::path::Path::new("/etc/agentx/version"),
+                            home.join("version").as_path(),
+                        ] {
+                            if let Ok(s) = std::fs::read_to_string(stamp) {
+                                let s = s.trim().to_string();
+                                if !s.is_empty() {
+                                    v = Some(s);
+                                    break;
+                                }
+                            }
+                        }
+                        v.or_else(|| {
+                            IdentityBootstrap::new(home.join("identity"))
+                                .load()
+                                .ok()
+                                .map(|id| id.version)
+                        })
+                        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+                    };
+
+                    let mut executor = UpgradeExecutor::new(home.clone());
+                    if let Some(pkg) = package.as_ref() {
+                        executor.set_local_package_path(pkg.clone());
+                    }
+
+                    // P2：runtime 升级强制 OTA 验签链（Ed25519 + sha256 + 拒降级），除非 allow_unsigned
+                    if let Some(manifest_path) = ota_manifest.as_ref() {
+                        let raw = std::fs::read_to_string(manifest_path)
+                            .map_err(|e| format!("read ota_manifest: {e}"))?;
+                        let v: serde_json::Value = serde_json::from_str(&raw)
+                            .map_err(|e| format!("parse ota_manifest JSON: {e}"))?;
+                        let m = product_agentx::ota_verify::OtaManifest {
+                            product: v["product"].as_str().unwrap_or("").to_string(),
+                            channel: v["channel"].as_str().unwrap_or("").to_string(),
+                            version: v["version"]
+                                .as_str()
+                                .unwrap_or(&to_version)
+                                .to_string(),
+                            build: v["build"].as_u64().unwrap_or(0),
+                            artifact_sha256: v["artifact_sha256"].as_str().unwrap_or("").to_string(),
+                            artifact_size: v["artifact_size"].as_u64().unwrap_or(0),
+                            download_url: v["download_url"].as_str().unwrap_or("").to_string(),
+                        };
+                        let sig = v["signature"]
+                            .as_str()
+                            .or_else(|| v["signature_b64"].as_str())
+                            .ok_or("ota_manifest missing signature")?
+                            .to_string();
+                        let ctx = product_agentx::upgrade::OtaUpgradeContext::new(m, sig)
+                            .with_force_downgrade(force_downgrade);
+                        executor.set_ota_context(ctx);
+                        println!("OTA context: Ed25519 verify + anti-downgrade armed");
+                    } else if !allow_unsigned {
+                        return Err(
+                            "P2 OTA: runtime upgrade requires --ota-manifest (Ed25519 signed). \
+                             Refusing unsigned upgrade. Test-only: --allow-unsigned"
+                                .into(),
+                        );
+                    } else {
+                        eprintln!("warning: --allow-unsigned: skipping OTA signature chain");
+                    }
+
+                    let plan = executor.create_plan(&current_version, &to_version, None, &[])?;
+                    println!(
+                        "Upgrade plan created: {} -> {}",
+                        plan.from_version, plan.to_version
+                    );
+
+                    let result = executor.execute()?;
+                    // T0: Completed=0 · RolledBack=2（失败已自动回滚）· Failed=1
+                    let code = product_agentx::upgrade::upgrade_process_exit_code(&result.status);
+                    match result.status {
+                        product_agentx::upgrade::UpgradeStatus::Completed => {
+                            println!("Upgrade completed: {:?}", result.status);
+                        }
+                        product_agentx::upgrade::UpgradeStatus::RolledBack => {
+                            eprintln!(
+                                "upgrade: FAILED then AUTO-ROLLED BACK to {} (from attempted {})",
+                                result.from_version, result.to_version
+                            );
+                            if let Some(ref e) = result.error {
+                                eprintln!("upgrade: detail: {e}");
+                            }
+                            eprintln!("upgrade: status=RolledBack — exiting {code}");
+                            std::process::exit(code);
+                        }
+                        other => {
+                            eprintln!("upgrade: status={other:?} — exiting {code}");
+                            if let Some(ref e) = result.error {
+                                eprintln!("upgrade: error: {e}");
+                            }
+                            std::process::exit(code);
                         }
                     }
-                }
-                v.or_else(|| {
-                    IdentityBootstrap::new(home.join("identity"))
-                        .load()
-                        .ok()
-                        .map(|id| id.version)
-                })
-                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
-            };
-
-            let mut executor = UpgradeExecutor::new(home.clone());
-            if let Some(pkg) = package.as_ref() {
-                executor.set_local_package_path(pkg.clone());
-            }
-
-            // P2：runtime 升级强制 OTA 验签链（Ed25519 + sha256 + 拒降级），除非 allow_unsigned
-            if let Some(manifest_path) = ota_manifest.as_ref() {
-                let raw = std::fs::read_to_string(manifest_path)
-                    .map_err(|e| format!("read ota_manifest: {e}"))?;
-                let v: serde_json::Value = serde_json::from_str(&raw)
-                    .map_err(|e| format!("parse ota_manifest JSON: {e}"))?;
-                let m = product_agentx::ota_verify::OtaManifest {
-                    product: v["product"].as_str().unwrap_or("").to_string(),
-                    channel: v["channel"].as_str().unwrap_or("").to_string(),
-                    version: v["version"]
-                        .as_str()
-                        .unwrap_or(&to_version)
-                        .to_string(),
-                    build: v["build"].as_u64().unwrap_or(0),
-                    artifact_sha256: v["artifact_sha256"].as_str().unwrap_or("").to_string(),
-                    artifact_size: v["artifact_size"].as_u64().unwrap_or(0),
-                    download_url: v["download_url"].as_str().unwrap_or("").to_string(),
-                };
-                let sig = v["signature"]
-                    .as_str()
-                    .or_else(|| v["signature_b64"].as_str())
-                    .ok_or("ota_manifest missing signature")?
-                    .to_string();
-                let ctx = product_agentx::upgrade::OtaUpgradeContext::new(m, sig)
-                    .with_force_downgrade(force_downgrade);
-                executor.set_ota_context(ctx);
-                println!("OTA context: Ed25519 verify + anti-downgrade armed");
-            } else if !allow_unsigned {
-                return Err(
-                    "P2 OTA: runtime upgrade requires --ota-manifest (Ed25519 signed). \
-                     Refusing unsigned upgrade. Test-only: --allow-unsigned"
-                        .into(),
-                );
-            } else {
-                eprintln!("warning: --allow-unsigned: skipping OTA signature chain");
-            }
-
-            let plan = executor.create_plan(&current_version, &to_version, None, &[])?;
-            println!(
-                "Upgrade plan created: {} -> {}",
-                plan.from_version, plan.to_version
-            );
-
-            let result = executor.execute()?;
-            // T0: Completed=0 · RolledBack=2（失败已自动回滚）· Failed=1
-            let code = product_agentx::upgrade::upgrade_process_exit_code(&result.status);
-            match result.status {
-                product_agentx::upgrade::UpgradeStatus::Completed => {
-                    println!("Upgrade completed: {:?}", result.status);
-                }
-                product_agentx::upgrade::UpgradeStatus::RolledBack => {
-                    eprintln!(
-                        "upgrade: FAILED then AUTO-ROLLED BACK to {} (from attempted {})",
-                        result.from_version, result.to_version
-                    );
-                    if let Some(ref e) = result.error {
-                        eprintln!("upgrade: detail: {e}");
-                    }
-                    eprintln!("upgrade: status=RolledBack — exiting {code}");
-                    std::process::exit(code);
-                }
-                other => {
-                    eprintln!("upgrade: status={other:?} — exiting {code}");
-                    if let Some(ref e) = result.error {
-                        eprintln!("upgrade: error: {e}");
-                    }
-                    std::process::exit(code);
                 }
             }
         }

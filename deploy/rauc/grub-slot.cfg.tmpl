@@ -1,0 +1,54 @@
+# AgentOS X — GRUB A/B slot 配置模板
+#
+# 由 deploy/rauc/setup-grub-ab.sh 实例化，写入 ESP/boot/grub/grub.cfg
+# 变量 ${var} 由 setup-grub-ab.sh 从 grubenv + edition profile 注入：
+#   ${saved_entry}           — grubenv default (A | B | recovery)
+#   ${version}               — AgentOS 版本字符串
+#   ${kernel_version}        — KVER（vmlinuz-${kernel_version}）
+#   ${rootfs_a_uuid}         — slot A rootfs UUID
+#   ${rootfs_b_uuid}         — slot B rootfs UUID
+#   ${recovery_uuid}         — recovery partition UUID
+#   ${kernel_cmdline}        — 通用 kernel cmdline（quiet splash / serial 等）
+#   ${boot_attempts_a}       — slot A 剩余尝试次数（grubenv boot_attempts_remaining_a）
+#   ${boot_attempts_b}       — slot B 剩余尝试次数（grubenv boot_attempts_remaining_b）
+#   ${boot_timeout}          — GRUB 菜单超时（秒）
+#
+# A/B 切换契约：
+#   - grubenv.boot_attempts_remaining_* 在每次引导递减
+#   - 降到 0 且未 mark good → 自动切回另一 slot（rollback）
+#   - agentos-boot-commit.service 在健康门禁全过后 mark slot good + 重置 attempts
+#   - slot_status: good | pending | bad | empty
+#
+# Slot selection via grubenv: default = A | B | recovery
+# boot_attempts_remaining_* 递减；降到 0 且未 mark good → rollback
+
+set default="${saved_entry}"
+set timeout=${boot_timeout}
+
+insmod part_gpt
+insmod ext2
+insmod fat
+insmod squashfs
+
+# Slot A
+menuentry "AgentOS X (Slot A) v${version}" --id A {
+    set root=(hd0,gpt3)
+    linux /boot/vmlinuz-${kernel_version} root=${rootfs_a_uuid} ro ${kernel_cmdline} agentos.slot=A
+    initrd /boot/initrd.img-${kernel_version}
+    set boot_attempts_remaining=${boot_attempts_a}
+}
+
+# Slot B
+menuentry "AgentOS X (Slot B) v${version}" --id B {
+    set root=(hd0,gpt4)
+    linux /boot/vmlinuz-${kernel_version} root=${rootfs_b_uuid} ro ${kernel_cmdline} agentos.slot=B
+    initrd /boot/initrd.img-${kernel_version}
+    set boot_attempts_remaining=${boot_attempts_b}
+}
+
+# Recovery
+menuentry "AgentOS X Recovery" --id recovery {
+    set root=(hd0,gpt5)
+    linux /recovery/vmlinuz root=${recovery_uuid} ro recovery
+    initrd /recovery/initrd.img
+}

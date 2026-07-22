@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- AgentOS System Update panel — human progress UI (0.4.8 contract).
-     Status: short human_message only. Progress: GtkProgressBar.
-     Poll agentos-ota-status → progress_bar + human_message.
-     Do NOT dump shell logs / JSON into subtitle. -->
+<!-- AgentOS System Update panel — D-Bus consumer of `agentos-updated` (Stage 6 / AX-OTA-05).
+     All OTA state comes from cloud.aiagentnet.UpdateManager.GetStatus and action methods.
+     The panel SHALL NOT spawn shell helpers, run sudo/pkexec, or write version stamps.
+     Rows shown/hidden by C code driven by the `phase` field of UpdateStatus. -->
 <interface>
   <template class="CcAgentosPanel" parent="CcPanel">
     <property name="child">
@@ -54,6 +54,58 @@
                   </object>
                 </child>
 
+                <!-- SubTask 15.1: current running slot + version (always visible) -->
+                <child>
+                  <object class="AdwActionRow" id="agentos_ota_current_version_row">
+                    <property name="title" translatable="yes">当前版本</property>
+                    <property name="subtitle" translatable="yes">未知</property>
+                  </object>
+                </child>
+
+                <!-- SubTask 15.1: target version + size + hardware class (shown when target known) -->
+                <child>
+                  <object class="AdwActionRow" id="agentos_ota_target_version_row">
+                    <property name="title" translatable="yes">目标版本</property>
+                    <property name="subtitle" translatable="yes"></property>
+                    <property name="visible">False</property>
+                  </object>
+                </child>
+
+                <!-- SubTask 15.1: release notes from Check (shown when available) -->
+                <child>
+                  <object class="AdwActionRow" id="agentos_ota_release_notes_row">
+                    <property name="title" translatable="yes">变更摘要</property>
+                    <property name="subtitle" translatable="yes"></property>
+                    <property name="visible">False</property>
+                  </object>
+                </child>
+
+                <!-- SubTask 15.4: previous rollback target (shown only at committed phase) -->
+                <child>
+                  <object class="AdwActionRow" id="agentos_ota_previous_version_row">
+                    <property name="title" translatable="yes">上一可回退版本</property>
+                    <property name="subtitle" translatable="yes"></property>
+                    <property name="visible">False</property>
+                  </object>
+                </child>
+
+                <!-- SubTask 15.5: error row + diagnostics export button (shown on failure/rollback) -->
+                <child>
+                  <object class="AdwActionRow" id="agentos_ota_error_row">
+                    <property name="title" translatable="yes">错误信息</property>
+                    <property name="subtitle" translatable="yes"></property>
+                    <property name="visible">False</property>
+                    <child type="suffix">
+                      <object class="GtkButton" id="agentos_ota_diagnostics_button">
+                        <property name="label" translatable="yes">导出诊断包</property>
+                        <property name="valign">center</property>
+                        <property name="visible">False</property>
+                        <signal name="clicked" handler="on_agentos_ota_diagnostics_clicked" swapped="yes"/>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+
                 <child>
                   <object class="AdwActionRow">
                     <property name="title" translatable="yes">检查更新</property>
@@ -78,6 +130,38 @@
                         <signal name="clicked" handler="on_agentos_ota_apply_clicked" swapped="yes"/>
                         <!-- suggested-action applied in C only when update is available;
                              idle/completed = neutral (no accent red/blue highlight) -->
+                      </object>
+                    </child>
+                  </object>
+                </child>
+
+                <!-- SubTask 15.2: RequestReboot button (shown at ready_to_reboot phase) -->
+                <child>
+                  <object class="AdwActionRow">
+                    <property name="title" translatable="yes">重启切换</property>
+                    <property name="subtitle" translatable="yes">下载完成，重启一次完成切换</property>
+                    <child type="suffix">
+                      <object class="GtkButton" id="agentos_ota_reboot_button">
+                        <property name="label" translatable="yes">立即重启</property>
+                        <property name="valign">center</property>
+                        <property name="visible">False</property>
+                        <signal name="clicked" handler="on_agentos_ota_reboot_clicked" swapped="yes"/>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+
+                <!-- Cancel button (shown only during downloading phase) -->
+                <child>
+                  <object class="AdwActionRow">
+                    <property name="title" translatable="yes">取消下载</property>
+                    <property name="subtitle" translatable="yes">取消正在进行的下载</property>
+                    <child type="suffix">
+                      <object class="GtkButton" id="agentos_ota_cancel_button">
+                        <property name="label" translatable="yes">取消</property>
+                        <property name="valign">center</property>
+                        <property name="visible">False</property>
+                        <signal name="clicked" handler="on_agentos_ota_cancel_clicked" swapped="yes"/>
                       </object>
                     </child>
                   </object>

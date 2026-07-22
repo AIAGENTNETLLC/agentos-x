@@ -1,0 +1,34 @@
+[Unit]
+Description=AgentOS X First-Boot Health-Gate Commit Service
+Documentation=https://aiagentnet.cloud
+After=multi-user.target agentos-updated.service
+Wants=agentos-updated.service rauc.service
+Before=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/agentos-boot-commit
+RemainAfterExit=yes
+# Default 5-minute deadline for the machine-checkable health gates.
+# Heavy-service profiles (e.g. Server upgrades with a large PostgreSQL
+# migration) may extend this via a drop-in:
+#   /etc/systemd/system/agentos-boot-commit.service.d/timeout.conf
+# containing:
+#   [Service]
+#   TimeoutStartSec=900
+# See apps/agentos-boot-commit/profiles/server-heavy.conf for a ready-made
+# drop-in example. The in-process deadline (AGENTOS_COMMIT_DEADLINE_SECS)
+# must be >= this value so systemd does not kill the service before the
+# internal timeout fires and records a structured failure.
+TimeoutStartSec=300
+User=root
+
+# Security hardening.
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/agentos-update /var/lib/agentx /var/cache/agentos-update
+NoNewPrivileges=true
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

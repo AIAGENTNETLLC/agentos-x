@@ -2,6 +2,8 @@
 members = [
   "apps/agentx-api",
   "apps/agentx-cli",
+  "apps/agentos-updated",
+  "apps/agentos-boot-commit",
   "apps/office-suite-api",
   "crates/ffi-agentx-core",
   "crates/product-agentx",
@@ -25,6 +27,7 @@ members = [
   "crates/office-form",
   "crates/office-bi",
   "crates/office-mail",
+  "crates/agentos-update-core",
   "vendor/agent-capability",
   "vendor/agent-memory",
   "vendor/agent-protocol",

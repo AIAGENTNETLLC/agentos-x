@@ -1,0 +1,19 @@
+{
+  "edition": "desktop",
+  "components": {
+    "rootfs_base": "ubuntu-base-pinned",
+    "kernel": "from-lock",
+    "initramfs": "from-lock",
+    "control_center": "vendor/agentos-control-center",
+    "system_ui": "AgentOS-Sources/components/ui",
+    "talk_im": "AgentOS-Sources/components/talk-im",
+    "agentx": "crates/product-agentx",
+    "pg_embedded": "crates/product-agentx/src/pg_embedded.rs"
+  },
+  "services": {
+    "enabled": ["agentos-updated", "agentos-boot-commit", "display-manager", "agentx-pg-init"],
+    "disabled": ["sshd-unattended"]
+  },
+  "health_gates": ["boot", "kernel", "driver", "firmware", "rootfs", "systemd", "data", "agentx", "security", "update", "desktop_display", "desktop_control_center", "desktop_system_ui", "desktop_talk_im"],
+  "min_disk_gb": 80
+}

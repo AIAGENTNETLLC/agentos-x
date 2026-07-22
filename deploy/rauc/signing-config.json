@@ -1,0 +1,38 @@
+{
+  "schema": "agentos.rauc.signing_config/v1",
+  "key_layers": {
+    "offline_root_ca": {
+      "purpose": "签 intermediate CA，离线保管",
+      "validity_days": 3650,
+      "storage": "air-gapped machine"
+    },
+    "online_intermediate_ca": {
+      "purpose": "签 bundle，在线 signing server",
+      "validity_days": 365,
+      "storage": "signing server with HSM"
+    }
+  },
+  "channels": {
+    "desktop_production": {
+      "intermediate_cn": "agentos-x-desktop-prod",
+      "trust_store": "devices/desktop-prod/rauc-ca.pem"
+    },
+    "desktop_testing": {
+      "intermediate_cn": "agentos-x-desktop-test",
+      "trust_store": "devices/desktop-test/rauc-ca.pem"
+    },
+    "server_production": {
+      "intermediate_cn": "agentos-x-server-prod",
+      "trust_store": "devices/server-prod/rauc-ca.pem"
+    },
+    "server_testing": {
+      "intermediate_cn": "agentos-x-server-test",
+      "trust_store": "devices/server-test/rauc-ca.pem"
+    }
+  },
+  "rotation": {
+    "max_key_age_days": 365,
+    "revocation_check": true,
+    "crl_distribution": "https://cdn.aiagentnet.cloud/ota/crl"
+  }
+}

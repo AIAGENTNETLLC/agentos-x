@@ -1,14 +1,30 @@
 /* cc-agentos-panel.c
  *
- * AgentOS X · System Update panel (signed OTA only).
+ * AgentOS X · System Update panel — D-Bus consumer of `agentos-updated`.
  *
- * Contract settings-panel-system-ota 0.4.8:
- *   - check  → agentos-ota-check
- *   - apply  → agentos-ota-apply + poll agentos-ota-status
- *   - UI: human_message + GtkProgressBar only (macOS-style)
- *   - NEVER dump shell logs / raw JSON / sudo paths into subtitle
- *   - NEVER pkill agentos-control-center
- *   - NEVER apt / update-manager as system upgrade
+ * Stage 6 (AX-OTA-05) rewrite of the Desktop Control Center system-update page.
+ *
+ * Contract (settings-panel-system-ota, post-A/B):
+ *   - The panel is a thin D-Bus client of `cloud.aiagentnet.UpdateManager`
+ *     (the `agentos-updated` system service). It SHALL NOT spawn shell helpers,
+ *     SHALL NOT run sudo/pkexec, SHALL NOT write version stamps.
+ *   - All OTA state comes from `GetStatus` (polled) and the action methods
+ *     `Check` / `Download` / `Install` / `RequestReboot` / `Cancel` /
+ *     `GetHistory` / `GetFailureReport`.
+ *   - UI text is driven by the `phase` field of `UpdateStatus`:
+ *       idle / checking / update_available / downloading / verifying /
+ *       preflight / writing_inactive_slot / verifying_inactive_slot /
+ *       ready_to_reboot / snapshotting / rebooting / boot_validating /
+ *       migrating_data / health_checking / committed / failed /
+ *       rollback_pending / rolled_back
+ *   - At `ready_to_reboot` the panel shows "下载完成，重启一次完成切换"
+ *     (NEVER "升级完成" before reboot).
+ *   - During `boot_validating` / `migrating_data` / `health_checking` the
+ *     panel shows "正在验证系统..." (NOT premature "完成").
+ *   - When `committed`: shows current_slot + current_version + previous_version.
+ *   - When `failed` / `rolled_back`: shows last_error_code (localized) +
+ *     last_error_message / rollback_reason + a "导出诊断包" button that calls
+ *     `GetFailureReport(id)` via D-Bus and shows the result (no shell spawn).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -18,11 +34,21 @@
 #include "cc-agentos-panel.h"
 #include "cc-agentos-resources.h"
 
+#include <adwaita.h>
 #include <gio/gio.h>
 #include <glib/gi18n.h>
 #include <gtk/gtk.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* ── D-Bus constants (must match apps/agentos-updated/src/dbus_service.rs) ─ */
+
+#define AGENTOS_UPDATED_BUS_NAME      "cloud.aiagentnet.UpdateManager"
+#define AGENTOS_UPDATED_OBJECT_PATH   "/cloud/aiagentnet/UpdateManager"
+#define AGENTOS_UPDATED_INTERFACE     "cloud.aiagentnet.UpdateManager"
+
+/* Poll interval for GetStatus while an action is in flight (seconds). */
+#define AGENTOS_STATUS_POLL_SEC       2
 
 struct _CcAgentosPanel
 {
@@ -32,11 +58,21 @@ struct _CcAgentosPanel
   AdwActionRow        *agentos_ota_status_row;
   AdwActionRow        *agentos_ota_progress_row;
   GtkProgressBar      *agentos_ota_progress_bar;
+  AdwActionRow        *agentos_ota_current_version_row;   /* running slot + version */
+  AdwActionRow        *agentos_ota_target_version_row;    /* target version + size + hw */
+  AdwActionRow        *agentos_ota_release_notes_row;     /* release notes from Check */
+  AdwActionRow        *agentos_ota_previous_version_row;  /* rollback target */
+  AdwActionRow        *agentos_ota_error_row;             /* error_code + message */
+  GtkButton           *agentos_ota_diagnostics_button;    /* export diagnostics */
   GtkButton           *agentos_ota_check_button;
-  GtkButton           *agentos_ota_apply_button;
+  GtkButton           *agentos_ota_apply_button;          /* download + install */
+  GtkButton           *agentos_ota_reboot_button;          /* RequestReboot */
+  GtkButton           *agentos_ota_cancel_button;           /* Cancel (download only) */
 
-  guint        poll_id;
-  GSubprocess *running;
+  GDBusProxy *dbus_proxy;     /* proxy to cloud.aiagentnet.UpdateManager */
+  guint       poll_id;
+  gboolean    in_action;      /* TRUE while Download/Install is in flight */
+  char       *last_update_id; /* most recent update attempt id (for GetFailureReport) */
 };
 
 CC_PANEL_REGISTER (CcAgentosPanel, cc_agentos_panel)
@@ -66,6 +102,8 @@ json_extract_string (const char *json,
   p++;
   while (*p == ' ' || *p == '\t')
     p++;
+  if (*p == 'n' && g_str_has_prefix (p, "null"))
+    return NULL;
   if (*p != '"')
     return NULL;
   p++;
@@ -103,15 +141,15 @@ json_extract_string (const char *json,
   return g_string_free (out, FALSE);
 }
 
-static int
-json_extract_int (const char *json,
-                  const char *key,
-                  int         fallback)
+static gint64
+json_extract_int64 (const char *json,
+                    const char *key,
+                    gint64      fallback)
 {
   g_autofree char *needle = NULL;
   const char *p;
   char *end = NULL;
-  long v;
+  gint64 v;
 
   if (json == NULL)
     return fallback;
@@ -127,36 +165,35 @@ json_extract_int (const char *json,
   p++;
   while (*p == ' ' || *p == '\t')
     p++;
-  v = strtol (p, &end, 10);
+  if (*p == 'n' && g_str_has_prefix (p, "null"))
+    return fallback;
+  v = g_ascii_strtoll (p, &end, 10);
   if (end == p)
     return fallback;
-  if (v < 0)
-    return 0;
-  if (v > 100)
-    return 100;
-  return (int) v;
+  return v;
 }
 
 static gboolean
-json_extract_bool_in_progress_bar (const char *json,
-                                   const char *key,
-                                   gboolean    fallback)
+json_extract_bool (const char *json,
+                   const char *key,
+                   gboolean    fallback)
 {
-  const char *pb;
-  const char *p;
   g_autofree char *needle = NULL;
+  const char *p;
 
   if (json == NULL)
     return fallback;
-  pb = strstr (json, "\"progress_bar\"");
-  if (pb == NULL)
-    return fallback;
   needle = g_strdup_printf ("\"%s\"", key);
-  p = strstr (pb, needle);
-  if (p == NULL || p - pb > 400)
+  p = strstr (json, needle);
+  if (p == NULL)
     return fallback;
   p += strlen (needle);
-  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == ':')
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+    p++;
+  if (*p != ':')
+    return fallback;
+  p++;
+  while (*p == ' ' || *p == '\t')
     p++;
   if (g_str_has_prefix (p, "true"))
     return TRUE;
@@ -165,22 +202,232 @@ json_extract_bool_in_progress_bar (const char *json,
   return fallback;
 }
 
-static gboolean
-message_looks_technical (const char *s)
-{
-  g_autofree char *low = NULL;
+/* ── D-Bus proxy ────────────────────────────────────────────────────── */
 
-  if (s == NULL || *s == '\0')
-    return TRUE;
-  low = g_ascii_strdown (s, -1);
-  if (strstr (low, "sudo") || strstr (low, "pkexec") || strstr (low, "/tmp/")
-      || strstr (low, "/usr/") || strstr (low, "privileged")
-      || strstr (low, "latest.json") || strstr (low, "http://")
-      || strstr (low, "https://") || strstr (low, "exit ")
-      || strstr (low, "\"phase\"") || strstr (low, "\"percent\"")
-      || strstr (low, "curl") || strstr (low, "agentx-"))
-    return TRUE;
-  return FALSE;
+static GDBusProxy *
+ensure_dbus_proxy (CcAgentosPanel *self,
+                   GError        **error)
+{
+  GDBusProxy *proxy = NULL;
+
+  if (self->dbus_proxy != NULL)
+    return self->dbus_proxy;
+
+  proxy = g_dbus_proxy_new_for_bus_sync (
+      G_BUS_TYPE_SYSTEM,
+      G_DBUS_PROXY_FLAGS_NONE,
+      NULL,                          /* GDBusInterfaceInfo */
+      AGENTOS_UPDATED_BUS_NAME,
+      AGENTOS_UPDATED_OBJECT_PATH,
+      AGENTOS_UPDATED_INTERFACE,
+      NULL,                          /* GCancellable */
+      error);
+  if (proxy == NULL)
+    return NULL;
+
+  self->dbus_proxy = proxy;
+  return proxy;
+}
+
+/* Call a method that returns a string (JSON) — sync, for short queries. */
+static char *
+call_method_string_sync (CcAgentosPanel *self,
+                         const char     *method_name,
+                         GVariant       *parameters,
+                         GError        **error)
+{
+  GDBusProxy *proxy = NULL;
+  g_autoptr(GVariant) reply = NULL;
+  g_autoptr(GVariant) child = NULL;
+  char *json_str = NULL;
+
+  proxy = ensure_dbus_proxy (self, error);
+  if (proxy == NULL)
+    return NULL;
+
+  reply = g_dbus_proxy_call_sync (proxy, method_name, parameters,
+                                  G_DBUS_CALL_FLAGS_NONE, -1, NULL, error);
+  if (reply == NULL)
+    return NULL;
+
+  /* D-Bus reply is a tuple; first (and only) child is the JSON string. */
+  child = g_variant_get_child_value (reply, 0);
+  if (child == NULL)
+    return NULL;
+
+  json_str = g_variant_dup_string (child, NULL);
+  return json_str;
+}
+
+/* Call a method that returns no value — sync, used for quick actions.
+ * Returns TRUE on success. */
+static gboolean
+call_method_void_sync (CcAgentosPanel *self,
+                       const char     *method_name,
+                       GVariant       *parameters,
+                       GError        **error)
+{
+  GDBusProxy *proxy = NULL;
+  g_autoptr(GVariant) reply = NULL;
+
+  proxy = ensure_dbus_proxy (self, error);
+  if (proxy == NULL)
+    return FALSE;
+
+  reply = g_dbus_proxy_call_sync (proxy, method_name, parameters,
+                                  G_DBUS_CALL_FLAGS_NONE, -1, NULL, error);
+  return reply != NULL;
+}
+
+/* ── phase → localized human message ─────────────────────────────────── */
+
+static const char *
+phase_to_message (const char *phase)
+{
+  if (phase == NULL || *phase == '\0')
+    return _("空闲");
+
+  if (g_strcmp0 (phase, "idle") == 0)
+    return _("空闲");
+  if (g_strcmp0 (phase, "checking") == 0)
+    return _("正在检查更新…");
+  if (g_strcmp0 (phase, "update_available") == 0)
+    return _("有可用更新");
+  if (g_strcmp0 (phase, "downloading") == 0)
+    return _("正在下载更新…");
+  if (g_strcmp0 (phase, "verifying") == 0)
+    return _("正在验证签名…");
+  if (g_strcmp0 (phase, "preflight") == 0)
+    return _("正在准备安装…");
+  if (g_strcmp0 (phase, "writing_inactive_slot") == 0)
+    return _("正在写入备用槽位…");
+  if (g_strcmp0 (phase, "verifying_inactive_slot") == 0)
+    return _("正在校验备用槽位…");
+  if (g_strcmp0 (phase, "ready_to_reboot") == 0)
+    /* SubTask 15.2: download complete, one reboot to switch — NOT "升级完成". */
+    return _("下载完成，重启一次完成切换");
+  if (g_strcmp0 (phase, "snapshotting") == 0)
+    return _("正在创建数据快照…");
+  if (g_strcmp0 (phase, "rebooting") == 0)
+    return _("正在重启…");
+  if (g_strcmp0 (phase, "boot_validating") == 0)
+    /* SubTask 15.3: post-reboot validation — NOT premature "完成". */
+    return _("正在验证系统…");
+  if (g_strcmp0 (phase, "migrating_data") == 0)
+    return _("正在验证系统…");
+  if (g_strcmp0 (phase, "health_checking") == 0)
+    return _("正在验证系统…");
+  if (g_strcmp0 (phase, "committed") == 0)
+    return _("升级已完成");
+  if (g_strcmp0 (phase, "failed") == 0)
+    return _("更新未完成");
+  if (g_strcmp0 (phase, "rollback_pending") == 0)
+    return _("正在回滚…");
+  if (g_strcmp0 (phase, "rolled_back") == 0)
+    return _("已回滚到上一可用版本");
+
+  return _("正在更新…");
+}
+
+/* Map an UpdateErrorCode kebab-case string to a localized message.
+ * (codes from crates/agentos-update-core/src/error.rs::UpdateErrorCode::as_str) */
+static const char *
+error_code_to_message (const char *code)
+{
+  if (code == NULL || *code == '\0')
+    return _("未知错误");
+
+  if (g_strcmp0 (code, "ok") == 0)
+    return _("无错误");
+  if (g_strcmp0 (code, "unknown") == 0)
+    return _("未知错误");
+  if (g_strcmp0 (code, "cancelled") == 0)
+    return _("更新已取消");
+  if (g_strcmp0 (code, "timeout") == 0)
+    return _("操作超时");
+  if (g_strcmp0 (code, "network-unreachable") == 0)
+    return _("网络不可用");
+  if (g_strcmp0 (code, "download-interrupted") == 0)
+    return _("下载中断");
+  if (g_strcmp0 (code, "download-checksum-mismatch") == 0)
+    return _("下载校验失败");
+  if (g_strcmp0 (code, "channel-manifest-signature-invalid") == 0)
+    return _("通道签名无效");
+  if (g_strcmp0 (code, "bundle-signature-invalid") == 0)
+    return _("升级包签名无效");
+  if (g_strcmp0 (code, "downgrade-rejected") == 0)
+    return _("不允许降级");
+  if (g_strcmp0 (code, "edition-mismatch") == 0)
+    return _("版本类型不匹配");
+  if (g_strcmp0 (code, "arch-mismatch") == 0)
+    return _("架构不匹配");
+  if (g_strcmp0 (code, "hardware-class-mismatch") == 0)
+    return _("硬件类型不匹配");
+  if (g_strcmp0 (code, "bootloader-version-too-low") == 0)
+    return _("Bootloader 版本过低");
+  if (g_strcmp0 (code, "data-schema-range-mismatch") == 0)
+    return _("数据 schema 范围不匹配");
+  if (g_strcmp0 (code, "insufficient-space") == 0)
+    return _("磁盘空间不足");
+  if (g_strcmp0 (code, "power-supply-unstable") == 0)
+    return _("供电不稳定");
+  if (g_strcmp0 (code, "disk-health-poor") == 0)
+    return _("磁盘健康状态差");
+  if (g_strcmp0 (code, "snapshot-capability-missing") == 0)
+    return _("缺少快照能力");
+  if (g_strcmp0 (code, "service-not-quiescable") == 0)
+    return _("服务无法静默");
+  if (g_strcmp0 (code, "unsupported-etc-drift") == 0)
+    return _("存在未登记的 /etc 修改");
+  if (g_strcmp0 (code, "inactive-slot-write-failed") == 0)
+    return _("写入备用槽位失败");
+  if (g_strcmp0 (code, "inactive-slot-verify-failed") == 0)
+    return _("校验备用槽位失败");
+  if (g_strcmp0 (code, "boot-entry-write-failed") == 0)
+    return _("写入启动项失败");
+  if (g_strcmp0 (code, "boot-validation-failed") == 0)
+    return _("启动验证失败");
+  if (g_strcmp0 (code, "kernel-panic") == 0)
+    return _("内核 panic");
+  if (g_strcmp0 (code, "initramfs-mount-failed") == 0)
+    return _("initramfs 挂载失败");
+  if (g_strcmp0 (code, "systemd-unit-timeout") == 0)
+    return _("系统服务超时");
+  if (g_strcmp0 (code, "migration-failed") == 0)
+    return _("数据迁移失败");
+  if (g_strcmp0 (code, "pg-checkpoint-failed") == 0)
+    return _("PostgreSQL checkpoint 失败");
+  if (g_strcmp0 (code, "schema-mismatch") == 0)
+    return _("数据 schema 不匹配");
+  if (g_strcmp0 (code, "snapshot-failed") == 0)
+    return _("创建快照失败");
+  if (g_strcmp0 (code, "health-gate-failed") == 0)
+    return _("健康检查失败");
+  if (g_strcmp0 (code, "agentx-health-failed") == 0)
+    return _("AgentX 健康检查失败");
+  if (g_strcmp0 (code, "ui-health-failed") == 0)
+    return _("UI 健康检查失败");
+  if (g_strcmp0 (code, "security-gate-failed") == 0)
+    return _("安全检查失败");
+  if (g_strcmp0 (code, "rollback-failed") == 0)
+    return _("回滚失败");
+  if (g_strcmp0 (code, "both-slots-unbootable") == 0)
+    return _("两个槽位均不可启动");
+
+  return _("未知错误");
+}
+
+/* SlotName (snake_case from serde) → localized label. */
+static const char *
+slot_name_label (const char *slot)
+{
+  if (slot == NULL)
+    return "—";
+  if (g_strcmp0 (slot, "rootfs_a") == 0)
+    return "A";
+  if (g_strcmp0 (slot, "rootfs_b") == 0)
+    return "B";
+  return slot;
 }
 
 /* ── UI helpers ──────────────────────────────────────────────────────── */
@@ -191,26 +438,20 @@ agentos_ota_set_status (CcAgentosPanel *self,
 {
   if (self->agentos_ota_status_row == NULL)
     return;
-  if (message_looks_technical (subtitle))
-    adw_action_row_set_subtitle (self->agentos_ota_status_row, _("正在更新…"));
-  else
-    adw_action_row_set_subtitle (self->agentos_ota_status_row,
-                                 subtitle && *subtitle ? subtitle : _("空闲"));
+  adw_action_row_set_subtitle (self->agentos_ota_status_row,
+                               subtitle && *subtitle ? subtitle : _("空闲"));
 }
 
 static void
 agentos_ota_set_progress (CcAgentosPanel *self,
                           gboolean        visible,
-                          int             percent,
+                          double          fraction,
                           const char     *text)
 {
-  double frac;
-
   if (self->agentos_ota_progress_bar == NULL)
     return;
 
-  percent = CLAMP (percent, 0, 100);
-  frac = percent / 100.0;
+  fraction = CLAMP (fraction, 0.0, 1.0);
 
   gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_progress_bar), visible);
   if (self->agentos_ota_progress_row)
@@ -223,40 +464,10 @@ agentos_ota_set_progress (CcAgentosPanel *self,
       return;
     }
 
-  gtk_progress_bar_set_fraction (self->agentos_ota_progress_bar, frac);
-  if (text && *text && !message_looks_technical (text))
-    {
-      g_autofree char *label = g_strdup_printf ("%s  %d%%", text, percent);
-      gtk_progress_bar_set_show_text (self->agentos_ota_progress_bar, TRUE);
-      gtk_progress_bar_set_text (self->agentos_ota_progress_bar, label);
-    }
-  else
-    {
-      g_autofree char *label = g_strdup_printf ("%d%%", percent);
-      gtk_progress_bar_set_show_text (self->agentos_ota_progress_bar, TRUE);
-      gtk_progress_bar_set_text (self->agentos_ota_progress_bar, label);
-    }
-}
-
-static char *
-find_helper (const char *name)
-{
-  static const char *dirs[] = {
-    "/usr/local/bin",
-    "/usr/bin",
-    "/opt/agentx/bin",
-    NULL
-  };
-  int i;
-
-  for (i = 0; dirs[i]; i++)
-    {
-      char *p = g_build_filename (dirs[i], name, NULL);
-      if (g_file_test (p, G_FILE_TEST_IS_EXECUTABLE))
-        return p;
-      g_free (p);
-    }
-  return g_find_program_in_path (name);
+  gtk_progress_bar_set_fraction (self->agentos_ota_progress_bar, fraction);
+  gtk_progress_bar_set_show_text (self->agentos_ota_progress_bar, TRUE);
+  gtk_progress_bar_set_text (self->agentos_ota_progress_bar,
+                             text && *text ? text : "");
 }
 
 static void
@@ -267,13 +478,20 @@ set_busy (CcAgentosPanel *self,
     gtk_widget_set_sensitive (GTK_WIDGET (self->agentos_ota_check_button), !busy);
   if (self->agentos_ota_apply_button)
     gtk_widget_set_sensitive (GTK_WIDGET (self->agentos_ota_apply_button), !busy);
+  if (self->agentos_ota_reboot_button)
+    gtk_widget_set_sensitive (GTK_WIDGET (self->agentos_ota_reboot_button), !busy);
+  if (self->agentos_ota_cancel_button)
+    /* Cancel is only meaningful while a download is in flight. */
+    gtk_widget_set_sensitive (GTK_WIDGET (self->agentos_ota_cancel_button),
+                              busy && self->in_action);
+  if (self->agentos_ota_diagnostics_button)
+    gtk_widget_set_sensitive (GTK_WIDGET (self->agentos_ota_diagnostics_button), !busy);
 }
 
-/* Accent (suggested-action) only while an update is available or retryable.
- * After completed / idle / up-to-date → remove class so button is neutral gray. */
+/* Style the apply button: accent (suggested-action) only when an update is
+ * available or retryable; neutral gray otherwise. */
 static void
 agentos_ota_style_apply_button (CcAgentosPanel *self,
-                                const char     *apply_state,
                                 const char     *phase,
                                 gboolean        update_available)
 {
@@ -284,30 +502,22 @@ agentos_ota_style_apply_button (CcAgentosPanel *self,
     return;
   w = GTK_WIDGET (self->agentos_ota_apply_button);
 
-  if (apply_state != NULL)
+  if (phase != NULL)
     {
-      if (g_strcmp0 (apply_state, "completed") == 0
-          || g_strcmp0 (apply_state, "idle") == 0)
+      if (g_strcmp0 (phase, "committed") == 0
+          || g_strcmp0 (phase, "idle") == 0
+          || g_strcmp0 (phase, "rolled_back") == 0)
         suggested = FALSE;
-      else if (g_strcmp0 (apply_state, "in_progress") == 0)
-        suggested = FALSE;
-      else if (g_strcmp0 (apply_state, "failed") == 0
-               || g_strcmp0 (apply_state, "blocked") == 0)
+      else if (g_strcmp0 (phase, "failed") == 0
+               || g_strcmp0 (phase, "rollback_pending") == 0)
         suggested = TRUE; /* retry */
+      else if (g_strcmp0 (phase, "ready_to_reboot") == 0)
+        suggested = FALSE; /* reboot button takes over */
       else
         suggested = update_available;
     }
   else
     suggested = update_available;
-
-  if (phase != NULL
-      && (g_strcmp0 (phase, "completed") == 0
-          || g_strcmp0 (phase, "idle") == 0
-          || g_strcmp0 (phase, "ready") == 0))
-    suggested = FALSE;
-  if (phase != NULL
-      && (g_strcmp0 (phase, "failed") == 0 || g_strcmp0 (phase, "blocked") == 0))
-    suggested = TRUE;
 
   if (suggested)
     gtk_widget_add_css_class (w, "suggested-action");
@@ -315,156 +525,336 @@ agentos_ota_style_apply_button (CcAgentosPanel *self,
     gtk_widget_remove_css_class (w, "suggested-action");
 }
 
-static gboolean
-apply_status_json (CcAgentosPanel *self,
-                   const char     *json)
+/* Show/hide the reboot button. Only relevant at ready_to_reboot. */
+static void
+agentos_ota_update_reboot_button (CcAgentosPanel *self,
+                                  const char     *phase)
 {
-  g_autofree char *human = NULL;
-  g_autofree char *apply_state = NULL;
+  gboolean show = FALSE;
+
+  if (self->agentos_ota_reboot_button == NULL)
+    return;
+
+  if (phase != NULL && g_strcmp0 (phase, "ready_to_reboot") == 0)
+    show = TRUE;
+
+  gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_reboot_button), show);
+}
+
+/* Show/hide the cancel button. Only meaningful during downloading. */
+static void
+agentos_ota_update_cancel_button (CcAgentosPanel *self,
+                                  const char     *phase)
+{
+  gboolean show = FALSE;
+
+  if (self->agentos_ota_cancel_button == NULL)
+    return;
+
+  if (phase != NULL && g_strcmp0 (phase, "downloading") == 0)
+    show = TRUE;
+
+  gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_cancel_button), show);
+}
+
+/* Show/hide the diagnostics button + error row. Only when failed/rolled_back. */
+static void
+agentos_ota_update_error_visibility (CcAgentosPanel *self,
+                                     const char     *phase)
+{
+  gboolean show = FALSE;
+
+  if (phase != NULL
+      && (g_strcmp0 (phase, "failed") == 0
+          || g_strcmp0 (phase, "rolled_back") == 0
+          || g_strcmp0 (phase, "rollback_pending") == 0))
+    show = TRUE;
+
+  if (self->agentos_ota_error_row)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_error_row), show);
+  if (self->agentos_ota_diagnostics_button)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_diagnostics_button), show);
+}
+
+/* Show/hide the previous-version row. Only meaningful when committed. */
+static void
+agentos_ota_update_previous_version_visibility (CcAgentosPanel *self,
+                                                const char     *phase,
+                                                const char     *previous_version)
+{
+  gboolean show = FALSE;
+
+  if (phase != NULL && g_strcmp0 (phase, "committed") == 0
+      && previous_version != NULL && *previous_version != '\0')
+    show = TRUE;
+
+  if (self->agentos_ota_previous_version_row)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_previous_version_row), show);
+}
+
+/* Convert bytes to a human-readable string like "1.2 GiB" or "340 MiB". */
+static char *
+format_size (guint64 bytes)
+{
+  if (bytes >= (guint64) 1024 * 1024 * 1024)
+    return g_strdup_printf ("%.1f GiB", bytes / ((gdouble) 1024 * 1024 * 1024));
+  if (bytes >= 1024 * 1024)
+    return g_strdup_printf ("%.1f MiB", bytes / ((gdouble) 1024 * 1024));
+  if (bytes >= 1024)
+    return g_strdup_printf ("%.1f KiB", bytes / (gdouble) 1024);
+  return g_strdup_printf ("%llu B", (unsigned long long) bytes);
+}
+
+/* ── apply UpdateStatus JSON to UI ───────────────────────────────────── */
+
+static void
+apply_update_status (CcAgentosPanel *self,
+                     const char     *json)
+{
   g_autofree char *phase = NULL;
-  int percent;
-  gboolean bar_vis;
+  g_autofree char *current_version = NULL;
+  g_autofree char *target_version = NULL;
+  g_autofree char *previous_version = NULL;
+  g_autofree char *current_slot = NULL;
+  g_autofree char *target_slot = NULL;
+  g_autofree char *last_error_code = NULL;
+  g_autofree char *last_error_message = NULL;
+  g_autofree char *rollback_reason = NULL;
+  g_autofree char *human = NULL;
+  g_autofree char *progress_text = NULL;
+  gint64 bytes_total = 0;
+  gint64 bytes_done = 0;
+  gdouble progress_frac = 0.0;
+  gboolean bar_visible = FALSE;
+  gboolean reboot_required = FALSE;
   gboolean terminal = FALSE;
 
   if (json == NULL || *json == '\0')
-    return FALSE;
+    return;
 
-  human = json_extract_string (json, "human_message");
-  if (human == NULL || message_looks_technical (human))
-    {
-      g_free (human);
-      human = json_extract_string (json, "message");
-    }
-  if (human != NULL && message_looks_technical (human))
-    g_clear_pointer (&human, g_free);
-
-  apply_state = json_extract_string (json, "apply_state");
   phase = json_extract_string (json, "phase");
-  percent = json_extract_int (json, "percent", 0);
-  bar_vis = json_extract_bool_in_progress_bar (json, "visible", FALSE);
-  /* optional: "update_available": true from agentos-ota-status */
-  {
-    gboolean upd = FALSE;
-    const char *ua = strstr (json, "\"update_available\"");
-    if (ua != NULL)
-      {
-        const char *p = ua + strlen ("\"update_available\"");
-        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == ':')
-          p++;
-        if (g_str_has_prefix (p, "true"))
-          upd = TRUE;
-      }
-    agentos_ota_style_apply_button (self, apply_state, phase, upd);
-  }
+  current_version = json_extract_string (json, "current_version");
+  target_version = json_extract_string (json, "target_version");
+  previous_version = json_extract_string (json, "previous_version");
+  current_slot = json_extract_string (json, "current_slot");
+  target_slot = json_extract_string (json, "target_slot");
+  last_error_code = json_extract_string (json, "last_error_code");
+  last_error_message = json_extract_string (json, "last_error_message");
+  rollback_reason = json_extract_string (json, "rollback_reason");
+  bytes_total = json_extract_int64 (json, "bytes_total", -1);
+  bytes_done = json_extract_int64 (json, "bytes_done", -1);
+  reboot_required = json_extract_bool (json, "reboot_required", FALSE);
 
-  if (!bar_vis && apply_state != NULL
-      && g_strcmp0 (apply_state, "in_progress") == 0)
-    bar_vis = TRUE;
-  if (!bar_vis && phase != NULL
-      && (g_strcmp0 (phase, "downloading") == 0
-          || g_strcmp0 (phase, "applying") == 0
-          || g_strcmp0 (phase, "elevating") == 0
-          || g_strcmp0 (phase, "starting") == 0
-          || g_strcmp0 (phase, "checking") == 0
-          || g_strcmp0 (phase, "verifying") == 0))
-    bar_vis = TRUE;
-
-  if (human == NULL || *human == '\0')
+  /* SubTask 15.1: always show current version + slot. */
+  if (self->agentos_ota_current_version_row)
     {
-      if (phase && g_strcmp0 (phase, "elevating") == 0)
-        human = g_strdup (_("请输入管理员密码以继续…"));
-      else if (phase && g_strcmp0 (phase, "downloading") == 0)
-        human = g_strdup (_("正在下载更新…"));
-      else if (phase && g_strcmp0 (phase, "applying") == 0)
-        human = g_strdup (_("正在安装更新…"));
-      else if (phase && g_strcmp0 (phase, "completed") == 0)
-        human = g_strdup (_("更新完成"));
-      else if (phase && g_strcmp0 (phase, "failed") == 0)
-        human = g_strdup (_("更新未完成"));
-      else if (phase && g_strcmp0 (phase, "blocked") == 0)
-        human = g_strdup (_("暂时无法更新"));
+      g_autofree char *sub = NULL;
+      if (current_version != NULL && current_slot != NULL)
+        sub = g_strdup_printf ("%s · 槽位 %s",
+                                current_version,
+                                slot_name_label (current_slot));
+      else if (current_version != NULL)
+        sub = g_strdup (current_version);
       else
-        human = g_strdup (_("正在更新…"));
+        sub = g_strdup (_("未知"));
+      adw_action_row_set_subtitle (self->agentos_ota_current_version_row, sub);
     }
 
-  agentos_ota_set_status (self, human);
-  agentos_ota_set_progress (self, bar_vis, percent, human);
+  /* SubTask 15.1: target version + size + hardware class (only if target known). */
+  if (self->agentos_ota_target_version_row)
+    {
+      gboolean has_target = (target_version != NULL && *target_version != '\0');
+      gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_target_version_row),
+                              has_target);
+      if (has_target)
+        {
+          g_autofree char *sub = NULL;
+          if (bytes_total > 0)
+            {
+              g_autofree char *size_str = format_size ((guint64) bytes_total);
+              sub = g_strdup_printf ("%s · %s", target_version, size_str);
+            }
+          else
+            sub = g_strdup (target_version);
+          adw_action_row_set_subtitle (self->agentos_ota_target_version_row, sub);
+        }
+    }
 
-  if (apply_state && (g_strcmp0 (apply_state, "completed") == 0
-                      || g_strcmp0 (apply_state, "failed") == 0
-                      || g_strcmp0 (apply_state, "blocked") == 0))
-    terminal = TRUE;
-  if (phase && (g_strcmp0 (phase, "completed") == 0
-                || g_strcmp0 (phase, "failed") == 0
-                || g_strcmp0 (phase, "blocked") == 0))
-    terminal = TRUE;
+  /* SubTask 15.4: previous_version row visible only when committed. */
+  if (self->agentos_ota_previous_version_row)
+    {
+      gboolean show = (g_strcmp0 (phase, "committed") == 0
+                       && previous_version != NULL && *previous_version != '\0');
+      gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_previous_version_row),
+                              show);
+      if (show)
+        adw_action_row_set_subtitle (self->agentos_ota_previous_version_row,
+                                     previous_version);
+    }
+
+  /* SubTask 15.2: progress bar bound to bytes_done / bytes_total.
+   * phase drives the progress text; no fake `while (i++<100) sleep(1)` loops. */
+  if (phase != NULL)
+    {
+      if (g_strcmp0 (phase, "downloading") == 0
+          && bytes_total > 0 && bytes_done >= 0)
+        {
+          progress_frac = (gdouble) bytes_done / (gdouble) bytes_total;
+          bar_visible = TRUE;
+          {
+            g_autofree char *done_str = format_size ((guint64) bytes_done);
+            g_autofree char *total_str = format_size ((guint64) bytes_total);
+            progress_text = g_strdup_printf (_("下载中 %s / %s"),
+                                              done_str, total_str);
+          }
+        }
+      else if (g_strcmp0 (phase, "verifying") == 0
+               || g_strcmp0 (phase, "preflight") == 0
+               || g_strcmp0 (phase, "writing_inactive_slot") == 0
+               || g_strcmp0 (phase, "verifying_inactive_slot") == 0
+               || g_strcmp0 (phase, "snapshotting") == 0
+               || g_strcmp0 (phase, "boot_validating") == 0
+               || g_strcmp0 (phase, "migrating_data") == 0
+               || g_strcmp0 (phase, "health_checking") == 0
+               || g_strcmp0 (phase, "rebooting") == 0
+               || g_strcmp0 (phase, "rollback_pending") == 0)
+        {
+          /* Indeterminate phases: pulse the bar. */
+          bar_visible = TRUE;
+          progress_frac = 0.0;
+          progress_text = g_strdup (phase_to_message (phase));
+        }
+      else if (g_strcmp0 (phase, "ready_to_reboot") == 0)
+        {
+          /* SubTask 15.2: download complete, one reboot to switch. */
+          bar_visible = TRUE;
+          progress_frac = 1.0;
+          progress_text = g_strdup (phase_to_message (phase));
+        }
+      else if (g_strcmp0 (phase, "committed") == 0)
+        {
+          bar_visible = FALSE;
+          progress_frac = 1.0;
+        }
+      else if (g_strcmp0 (phase, "failed") == 0
+               || g_strcmp0 (phase, "rolled_back") == 0)
+        {
+          bar_visible = FALSE;
+          progress_frac = 0.0;
+        }
+      else
+        {
+          bar_visible = FALSE;
+        }
+    }
+
+  if (bar_visible)
+    {
+      if (progress_frac == 0.0)
+        {
+          /* Indeterminate — pulse. */
+          gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_progress_bar), TRUE);
+          if (self->agentos_ota_progress_row)
+            gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_progress_row), TRUE);
+          gtk_progress_bar_pulse (self->agentos_ota_progress_bar);
+          gtk_progress_bar_set_show_text (self->agentos_ota_progress_bar, TRUE);
+          gtk_progress_bar_set_text (self->agentos_ota_progress_bar,
+                                     progress_text ? progress_text : "");
+        }
+      else
+        {
+          agentos_ota_set_progress (self, TRUE, progress_frac,
+                                    progress_text ? progress_text : NULL);
+        }
+    }
+  else
+    {
+      agentos_ota_set_progress (self, FALSE, 0.0, NULL);
+    }
+
+  /* SubTask 15.5: error row + diagnostics button visibility. */
+  agentos_ota_update_error_visibility (self, phase);
+  if (self->agentos_ota_error_row
+      && (g_strcmp0 (phase, "failed") == 0
+          || g_strcmp0 (phase, "rolled_back") == 0
+          || g_strcmp0 (phase, "rollback_pending") == 0))
+    {
+      g_autofree char *err_sub = NULL;
+      const char *code_msg = error_code_to_message (last_error_code);
+      const char *detail = NULL;
+      if (last_error_message != NULL && *last_error_message != '\0')
+        detail = last_error_message;
+      else if (rollback_reason != NULL && *rollback_reason != '\0')
+        detail = rollback_reason;
+      else
+        detail = code_msg;
+      err_sub = g_strdup_printf ("%s — %s", code_msg, detail);
+      adw_action_row_set_subtitle (self->agentos_ota_error_row, err_sub);
+    }
+
+  /* SubTask 15.4: previous version row visibility. */
+  agentos_ota_update_previous_version_visibility (self, phase, previous_version);
+
+  /* SubTask 15.2 + 15.3: status row message is phase-driven, never "升级完成"
+   * before reboot, never "完成" during boot_validating. */
+  human = g_strdup (phase_to_message (phase));
+  agentos_ota_set_status (self, human);
+
+  /* Reboot + cancel button visibility. */
+  agentos_ota_update_reboot_button (self, phase);
+  agentos_ota_update_cancel_button (self, phase);
+
+  /* Apply button styling. */
+  agentos_ota_style_apply_button (self, phase,
+                                  target_version != NULL && *target_version != '\0');
+
+  /* Terminal states stop the busy spinner. */
+  if (phase != NULL
+      && (g_strcmp0 (phase, "committed") == 0
+          || g_strcmp0 (phase, "failed") == 0
+          || g_strcmp0 (phase, "rolled_back") == 0))
+    {
+      terminal = TRUE;
+      self->in_action = FALSE;
+    }
 
   if (terminal)
-    {
-      if (apply_state && g_strcmp0 (apply_state, "completed") == 0)
-        {
-          agentos_ota_set_status (self, _("更新完成"));
-          /* Hide progress shortly after success — not a permanent red CTA */
-          agentos_ota_set_progress (self, FALSE, 100, _("更新完成"));
-          agentos_ota_style_apply_button (self, "completed", "completed", FALSE);
-        }
-      else if (apply_state && g_strcmp0 (apply_state, "blocked") == 0)
-        {
-          agentos_ota_set_status (self, human);
-          agentos_ota_set_progress (self, FALSE, 0, NULL);
-          agentos_ota_style_apply_button (self, "blocked", phase, TRUE);
-        }
-      else
-        {
-          agentos_ota_set_status (self, human && !message_looks_technical (human)
-                                          ? human
-                                          : _("更新未完成"));
-          agentos_ota_set_progress (self, FALSE, 0, NULL);
-          agentos_ota_style_apply_button (self, "failed", phase, TRUE);
-        }
-      set_busy (self, FALSE);
-    }
-
-  return terminal;
+    set_busy (self, FALSE);
+  else if (phase != NULL && self->in_action)
+    set_busy (self, TRUE);
 }
+
+/* ── status polling ─────────────────────────────────────────────────── */
 
 static gboolean
 poll_status_once (gpointer data)
 {
   CcAgentosPanel *self = data;
-  g_autofree char *status_bin = find_helper ("agentos-ota-status");
   g_autoptr(GError) err = NULL;
-  g_autofree char *stdout_buf = NULL;
-  g_autofree char *stderr_buf = NULL;
-  int status = 0;
+  g_autofree char *json = NULL;
 
-  if (status_bin == NULL)
+  if (self->dbus_proxy == NULL)
     {
-      agentos_ota_set_status (self, _("正在更新…"));
-      return G_SOURCE_CONTINUE;
-    }
-
-  if (!g_spawn_command_line_sync (status_bin, &stdout_buf, &stderr_buf, &status, &err))
-    {
-      agentos_ota_set_status (self, _("正在更新…"));
-      return G_SOURCE_CONTINUE;
-    }
-
-  if (stdout_buf && *stdout_buf)
-    {
-      if (apply_status_json (self, stdout_buf))
+      /* Try to (re)connect on first poll or after a disconnect. */
+      g_autoptr(GError) proxy_err = NULL;
+      if (ensure_dbus_proxy (self, &proxy_err) == NULL)
         {
-          self->poll_id = 0;
-          return G_SOURCE_REMOVE;
+          agentos_ota_set_status (self, _("更新服务不可用"));
+          return G_SOURCE_CONTINUE;
         }
+    }
+
+  json = call_method_string_sync (self, "GetStatus", NULL, &err);
+  if (json == NULL)
+    {
+      /* Daemon may be briefly unreachable during restart; keep polling. */
       return G_SOURCE_CONTINUE;
     }
 
-  agentos_ota_set_status (self, _("正在更新…"));
+  apply_update_status (self, json);
   return G_SOURCE_CONTINUE;
 }
 
-/* Idle: refresh panel once when opened (do not leave CONTINUE loop). */
 static gboolean
 poll_status_idle_once (gpointer data)
 {
@@ -486,127 +876,249 @@ static void
 start_poll (CcAgentosPanel *self)
 {
   stop_poll (self);
-  self->poll_id = g_timeout_add_seconds (1, poll_status_once, self);
+  self->poll_id = g_timeout_add_seconds (AGENTOS_STATUS_POLL_SEC,
+                                         poll_status_once, self);
+}
+
+/* ── async D-Bus call completion (Download / Install / RequestReboot /
+ *                              Cancel / Check) ──────────────────────── */
+
+typedef struct
+{
+  CcAgentosPanel *self;
+  char           *method_name;   /* for error messages */
+  char           *expected_phase;/* phase to set while in flight */
+} AsyncCallCtx;
+
+static void
+async_call_ctx_free (AsyncCallCtx *ctx)
+{
+  if (ctx == NULL)
+    return;
+  g_clear_pointer (&ctx->method_name, g_free);
+  g_clear_pointer (&ctx->expected_phase, g_free);
+  g_free (ctx);
 }
 
 static void
-on_helper_done (GObject      *source,
-                GAsyncResult *res,
-                gpointer      user_data)
+on_void_method_done (GObject      *source,
+                     GAsyncResult *res,
+                     gpointer      user_data)
 {
-  CcAgentosPanel *self = user_data;
+  AsyncCallCtx *ctx = user_data;
+  CcAgentosPanel *self = ctx->self;
   g_autoptr(GError) err = NULL;
-  g_autofree char *stdout_buf = NULL;
-  g_autofree char *stderr_buf = NULL;
-  gboolean ok;
-  g_autofree char *status_bin = NULL;
-  g_autofree char *st_out = NULL;
-  g_autofree char *st_err = NULL;
-  int st = 0;
+  g_autoptr(GVariant) reply = NULL;
 
-  ok = g_subprocess_communicate_utf8_finish (G_SUBPROCESS (source), res,
-                                             &stdout_buf, &stderr_buf, &err);
-
-  /* Final status from agentos-ota-status — never raw helper stdout. */
-  status_bin = find_helper ("agentos-ota-status");
-  if (status_bin
-      && g_spawn_command_line_sync (status_bin, &st_out, &st_err, &st, NULL)
-      && st_out && *st_out)
+  reply = g_dbus_proxy_call_finish (G_DBUS_PROXY (source), res, &err);
+  if (reply == NULL)
     {
-      apply_status_json (self, st_out);
-    }
-  else if (!ok)
-    {
-      agentos_ota_set_status (self, _("更新未完成"));
-      agentos_ota_set_progress (self, FALSE, 0, NULL);
-    }
-  else if (g_subprocess_get_successful (G_SUBPROCESS (source)))
-    {
-      agentos_ota_set_status (self, _("更新完成"));
-      agentos_ota_set_progress (self, FALSE, 100, _("更新完成"));
-      agentos_ota_style_apply_button (self, "completed", "completed", FALSE);
+      g_autofree char *msg = NULL;
+      g_autofree char *err_msg = err ? g_strdup (err->message) : g_strdup ("unknown");
+      msg = g_strdup_printf (_("操作失败：%s"), err_msg);
+      agentos_ota_set_status (self, msg);
+      /* Refresh status from the daemon so the UI reflects the failure phase. */
+      poll_status_once (self);
     }
   else
     {
-      if (stdout_buf && strstr (stdout_buf, "privilege_required"))
-        agentos_ota_set_status (self, _("需要管理员权限"));
-      else if (stdout_buf && strstr (stdout_buf, "human_message"))
-        {
-          g_autofree char *hm = json_extract_string (stdout_buf, "human_message");
-          if (hm && !message_looks_technical (hm))
-            agentos_ota_set_status (self, hm);
-          else
-            agentos_ota_set_status (self, _("更新未完成"));
-        }
-      else
-        agentos_ota_set_status (self, _("更新未完成"));
-      agentos_ota_set_progress (self, FALSE, 0, NULL);
-      agentos_ota_style_apply_button (self, "failed", "failed", TRUE);
+      /* Method succeeded — refresh status immediately to pick up the new phase. */
+      poll_status_once (self);
     }
 
+  /* For Download/Install the daemon keeps running the operation in the
+   * background after the D-Bus call returns; the poll loop will track
+   * progress until a terminal phase is reached. */
+  self->in_action = FALSE;
   set_busy (self, FALSE);
-  stop_poll (self);
-  g_clear_object (&self->running);
-  (void) err;
-  (void) stderr_buf;
+  async_call_ctx_free (ctx);
 }
 
 static void
-spawn_helper (CcAgentosPanel *self,
-              const char     *helper_name,
-              const char     *busy_msg)
+on_check_done (GObject      *source,
+               GAsyncResult *res,
+               gpointer      user_data)
 {
-  g_autofree char *bin = find_helper (helper_name);
+  AsyncCallCtx *ctx = user_data;
+  CcAgentosPanel *self = ctx->self;
   g_autoptr(GError) err = NULL;
-  g_autoptr(GSubprocessLauncher) launcher = NULL;
-  GSubprocess *proc;
+  g_autoptr(GVariant) reply = NULL;
+  g_autoptr(GVariant) child = NULL;
+  g_autofree char *json_str = NULL;
 
-  if (bin == NULL)
+  reply = g_dbus_proxy_call_finish (G_DBUS_PROXY (source), res, &err);
+  if (reply == NULL)
     {
-      agentos_ota_set_status (self, _("暂时无法更新"));
-      return;
-    }
-
-  agentos_ota_set_status (self, busy_msg);
-  if (g_strcmp0 (helper_name, "agentos-ota-apply") == 0)
-    agentos_ota_set_progress (self, TRUE, 5, busy_msg);
-  set_busy (self, TRUE);
-
-  launcher = g_subprocess_launcher_new (G_SUBPROCESS_FLAGS_STDOUT_PIPE
-                                        | G_SUBPROCESS_FLAGS_STDERR_PIPE);
-  g_subprocess_launcher_setenv (launcher, "PATH",
-                                "/usr/local/bin:/usr/bin:/bin", TRUE);
-  g_subprocess_launcher_setenv (launcher, "AGENTX_HOME",
-                                g_getenv ("AGENTX_HOME") ? g_getenv ("AGENTX_HOME") : "/opt/agentx",
-                                TRUE);
-  g_subprocess_launcher_setenv (launcher, "AGENTOS_OTA_PROGRESS",
-                                "/tmp/agentos-ota-progress.json", TRUE);
-  if (g_getenv ("DISPLAY"))
-    g_subprocess_launcher_setenv (launcher, "DISPLAY", g_getenv ("DISPLAY"), TRUE);
-  if (g_getenv ("WAYLAND_DISPLAY"))
-    g_subprocess_launcher_setenv (launcher, "WAYLAND_DISPLAY", g_getenv ("WAYLAND_DISPLAY"), TRUE);
-  if (g_getenv ("XAUTHORITY"))
-    g_subprocess_launcher_setenv (launcher, "XAUTHORITY", g_getenv ("XAUTHORITY"), TRUE);
-  if (g_getenv ("DBUS_SESSION_BUS_ADDRESS"))
-    g_subprocess_launcher_setenv (launcher, "DBUS_SESSION_BUS_ADDRESS",
-                                  g_getenv ("DBUS_SESSION_BUS_ADDRESS"), TRUE);
-  if (g_getenv ("XDG_RUNTIME_DIR"))
-    g_subprocess_launcher_setenv (launcher, "XDG_RUNTIME_DIR",
-                                  g_getenv ("XDG_RUNTIME_DIR"), TRUE);
-
-  proc = g_subprocess_launcher_spawn (launcher, &err, bin, NULL);
-  if (proc == NULL)
-    {
-      agentos_ota_set_status (self, _("暂时无法更新"));
-      agentos_ota_set_progress (self, FALSE, 0, NULL);
+      g_autofree char *err_msg = err ? g_strdup (err->message) : g_strdup ("unknown");
+      g_autofree char *msg = g_strdup_printf (_("检查更新失败：%s"), err_msg);
+      agentos_ota_set_status (self, msg);
+      self->in_action = FALSE;
       set_busy (self, FALSE);
+      async_call_ctx_free (ctx);
       return;
     }
 
-  g_clear_object (&self->running);
-  self->running = proc;
-  start_poll (self);
-  g_subprocess_communicate_utf8_async (proc, NULL, NULL, on_helper_done, self);
+  child = g_variant_get_child_value (reply, 0);
+  if (child == NULL)
+    {
+      agentos_ota_set_status (self, _("检查更新失败：空响应"));
+      self->in_action = FALSE;
+      set_busy (self, FALSE);
+      async_call_ctx_free (ctx);
+      return;
+    }
+
+  json_str = g_variant_dup_string (child, NULL);
+
+  /* UpdateInfo JSON. Show target version, size, release notes, hardware_class. */
+  if (self->agentos_ota_target_version_row)
+    {
+      g_autofree char *ver = json_extract_string (json_str, "version");
+      g_autofree char *hw = json_extract_string (json_str, "hardware_class");
+      gint64 size = json_extract_int64 (json_str, "size_bytes", 0);
+      g_autofree char *sub = NULL;
+      gboolean has_target = (ver != NULL && *ver != '\0');
+      gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_target_version_row),
+                              has_target);
+      if (has_target)
+        {
+          if (size > 0 && hw != NULL && *hw != '\0')
+            {
+              g_autofree char *size_str = format_size ((guint64) size);
+              sub = g_strdup_printf ("%s · %s · %s", ver, size_str, hw);
+            }
+          else if (size > 0)
+            {
+              g_autofree char *size_str = format_size ((guint64) size);
+              sub = g_strdup_printf ("%s · %s", ver, size_str);
+            }
+          else
+            sub = g_strdup (ver);
+          adw_action_row_set_subtitle (self->agentos_ota_target_version_row, sub);
+        }
+    }
+
+  if (self->agentos_ota_release_notes_row)
+    {
+      g_autofree char *notes = json_extract_string (json_str, "release_notes");
+      gboolean has_notes = (notes != NULL && *notes != '\0');
+      gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_release_notes_row),
+                              has_notes);
+      if (has_notes)
+        adw_action_row_set_subtitle (self->agentos_ota_release_notes_row, notes);
+    }
+
+  /* If a target version is present, the daemon's GetStatus will reflect
+   * `update_available` phase; refresh once to sync. */
+  poll_status_once (self);
+
+  self->in_action = FALSE;
+  set_busy (self, FALSE);
+  async_call_ctx_free (ctx);
+}
+
+static void
+on_get_failure_report_done (GObject      *source,
+                             GAsyncResult *res,
+                             gpointer      user_data)
+{
+  AsyncCallCtx *ctx = user_data;
+  CcAgentosPanel *self = ctx->self;
+  g_autoptr(GError) err = NULL;
+  g_autoptr(GVariant) reply = NULL;
+  g_autoptr(GVariant) child = NULL;
+  g_autofree char *json_str = NULL;
+  g_autofree char *report_id = NULL;
+  g_autofree char *err_code = NULL;
+  g_autofree char *err_msg = NULL;
+  g_autofree char *details = NULL;
+  g_autofree char *phase = NULL;
+  g_autofree char *timestamp = NULL;
+  GtkWindow *toplevel = NULL;
+  GtkWidget *dialog = NULL;
+  GtkMessageType msg_type = GTK_MESSAGE_INFO;
+
+  reply = g_dbus_proxy_call_finish (G_DBUS_PROXY (source), res, &err);
+  if (reply == NULL)
+    {
+      g_autofree char *err_text = err ? g_strdup (err->message) : g_strdup ("unknown");
+      g_autofree char *msg = g_strdup_printf (_("导出诊断包失败：%s"), err_text);
+      agentos_ota_set_status (self, msg);
+      self->in_action = FALSE;
+      set_busy (self, FALSE);
+      async_call_ctx_free (ctx);
+      return;
+    }
+
+  child = g_variant_get_child_value (reply, 0);
+  if (child == NULL)
+    {
+      agentos_ota_set_status (self, _("导出诊断包失败：空响应"));
+      self->in_action = FALSE;
+      set_busy (self, FALSE);
+      async_call_ctx_free (ctx);
+      return;
+    }
+
+  json_str = g_variant_dup_string (child, NULL);
+
+  report_id = json_extract_string (json_str, "id");
+  err_code = json_extract_string (json_str, "error_code");
+  err_msg = json_extract_string (json_str, "error_message");
+  details = json_extract_string (json_str, "details");
+  phase = json_extract_string (json_str, "phase");
+  timestamp = json_extract_string (json_str, "timestamp");
+
+  /* SubTask 15.5: display the diagnostic report path / details to the user.
+   * The FailureReport `details` field carries the path or extended diagnostics
+   * from the daemon — we surface it verbatim (the daemon already scrubs
+   * secrets per the脱敏 contract). */
+  toplevel = GTK_WINDOW (gtk_widget_get_root (GTK_WIDGET (self)));
+  if (toplevel == NULL)
+    {
+      agentos_ota_set_status (self, details && *details ? details
+                                                  : _("诊断报告已生成"));
+      self->in_action = FALSE;
+      set_busy (self, FALSE);
+      async_call_ctx_free (ctx);
+      return;
+    }
+
+  dialog = gtk_message_dialog_new (toplevel,
+                                   GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+                                   msg_type,
+                                   GTK_BUTTONS_CLOSE,
+                                   "%s", _("诊断报告"));
+
+  {
+    g_autoptr(GString) body = g_string_new (NULL);
+    g_string_append_printf (body, _("更新 ID：%s\n"),
+                            report_id ? report_id : "—");
+    if (phase != NULL)
+      g_string_append_printf (body, _("阶段：%s\n"), phase);
+    if (err_code != NULL)
+      g_string_append_printf (body, _("错误码：%s (%s)\n"),
+                              err_code, error_code_to_message (err_code));
+    if (err_msg != NULL && *err_msg != '\0')
+      g_string_append_printf (body, _("错误信息：%s\n"), err_msg);
+    if (timestamp != NULL)
+      g_string_append_printf (body, _("时间：%s\n"), timestamp);
+    if (details != NULL && *details != '\0')
+      {
+        g_string_append_c (body, '\n');
+        g_string_append (body, details);
+      }
+    gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
+                                              "%s", body->str);
+  }
+
+  gtk_window_present (GTK_WINDOW (dialog));
+  g_signal_connect (dialog, "response",
+                    G_CALLBACK (gtk_window_destroy), NULL);
+
+  self->in_action = FALSE;
+  set_busy (self, FALSE);
+  async_call_ctx_free (ctx);
 }
 
 /* ── template callbacks ──────────────────────────────────────────────── */
@@ -614,13 +1126,176 @@ spawn_helper (CcAgentosPanel *self,
 static void
 on_agentos_ota_check_clicked (CcAgentosPanel *self)
 {
-  spawn_helper (self, "agentos-ota-check", _("正在检查更新…"));
+  GDBusProxy *proxy = NULL;
+  g_autoptr(GError) err = NULL;
+  AsyncCallCtx *ctx = NULL;
+
+  proxy = ensure_dbus_proxy (self, &err);
+  if (proxy == NULL)
+    {
+      g_autofree char *msg = g_strdup_printf (_("无法连接到更新服务：%s"),
+                                              err ? err->message : _("未知"));
+      agentos_ota_set_status (self, msg);
+      return;
+    }
+
+  self->in_action = TRUE;
+  set_busy (self, TRUE);
+  agentos_ota_set_status (self, _("正在检查更新…"));
+
+  ctx = g_new0 (AsyncCallCtx, 1);
+  ctx->self = self;
+  ctx->method_name = g_strdup ("Check");
+  ctx->expected_phase = g_strdup ("checking");
+
+  g_dbus_proxy_call (proxy, "Check",
+                     g_variant_new ("(s)", ""),
+                     G_DBUS_CALL_FLAGS_NONE, -1, NULL,
+                     on_check_done, ctx);
 }
 
 static void
 on_agentos_ota_apply_clicked (CcAgentosPanel *self)
 {
-  spawn_helper (self, "agentos-ota-apply", _("正在准备更新…"));
+  /* SubTask 15.2: download + install via D-Bus. The daemon drives the actual
+   * state machine; the panel polls GetStatus for real progress.
+   * NO sudo/pkexec/sh, NO fake progress loop. */
+  GDBusProxy *proxy = NULL;
+  g_autoptr(GError) err = NULL;
+  AsyncCallCtx *ctx = NULL;
+
+  proxy = ensure_dbus_proxy (self, &err);
+  if (proxy == NULL)
+    {
+      g_autofree char *msg = g_strdup_printf (_("无法连接到更新服务：%s"),
+                                              err ? err->message : _("未知"));
+      agentos_ota_set_status (self, msg);
+      return;
+    }
+
+  self->in_action = TRUE;
+  set_busy (self, TRUE);
+  agentos_ota_set_status (self, _("正在下载更新…"));
+  agentos_ota_set_progress (self, TRUE, 0.0, _("正在下载更新…"));
+
+  /* Trigger Download via D-Bus; the daemon handles verify+preflight+install
+   * in sequence as part of the install pipeline. The poll loop picks up the
+   * phase transitions (downloading → verifying → preflight →
+   * writing_inactive_slot → verifying_inactive_slot → ready_to_reboot). */
+  ctx = g_new0 (AsyncCallCtx, 1);
+  ctx->self = self;
+  ctx->method_name = g_strdup ("Download");
+  ctx->expected_phase = g_strdup ("downloading");
+
+  g_dbus_proxy_call (proxy, "Download",
+                     g_variant_new ("(s)", ""),
+                     G_DBUS_CALL_FLAGS_NONE, -1, NULL,
+                     on_void_method_done, ctx);
+
+  start_poll (self);
+}
+
+static void
+on_agentos_ota_reboot_clicked (CcAgentosPanel *self)
+{
+  /* SubTask 15.2: only valid at ready_to_reboot. Triggers RequestReboot via
+   * D-Bus; the daemon coordinates with systemd to reboot into the new slot.
+   * After reboot, the panel will show "正在验证系统..." (boot_validating). */
+  GDBusProxy *proxy = NULL;
+  g_autoptr(GError) err = NULL;
+  AsyncCallCtx *ctx = NULL;
+
+  proxy = ensure_dbus_proxy (self, &err);
+  if (proxy == NULL)
+    {
+      g_autofree char *msg = g_strdup_printf (_("无法连接到更新服务：%s"),
+                                              err ? err->message : _("未知"));
+      agentos_ota_set_status (self, msg);
+      return;
+    }
+
+  self->in_action = TRUE;
+  set_busy (self, TRUE);
+  agentos_ota_set_status (self, _("正在请求重启…"));
+
+  ctx = g_new0 (AsyncCallCtx, 1);
+  ctx->self = self;
+  ctx->method_name = g_strdup ("RequestReboot");
+  ctx->expected_phase = g_strdup ("rebooting");
+
+  g_dbus_proxy_call (proxy, "RequestReboot",
+                     g_variant_new ("()"),
+                     G_DBUS_CALL_FLAGS_NONE, -1, NULL,
+                     on_void_method_done, ctx);
+}
+
+static void
+on_agentos_ota_cancel_clicked (CcAgentosPanel *self)
+{
+  /* Cancel is only valid during the download phase. */
+  GDBusProxy *proxy = NULL;
+  g_autoptr(GError) err = NULL;
+  AsyncCallCtx *ctx = NULL;
+
+  proxy = ensure_dbus_proxy (self, &err);
+  if (proxy == NULL)
+    {
+      g_autofree char *msg = g_strdup_printf (_("无法连接到更新服务：%s"),
+                                              err ? err->message : _("未知"));
+      agentos_ota_set_status (self, msg);
+      return;
+    }
+
+  self->in_action = TRUE;
+  set_busy (self, TRUE);
+  agentos_ota_set_status (self, _("正在取消…"));
+
+  ctx = g_new0 (AsyncCallCtx, 1);
+  ctx->self = self;
+  ctx->method_name = g_strdup ("Cancel");
+  ctx->expected_phase = g_strdup ("idle");
+
+  g_dbus_proxy_call (proxy, "Cancel",
+                     g_variant_new ("()"),
+                     G_DBUS_CALL_FLAGS_NONE, -1, NULL,
+                     on_void_method_done, ctx);
+}
+
+static void
+on_agentos_ota_diagnostics_clicked (CcAgentosPanel *self)
+{
+  /* SubTask 15.5: export diagnostics via D-Bus GetFailureReport(id).
+   * The id comes from the last status query (or "latest" if unknown).
+   * The daemon already scrubs secrets per the 脱敏 contract; we just display
+   * the report (which includes a path/details field). NO shell spawn. */
+  GDBusProxy *proxy = NULL;
+  g_autoptr(GError) err = NULL;
+  AsyncCallCtx *ctx = NULL;
+  const char *id = NULL;
+
+  proxy = ensure_dbus_proxy (self, &err);
+  if (proxy == NULL)
+    {
+      g_autofree char *msg = g_strdup_printf (_("无法连接到更新服务：%s"),
+                                              err ? err->message : _("未知"));
+      agentos_ota_set_status (self, msg);
+      return;
+    }
+
+  id = self->last_update_id ? self->last_update_id : "latest";
+
+  self->in_action = TRUE;
+  set_busy (self, TRUE);
+  agentos_ota_set_status (self, _("正在导出诊断包…"));
+
+  ctx = g_new0 (AsyncCallCtx, 1);
+  ctx->self = self;
+  ctx->method_name = g_strdup ("GetFailureReport");
+
+  g_dbus_proxy_call (proxy, "GetFailureReport",
+                     g_variant_new ("(s)", id),
+                     G_DBUS_CALL_FLAGS_NONE, -1, NULL,
+                     on_get_failure_report_done, ctx);
 }
 
 /* ── GObject ─────────────────────────────────────────────────────────── */
@@ -631,7 +1306,8 @@ cc_agentos_panel_dispose (GObject *object)
   CcAgentosPanel *self = CC_AGENTOS_PANEL (object);
 
   stop_poll (self);
-  g_clear_object (&self->running);
+  g_clear_pointer (&self->last_update_id, g_free);
+  g_clear_object (&self->dbus_proxy);
   gtk_widget_dispose_template (GTK_WIDGET (self), CC_TYPE_AGENTOS_PANEL);
 
   G_OBJECT_CLASS (cc_agentos_panel_parent_class)->dispose (object);
@@ -652,11 +1328,22 @@ cc_agentos_panel_class_init (CcAgentosPanelClass *klass)
   gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_status_row);
   gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_progress_row);
   gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_progress_bar);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_current_version_row);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_target_version_row);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_release_notes_row);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_previous_version_row);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_error_row);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_diagnostics_button);
   gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_check_button);
   gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_apply_button);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_reboot_button);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_cancel_button);
 
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_check_clicked);
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_apply_clicked);
+  gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_reboot_clicked);
+  gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_cancel_clicked);
+  gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_diagnostics_clicked);
 }
 
 static void
@@ -664,8 +1351,27 @@ cc_agentos_panel_init (CcAgentosPanel *self)
 {
   g_resources_register (cc_agentos_get_resource ());
   gtk_widget_init_template (GTK_WIDGET (self));
+
   agentos_ota_set_status (self, _("空闲"));
-  agentos_ota_set_progress (self, FALSE, 0, NULL);
-  agentos_ota_style_apply_button (self, "idle", "idle", FALSE);
+  agentos_ota_set_progress (self, FALSE, 0.0, NULL);
+  agentos_ota_style_apply_button (self, "idle", FALSE);
+
+  /* New rows default to hidden until status populates them. */
+  if (self->agentos_ota_target_version_row)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_target_version_row), FALSE);
+  if (self->agentos_ota_release_notes_row)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_release_notes_row), FALSE);
+  if (self->agentos_ota_previous_version_row)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_previous_version_row), FALSE);
+  if (self->agentos_ota_error_row)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_error_row), FALSE);
+  if (self->agentos_ota_diagnostics_button)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_diagnostics_button), FALSE);
+  if (self->agentos_ota_reboot_button)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_reboot_button), FALSE);
+  if (self->agentos_ota_cancel_button)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_cancel_button), FALSE);
+
+  /* Try to connect to agentos-updated on first show; refresh status once. */
   g_idle_add (poll_status_idle_once, self);
 }

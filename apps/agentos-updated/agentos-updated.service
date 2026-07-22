@@ -1,0 +1,28 @@
+[Unit]
+Description=AgentOS X OTA Update Daemon
+Documentation=https://aiagentnet.cloud
+After=systemd-udevd.service dbus.service
+Wants=rauc.service
+After=rauc.service
+
+[Service]
+Type=dbus
+BusName=cloud.aiagentnet.UpdateManager
+ExecStart=/usr/local/bin/agentos-updated
+Restart=on-failure
+RestartSec=5
+User=root
+
+# State and cache directories are created by the daemon itself.
+StateDirectory=agentos-update
+CacheDirectory=agentos-update/downloads
+
+# Security hardening.
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/agentos-update /var/cache/agentos-update
+NoNewPrivileges=true
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

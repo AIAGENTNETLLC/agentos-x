@@ -1,0 +1,120 @@
+# AgentOS X Shell Pool Manifest
+# 入池脚本必须满足 shell 池基座契约（见 spec.md "shell 池基座契约" Requirement）
+# 池外脚本视为 unsupported drift
+#
+# 契约要点：
+#   1. 池内脚本 MUST 在顶部 source `deploy/lib/agentos-common.sh`
+#   2. 池内脚本 MUST 使用 `set -euo pipefail`（由 agentos-common.sh 强制）
+#   3. 池内脚本退出码 MUST 对齐 AGENTOS_EXIT_* 常量（见 agentos-common.sh）
+#   4. 池内脚本 MUST 通过 agentos_log_* 输出结构化日志
+#   5. 池内脚本 MUST NOT 硬编码路径/版本/分区大小，须走 profile / composition.lock.json
+#   6. digest 字段在脚本创建后由 sha256 计算回填；空 digest 表示尚未入池固化
+#   7. [[excluded]] 段标记池外 legacy/REMOVED 脚本，新发通道不得调用
+
+[meta]
+version = "1"
+description = "AgentOS X 基础设施 shell 脚本受控集合"
+
+# 以下脚本为预计入池项（实现时创建后回填 digest）
+# digest 字段在脚本创建后由 sha256 计算填入
+
+[[scripts]]
+name = "system-compose-entry"
+path = "deploy/system-compose/compose-rootfs.sh"
+role = "composer-entry"
+digest = ""  # 待创建后回填
+
+[[scripts]]
+name = "desktop-install-to-disk"
+path = "deploy/desktop-image/install-to-disk.sh"
+role = "installer"
+digest = ""  # 待 A/B 改造后回填
+
+[[scripts]]
+name = "server-install-to-disk"
+path = "deploy/server-image/install-to-disk.sh"
+role = "installer"
+digest = ""  # 待 A/B 改造后回填
+
+[[scripts]]
+name = "rauc-system-conf-gen"
+path = "deploy/rauc/generate-system-conf.sh"
+role = "rauc-config"
+digest = ""  # 待创建后回填
+
+[[scripts]]
+name = "recovery-entry"
+path = "deploy/recovery/recovery-entry.sh"
+role = "recovery"
+digest = ""  # 待创建后回填
+
+[[scripts]]
+name = "migration-runner-entry"
+path = "deploy/migration/run-migration.sh"
+role = "migration"
+digest = ""  # 待创建后回填
+
+[[scripts]]
+name = "edition-transition-server-to-desktop"
+path = "deploy/edition-transition/server-to-desktop.sh"
+role = "edition-transition"
+digest = ""  # 待创建后回填
+
+# 阶段八：Legacy 单槽设备一次性迁移工具链（Task 18）
+[[scripts]]
+name = "legacy-preflight"
+path = "deploy/legacy-migration/preflight-legacy.sh"
+role = "migration"
+digest = ""  # 待创建后回填
+
+[[scripts]]
+name = "legacy-export-manifest"
+path = "deploy/legacy-migration/export-manifest.sh"
+role = "migration"
+digest = ""  # 待创建后回填
+
+[[scripts]]
+name = "legacy-verify-backup"
+path = "deploy/legacy-migration/verify-backup.sh"
+role = "migration"
+digest = ""  # 待创建后回填
+
+[[scripts]]
+name = "legacy-reinstall-with-ab-iso"
+path = "deploy/legacy-migration/reinstall-with-ab-iso.sh"
+role = "migration"
+digest = ""  # 待创建后回填
+
+[[scripts]]
+name = "legacy-verify-first-boot"
+path = "deploy/legacy-migration/verify-first-boot.sh"
+role = "migration"
+digest = ""  # 待创建后回填
+
+[[scripts]]
+name = "legacy-import-supported-data"
+path = "deploy/legacy-migration/import-supported-data.sh"
+role = "migration"
+digest = ""  # 待创建后回填
+
+[[scripts]]
+name = "legacy-establish-baseline"
+path = "deploy/legacy-migration/establish-baseline.sh"
+role = "migration"
+digest = ""  # 待创建后回填
+
+# 以下脚本明确标记为池外 legacy/REMOVED
+[[excluded]]
+name = "build_runtime_ui_ota"
+path = "deploy/ota/build_runtime_ui_ota.sh"
+reason = "legacy tar OTA 打包入口，A/B 通道就绪后冻结新发"
+
+[[excluded]]
+name = "apply-ota-package-into-rootfs"
+path = "deploy/desktop-image/apply-ota-package-into-rootfs.sh"
+reason = "实验室解包，正式 ISO 烤盘已禁用，仅 legacy 通道"
+
+[[excluded]]
+name = "ota-apply"
+path = "AgentOS-Sources/components/ui/settings-panel-system-ota/bin/ota-apply.sh"
+reason = "UI spawn shell helper，改为 D-Bus 调用 agentos-updated"

@@ -1,0 +1,97 @@
+{
+  "schema": "agentos.edition_profile/v1",
+  "edition": "desktop",
+  "min_disk_gb": 80,
+  "partitions": {
+    "bios_boot": {
+      "size_mib": 2,
+      "type_code": "ef02",
+      "filesystem": "none",
+      "purpose": "BIOS legacy boot grubEmbed (non-EFI hardware fallback)"
+    },
+    "esp": {
+      "size_mib": 1024,
+      "type_code": "ef00",
+      "filesystem": "vfat",
+      "label": "ESP",
+      "mountpoint": "/boot/efi",
+      "purpose": "signed EFI bootloader + GRUB core (minimal boot manager only)"
+    },
+    "rootfs_a": {
+      "size_mib": 32768,
+      "type_code": "8300",
+      "filesystem": "ext4",
+      "label": "agentos-root-a",
+      "bootname": "A",
+      "purpose": "active rootfs slot A (kernel + initramfs + modules in /boot)"
+    },
+    "rootfs_b": {
+      "size_mib": 32768,
+      "type_code": "8300",
+      "filesystem": "ext4",
+      "label": "agentos-root-b",
+      "bootname": "B",
+      "purpose": "inactive rootfs slot B (symmetric to A)"
+    },
+    "recovery": {
+      "size_mib": 6144,
+      "type_code": "8300",
+      "filesystem": "squashfs",
+      "label": "agentos-recovery",
+      "purpose": "signed minimal recovery environment"
+    },
+    "data": {
+      "size_mib": 0,
+      "type_code": "8300",
+      "filesystem": "btrfs",
+      "label": "agentos-data",
+      "mountpoint": "/data",
+      "subvolumes": [
+        "@home",
+        "@postgres",
+        "@agentos-state",
+        "@etc-local",
+        "@secrets",
+        "@agpk",
+        "@logs",
+        "@snapshots"
+      ],
+      "purpose": "shared persistent data across A/B slots"
+    }
+  },
+  "bootloader": {
+    "type": "grub",
+    "efi_bootloader_id": "AgentOS",
+    "efi_filename_pattern": "agentos-x-v${version}.efi",
+    "grubenv_slot_switching": true,
+    "boot_attempts_default": 3,
+    "boot_timeout_sec": 5
+  },
+  "services": {
+    "enabled": [
+      "agentos-updated",
+      "agentos-boot-commit",
+      "display-manager",
+      "agentx-pg-init"
+    ],
+    "disabled": [
+      "sshd-unattended"
+    ]
+  },
+  "health_gates": [
+    "boot",
+    "kernel",
+    "driver",
+    "firmware",
+    "rootfs",
+    "systemd",
+    "data",
+    "agentx",
+    "security",
+    "update",
+    "desktop_display",
+    "desktop_control_center",
+    "desktop_system_ui",
+    "desktop_talk_im"
+  ]
+}
