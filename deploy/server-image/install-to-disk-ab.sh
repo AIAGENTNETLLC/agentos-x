@@ -282,6 +282,10 @@ agentos_log_ok "install_to_disk_ab_write_rootfs" "rootfs_a written src_size=${RO
 TARGET=/mnt/agentos-target
 agentos_mount_slot "${P_ROOTFS_A}" "${TARGET}"
 
+# 修复 /tmp 权限（1777 sticky bit，X Wayland / D-Bus 套接字必需）
+# rootfs image 烤入时 /tmp 权限可能不正确（755），A/B 装盘器必须显式修正
+chmod 1777 "${TARGET}/tmp"
+
 mkdir -p "${TARGET}/boot"
 install -D -m 644 "${BOOT_ARTIFACTS}/vmlinuz-${KVER}" "${TARGET}/boot/vmlinuz-${KVER}"
 install -D -m 644 "${BOOT_ARTIFACTS}/initrd.img-${KVER}" "${TARGET}/boot/initrd.img-${KVER}"
@@ -408,12 +412,17 @@ agentos_log_ok "install_to_disk_ab_grubcfg" "grub.cfg written (Server A/B + reco
 # ── 8. fstab ─────────────────────────────────────────────────────────────────
 cat > "${TARGET}/etc/fstab" <<FSTAB
 # AgentOS X Server A/B（install-to-disk-ab 生成）
-UUID=${ROOTFS_A_UUID}  /            ext4   errors=remount-ro,ro         0 1
+UUID=${ROOTFS_A_UUID}  /            ext4   errors=remount-ro,rw         0 1
 UUID=${ESP_UUID}       /boot/efi    vfat   umask=0077                   0 2
-UUID=${DATA_UUID}      /data        btrfs  defaults,noatime,subvol=@root 0 0
+UUID=${DATA_UUID}      /data        btrfs  defaults,noatime             0 0
+UUID=${DATA_UUID}      /home        btrfs  defaults,noatime,subvol=@home 0 0
+UUID=${DATA_UUID}      /etc/agentos-local  btrfs  defaults,noatime,subvol=@etc-local 0 0
+UUID=${DATA_UUID}      /var/log/agentos  btrfs  defaults,noatime,subvol=@logs 0 0
+UUID=${DATA_UUID}      /var/lib/agentos-state  btrfs  defaults,noatime,subvol=@agentos-state 0 0
+UUID=${DATA_UUID}      /var/lib/postgresql  btrfs  defaults,noatime,subvol=@postgres 0 0
 FSTAB
 agentos_log_ok "install_to_disk_ab_fstab" \
-    "root_a=${ROOTFS_A_UUID} esp=${ESP_UUID} data=${DATA_UUID}"
+    "root_a=${ROOTFS_A_UUID} esp=${ESP_UUID} data=${DATA_UUID} (rw + 6 subvols)"
 
 # ── 9. Server 服务启用（SSH + AgentX API · 健康门禁）──────────────────────────
 # 标记服务启用清单到 rootfs（systemd enable 在首次启动由 firstboot/agentos-boot-commit 完成）
@@ -449,6 +458,20 @@ for sv in "${DATA_SUBVOLUMES[@]}"; do
     fi
 done
 agentos_log_ok "install_to_disk_ab_btrfs" "subvolumes: ${DATA_SUBVOLUMES[*]}"
+
+# 迁移 rootfs 的 /home/agentx 到 @home 子卷（若存在）
+# rootfs image 内 useradd -m 可能已创建 /home/agentx，但 fstab 会把 @home 挂载到 /home
+# 若不迁移，空的 @home 会覆盖 rootfs 的 /home/agentx
+if [[ -d "${TARGET}/home/agentx" && -d "${DATA_MNT}/@home" ]]; then
+    agentos_log_info "install_to_disk_ab_home_migrate" \
+        "migrating ${TARGET}/home/agentx → ${DATA_MNT}/@home/agentx"
+    cp -a "${TARGET}/home/agentx" "${DATA_MNT}/@home/"
+    chown -R 1000:1000 "${DATA_MNT}/@home/agentx"
+    rm -rf "${TARGET}/home/agentx"
+    agentos_log_ok "install_to_disk_ab_home_migrate" \
+        "home migrated to @home subvolume"
+fi
+
 agentos_umount_slot "${DATA_MNT}"
 
 # ── 11. 收尾 ──────────────────────────────────────────────────────────────────
