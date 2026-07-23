@@ -12,10 +12,18 @@ OVER="$ROOT/overlay"
 mkdir -p "$UPSTREAM/panels/agentos"
 rsync -a "$OVER/panels/agentos/" "$UPSTREAM/panels/agentos/"
 
-# System panel UI (OTA embed) — overwrite with recovered AgentOS version
-if [ -f "$OVER/panels/system/cc-system-panel.ui" ]; then
-  install -m 644 "$OVER/panels/system/cc-system-panel.ui" \
-    "$UPSTREAM/panels/system/cc-system-panel.ui"
+# DO NOT overwrite cc-system-panel.ui — the overlay .ui was designed for the
+# custom cc-system-panel.c (CcListRow + on_page_activated + OTA stubs), which
+# is now DISABLED. Mixing overlay .ui with upstream .c causes template bind
+# failures (widget type mismatch → NULL → buttons silent no-response).
+# OTA UI lives entirely in cc-agentos-panel.{c,ui} (D-Bus, no shell spawn).
+# Keep both cc-system-panel.c AND cc-system-panel.ui as upstream GNOME 46.
+echo "==> keep panels/system/cc-system-panel.ui as upstream (OTA = cc-agentos-panel only)"
+if false; then :
+# if [ -f "$OVER/panels/system/cc-system-panel.ui" ]; then
+#   install -m 644 "$OVER/panels/system/cc-system-panel.ui" \
+#     "$UPSTREAM/panels/system/cc-system-panel.ui"
+# fi
 fi
 
 # Ensure panels meson lists agentos — best-effort append if missing
@@ -32,8 +40,5 @@ if [ -f "$UPSTREAM/panels/meson.build" ]; then
 fi
 
 echo "OK overlay applied -> $UPSTREAM"
-echo "Manual still required:"
-echo "  - shell/cc-window.c: do not remap agentos into system (patches/0001-…)"
-echo "  - panels/system/cc-system-panel.c: wire OTA handlers (patches/0002-…)"
-echo "  - binary name / prefix install to /opt/agentos-control-center"
-echo "Build only from this git tree; never edit live /opt on 宇 as source of truth."
+echo " OTA = cc-agentos-panel (D-Bus, native GTK4, no web shell)"
+echo " system panel = upstream GNOME 46 (.c + .ui untouched)"
