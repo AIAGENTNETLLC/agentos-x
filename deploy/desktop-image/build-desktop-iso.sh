@@ -574,6 +574,35 @@ User=root
 SystemdService=agentos-updated.service
 EOF
 
+# D-Bus 策略文件：允许 root own 服务名 + agentx 桌面用户调用 agentos-updated 的方法
+# 缺失此文件会导致：
+#   1. agentos-updated 服务无法启动（不能 own 服务名）
+#   2. GNOME 控制中心 OTA 面板按钮全部失效（D-Bus 默认拒绝非 root 用户调用 root 服务）
+sudo mkdir -p "$WORK_DIR/rootfs/usr/share/dbus-1/system.d"
+sudo tee "$WORK_DIR/rootfs/usr/share/dbus-1/system.d/cloud.aiagentnet.UpdateManager.conf" >/dev/null <<'EOF'
+<!DOCTYPE busconfig PUBLIC
+ "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <policy user="root">
+    <allow own="cloud.aiagentnet.UpdateManager"/>
+  </policy>
+  <policy user="agentx">
+    <allow send_destination="cloud.aiagentnet.UpdateManager"/>
+    <allow send_destination="cloud.aiagentnet.UpdateManager"
+           send_interface="cloud.aiagentnet.UpdateManager"/>
+    <allow send_destination="cloud.aiagentnet.UpdateManager"
+           send_interface="org.freedesktop.DBus.Properties"/>
+    <allow send_destination="cloud.aiagentnet.UpdateManager"
+           send_interface="org.freedesktop.DBus.Introspectable"/>
+  </policy>
+  <policy context="default">
+    <allow send_destination="cloud.aiagentnet.UpdateManager"
+           send_interface="org.freedesktop.DBus.Introspectable"/>
+  </policy>
+</busconfig>
+EOF
+
 # enable 服务
 sudo mkdir -p "$WORK_DIR/rootfs/etc/systemd/system/multi-user.target.wants"
 sudo ln -sf ../agentos-updated.service \
@@ -2192,6 +2221,7 @@ check "agentos-boot-commit binary" "$ROOTFS/usr/local/bin/agentos-boot-commit"
 check "agentos-updated.service" "$ROOTFS/etc/systemd/system/agentos-updated.service"
 check "agentos-boot-commit.service" "$ROOTFS/etc/systemd/system/agentos-boot-commit.service"
 check "D-Bus UpdateManager service" "$ROOTFS/usr/share/dbus-1/system-services/cloud.aiagentnet.UpdateManager.service"
+check "D-Bus UpdateManager policy" "$ROOTFS/usr/share/dbus-1/system.d/cloud.aiagentnet.UpdateManager.conf"
 check "agentos-updated enabled" "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentos-updated.service"
 check "agentos-boot-commit enabled" "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentos-boot-commit.service"
 check "RAUC CA cert" "$ROOTFS/etc/rauc/keyring/rauc-ca.pem"
