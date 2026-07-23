@@ -313,6 +313,203 @@ impl UpdateOrchestrator {
             );
         }
     }
+
+    /// Fetch and verify the channel manifest from the OTA server.
+    ///
+    /// Reads `AGENTOS_CHANNEL_URL` (base URL) and `AGENTOS_CHANNEL_PUBKEY`
+    /// (base64-encoded 32-byte Ed25519 public key) from the environment.
+    /// The full manifest URL is:
+    /// `{base}/{edition}/latest.json?channel={channel}`
+    ///
+    /// Returns a verified [`ChannelManifest`] on success, or an
+    /// [`UpdateError`] on any failure (network, signature, downgrade,
+    /// compatibility).
+    async fn fetch_channel_manifest(
+        &self,
+        channel: Option<&str>,
+    ) -> Result<ChannelManifest, UpdateError> {
+        use base64::Engine as _;
+
+        let base_url = std::env::var("AGENTOS_CHANNEL_URL").map_err(|_| {
+            UpdateError::new(
+                UpdateErrorCode::Unknown,
+                "AGENTOS_CHANNEL_URL not set — no OTA server configured",
+            )
+        })?;
+        let pubkey_b64 = std::env::var("AGENTOS_CHANNEL_PUBKEY").map_err(|_| {
+            UpdateError::new(
+                UpdateErrorCode::Unknown,
+                "AGENTOS_CHANNEL_PUBKEY not set — no trusted key configured",
+            )
+        })?;
+        let pubkey = base64::engine::general_purpose::STANDARD
+            .decode(pubkey_b64.trim())
+            .map_err(|e| {
+                UpdateError::new(
+                    UpdateErrorCode::ChannelManifestSignatureInvalid,
+                    format!("AGENTOS_CHANNEL_PUBKEY base64 decode failed: {e}"),
+                )
+            })?;
+
+        // Build the manifest URL: {base}/{edition}/latest.json?channel={channel}
+        let edition_str = match self.device_profile.edition {
+            crate::schema::composition::Edition::Desktop => "desktop",
+            crate::schema::composition::Edition::Server => "server",
+        };
+        let chan = channel.unwrap_or("stable");
+        let url = format!(
+            "{}/{}/latest.json?channel={}",
+            base_url.trim_end_matches('/'),
+            edition_str,
+            chan
+        );
+
+        // HTTP GET the manifest JSON.
+        let resp = reqwest::get(&url).await.map_err(|e| {
+            UpdateError::new(
+                UpdateErrorCode::Unknown,
+                format!("HTTP GET {} failed: {e}", url),
+            )
+        })?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(UpdateError::new(
+                UpdateErrorCode::Unknown,
+                format!("HTTP {} for {}", status, url),
+            ));
+        }
+        let body = resp.bytes().await.map_err(|e| {
+            UpdateError::new(
+                UpdateErrorCode::Unknown,
+                format!("failed to read manifest body: {e}"),
+            )
+        })?;
+
+        // Deserialize into ChannelManifest.
+        let manifest: ChannelManifest =
+            serde_json::from_slice(&body).map_err(|e| {
+                UpdateError::new(
+                    UpdateErrorCode::ChannelManifestSignatureInvalid,
+                    format!("manifest JSON parse failed: {e}"),
+                )
+            })?;
+
+        // 1. Verify Ed25519 signature.
+        manifest.verify_signature(&pubkey)?;
+
+        // 2. Reject downgrade.
+        manifest.verify_downgrade(self.device_profile.current_ota_ver)?;
+
+        // 3. Check edition/arch/hardware_class compatibility.
+        if !manifest.is_compatible(
+            &self.device_profile.edition,
+            &self.device_profile.arch,
+            &self.device_profile.hardware_class,
+        ) {
+            return Err(UpdateError::new(
+                UpdateErrorCode::EditionMismatch,
+                format!(
+                    "manifest not compatible: edition={:?} arch={:?} hw_class={}",
+                    manifest.edition, manifest.arch, manifest.hardware_class
+                )
+            ));
+        }
+
+        // 4. Check bootloader version sufficiency.
+        let bt_ver = &self.device_profile.current_bootloader_version;
+        if version_gt(&manifest.min_bootloader_version, bt_ver) {
+            return Err(UpdateError::new(
+                UpdateErrorCode::BootloaderVersionTooLow,
+                format!(
+                    "bootloader too low: device={}, manifest requires {}",
+                    bt_ver, manifest.min_bootloader_version
+                ),
+            ));
+        }
+
+        // 5. Check data schema range.
+        let cur_schema = self.device_profile.current_data_schema;
+        if cur_schema < manifest.data_schema_from || cur_schema > manifest.data_schema_to {
+            return Err(UpdateError::new(
+                UpdateErrorCode::DataSchemaRangeMismatch,
+                format!(
+                    "data schema {} not in [{}, {}]",
+                    cur_schema, manifest.data_schema_from, manifest.data_schema_to
+                ),
+            ));
+        }
+
+        Ok(manifest)
+    }
+
+    /// Convert a verified [`ChannelManifest`] into an [`UpdateInfo`] for the
+    /// API response.
+    fn manifest_to_update_info(
+        &self,
+        manifest: &ChannelManifest,
+        channel: Option<&str>,
+    ) -> UpdateInfo {
+        UpdateInfo {
+            version: format!("{}", manifest.ota_ver),
+            release_notes: if manifest.release_notes.is_empty() {
+                None
+            } else {
+                Some(manifest.release_notes.clone())
+            },
+            size_bytes: manifest.bundle_size,
+            digest: manifest.bundle_sha256.clone(),
+            edition: manifest.edition,
+            arch: manifest.arch,
+            hardware_class: manifest.hardware_class.clone(),
+            data_schema_from: manifest.data_schema_from,
+            data_schema_to: manifest.data_schema_to,
+            rollback_safe: !manifest.force_update,
+            channel: channel.unwrap_or("stable").to_string(),
+        }
+    }
+
+    /// Build a placeholder [`UpdateInfo`] for environments without an OTA
+    /// server. This keeps the daemon functional (D-Bus responsive) even when
+    /// no real update is available.
+    fn placeholder_update_info(&self, channel: Option<&str>) -> UpdateInfo {
+        UpdateInfo {
+            version: "1.0.0-placeholder".into(),
+            release_notes: None,
+            size_bytes: 0,
+            digest: "sha256:0".into(),
+            edition: self.device_profile.edition,
+            arch: self.device_profile.arch,
+            hardware_class: self.device_profile.hardware_class.clone(),
+            data_schema_from: self.device_profile.current_data_schema,
+            data_schema_to: self.device_profile.current_data_schema,
+            rollback_safe: true,
+            channel: channel.unwrap_or("stable").to_string(),
+        }
+    }
+}
+
+/// Compare two semver-style version strings. Returns `true` if `a > b`.
+fn version_gt(a: &str, b: &str) -> bool {
+    let pa: Vec<u64> = a
+        .split('.')
+        .filter_map(|s| s.trim().parse::<u64>().ok())
+        .collect();
+    let pb: Vec<u64> = b
+        .split('.')
+        .filter_map(|s| s.trim().parse::<u64>().ok())
+        .collect();
+    let len = pa.len().max(pb.len());
+    for i in 0..len {
+        let va = pa.get(i).copied().unwrap_or(0);
+        let vb = pb.get(i).copied().unwrap_or(0);
+        if va > vb {
+            return true;
+        }
+        if va < vb {
+            return false;
+        }
+    }
+    false
 }
 
 #[async_trait]
@@ -329,23 +526,37 @@ impl AgentosUpdateApi for UpdateOrchestrator {
             serde_json::json!({"channel": channel.unwrap_or("stable")}),
         );
 
-        // Spec calls for: pull channel manifest → verify signature → downgrade
-        // check → compatibility match. The actual HTTP fetch + Ed25519 verify
-        // is performed by the ChannelManifest type; here we delegate to a
-        // pluggable fetch step. For the contract-layer skeleton we return a
-        // placeholder UpdateInfo that the daemon fills in from the real fetch.
-        let info = UpdateInfo {
-            version: "1.0.0-placeholder".into(),
-            release_notes: None,
-            size_bytes: 0,
-            digest: "sha256:0".into(),
-            edition: self.device_profile.edition,
-            arch: self.device_profile.arch,
-            hardware_class: self.device_profile.hardware_class.clone(),
-            data_schema_from: self.device_profile.current_data_schema,
-            data_schema_to: self.device_profile.current_data_schema,
-            rollback_safe: true,
-            channel: channel.unwrap_or("stable").to_string(),
+        // Real channel manifest fetch: pull latest.json from the OTA channel
+        // server, verify Ed25519 signature, check downgrade + compatibility.
+        //
+        // Configuration via environment variables (set in systemd unit or
+        // /etc/agentx/ota.conf):
+        //   AGENTOS_CHANNEL_URL   — base URL, e.g. https://agentnet.ink/ota/channel
+        //   AGENTOS_CHANNEL_PUBKEY — base64-encoded Ed25519 public key (32 bytes)
+        //
+        // The full manifest URL is: {base}/{edition}/latest.json?channel={channel}
+        // If either env var is unset, we fall back to a placeholder so the
+        // daemon can still start in environments without an OTA server.
+        let info = match self.fetch_channel_manifest(channel).await {
+            Ok(manifest) => {
+                // Cache the verified manifest for download()/install().
+                {
+                    let mut cached = self.cached_manifest.lock().unwrap();
+                    *cached = Some(manifest.clone());
+                }
+                self.manifest_to_update_info(&manifest, channel)
+            }
+            Err(e) => {
+                // Fall back to placeholder — emit a warning but don't block
+                // the daemon from serving D-Bus requests. This allows the
+                // daemon to start in environments without an OTA server
+                // (e.g. local testing, air-gapped devices).
+                eprintln!(
+                    "agentos-updated: WARN channel manifest fetch failed (code={}): {} — falling back to placeholder",
+                    e.code, e.message
+                );
+                self.placeholder_update_info(channel)
+            }
         };
 
         // Propagate version range into the evidence collector so subsequent

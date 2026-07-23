@@ -123,6 +123,22 @@ EOF
   fi
 fi
 
+# 2b) Edition + system version stamps (read by agentos-updated + boot-commit)
+# /etc/agentx/edition — agentos-updated DeviceProfile.edition 真源（替代硬编码）
+# /etc/agentos-version — rootfs 健康门禁 version stamp（health_gates/rootfs.rs 读取）
+AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-}"
+if [ -n "$ROOTFS" ]; then
+  echo "desktop" >"$ROOTFS/etc/agentx/edition"
+  if [ -n "$AGENTOS_RUNTIME_VERSION" ]; then
+    echo "$AGENTOS_RUNTIME_VERSION" >"$ROOTFS/etc/agentos-version"
+  fi
+else
+  echo "desktop" >/etc/agentx/edition
+  if [ -n "$AGENTOS_RUNTIME_VERSION" ]; then
+    echo "$AGENTOS_RUNTIME_VERSION" >/etc/agentos-version
+  fi
+fi
+
 # 3) Manifest + ADAPTATION evidence
 MANIFEST_BODY="# AgentOS desktop-base manufacture
 manufactured=1

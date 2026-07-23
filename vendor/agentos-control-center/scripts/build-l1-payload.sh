@@ -150,14 +150,12 @@ p.write_text(t.replace(needle, insert, 1))
 print("cc-panel-list.c: agentos in panel_order")
 PY
 
-# Rewrite system panel C for AgentOS OTA group (replace Ubuntu software-updates group)
-echo "==> patch panels/system for AgentOS OTA embed"
-cat >"$SRC/panels/system/cc-system-panel.c" <<'CSC'
-/*
- * cc-system-panel.c — AgentOS fork: embed signed OTA group (no Ubuntu Software Updater path).
- * Base: GNOME Control Center 46 system panel.
- * SPDX-License-Identifier: GPL-3.0-or-later
- */
+# DO NOT rewrite cc-system-panel.c — the shell-helper OTA embed caused button
+# failures (widgets missing from .ui template → NULL → silent no-response).
+# OTA UI lives in the separate cc-agentos-panel.c (D-Bus, no shell spawn).
+# The system panel stays as the original GNOME 46 system panel.
+echo "==> keep panels/system/cc-system-panel.c as upstream (OTA = cc-agentos-panel only)"
+if false; then : <<'CSC_DISABLED'
 
 #include <config.h>
 
@@ -516,7 +514,8 @@ cc_system_panel_init (CcSystemPanel *self)
   agentos_ota_set_status (self, _("Idle — press Check to query the signed index"));
   g_signal_connect_object (self, "notify::subpage", G_CALLBACK (on_subpage_set), self, G_CONNECT_SWAPPED);
 }
-CSC
+CSC_DISABLED
+fi
 
 # Ensure agentos meson also appends panels_list like others (harmless if unused)
 if ! grep -q 'panels_list' "$SRC/panels/agentos/meson.build"; then
@@ -594,7 +593,7 @@ meta = {
     "upstream": "gnome-control-center-46.0.1",
     "status": "full-meson-elf-rebuild"
   },
-  "notes": "L1 meson rebuild from vendor overlay + system OTA embed + independent agentos panel; poll progress; no pkill; helpers agentos-ota-check/apply"
+  "notes": "L1 meson rebuild: vendor overlay + independent agentos panel (D-Bus). System panel kept upstream (no shell-helper embed). No web console."
 }
 pathlib.Path("$PAY/control-center/META.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
 print(meta)

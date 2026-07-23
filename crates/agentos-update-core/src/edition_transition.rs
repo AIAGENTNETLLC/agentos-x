@@ -229,12 +229,25 @@ impl EditionTransitionValidator {
     /// Desktop rootfs is typically larger than Server rootfs (display
     /// manager, Control Center, System UI, Talk/IM). The inactive slot
     /// MUST have enough free bytes to hold the target edition's rootfs.
+    ///
+    /// When `required_bytes` is `Some(n)` (from the bundle manifest's
+    /// declared rootfs image size), the check uses `n * 1.1` (10% safety
+    /// margin for filesystem overhead) instead of the hardcoded default.
+    /// This prevents the arbitrary 6 GiB threshold from allowing a
+    /// too-large rootfs to be written and then failing at mkfs time.
     pub fn check_disk_capacity(
         &self,
         target_edition: Edition,
         current_layout: &DiskLayout,
+        required_bytes: Option<u64>,
     ) -> Result<(), UpdateError> {
-        let required = default_min_inactive_bytes(target_edition);
+        let required = match required_bytes {
+            Some(manifest_size) => {
+                // 10% safety margin for ext4 metadata, journal, reserved blocks.
+                manifest_size + (manifest_size / 10)
+            }
+            None => default_min_inactive_bytes(target_edition),
+        };
         let free = current_layout.inactive_free_bytes();
         if free < required {
             return Err(UpdateError::new(
@@ -339,6 +352,10 @@ impl EditionTransitionValidator {
     }
 
     /// Run all six gates in order. First failure wins.
+    ///
+    /// `required_bytes` is the bundle manifest's declared rootfs image size
+    /// (used for a precise capacity check with 10% safety margin). Pass
+    /// `None` to fall back to the hardcoded default threshold.
     pub fn check_all(
         &self,
         from: Edition,
@@ -348,10 +365,11 @@ impl EditionTransitionValidator {
         current_schema: &str,
         target_schema: &str,
         migration_id: Option<&str>,
+        required_bytes: Option<u64>,
     ) -> Result<(), UpdateError> {
         self.check_transition_allowed(from, to)?;
         self.check_hardware_compatibility(to, hardware_class)?;
-        self.check_disk_capacity(to, disk_layout)?;
+        self.check_disk_capacity(to, disk_layout, required_bytes)?;
         if to == Edition::Desktop {
             self.check_graphics_stack()?;
         }
@@ -695,17 +713,37 @@ mod tests {
     #[test]
     fn test_check_disk_capacity_insufficient_for_desktop() {
         let v = stub_validator(0, false, true);
-        // 1 GiB free < 6 GiB required → fail.
+        // 1 GiB free < 6 GiB required (default) → fail.
         let layout = sample_disk_layout(1 * 1024 * 1024 * 1024);
         let err = v
-            .check_disk_capacity(Edition::Desktop, &layout)
+            .check_disk_capacity(Edition::Desktop, &layout, None)
             .unwrap_err();
         assert_eq!(err.code, UpdateErrorCode::InsufficientSpace);
 
-        // 8 GiB free ≥ 6 GiB required → OK.
+        // 8 GiB free ≥ 6 GiB required (default) → OK.
         let layout_ok = sample_disk_layout(8 * 1024 * 1024 * 1024);
-        v.check_disk_capacity(Edition::Desktop, &layout_ok)
+        v.check_disk_capacity(Edition::Desktop, &layout_ok, None)
             .expect("8 GiB free satisfies Desktop capacity requirement");
+
+        // With manifest-declared size: 5 GiB rootfs + 10% = 5.5 GiB required.
+        // 6 GiB free ≥ 5.5 GiB → OK (precise check, lower than default 6 GiB).
+        v.check_disk_capacity(
+            Edition::Desktop,
+            &layout_ok,
+            Some(5 * 1024 * 1024 * 1024),
+        )
+        .expect("5 GiB rootfs + 10% fits in 8 GiB free");
+
+        // With manifest-declared size: 8 GiB rootfs + 10% = 8.8 GiB required.
+        // 8 GiB free < 8.8 GiB → fail (precise check catches what default would miss).
+        let err = v
+            .check_disk_capacity(
+                Edition::Desktop,
+                &layout_ok,
+                Some(8 * 1024 * 1024 * 1024),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, UpdateErrorCode::InsufficientSpace);
     }
 
     #[test]

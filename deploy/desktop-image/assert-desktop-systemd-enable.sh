@@ -185,10 +185,10 @@ assert_unit_enabled() {
 }
 
 # ── required Desktop product units ──────────────────────────────────────────
+# agentx-api.service NOT required — desktop 禁止 web 套壳 (DECISION 2026-07-23)
 REQUIRED_MULTI_USER=(
   NetworkManager.service
   agentx-daemon.service
-  agentx-api.service
 )
 
 do_enable() {
@@ -196,7 +196,7 @@ do_enable() {
   # NetworkManager may live only under lib
   enable_unit NetworkManager.service
   enable_unit agentx-daemon.service
-  enable_unit agentx-api.service
+  # agentx-api.service intentionally NOT enabled (web console removed from desktop)
   # optional but attempt
   if find_unit office-suite-api.service >/dev/null 2>&1; then
     enable_unit office-suite-api.service || true

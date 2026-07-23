@@ -239,11 +239,12 @@ sudo rm -f "$WORK_DIR/rootfs/usr/sbin/policy-rc.d"
 echo "=== [3] 安装 agentx / agentx-api / office ==="
 sudo install -D -m 755 "$AGENTX_BINARY" "$WORK_DIR/rootfs/usr/local/bin/agentx"
 sudo ln -sf /usr/local/bin/agentx "$WORK_DIR/rootfs/usr/bin/agentx"
+# agentx-api: binary installed (IPC backend for native apps) but NOT enabled as service.
+# Desktop 禁止 web 套壳 — agentx-api HTML console removed; service stays disabled.
 if [ -e "$AGENTX_API_BINARY" ]; then
   sudo install -D -m 755 "$AGENTX_API_BINARY" "$WORK_DIR/rootfs/usr/local/bin/agentx-api"
 else
-  echo "ERR: agentx-api required for AgentX desktop UI" >&2
-  exit 1
+  echo "  WARN: agentx-api binary missing — service disabled (web console not needed)" >&2
 fi
 if [ -e "$OFFICE_SUITE_API_BINARY" ]; then
   sudo install -D -m 755 "$OFFICE_SUITE_API_BINARY" "$WORK_DIR/rootfs/usr/local/bin/office-suite-api"
@@ -750,44 +751,13 @@ if [ -e "$WORK_DIR/rootfs/usr/bin/cosmic-applet-agentx" ]; then
   sudo rm -f "$WORK_DIR/rootfs/usr/bin/cosmic-applet-agentx" || true
 fi
 
-echo "=== [3b2] AgentX web ops pages (hotload /usr/share/agentos-x/web) ==="
-# 真源：DECISION_禁止HTML_Talk壳_LLM配置走AGPK_UI预装_2026-07-19
-# 产品 Talk/IM/LLM UI ≠ agentx.html；盘上只允许 index.html + firstboot.html
-# system-ui-install 同规：禁装 agentx.html/talk.html 产品壳
-WEB_SRC=""
-for cand in \
-  "$BUILD_DIR/apps/agentx-api/src/web" \
-  "$SELF_DIR/../../apps/agentx-api/src/web"
-do
-  if [ -f "$cand/index.html" ] || [ -f "$cand/firstboot.html" ]; then
-    WEB_SRC="$cand"
-    break
-  fi
-done
-if [ -z "$WEB_SRC" ]; then
-  echo "ERR: product web pages missing (need index.html and/or firstboot.html under apps/agentx-api/src/web)" >&2
-  exit 1
-fi
-sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/web"
-for f in index.html firstboot.html; do
-  if [ -f "$WEB_SRC/$f" ]; then
-    sudo install -D -m 644 "$WEB_SRC/$f" "$WORK_DIR/rootfs/usr/share/agentos-x/web/$f"
-  fi
-done
-# 显式剥离退役产品 HTML 壳（即使源树仍有 stub）
-for bad in agentx.html talk.html; do
-  if sudo test -f "$WORK_DIR/rootfs/usr/share/agentos-x/web/$bad"; then
-    sudo mv -f "$WORK_DIR/rootfs/usr/share/agentos-x/web/$bad" \
-      "$WORK_DIR/rootfs/usr/share/agentos-x/web/${bad}.forbidden-by-agentos" 2>/dev/null \
-      || sudo rm -f "$WORK_DIR/rootfs/usr/share/agentos-x/web/$bad"
-  fi
-done
-if ! sudo test -f "$WORK_DIR/rootfs/usr/share/agentos-x/web/index.html" \
-  && ! sudo test -f "$WORK_DIR/rootfs/usr/share/agentos-x/web/firstboot.html"; then
-  echo "ERR: neither index.html nor firstboot.html landed in rootfs web" >&2
-  exit 1
-fi
-echo "  web ops pages from $WEB_SRC (product Talk HTML shells forbidden)"
+echo "=== [3b2] web console REMOVED — no HTML pages in desktop (禁止 web 套壳) ==="
+# DECISION 2026-07-23: 桌面禁止 web 页面套壳。不装 index.html / firstboot.html / talk.html。
+# agentx-api.service 也不 enable（彻底去除 web 控制台入口）。
+# OTA 设置 = 原生 GTK4 cc-agentos-panel（D-Bus），不走 web。
+sudo rm -rf "$WORK_DIR/rootfs/usr/share/agentos-x/web" 2>/dev/null || true
+sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x"  # keep dir for icons-final etc.
+echo "  web console removed: no HTML pages, agentx-api.service not enabled"
 
 echo "=== [3b3] FINAL dock icons + Chinese launchers ==="
 if [ -x "$SELF_DIR/install-final-dock.sh" ] || [ -f "$SELF_DIR/install-final-dock.sh" ]; then
@@ -936,17 +906,7 @@ X-GNOME-Settings-Panel=agentos
 DESK
 sudo cp -f "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications/gnome-agentos-panel.desktop" \
   "$WORK_DIR/rootfs/usr/share/applications/gnome-agentos-panel.desktop"
-for cand in \
-  "$BUILD_DIR/apps/agentx-api/src/web/talk.html" \
-  "$SELF_DIR/../../apps/agentx-api/src/web/talk.html"
-do
-  if [ -f "$cand" ]; then
-    sudo install -D -m 644 "$cand" "$WORK_DIR/rootfs/usr/share/agentos-x/web/talk.html"
-    sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx/web"
-    sudo install -D -m 644 "$cand" "$WORK_DIR/rootfs/opt/agentx/web/talk.html"
-    break
-  fi
-done
+# talk.html REMOVED — no web pages in desktop (禁止 web 套壳)
 AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.21}"
 # /opt/agentx must exist even when talk.html/web overlay skipped (mkdir was only in that branch)
 sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx/bin" "$WORK_DIR/rootfs/opt/agentx/web"
@@ -1504,8 +1464,8 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
     || { echo "ERR: [5] enable systemd-resolved.service failed" >&2; exit 1; }
   systemctl enable systemd-timesyncd.service \
     || { echo "ERR: [5] enable systemd-timesyncd.service failed" >&2; exit 1; }
-  systemctl enable agentx-api.service \
-    || { echo "ERR: [5] enable agentx-api.service failed" >&2; exit 1; }
+  # agentx-api.service NOT enabled — desktop 禁止 web 套壳（HTML console removed）
+  systemctl disable agentx-api.service 2>/dev/null || true
   systemctl enable agentx-daemon.service \
     || { echo "ERR: [5] enable agentx-daemon.service failed" >&2; exit 1; }
   systemctl enable agentx-autoinstall.service \
@@ -2165,23 +2125,21 @@ check() {
   else printf '  [MISS] %s → %s\n' "$1" "$2"; CHECK_OK=0; fi
 }
 check "agentx" "$ROOTFS/usr/local/bin/agentx"
-check "agentx-api" "$ROOTFS/usr/local/bin/agentx-api"
+# agentx-api binary optional (service disabled — no web console in desktop)
+if sudo test -e "$ROOTFS/usr/local/bin/agentx-api"; then
+  printf '  [OK]   agentx-api binary (service disabled, no web console)\n'
+else
+  printf '  [SKIP] agentx-api binary absent (web console not needed in desktop)\n'
+fi
 check "agentos-agentx" "$ROOTFS/usr/local/bin/agentos-agentx"
 check "AgentX.desktop" "$ROOTFS/usr/share/applications/net.agentnet.AgentX.desktop"
-# 产品 web：index.html / firstboot.html（DECISION 2026-07-19 · 禁止 agentx.html 当交付）
-if sudo test -f "$ROOTFS/usr/share/agentos-x/web/index.html"; then
-  printf '  [OK]   index.html (product web)\n'
-else
-  printf '  [MISS] index.html → %s\n' "$ROOTFS/usr/share/agentos-x/web/index.html"
-  CHECK_OK=0
-fi
-check "firstboot.html" "$ROOTFS/usr/share/agentos-x/web/firstboot.html"
-# 退役壳不得以产品文件名存在
-if sudo test -f "$ROOTFS/usr/share/agentos-x/web/agentx.html"; then
-  printf '  [MISS] agentx.html must not ship as product (DECISION 2026-07-19)\n'
+# 桌面禁止 web 套壳（DECISION 2026-07-23）：不装任何 HTML 页面
+if sudo test -d "$ROOTFS/usr/share/agentos-x/web" \
+  && sudo test -n "$(ls -A "$ROOTFS/usr/share/agentos-x/web" 2>/dev/null)"; then
+  printf '  [MISS] /usr/share/agentos-x/web must be empty (禁止 web 套壳)\n'
   CHECK_OK=0
 else
-  printf '  [OK]   agentx.html absent as product path\n'
+  printf '  [OK]   no web pages in desktop (web console removed)\n'
 fi
 check "productize" "$ROOTFS/usr/local/bin/agentos-desktop-productize"
 check "privileged-settings" "$ROOTFS/usr/local/lib/agentos-x/privileged-settings"

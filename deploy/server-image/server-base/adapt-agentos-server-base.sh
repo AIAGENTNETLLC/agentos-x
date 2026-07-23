@@ -40,6 +40,14 @@ adapted_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
 echo "server-base-1" >"$(P /etc/agentx/server-base.version)"
 
+# Edition + system version stamps (read by agentos-updated + boot-commit)
+# /etc/agentx/edition — agentos-updated DeviceProfile.edition 真源（替代硬编码）
+# /etc/agentos-version — rootfs 健康门禁 version stamp（health_gates/rootfs.rs 读取）
+echo "server" >"$(P /etc/agentx/edition)"
+if [ -n "${AGENTOS_RUNTIME_VERSION:-}" ]; then
+  echo "$AGENTOS_RUNTIME_VERSION" >"$(P /etc/agentos-version)"
+fi
+
 SELF="$(cd "$(dirname "$0")" && pwd)"
 [ -f "$SELF/package-set.list" ] && cp -a "$SELF/package-set.list" "$(P /usr/share/agentos-x/server-base/package-set.list)"
 

@@ -84,8 +84,8 @@ else
   fail=$((fail + 1))
 fi
 
-# required enables not soft-skipped
-if ! grep -E 'systemctl enable (NetworkManager|agentx-daemon|agentx-api)\.service \|\| true' "$BUILD" \
+# required enables not soft-skipped (agentx-api excluded — web console removed)
+if ! grep -E 'systemctl enable (NetworkManager|agentx-daemon)\.service \|\| true' "$BUILD" \
   && ! grep -E 'enable gdm\.service 2>/dev/null \|\| systemctl enable gdm3\.service 2>/dev/null \|\| true' "$BUILD"; then
   echo "PASS no required enable soft-skip"
   pass=$((pass + 1))
