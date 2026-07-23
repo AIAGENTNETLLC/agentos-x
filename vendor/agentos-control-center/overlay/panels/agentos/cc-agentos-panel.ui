@@ -168,6 +168,63 @@
                 </child>
               </object>
             </child>
+
+            <!-- 重装系统：从数据盘 ISO 重新安装（参考 Windows 恢复 / Ubuntu recovery）
+                 通过 D-Bus prepare_reinstall 触发：扫描数据盘 ISO → 生成 40_custom →
+                 update-grub → grub-reboot agentos-reinstall。用户点「立即重启」完成。 -->
+            <child>
+              <object class="AdwPreferencesGroup" id="agentos_reinstall_group">
+                <property name="title" translatable="yes">重装系统</property>
+                <property name="description" translatable="yes">从数据盘 ISO 重新安装系统。仅清空系统盘，数据盘不动。</property>
+
+                <child>
+                  <object class="AdwActionRow" id="agentos_reinstall_status_row">
+                    <property name="title" translatable="yes">状态</property>
+                    <property name="subtitle" translatable="yes">空闲</property>
+                  </object>
+                </child>
+
+                <child>
+                  <object class="AdwActionRow" id="agentos_reinstall_iso_row">
+                    <property name="title" translatable="yes">安装介质</property>
+                    <property name="subtitle" translatable="yes">未检测到</property>
+                    <property name="visible">False</property>
+                  </object>
+                </child>
+
+                <child>
+                  <object class="AdwActionRow">
+                    <property name="title" translatable="yes">准备重装</property>
+                    <property name="subtitle" translatable="yes">扫描数据盘 ISO 并配置 GRUB，下次重启进入安装</property>
+                    <child type="suffix">
+                      <object class="GtkButton" id="agentos_reinstall_prepare_button">
+                        <property name="label" translatable="yes">准备重装</property>
+                        <property name="valign">center</property>
+                        <signal name="clicked" handler="on_agentos_reinstall_prepare_clicked" swapped="yes"/>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+
+                <child>
+                  <object class="AdwActionRow">
+                    <property name="title" translatable="yes">立即重启安装</property>
+                    <property name="subtitle" translatable="yes">准备完成后，点此重启进入安装</property>
+                    <child type="suffix">
+                      <object class="GtkButton" id="agentos_reinstall_reboot_button">
+                        <property name="label" translatable="yes">立即重启</property>
+                        <property name="valign">center</property>
+                        <property name="visible">False</property>
+                        <signal name="clicked" handler="on_agentos_reinstall_reboot_clicked" swapped="yes"/>
+                        <style>
+                          <class name="destructive-action"/>
+                        </style>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+              </object>
+            </child>
           </object>
         </property>
       </object>

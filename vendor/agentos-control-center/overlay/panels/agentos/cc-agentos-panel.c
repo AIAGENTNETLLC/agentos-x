@@ -70,9 +70,18 @@ struct _CcAgentosPanel
   GtkButton           *agentos_ota_cancel_button;           /* Cancel (download only) */
 
   GDBusProxy *dbus_proxy;     /* proxy to cloud.aiagentnet.UpdateManager */
+
+  /* 重装系统区域 */
+  AdwPreferencesGroup *agentos_reinstall_group;
+  AdwActionRow        *agentos_reinstall_status_row;
+  AdwActionRow        *agentos_reinstall_iso_row;
+  GtkButton           *agentos_reinstall_prepare_button;
+  GtkButton           *agentos_reinstall_reboot_button;
+  gboolean             reinstall_prepared;  /* TRUE after prepare_reinstall succeeds */
+
   guint       poll_id;
   gboolean    in_action;      /* TRUE while Download/Install is in flight */
-  char       *last_update_id; /* most recent update attempt id (for GetFailureReport) */
+  char       *last_update_id; /* most recent update attempt id (for GetFailureReport */
 };
 
 CC_PANEL_REGISTER (CcAgentosPanel, cc_agentos_panel)
@@ -1298,6 +1307,159 @@ on_agentos_ota_diagnostics_clicked (CcAgentosPanel *self)
                      on_get_failure_report_done, ctx);
 }
 
+/* ── 重装系统 callbacks ──────────────────────────────────────────────── */
+
+static void
+on_prepare_reinstall_done (GObject      *source,
+                           GAsyncResult *res,
+                           gpointer      user_data)
+{
+  AsyncCallCtx *ctx = user_data;
+  CcAgentosPanel *self = ctx->self;
+  g_autoptr(GError) err = NULL;
+  g_autoptr(GVariant) reply = NULL;
+  g_autoptr(GVariant) child = NULL;
+  g_autofree char *json_str = NULL;
+
+  reply = g_dbus_proxy_call_finish (G_DBUS_PROXY (source), res, &err);
+  if (reply == NULL)
+    {
+      g_autofree char *err_msg = err ? g_strdup (err->message) : g_strdup ("unknown");
+      g_autofree char *msg = g_strdup_printf (_("准备重装失败：%s"), err_msg);
+      if (self->agentos_reinstall_status_row)
+        adw_action_row_set_subtitle (self->agentos_reinstall_status_row, msg);
+      self->in_action = FALSE;
+      set_busy (self, FALSE);
+      async_call_ctx_free (ctx);
+      return;
+    }
+
+  child = g_variant_get_child_value (reply, 0);
+  if (child == NULL)
+    {
+      if (self->agentos_reinstall_status_row)
+        adw_action_row_set_subtitle (self->agentos_reinstall_status_row,
+                                     _("准备重装失败：空响应"));
+      self->in_action = FALSE;
+      set_busy (self, FALSE);
+      async_call_ctx_free (ctx);
+      return;
+    }
+
+  json_str = g_variant_dup_string (child, NULL);
+  {
+    g_autofree char *iso_path = json_extract_string (json_str, "iso_path");
+    g_autofree char *data_dev = json_extract_string (json_str, "data_device");
+    g_autofree char *status_msg = NULL;
+
+    if (iso_path != NULL && data_dev != NULL)
+      status_msg = g_strdup_printf (_("已就绪 · 介质 %s（%s）"), iso_path, data_dev);
+    else if (iso_path != NULL)
+      status_msg = g_strdup_printf (_("已就绪 · 介质 %s"), iso_path);
+    else
+      status_msg = g_strdup (_("已就绪"));
+
+    if (self->agentos_reinstall_status_row)
+      adw_action_row_set_subtitle (self->agentos_reinstall_status_row, status_msg);
+    if (self->agentos_reinstall_iso_row)
+      {
+        if (iso_path != NULL)
+          {
+            adw_action_row_set_subtitle (self->agentos_reinstall_iso_row, iso_path);
+            gtk_widget_set_visible (GTK_WIDGET (self->agentos_reinstall_iso_row), TRUE);
+          }
+      }
+  }
+
+  self->reinstall_prepared = TRUE;
+  if (self->agentos_reinstall_reboot_button)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_reinstall_reboot_button), TRUE);
+
+  self->in_action = FALSE;
+  set_busy (self, FALSE);
+  async_call_ctx_free (ctx);
+}
+
+static void
+on_agentos_reinstall_prepare_clicked (CcAgentosPanel *self)
+{
+  /* 触发 D-Bus prepare_reinstall：扫描数据盘 ISO → 生成 40_custom →
+   * update-grub → grub-reboot agentos-reinstall。不重启，等用户点「立即重启」。 */
+  GDBusProxy *proxy = NULL;
+  g_autoptr(GError) err = NULL;
+  AsyncCallCtx *ctx = NULL;
+
+  proxy = ensure_dbus_proxy (self, &err);
+  if (proxy == NULL)
+    {
+      g_autofree char *msg = g_strdup_printf (_("无法连接到更新服务：%s"),
+                                              err ? err->message : _("未知"));
+      if (self->agentos_reinstall_status_row)
+        adw_action_row_set_subtitle (self->agentos_reinstall_status_row, msg);
+      return;
+    }
+
+  self->in_action = TRUE;
+  set_busy (self, TRUE);
+  if (self->agentos_reinstall_status_row)
+    adw_action_row_set_subtitle (self->agentos_reinstall_status_row,
+                                 _("正在扫描数据盘 ISO 并配置 GRUB…"));
+
+  ctx = g_new0 (AsyncCallCtx, 1);
+  ctx->self = self;
+  ctx->method_name = g_strdup ("prepare_reinstall");
+  ctx->expected_phase = g_strdup ("reinstall_preparing");
+
+  g_dbus_proxy_call (proxy, "prepare_reinstall",
+                     g_variant_new ("()"),
+                     G_DBUS_CALL_FLAGS_NONE, -1, NULL,
+                     on_prepare_reinstall_done, ctx);
+}
+
+static void
+on_agentos_reinstall_reboot_clicked (CcAgentosPanel *self)
+{
+  /* 用户点「立即重启」→ 复用 OTA RequestReboot 路径（systemd 重启）。
+   * GRUB 已被 prepare_reinstall 设为 next_entry=agentos-reinstall，重启即进 ISO。 */
+  GDBusProxy *proxy = NULL;
+  g_autoptr(GError) err = NULL;
+  AsyncCallCtx *ctx = NULL;
+
+  if (!self->reinstall_prepared)
+    {
+      if (self->agentos_reinstall_status_row)
+        adw_action_row_set_subtitle (self->agentos_reinstall_status_row,
+                                     _("请先点「准备重装」"));
+      return;
+    }
+
+  proxy = ensure_dbus_proxy (self, &err);
+  if (proxy == NULL)
+    {
+      g_autofree char *msg = g_strdup_printf (_("无法连接到更新服务：%s"),
+                                              err ? err->message : _("未知"));
+      if (self->agentos_reinstall_status_row)
+        adw_action_row_set_subtitle (self->agentos_reinstall_status_row, msg);
+      return;
+    }
+
+  self->in_action = TRUE;
+  set_busy (self, TRUE);
+  if (self->agentos_reinstall_status_row)
+    adw_action_row_set_subtitle (self->agentos_reinstall_status_row,
+                                 _("正在重启…"));
+
+  ctx = g_new0 (AsyncCallCtx, 1);
+  ctx->self = self;
+  ctx->method_name = g_strdup ("RequestReboot");
+  ctx->expected_phase = g_strdup ("rebooting");
+
+  g_dbus_proxy_call (proxy, "RequestReboot",
+                     g_variant_new ("()"),
+                     G_DBUS_CALL_FLAGS_NONE, -1, NULL,
+                     on_void_method_done, ctx);
+}
+
 /* ── GObject ─────────────────────────────────────────────────────────── */
 
 static void
@@ -1339,11 +1501,20 @@ cc_agentos_panel_class_init (CcAgentosPanelClass *klass)
   gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_reboot_button);
   gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_ota_cancel_button);
 
+  /* 重装系统 */
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_group);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_status_row);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_iso_row);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_prepare_button);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_reboot_button);
+
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_check_clicked);
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_apply_clicked);
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_reboot_clicked);
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_cancel_clicked);
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_diagnostics_clicked);
+  gtk_widget_class_bind_template_callback (widget_class, on_agentos_reinstall_prepare_clicked);
+  gtk_widget_class_bind_template_callback (widget_class, on_agentos_reinstall_reboot_clicked);
 }
 
 static void
@@ -1371,6 +1542,13 @@ cc_agentos_panel_init (CcAgentosPanel *self)
     gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_reboot_button), FALSE);
   if (self->agentos_ota_cancel_button)
     gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_cancel_button), FALSE);
+
+  /* 重装系统默认状态 */
+  self->reinstall_prepared = FALSE;
+  if (self->agentos_reinstall_iso_row)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_reinstall_iso_row), FALSE);
+  if (self->agentos_reinstall_reboot_button)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_reinstall_reboot_button), FALSE);
 
   /* Try to connect to agentos-updated on first show; refresh status once. */
   g_idle_add (poll_status_idle_once, self);

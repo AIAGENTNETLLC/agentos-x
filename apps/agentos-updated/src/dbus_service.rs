@@ -51,6 +51,16 @@ fn err_to_dbus(e: UpdateError) -> fdo::Error {
     fdo::Error::Failed(format!("[{}({})] {}", e.code, e.code.as_u32(), e.message))
 }
 
+/// Extract a `KEY="VALUE"` field from a blkid line.
+fn extract_field(line: &str, key: &str) -> Option<String> {
+    let needle = format!("{key}=\"");
+    let start = line.find(&needle)?;
+    let val_start = start + needle.len();
+    let rest = &line[val_start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
 /// Serialize a value to a JSON string, mapping serde errors to `fdo::Error`.
 fn to_json<T: serde::Serialize>(value: &T) -> fdo::Result<String> {
     serde_json::to_string(value).map_err(|e| fdo::Error::Failed(format!("serialization: {e}")))
@@ -124,6 +134,192 @@ impl UpdateManagerDBus {
     async fn cancel(&self) -> fdo::Result<()> {
         let orch = self.orchestrator.lock().await;
         orch.cancel().await.map_err(err_to_dbus)
+    }
+
+    /// Prepare the system for reinstall from a data-disk ISO, then arm GRUB to
+    /// boot the ISO on next reboot (`grub-reboot agentos-reinstall`).
+    ///
+    /// This does NOT reboot — the caller (cc-agentos-panel) asks the user to
+    /// click "立即重启" afterwards, or invokes `request_reboot`.
+    ///
+    /// Steps (all fail-closed):
+    ///   1. Scan non-system block devices for an ext4 partition containing
+    ///      `/iso-bake/out/agentos-x-desktop*.iso`.
+    ///   2. Generate `/etc/grub.d/40_custom` with a `--id agentos-reinstall`
+    ///      menuentry that loopbacks the ISO and sources `/boot/grub/loopback.cfg`.
+    ///   3. `update-grub` to regenerate `/boot/grub/grub.cfg`.
+    ///   4. `grub-reboot agentos-reinstall` (one-shot, does not change default).
+    ///
+    /// Returns a JSON: `{"iso_path": "/srv/agentnet-data/iso-bake/out/...iso",
+    ///                  "data_uuid": "...", "data_device": "/dev/sda1"}`.
+    async fn prepare_reinstall(&self) -> fdo::Result<String> {
+        use std::process::Command;
+
+        fn fail(msg: impl Into<String>) -> fdo::Error {
+            fdo::Error::Failed(msg.into())
+        }
+
+        // 1. Scan blkid for ext4 partitions
+        let blkid_out = Command::new("blkid")
+            .output()
+            .map_err(|e| fail(format!("blkid spawn: {e}")))?;
+        if !blkid_out.status.success() {
+            return Err(fail(format!(
+                "blkid failed: {}",
+                String::from_utf8_lossy(&blkid_out.stderr)
+            )));
+        }
+        let blkid_text = String::from_utf8_lossy(&blkid_out.stdout);
+
+        // Resolve the system root device to skip it (e.g. /dev/nvme0n1p3 → /dev/nvme0n1)
+        let root_dev = std::fs::read_to_string("/proc/mounts")
+            .ok()
+            .and_then(|m| {
+                m.lines().find(|l| l.split_whitespace().nth(1) == Some("/")).and_then(|l| {
+                    l.split_whitespace().next().map(|s| s.to_string())
+                })
+            })
+            .unwrap_or_default();
+        // Derive whole-disk name: partition /dev/nvme0n1p3 → /dev/nvme0n1 ; /dev/sda3 → /dev/sda
+        let root_disk = if let Some(p) = root_dev.strip_prefix("/dev/") {
+            if let Some(num_start) = p.find(|c: char| c.is_ascii_digit()) {
+                // NVMe: nvme0n1p3 → nvme0n1 (strip pN)
+                if p.contains("p") {
+                    format!("/dev/{}", &p[..p.rfind('p').unwrap_or(num_start)])
+                } else {
+                    // SATA: sda3 → sda
+                    format!("/dev/{}", &p[..num_start])
+                }
+            } else {
+                format!("/dev/{p}")
+            }
+        } else {
+            String::new()
+        };
+
+        let mut found_iso: Option<(String, String, String)> = None; // (iso_path, data_uuid, data_dev)
+        for line in blkid_text.lines() {
+            // /dev/sda1: UUID="..." LABEL="..." TYPE="ext4"
+            let dev = match line.split(':').next() {
+                Some(d) => d.trim(),
+                None => continue,
+            };
+            if !dev.starts_with("/dev/") {
+                continue;
+            }
+            // Skip the system disk
+            if !root_disk.is_empty()
+                && (dev.starts_with(&root_disk)
+                    || dev.starts_with(&format!("{root_disk}p"))
+                    || dev == &root_disk)
+            {
+                continue;
+            }
+            // Only ext4 data partitions
+            if !line.contains("TYPE=\"ext4\"") {
+                continue;
+            }
+            let uuid = extract_field(line, "UUID");
+            let uuid = match uuid {
+                Some(u) => u,
+                None => continue,
+            };
+            // Mount and look for ISO
+            let tmp = tempfile::TempDir::new()
+                .map_err(|e| fail(format!("tempdir: {e}")))?;
+            let mount_status = Command::new("mount")
+                .args(["-U", &uuid, tmp.path().to_str().unwrap()])
+                .status()
+                .map_err(|e| fail(format!("mount spawn: {e}")))?;
+            if !mount_status.success() {
+                continue;
+            }
+            // Glob for the newest ISO
+            let iso_dir = tmp.path().join("iso-bake/out");
+            let mut newest: Option<(std::path::PathBuf, std::time::SystemTime)> = None;
+            if let Ok(rd) = std::fs::read_dir(&iso_dir) {
+                for ent in rd.flatten() {
+                    let name = ent.file_name();
+                    let name_s = name.to_string_lossy();
+                    if name_s.starts_with("agentos-x-desktop") && name_s.ends_with(".iso") {
+                        if let Ok(meta) = ent.metadata() {
+                            let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                            if newest.as_ref().map_or(true, |(_, t)| mtime > *t) {
+                                newest = Some((ent.path(), mtime));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((iso_full, _)) = newest {
+                let iso_rel = iso_full
+                    .strip_prefix(tmp.path())
+                    .unwrap_or(&iso_full)
+                    .to_string_lossy()
+                    .to_string();
+                let _ = Command::new("umount").arg(tmp.path()).status();
+                found_iso = Some((iso_rel, uuid.clone(), dev.to_string()));
+                break;
+            }
+            let _ = Command::new("umount").arg(tmp.path()).status();
+        }
+
+        let (iso_rel, data_uuid, data_dev) =
+            found_iso.ok_or_else(|| fail("no data-disk ISO found (expected /iso-bake/out/agentos-x-desktop*.iso on an ext4 partition)"))?;
+
+        // 2. Generate /etc/grub.d/40_custom
+        let custom = "#!/bin/sh\nexec tail -n +3 \"$0\"\n\
+            # AgentOS X Desktop — loopback ISO reinstall entry (generated by agentos-updated)\n\
+            # Triggered by cc-agentos-panel「重装系统」via D-Bus prepare_reinstall.\n";
+        let menuentry = format!(
+            "menuentry \"AgentOS Reinstall (from data disk)\" --id agentos-reinstall {{\n\
+            \x20   insmod part_gpt\n\
+            \x20   insmod part_msdos\n\
+            \x20   insmod ext2\n\
+            \x20   search --no-floppy --fs-uuid --set=root {uuid}\n\
+            \x20   set iso_path=/{iso}\n\
+            \x20   export iso_path\n\
+            \x20   loopback loop $iso_path\n\
+            \x20   set root=(loop)\n\
+            \x20   configfile /boot/grub/loopback.cfg\n\
+            }}\n",
+            uuid = data_uuid,
+            iso = iso_rel,
+        );
+        std::fs::write("/etc/grub.d/40_custom", format!("{custom}{menuentry}"))
+            .map_err(|e| fail(format!("write 40_custom: {e}")))?;
+        // chmod +x
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(0o755);
+            let _ = std::fs::set_permissions("/etc/grub.d/40_custom", perms);
+        }
+
+        // 3. update-grub
+        let ug = Command::new("update-grub")
+            .status()
+            .map_err(|e| fail(format!("update-grub spawn: {e}")))?;
+        if !ug.success() {
+            return Err(fail("update-grub failed"));
+        }
+
+        // 4. grub-reboot agentos-reinstall (one-shot)
+        let gr = Command::new("grub-reboot")
+            .arg("agentos-reinstall")
+            .status()
+            .map_err(|e| fail(format!("grub-reboot spawn: {e}")))?;
+        if !gr.success() {
+            return Err(fail("grub-reboot agentos-reinstall failed"));
+        }
+
+        let result = serde_json::json!({
+            "iso_path": format!("/{iso_rel}"),
+            "data_uuid": data_uuid,
+            "data_device": data_dev,
+        });
+        serde_json::to_string(&result)
+            .map_err(|e| fdo::Error::Failed(format!("serialization: {e}")))
     }
 
     /// Get the numeric error code for a given error name.

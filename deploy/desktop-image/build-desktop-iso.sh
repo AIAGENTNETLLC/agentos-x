@@ -1965,9 +1965,14 @@ for _need in grub-mkrescue mformat mcopy xorriso; do
   fi
 done
 # 每个 menuentry 内 search：hybrid EFI 启动时 root 常在小 FAT，不含 /boot/vmlinuz
+# 所有 menuentry 必须带 --id：grub-reboot 按 --id 匹配（不是按 title），否则
+# 桌面「重装系统」面板通过 D-Bus 触发 grub-reboot agentos-reinstall 会失败。
+# linux 行必须带 findiso=$iso_path：从宿主机 GRUB loopback 加载 ISO 时，
+# live-boot 需要该参数定位 ISO 介质（否则 "Unable to find a medium containing a live file system"）。
 sudo tee "$WORK_DIR/iso/boot/grub/grub.cfg" >/dev/null <<'EOF'
 # AgentOS X Desktop · ISO GRUB
 # MUST search ISO9660 volume for /boot/vmlinuz (EFI partition has no kernel).
+# loopback.cfg is sourced by host GRUB 40_custom (see install-to-disk-ab.sh).
 set default=0
 set timeout=8
 insmod all_video
@@ -1989,45 +1994,45 @@ if [ ! -e /boot/vmlinuz ]; then
   search --no-floppy --set=root --file /vmlinuz
 fi
 
-menuentry "AgentOS X Desktop (live)" {
+menuentry "AgentOS X Desktop (live)" --id agentos-live {
   insmod gzio
   insmod iso9660
   search --no-floppy --set=root --file /boot/vmlinuz
   if [ -e /boot/vmlinuz ]; then
-    linux /boot/vmlinuz boot=live components quiet splash
+    linux /boot/vmlinuz boot=live components findiso=$iso_path quiet splash
     initrd /boot/initrd.img
   elif [ -e /vmlinuz ]; then
-    linux /vmlinuz boot=live components quiet splash
+    linux /vmlinuz boot=live components findiso=$iso_path quiet splash
     initrd /initrd.img
   else
     echo "ERROR: kernel not found on ISO (/boot/vmlinuz or /vmlinuz)"
     sleep 10
   fi
 }
-menuentry "AgentOS X Desktop — Install to disk (auto · wipe first disk)" {
+menuentry "AgentOS X Desktop — Install to disk (auto · wipe first disk)" --id agentos-reinstall {
   insmod gzio
   insmod iso9660
   search --no-floppy --set=root --file /boot/vmlinuz
   if [ -e /boot/vmlinuz ]; then
-    linux /boot/vmlinuz boot=live components quiet splash agentx.autoinstall=auto
+    linux /boot/vmlinuz boot=live components findiso=$iso_path agentx.autoinstall=auto quiet splash
     initrd /boot/initrd.img
   elif [ -e /vmlinuz ]; then
-    linux /vmlinuz boot=live components quiet splash agentx.autoinstall=auto
+    linux /vmlinuz boot=live components findiso=$iso_path agentx.autoinstall=auto quiet splash
     initrd /initrd.img
   else
     echo "ERROR: kernel not found on ISO — cannot install"
     sleep 10
   fi
 }
-menuentry "AgentOS X Desktop — Install to /dev/vda (QEMU)" {
+menuentry "AgentOS X Desktop — Install to /dev/vda (QEMU)" --id agentos-reinstall-vda {
   insmod gzio
   insmod iso9660
   search --no-floppy --set=root --file /boot/vmlinuz
   if [ -e /boot/vmlinuz ]; then
-    linux /boot/vmlinuz boot=live components quiet splash agentx.autoinstall=/dev/vda
+    linux /boot/vmlinuz boot=live components findiso=$iso_path agentx.autoinstall=/dev/vda quiet splash
     initrd /boot/initrd.img
   elif [ -e /vmlinuz ]; then
-    linux /vmlinuz boot=live components quiet splash agentx.autoinstall=/dev/vda
+    linux /vmlinuz boot=live components findiso=$iso_path agentx.autoinstall=/dev/vda quiet splash
     initrd /initrd.img
   else
     echo "ERROR: kernel not found on ISO"
@@ -2035,9 +2040,45 @@ menuentry "AgentOS X Desktop — Install to /dev/vda (QEMU)" {
   fi
 }
 EOF
+# loopback.cfg — 由宿主机 GRUB 40_custom 通过 `source` 加载（见 install-to-disk-ab.sh）
+# 宿主机已 set iso_path=/path/to.iso 并 loopback loop $iso_path，这里只需切 root 并启动。
+# 与 grub.cfg 共享 menuentry --id，保证 grub-reboot agentos-reinstall 在两种场景下都匹配。
+sudo tee "$WORK_DIR/iso/boot/grub/loopback.cfg" >/dev/null <<'EOF'
+# AgentOS X Desktop · loopback.cfg (sourced by host GRUB 40_custom)
+# Pre-conditions (set by 40_custom before sourcing):
+#   $iso_path  — host path to the .iso file
+#   (loop)     — loopback device already set by `loopback loop $iso_path`
+menuentry "AgentOS X Desktop (live)" --id agentos-live {
+  set root=(loop)
+  linux /boot/vmlinuz boot=live components findiso=$iso_path quiet splash
+  initrd /boot/initrd.img
+}
+menuentry "AgentOS X Desktop — Install to disk (auto · wipe first disk)" --id agentos-reinstall {
+  set root=(loop)
+  linux /boot/vmlinuz boot=live components findiso=$iso_path agentx.autoinstall=auto quiet splash
+  initrd /boot/initrd.img
+}
+menuentry "AgentOS X Desktop — Install to /dev/vda (QEMU)" --id agentos-reinstall-vda {
+  set root=(loop)
+  linux /boot/vmlinuz boot=live components findiso=$iso_path agentx.autoinstall=/dev/vda quiet splash
+  initrd /boot/initrd.img
+}
+EOF
 # 烤盘源内 grub.cfg 必须含 search（preflight/烤后双验）
 if ! grep -q 'search --no-floppy --set=root --file /boot/vmlinuz' "$WORK_DIR/iso/boot/grub/grub.cfg"; then
   echo "ERR: iso/boot/grub/grub.cfg missing kernel search — refuse mkrescue" >&2
+  exit 1
+fi
+# 硬闸：所有 menuentry 必须带 --id（grub-reboot 按 --id 匹配）
+if ! grep -q -- '--id agentos-reinstall' "$WORK_DIR/iso/boot/grub/grub.cfg" \
+  || ! grep -q -- '--id agentos-reinstall' "$WORK_DIR/iso/boot/grub/loopback.cfg"; then
+  echo "ERR: grub.cfg/loopback.cfg missing --id agentos-reinstall — refuse mkrescue" >&2
+  exit 1
+fi
+# 硬闸：linux 行必须带 findiso=$iso_path（live-boot 定位 ISO 介质）
+if ! grep -q 'findiso=\$iso_path' "$WORK_DIR/iso/boot/grub/grub.cfg" \
+  || ! grep -q 'findiso=\$iso_path' "$WORK_DIR/iso/boot/grub/loopback.cfg"; then
+  echo "ERR: grub.cfg/loopback.cfg missing findiso=\$iso_path — refuse mkrescue" >&2
   exit 1
 fi
 # 写 partial，禁止先落最终路径 + 假收据（2026-07-21 事故）
