@@ -10,3 +10,6 @@ secrets/
 
 # agentos-control-center upstream fetch (reproducible via scripts/)
 /vendor/agentos-control-center/build/
+
+# preflight stamp (build artifact, not source)
+.agentos-preflight.pass
