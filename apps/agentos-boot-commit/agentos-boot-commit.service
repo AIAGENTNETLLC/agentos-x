@@ -1,9 +1,12 @@
 [Unit]
 Description=AgentOS X First-Boot Health-Gate Commit Service
 Documentation=https://aiagentnet.cloud
-After=multi-user.target agentos-updated.service
+After=agentos-updated.service
 Wants=agentos-updated.service rauc.service
-Before=systemd-user-sessions.service
+# DO NOT add After=multi-user.target or Before=systemd-user-sessions.service —
+# those create an ordering cycle (multi-user → boot-commit → user-sessions → multi-user)
+# that causes systemd to delete the user-sessions start job, leaving /run/nologin
+# in place and blocking gdm autologin → headless boot.
 
 [Service]
 Type=oneshot
