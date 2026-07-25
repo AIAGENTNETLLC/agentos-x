@@ -2,7 +2,7 @@
 name = "agentos-boot-commit"
 version = "0.1.0"
 edition = "2021"
-description = "AgentOS X first-boot health-gate commit service — validates the new slot and marks it good via RAUC."
+description = "AgentOS X first-boot health-gate commit service (single-slot + btrfs snapshot) — validates trial boots and disarms boot_fallback / triggers recovery rollback."
 
 [dependencies]
 agentos-update-core = { path = "../../crates/agentos-update-core" }

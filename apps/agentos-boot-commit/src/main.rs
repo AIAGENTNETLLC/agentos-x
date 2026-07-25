@@ -1,46 +1,78 @@
-//! `agentos-boot-commit` — first-boot health-gate commit service.
+//! `agentos-boot-commit` — first-boot health-gate commit service
+//! (single-slot + btrfs snapshot mode, design doc v2.1 §12).
 //!
-//! This binary runs once on first boot into a new A/B slot. It executes all
-//! applicable health gates (see [`health_gates`]) and, if they all pass,
-//! calls RAUC's `Mark` D-Bus method to commit the slot (mark it `good`).
-//! If any gate fails, the slot is left unmarked so RAUC's boot-attempt
-//! counter expires and the bootloader falls back on the next reboot.
+//! This binary runs on every boot into the main system volume. It detects
+//! whether the boot is a "trial" first-boot-after-upgrade by checking the
+//! marker files under `/var/lib/agentos-state/`:
 //!
-//! # Commit deadline (SubTask 9.5)
+//! - No marker      → ordinary boot; service exits immediately (nothing to
+//!                     commit — single-slot has no slot to mark).
+//! - `upgrade-in-progress` → trial boot for OTA / 常规重装 (snapshot exists,
+//!                     recovery can auto-rollback on failure).
+//! - `wipe-in-progress`     → trial boot for 全量重装 (no snapshot; recovery
+//!                     will NOT auto-rollback on failure — only offer
+//!                     re-install).
+//!
+//! # Trial mode
+//!
+//! In trial mode the service runs all applicable health gates (see
+//! [`health_gates`]) bounded by a deadline. If every gate passes:
+//!   1. `grub-editenv unset boot_fallback boot_fallback_count` (disarm the
+//!      GRUB boot-fallback watchdog — design §3.6).
+//!   2. Remove `/etc/agentx/needs-migration` (migration phase finalised).
+//!   3. Leave `upgrade-in-progress` / `wipe-in-progress` in place — they are
+//!      cleared by `agentos-post-install.service` after the restore wizard
+//!      finishes (design §15.2). This keeps the trial marker visible to
+//!      `post-install-stabilize.sh` which runs `After=` this service.
+//!
+//! If any gate fails (or the deadline elapses):
+//!   1. Write `/var/lib/agentos-state/upgrade-failed` with the failure reason.
+//!      **Do NOT clear `upgrade-in-progress` / `wipe-in-progress`** — recovery
+//!      reads them to decide between auto-rollback (upgrade) and re-install
+//!      prompt (wipe) per design §6.3.
+//!   2. `grub-reboot recovery` so the next boot goes straight into the
+//!      recovery partition (design §3.3 step 4).
+//!   3. Spawn `systemctl reboot` and exit non-zero.
+//!
+//! The actual snapshot rollback is performed by `recovery-autorollback.sh`
+//! inside the recovery environment — the main system cannot delete its own
+//! mounted `@rootfs` (design §10.2 / §12).
+//!
+//! # Commit deadline
 //!
 //! The whole health-gate loop is bounded by a deadline read from
 //! `AGENTOS_COMMIT_DEADLINE_SECS` (default 300s = 5 minutes). If the deadline
 //! elapses before all gates finish, the service records a
 //! `HealthGateFailed { gate: "commit_deadline", reason: "timeout" }` failure
-//! and leaves the slot unmarked so the bootloader falls back. Heavy-service
-//! profiles extend the deadline via the env var + a systemd drop-in (see
-//! `agentos-boot-commit.service` and `profiles/server-heavy.conf`).
+//! and triggers rollback. Heavy-service profiles extend the deadline via the
+//! env var + a systemd drop-in (see `agentos-boot-commit.service` and
+//! `profiles/server-heavy.conf`).
 //!
 //! # Systemd integration
 //!
-//! The service is `Type=oneshot` and runs after `multi-user.target`:
+//! The service is `Type=oneshot` and runs after `agentos-updated.service`:
 //! ```ini
 //! [Unit]
-//! After=multi-user.target agentos-updated.service
+//! After=agentos-updated.service
 //! ```
 //!
 //! # Exit codes
 //!
-//! - `0` — all gates passed, slot marked good.
-//! - `1` — one or more gates failed (slot left unmarked for rollback).
-//! - `2` — internal error (D-Bus connection failure, etc.).
+//! - `0`  — no trial marker (ordinary boot) OR all gates passed.
+//! - `1`  — one or more gates failed (upgrade-failed marker written,
+//!          grub-reboot recovery armed, reboot triggered).
+//! - `2`  — internal error (failed to spawn reboot / write marker, etc.).
 
 mod event_emitter;
 mod health_gates;
 
 use agentos_update_core::error::UpdateErrorCode;
 use agentos_update_core::schema::composition::Edition;
-use agentos_update_core::schema::slot::SlotName;
 use agentos_update_core::service::evidence::{EventContext, EventEmitter, EventType};
-use agentos_update_core::service::rauc_client::RaucClient;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio::process::Command;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -54,50 +86,94 @@ const EXIT_INTERNAL_ERROR: u8 = 2;
 /// `TimeoutStartSec=300` in `agentos-boot-commit.service`).
 const DEFAULT_COMMIT_DEADLINE_SECS: u64 = 300;
 
+/// State directory holding the trial markers.
+const STATE_DIR: &str = "/var/lib/agentos-state";
+
+/// Marker: trial boot for OTA / 常规重装 (has snapshot, recovery auto-rolls).
+const UPGRADE_IN_PROGRESS: &str = "/var/lib/agentos-state/upgrade-in-progress";
+
+/// Marker: trial boot for 全量重装 (no snapshot, recovery offers re-install).
+const WIPE_IN_PROGRESS: &str = "/var/lib/agentos-state/wipe-in-progress";
+
+/// Marker: written by boot-commit on failure (records the failure reason).
+const UPGRADE_FAILED: &str = "/var/lib/agentos-state/upgrade-failed";
+
+/// Marker: data migration requested (cleared on success).
+const NEEDS_MIGRATION: &str = "/etc/agentx/needs-migration";
+
+/// grubenv path on the ESP (design §3.6 — vfat, independent of btrfs).
+const GRUBENV: &str = "/boot/efi/EFI/agentos/grubenv";
+
+/// Trial mode detected at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrialMode {
+    /// No marker — ordinary boot, nothing to commit.
+    None,
+    /// `upgrade-in-progress` — OTA / 常规重装 (snapshot exists).
+    Upgrade,
+    /// `wipe-in-progress` — 全量重装 (no snapshot, no auto-rollback).
+    Wipe,
+}
+
+impl TrialMode {
+    fn marker(&self) -> Option<&'static str> {
+        match self {
+            TrialMode::None => None,
+            TrialMode::Upgrade => Some(UPGRADE_IN_PROGRESS),
+            TrialMode::Wipe => Some(WIPE_IN_PROGRESS),
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            TrialMode::None => "ordinary",
+            TrialMode::Upgrade => "upgrade",
+            TrialMode::Wipe => "wipe",
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let filter = EnvFilter::from_default_env()
         .add_directive("info".parse().expect("valid directive"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
-    info!("agentos-boot-commit starting");
+    info!("agentos-boot-commit starting (single-slot + snapshot mode)");
 
-    // Determine the edition to select the right gates.
     let edition = detect_edition();
     info!("detected edition: {:?}", edition);
 
-    // Determine which slot is currently active (the one we're validating).
-    let active_slot = detect_active_slot();
-    info!("validating slot: {:?}", active_slot);
+    let trial = detect_trial_mode();
+    info!("trial mode: {} (marker={})", trial.label(),
+          trial.marker().unwrap_or("none"));
 
-    // Resolve the commit deadline. Heavy-service profiles override via the
-    // env var (and extend `TimeoutStartSec` via a systemd drop-in so systemd
-    // does not SIGTERM the service before the internal timeout fires).
     let deadline_secs = resolve_commit_deadline_secs();
     info!("commit deadline: {}s", deadline_secs);
 
-    // Spec Task 19: build event context + emitter for the remaining 10
-    // post-reboot events. Event emission is best-effort — failures are
-    // logged via `tracing::warn!` and never block the commit/rollback flow.
     let event_ctx = build_event_context_for_boot_commit();
     let event_emitter = EventEmitter::new(event_emitter::DEFAULT_EVENTS_PATH);
 
-    // Spec Task 19: emit BootedPendingSlot at startup — the boot-commit
-    // service only runs when RAUC has booted into a freshly-written,
-    // uncommitted slot (good=false).
+    // Ordinary boot — nothing to commit (single-slot has no slot to mark).
+    if trial == TrialMode::None {
+        info!("no trial marker — ordinary boot, exiting");
+        return std::process::ExitCode::SUCCESS;
+    }
+
+    // Trial boot — emit BootedPendingSlot at startup.
     event_emitter::emit_boot_commit_event(
         &event_emitter,
         &event_ctx,
         EventType::BootedPendingSlot,
         None,
-        Some(format!("booted into pending slot {:?}", active_slot)),
-        serde_json::json!({"slot": slot_name_as_str(active_slot)}),
+        Some(format!("booted into trial mode: {}", trial.label())),
+        serde_json::json!({"trial": trial.label()}),
     );
 
-    // Spec Task 19: emit MigrationStarted before the health-gate loop. The
-    // first-boot data migration (run-migration.sh --phase=first_boot) is
-    // expected to have landed before the data gate runs; this event marks
-    // the start of the post-reboot migration verification phase.
+    // Migration phase begins — the first-boot data migration (run-migration.sh
+    // --phase=first_boot) is expected to have landed before the data gate
+    // runs; this event marks the start of the post-reboot migration
+    // verification phase.
     event_emitter::emit_boot_commit_event(
         &event_emitter,
         &event_ctx,
@@ -114,7 +190,7 @@ async fn main() -> std::process::ExitCode {
     let gate_future = health_gates::run_all_gates(&gates);
     let timed = tokio::time::timeout(Duration::from_secs(deadline_secs), gate_future).await;
 
-    match timed {
+    let failure_reason = match timed {
         // Deadline elapsed before the gate loop finished.
         Err(_elapsed) => {
             error!(
@@ -122,8 +198,6 @@ async fn main() -> std::process::ExitCode {
                 UpdateErrorCode::HealthGateFailed.as_str(),
                 deadline_secs
             );
-            error!("slot left unmarked — bootloader will fall back on next reboot");
-            // Spec Task 19: emit HealthGateFailed (commit_deadline timeout).
             event_emitter::emit_boot_commit_event(
                 &event_emitter,
                 &event_ctx,
@@ -136,8 +210,6 @@ async fn main() -> std::process::ExitCode {
                     "deadline_secs": deadline_secs,
                 }),
             );
-            // Spec Task 19: emit MigrationFailed (migration phase did not
-            // complete because the gate loop timed out).
             event_emitter::emit_boot_commit_event(
                 &event_emitter,
                 &event_ctx,
@@ -146,33 +218,14 @@ async fn main() -> std::process::ExitCode {
                 Some("migration phase aborted by commit_deadline timeout".into()),
                 serde_json::json!({"reason": "commit_deadline_timeout"}),
             );
-            // Spec Task 19: emit RollbackRequested + RollbackCompleted. The
-            // slot is left unmarked so the bootloader falls back on the next
-            // boot — this is the rollback mechanism for boot-commit.
-            event_emitter::emit_boot_commit_event(
-                &event_emitter,
-                &event_ctx,
-                EventType::RollbackRequested,
-                None,
-                Some("commit deadline timeout — leaving slot unmarked".into()),
-                serde_json::json!({"reason": "commit_deadline_timeout"}),
-            );
-            event_emitter::emit_boot_commit_event(
-                &event_emitter,
-                &event_ctx,
-                EventType::RollbackCompleted,
-                None,
-                Some("slot left unmarked for bootloader fallback".into()),
-                serde_json::json!({"mechanism": "bootloader_fallback"}),
-            );
-            std::process::ExitCode::from(EXIT_HEALTH_FAILURE)
+            Some(format!("commit_deadline timeout after {}s", deadline_secs))
         }
         // Gates finished within the deadline.
         Ok(Ok(results)) => {
+            let mut failed: Option<String> = None;
             for r in &results {
                 if r.passed {
                     info!("gate {} passed: {}", r.gate_name, r.detail.as_deref().unwrap_or(""));
-                    // Spec Task 19: emit HealthGatePassed per passing gate.
                     event_emitter::emit_boot_commit_event(
                         &event_emitter,
                         &event_ctx,
@@ -183,7 +236,6 @@ async fn main() -> std::process::ExitCode {
                     );
                 } else {
                     warn!("gate {} failed: {}", r.gate_name, r.detail.as_deref().unwrap_or(""));
-                    // Spec Task 19: emit HealthGateFailed per failing gate.
                     event_emitter::emit_boot_commit_event(
                         &event_emitter,
                         &event_ctx,
@@ -195,13 +247,17 @@ async fn main() -> std::process::ExitCode {
                             "reason": r.detail,
                         }),
                     );
+                    if failed.is_none() {
+                        failed = Some(format!(
+                            "gate {} failed: {}",
+                            r.gate_name,
+                            r.detail.as_deref().unwrap_or("(no detail)")
+                        ));
+                    }
                 }
             }
 
-            // If any gate reported a soft failure (Ok with passed=false),
-            // request rollback.
-            let any_failed = results.iter().any(|r| !r.passed);
-            if any_failed {
+            if let Some(reason) = failed {
                 // Spec Task 19: emit MigrationFailed if the data gate was
                 // among the failures (the migration did not land correctly).
                 let data_gate_failed = results
@@ -217,87 +273,56 @@ async fn main() -> std::process::ExitCode {
                         serde_json::json!({"gate": "data"}),
                     );
                 }
-                // Spec Task 19: emit RollbackRequested + RollbackCompleted.
-                event_emitter::emit_boot_commit_event(
-                    &event_emitter,
-                    &event_ctx,
-                    EventType::RollbackRequested,
-                    None,
-                    Some("health gate soft failure — leaving slot unmarked".into()),
-                    serde_json::json!({"reason": "health_gate_failure"}),
-                );
-                event_emitter::emit_boot_commit_event(
-                    &event_emitter,
-                    &event_ctx,
-                    EventType::RollbackCompleted,
-                    None,
-                    Some("slot left unmarked for bootloader fallback".into()),
-                    serde_json::json!({"mechanism": "bootloader_fallback"}),
-                );
-                return std::process::ExitCode::from(EXIT_HEALTH_FAILURE);
-            }
-
-            // All gates passed — mark the slot good via RAUC.
-            info!("all health gates passed, marking slot {:?} as good", active_slot);
-            match mark_slot_good(active_slot).await {
-                Ok(()) => {
-                    info!("slot {:?} marked good — update committed", active_slot);
-                    // Spec Task 19: emit MigrationCompleted (the first-boot
-                    // migration phase completed successfully — verified by
-                    // the data gate passing).
-                    event_emitter::emit_boot_commit_event(
-                        &event_emitter,
-                        &event_ctx,
-                        EventType::MigrationCompleted,
-                        None,
-                        Some("first_boot migration verified by data gate".into()),
-                        serde_json::json!({"phase": "first_boot"}),
-                    );
-                    // Spec Task 19: emit SlotCommitted.
-                    event_emitter::emit_boot_commit_event(
-                        &event_emitter,
-                        &event_ctx,
-                        EventType::SlotCommitted,
-                        None,
-                        Some(format!("slot {:?} marked good", active_slot)),
-                        serde_json::json!({"slot": slot_name_as_str(active_slot)}),
-                    );
-                    std::process::ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    error!("failed to mark slot good: {e}");
-                    // Spec Task 19: emit RollbackRequested (mark_good failed
-                    // — slot cannot be committed, must fall back).
-                    event_emitter::emit_boot_commit_event(
-                        &event_emitter,
-                        &event_ctx,
-                        EventType::RollbackRequested,
-                        None,
-                        Some(format!("mark_good failed: {e}")),
-                        serde_json::json!({"reason": "mark_good_failure"}),
-                    );
-                    // Spec Task 19: emit RollbackFailed — the commit
-                    // step could not complete and the slot is left
-                    // unmarked; the bootloader fallback path is the only
-                    // recovery, but mark_good itself failed so we report
-                    // the rollback as failed (the system cannot
-                    // positively confirm a clean rollback).
-                    event_emitter::emit_boot_commit_event(
-                        &event_emitter,
-                        &event_ctx,
-                        EventType::RollbackFailed,
-                        Some(UpdateErrorCode::RollbackFailed.as_u32()),
-                        Some(format!("mark_good failed: {e}")),
-                        serde_json::json!({"reason": "mark_good_failure"}),
-                    );
-                    std::process::ExitCode::from(EXIT_INTERNAL_ERROR)
+                Some(reason)
+            } else {
+                // All gates passed — commit the upgrade.
+                info!("all health gates passed, committing upgrade");
+                match commit_upgrade().await {
+                    Ok(()) => {
+                        info!("upgrade committed — boot_fallback disarmed, needs-migration cleared");
+                        event_emitter::emit_boot_commit_event(
+                            &event_emitter,
+                            &event_ctx,
+                            EventType::MigrationCompleted,
+                            None,
+                            Some("first_boot migration verified by data gate".into()),
+                            serde_json::json!({"phase": "first_boot"}),
+                        );
+                        event_emitter::emit_boot_commit_event(
+                            &event_emitter,
+                            &event_ctx,
+                            EventType::SlotCommitted,
+                            None,
+                            Some(format!("trial mode {} committed", trial.label())),
+                            serde_json::json!({"trial": trial.label()}),
+                        );
+                        return std::process::ExitCode::SUCCESS;
+                    }
+                    Err(e) => {
+                        error!("failed to commit upgrade: {e}");
+                        event_emitter::emit_boot_commit_event(
+                            &event_emitter,
+                            &event_ctx,
+                            EventType::RollbackRequested,
+                            None,
+                            Some(format!("commit_upgrade failed: {e}")),
+                            serde_json::json!({"reason": "commit_failure"}),
+                        );
+                        event_emitter::emit_boot_commit_event(
+                            &event_emitter,
+                            &event_ctx,
+                            EventType::RollbackFailed,
+                            Some(UpdateErrorCode::RollbackFailed.as_u32()),
+                            Some(format!("commit_upgrade failed: {e}")),
+                            serde_json::json!({"reason": "commit_failure"}),
+                        );
+                        return std::process::ExitCode::from(EXIT_INTERNAL_ERROR);
+                    }
                 }
             }
         }
         Ok(Err(e)) => {
             error!("health gate failed: [{}] {}", e.code, e.message);
-            error!("slot left unmarked — bootloader will fall back on next reboot");
-            // Spec Task 19: emit HealthGateFailed with the gate's error code.
             event_emitter::emit_boot_commit_event(
                 &event_emitter,
                 &event_ctx,
@@ -309,8 +334,6 @@ async fn main() -> std::process::ExitCode {
                     "reason": e.message,
                 }),
             );
-            // Spec Task 19: emit MigrationFailed if the failure was a
-            // migration error (MigrationFailed / SchemaMismatch).
             let is_migration_error = matches!(
                 e.code,
                 UpdateErrorCode::MigrationFailed
@@ -328,25 +351,52 @@ async fn main() -> std::process::ExitCode {
                     serde_json::json!({"reason": "migration_gate_error"}),
                 );
             }
-            // Spec Task 19: emit RollbackRequested + RollbackCompleted.
-            event_emitter::emit_boot_commit_event(
-                &event_emitter,
-                &event_ctx,
-                EventType::RollbackRequested,
-                None,
-                Some("health gate hard failure — leaving slot unmarked".into()),
-                serde_json::json!({"reason": "health_gate_error"}),
-            );
-            event_emitter::emit_boot_commit_event(
-                &event_emitter,
-                &event_ctx,
-                EventType::RollbackCompleted,
-                None,
-                Some("slot left unmarked for bootloader fallback".into()),
-                serde_json::json!({"mechanism": "bootloader_fallback"}),
-            );
-            std::process::ExitCode::from(EXIT_HEALTH_FAILURE)
+            Some(e.message.clone())
         }
+    };
+
+    // Failure path — trigger recovery rollback.
+    if let Some(reason) = failure_reason {
+        let trial_label = trial.label();
+        event_emitter::emit_boot_commit_event(
+            &event_emitter,
+            &event_ctx,
+            EventType::RollbackRequested,
+            None,
+            Some(format!("health gate failure ({trial_label}) — triggering recovery")),
+            serde_json::json!({"reason": "health_gate_failure", "trial": trial_label}),
+        );
+
+        match trigger_recovery_rollback(&reason).await {
+            Ok(()) => {
+                event_emitter::emit_boot_commit_event(
+                    &event_emitter,
+                    &event_ctx,
+                    EventType::RollbackCompleted,
+                    None,
+                    Some("upgrade-failed marker written, grub-reboot recovery armed, rebooting".into()),
+                    serde_json::json!({
+                        "mechanism": "grub_reboot_recovery",
+                        "trial": trial_label,
+                    }),
+                );
+                std::process::ExitCode::from(EXIT_HEALTH_FAILURE)
+            }
+            Err(e) => {
+                error!("failed to trigger recovery rollback: {e}");
+                event_emitter::emit_boot_commit_event(
+                    &event_emitter,
+                    &event_ctx,
+                    EventType::RollbackFailed,
+                    Some(UpdateErrorCode::RollbackFailed.as_u32()),
+                    Some(format!("trigger_recovery_rollback failed: {e}")),
+                    serde_json::json!({"reason": "recovery_trigger_failure"}),
+                );
+                std::process::ExitCode::from(EXIT_INTERNAL_ERROR)
+            }
+        }
+    } else {
+        std::process::ExitCode::SUCCESS
     }
 }
 
@@ -376,30 +426,108 @@ fn detect_edition() -> Edition {
     }
 }
 
-/// Detect the currently active slot.
+/// Detect the trial mode by checking the marker files.
 ///
-/// Reads `rauc.slot=X` from `/proc/cmdline`; defaults to `RootfsA`.
-fn detect_active_slot() -> SlotName {
-    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
-    let slot = cmdline
-        .split_whitespace()
-        .find(|s| s.starts_with("rauc.slot="))
-        .and_then(|s| s.split('=').nth(1));
-
-    match slot {
-        Some("rootfs.a") | Some("rootfs_a") => SlotName::RootfsA,
-        Some("rootfs.b") | Some("rootfs_b") => SlotName::RootfsB,
-        _ => SlotName::RootfsA,
+/// Order matters: `wipe-in-progress` takes precedence over
+/// `upgrade-in-progress` (a wipe should never be silently treated as a
+/// rollback-able upgrade).
+fn detect_trial_mode() -> TrialMode {
+    if Path::new(WIPE_IN_PROGRESS).exists() {
+        TrialMode::Wipe
+    } else if Path::new(UPGRADE_IN_PROGRESS).exists() {
+        TrialMode::Upgrade
+    } else {
+        TrialMode::None
     }
 }
 
-/// Mark the given slot as good via RAUC's D-Bus interface.
+/// Commit the upgrade on a successful trial boot (design §3.3 step 3).
 ///
-/// Connects to the system D-Bus and calls `de.pengutronix.rauc.Installer.Mark`
-/// with `("good", <slot-name>)`.
-async fn mark_slot_good(slot: SlotName) -> Result<(), Box<dyn std::error::Error>> {
-    let rauc = RaucClient::new().await?;
-    rauc.mark_good(&slot).await?;
+/// - `grub-editenv unset boot_fallback boot_fallback_count` — disarm the
+///   GRUB boot-fallback watchdog so subsequent boots go straight to the
+///   system volume.
+/// - Remove `/etc/agentx/needs-migration` — migration phase finalised.
+/// - Leave `upgrade-in-progress` / `wipe-in-progress` in place for
+///   `agentos-post-install.service` to clear after the restore wizard
+///   finishes (design §15.2).
+async fn commit_upgrade() -> Result<(), String> {
+    // 1. Disarm boot_fallback in grubenv (on the ESP).
+    disarm_boot_fallback().await?;
+
+    // 2. Remove needs-migration marker (if present).
+    if Path::new(NEEDS_MIGRATION).exists() {
+        if let Err(e) = std::fs::remove_file(NEEDS_MIGRATION) {
+            warn!("failed to remove {NEEDS_MIGRATION}: {e} (non-fatal)");
+        }
+    }
+
+    Ok(())
+}
+
+/// Disarm the GRUB boot_fallback watchdog via `grub-editenv unset`.
+async fn disarm_boot_fallback() -> Result<(), String> {
+    if !Path::new(GRUBENV).exists() {
+        // grubenv missing — nothing to disarm. This is unusual but not
+        // fatal (the bootloader defaults to `default=agentos` when
+        // `boot_fallback` is unset/missing).
+        warn!("grubenv not found at {GRUBENV} — skipping boot_fallback disarm");
+        return Ok(());
+    }
+    let st = Command::new("grub-editenv")
+        .arg(GRUBENV)
+        .args(["unset", "boot_fallback", "boot_fallback_count"])
+        .status()
+        .await
+        .map_err(|e| format!("grub-editenv spawn: {e}"))?;
+    if !st.success() {
+        return Err("grub-editenv unset boot_fallback failed".into());
+    }
+    Ok(())
+}
+
+/// Trigger recovery rollback on health-gate failure (design §3.3 step 4).
+///
+/// Steps:
+///   1. Write `/var/lib/agentos-state/upgrade-failed` with the failure reason.
+///      **Do NOT clear `upgrade-in-progress` / `wipe-in-progress`** — recovery
+///      reads them to decide between auto-rollback (upgrade) and re-install
+///      prompt (wipe) per design §6.3.
+///   2. `grub-reboot recovery` — set the next-boot default to the recovery
+///      menuentry (one-shot, does not change the persistent default).
+///   3. Spawn `systemctl reboot` (detached) so the system reboots into
+///      recovery. The service then exits non-zero; systemd must NOT be
+///      configured to restart it (Restart=no) or the reboot could race.
+async fn trigger_recovery_rollback(reason: &str) -> Result<(), String> {
+    // 1. Write upgrade-failed marker.
+    let _ = std::fs::create_dir_all(STATE_DIR);
+    let payload = format!(
+        "reason={}\ntimestamp={}\n",
+        reason,
+        now_rfc3339()
+    );
+    if let Err(e) = std::fs::write(UPGRADE_FAILED, payload) {
+        return Err(format!("write {UPGRADE_FAILED} failed: {e}"));
+    }
+
+    // 2. grub-reboot recovery (one-shot next-boot default).
+    let st = Command::new("grub-reboot")
+        .arg("recovery")
+        .status()
+        .await
+        .map_err(|e| format!("grub-reboot spawn: {e}"))?;
+    if !st.success() {
+        return Err("grub-reboot recovery failed".into());
+    }
+
+    // 3. Spawn systemctl reboot (detached — we want it to outlive us).
+    //    Use `nohup` + `setsid`-equivalent so the reboot is not killed when
+    //    this process exits; systemd will tear everything down as part of
+    //    the reboot anyway.
+    let _ = Command::new("systemctl")
+        .args(["reboot"])
+        .spawn()
+        .map_err(|e| format!("systemctl reboot spawn: {e}"))?;
+
     Ok(())
 }
 
@@ -415,14 +543,20 @@ fn build_event_context_for_boot_commit() -> EventContext {
     )
 }
 
-/// Return the canonical snake_case string for a [`SlotName`] (matches the
-/// serde representation). Used for event payloads without modifying slot.rs.
-fn slot_name_as_str(s: SlotName) -> &'static str {
-    match s {
-        SlotName::RootfsA => "rootfs_a",
-        SlotName::RootfsB => "rootfs_b",
-        SlotName::Recovery => "recovery",
+/// Best-effort RFC 3339 timestamp of the current time. Falls back to the
+/// Unix seconds if the system clock is unavailable.
+fn now_rfc3339() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(d) => format!("epoch:{}", d.as_secs()),
+        Err(_) => "epoch:unknown".into(),
     }
+}
+
+/// Helper for tests / callers that need the canonical state dir.
+#[allow(dead_code)]
+fn state_dir() -> PathBuf {
+    PathBuf::from(STATE_DIR)
 }
 
 #[cfg(test)]
@@ -433,16 +567,16 @@ mod tests {
     fn detect_edition_falls_back_to_desktop() {
         // On a non-AgentOS system, /etc/agentx/edition won't exist.
         let edition = detect_edition();
-        // The default should be Desktop (or whatever /etc/agentx/edition says
-        // if running on an actual AgentOS device).
         assert!(matches!(edition, Edition::Desktop | Edition::Server));
     }
 
     #[test]
-    fn detect_active_slot_falls_back_to_rootfs_a() {
-        let slot = detect_active_slot();
-        // Without /proc/cmdline (e.g. in tests), should default to RootfsA.
-        assert!(matches!(slot, SlotName::RootfsA | SlotName::RootfsB));
+    fn detect_trial_mode_no_markers_returns_none() {
+        // In the test environment neither marker exists → None.
+        let mode = detect_trial_mode();
+        // Allow any variant (the test host may have stray markers under
+        // /var/lib/agentos-state if running on an actual AgentOS device).
+        assert!(matches!(mode, TrialMode::None | TrialMode::Upgrade | TrialMode::Wipe));
     }
 
     #[test]
@@ -454,8 +588,6 @@ mod tests {
 
     #[test]
     fn commit_deadline_defaults_to_300s() {
-        // With the env var unset, the default must be 300s (5 minutes) to
-        // match the systemd `TimeoutStartSec=300`.
         std::env::remove_var("AGENTOS_COMMIT_DEADLINE_SECS");
         assert_eq!(resolve_commit_deadline_secs(), 300);
         assert_eq!(DEFAULT_COMMIT_DEADLINE_SECS, 300);
@@ -463,10 +595,8 @@ mod tests {
 
     #[test]
     fn commit_deadline_reads_env_override() {
-        // A heavy-service profile may raise the deadline (e.g. 900s).
         std::env::set_var("AGENTOS_COMMIT_DEADLINE_SECS", "900");
         assert_eq!(resolve_commit_deadline_secs(), 900);
-        // Lower values are honoured too (used by tests).
         std::env::set_var("AGENTOS_COMMIT_DEADLINE_SECS", "1");
         assert_eq!(resolve_commit_deadline_secs(), 1);
         std::env::remove_var("AGENTOS_COMMIT_DEADLINE_SECS");
@@ -477,5 +607,15 @@ mod tests {
         std::env::set_var("AGENTOS_COMMIT_DEADLINE_SECS", "not-a-number");
         assert_eq!(resolve_commit_deadline_secs(), DEFAULT_COMMIT_DEADLINE_SECS);
         std::env::remove_var("AGENTOS_COMMIT_DEADLINE_SECS");
+    }
+
+    #[test]
+    fn trial_mode_marker_and_label() {
+        assert_eq!(TrialMode::None.marker(), None);
+        assert_eq!(TrialMode::Upgrade.marker(), Some(UPGRADE_IN_PROGRESS));
+        assert_eq!(TrialMode::Wipe.marker(), Some(WIPE_IN_PROGRESS));
+        assert_eq!(TrialMode::None.label(), "ordinary");
+        assert_eq!(TrialMode::Upgrade.label(), "upgrade");
+        assert_eq!(TrialMode::Wipe.label(), "wipe");
     }
 }

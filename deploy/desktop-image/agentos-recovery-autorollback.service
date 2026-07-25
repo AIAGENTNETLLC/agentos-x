@@ -1,0 +1,19 @@
+[Unit]
+Description=AgentOS Recovery auto-rollback on upgrade failure
+After=multi-user.target
+# NOTE: do NOT use ConditionPathExists here. In the recovery environment the
+# squashfs is mounted as rootfs, so `/var/lib/agentos-state/upgrade-in-progress`
+# (which lives inside the system volume @rootfs on p3) is NOT visible at the
+# recovery's `/var/lib/agentos-state/`. The script itself mounts p3 toplevel
+# and reads the marker from `/mnt/p3-top/@rootfs/var/lib/agentos-state/`,
+# then decides whether to auto-rollback, prompt the user, or just exit.
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/agentos-x/recovery-autorollback.sh
+RemainAfterExit=yes
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

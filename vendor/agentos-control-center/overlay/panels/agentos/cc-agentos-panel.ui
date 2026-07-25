@@ -169,13 +169,14 @@
               </object>
             </child>
 
-            <!-- 重装系统：从数据盘 ISO 重新安装（参考 Windows 恢复 / Ubuntu recovery）
-                 通过 D-Bus prepare_reinstall 触发：扫描数据盘 ISO → 生成 40_custom →
-                 update-grub → grub-reboot agentos-reinstall。用户点「立即重启」完成。 -->
+            <!-- 重装系统：单槽位 + btrfs 快照（设计文档 v2.1 §4/§5）
+                 常规重装：默认行为，升级前自动快照系统卷，失败可回滚
+                 全量重装：勾选「清空所有数据」→ 清空 p5 数据卷 + 不创建快照 + 提供备份到 sda1
+                 通过 D-Bus prepare_reinstall(iso_path, wipe_data) 触发。 -->
             <child>
               <object class="AdwPreferencesGroup" id="agentos_reinstall_group">
                 <property name="title" translatable="yes">重装系统</property>
-                <property name="description" translatable="yes">从数据盘 ISO 重新安装系统。仅清空系统盘，数据盘不动。</property>
+                <property name="description" translatable="yes">从本地 ISO 重新安装系统。默认仅清空系统卷并自动快照（失败可回滚）；勾选「清空所有数据」会清空数据卷且不可回滚。</property>
 
                 <child>
                   <object class="AdwActionRow" id="agentos_reinstall_status_row">
@@ -192,10 +193,40 @@
                   </object>
                 </child>
 
+                <!-- 清空所有数据（全量重装开关） -->
+                <child>
+                  <object class="AdwActionRow" id="agentos_reinstall_wipe_row">
+                    <property name="title" translatable="yes">清空所有数据</property>
+                    <property name="subtitle" translatable="yes">勾选后将清空用户文件、数据库、密钥等数据卷内容，且不支持自动回滚。建议先备份。</property>
+                    <child type="suffix">
+                      <object class="GtkSwitch" id="agentos_reinstall_wipe_switch">
+                        <property name="valign">center</property>
+                        <signal name="notify::active" handler="on_agentos_reinstall_wipe_switched" swapped="yes"/>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+
+                <!-- 一键备份到 sda1（仅勾选「清空所有数据」后显示） -->
+                <child>
+                  <object class="AdwActionRow" id="agentos_reinstall_backup_row">
+                    <property name="title" translatable="yes">一键备份到 sda1</property>
+                    <property name="subtitle" translatable="yes">备份 @home/@postgres/@secrets/@agentos-state/@etc-local/@agpk 到外置数据盘 sda1（永不清空）</property>
+                    <property name="visible">False</property>
+                    <child type="suffix">
+                      <object class="GtkButton" id="agentos_reinstall_backup_button">
+                        <property name="label" translatable="yes">一键备份</property>
+                        <property name="valign">center</property>
+                        <signal name="clicked" handler="on_agentos_reinstall_backup_clicked" swapped="yes"/>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+
                 <child>
                   <object class="AdwActionRow">
                     <property name="title" translatable="yes">准备重装</property>
-                    <property name="subtitle" translatable="yes">扫描数据盘 ISO 并配置 GRUB，下次重启进入安装</property>
+                    <property name="subtitle" translatable="yes">扫描本地 ISO，创建快照（常规重装）或清空数据卷（全量重装），写新系统，配置 boot_fallback</property>
                     <child type="suffix">
                       <object class="GtkButton" id="agentos_reinstall_prepare_button">
                         <property name="label" translatable="yes">准备重装</property>
@@ -209,13 +240,32 @@
                 <child>
                   <object class="AdwActionRow">
                     <property name="title" translatable="yes">立即重启安装</property>
-                    <property name="subtitle" translatable="yes">准备完成后，点此重启进入安装</property>
+                    <property name="subtitle" translatable="yes">准备完成后，点此重启进入新系统首启（trial 模式）</property>
                     <child type="suffix">
                       <object class="GtkButton" id="agentos_reinstall_reboot_button">
                         <property name="label" translatable="yes">立即重启</property>
                         <property name="valign">center</property>
                         <property name="visible">False</property>
                         <signal name="clicked" handler="on_agentos_reinstall_reboot_clicked" swapped="yes"/>
+                        <style>
+                          <class name="destructive-action"/>
+                        </style>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+
+                <!-- 回滚到升级前版本（仅 upgrade-in-progress 标记存在时显示） -->
+                <child>
+                  <object class="AdwActionRow" id="agentos_reinstall_rollback_row">
+                    <property name="title" translatable="yes">回滚到升级前版本</property>
+                    <property name="subtitle" translatable="yes">检测到升级进行中。点击后系统将重启进入恢复环境并自动回滚到升级前快照</property>
+                    <property name="visible">False</property>
+                    <child type="suffix">
+                      <object class="GtkButton" id="agentos_reinstall_rollback_button">
+                        <property name="label" translatable="yes">回滚</property>
+                        <property name="valign">center</property>
+                        <signal name="clicked" handler="on_agentos_rollback_clicked" swapped="yes"/>
                         <style>
                           <class name="destructive-action"/>
                         </style>

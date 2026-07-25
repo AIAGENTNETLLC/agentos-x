@@ -1,0 +1,16 @@
+[Unit]
+Description=AgentOS post-install stabilization and restore wizard
+After=multi-user.target agentos-boot-commit.service
+ConditionPathExists=|/var/lib/agentos-state/upgrade-in-progress
+ConditionPathExists=|/var/lib/agentos-state/wipe-in-progress
+# systemd | 前缀表示 OR 语义，任一标记存在即触发
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/agentos-x/post-install-stabilize.sh
+RemainAfterExit=yes
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

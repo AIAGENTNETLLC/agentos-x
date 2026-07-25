@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
-# AgentOS X Desktop · 真·裸盘装盘器（在 live ISO 环境内执行）
+# AgentOS X Desktop · 单槽位 + 恢复分区 装盘器（v2.1 · 在 live ISO 环境内执行）
 #
-# 质量铁律（2026-07-18 · 装盘完成 ≠ 仍像 live）：
+# 设计文档：docs/DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md（§7、§13）
+#
+# 质量铁律：
 #   1) 必须把 ISO 侧 / 烤盘 seed 的内核 + initrd 写入目标 /boot
 #   2) GRUB 必须能 Found linux image（否则 FAIL，不假装完成）
 #   3) purge live-boot*（及 live 残留）后再 update-initramfs
 #   4) 禁止装完仍依赖 boot=live / live-boot 钩子
 #
-# 布局：UEFI GPT
-#   p1 ESP   512M vfat → /boot/efi
-#   p2 root  剩余 ext4 → /
-#   可选 p3 swap（AGENTX_SWAP_SIZE）
+# 布局：UEFI GPT（设计文档 §2.1）
+#   p1 BIOS boot   2 MiB    ef02  (legacy BIOS grubEmbed fallback)
+#   p2 ESP         1 GiB    ef00  vfat  (签名 EFI bootloader + GRUB core + grubenv)
+#   p3 rootfs     32 GiB    8300  btrfs (系统卷 · @rootfs + @rootfs.pre-upgrade-*)
+#   p4 recovery    6 GiB    8300  squashfs (整个分区一个 recovery.squashfs 镜像)
+#   p5 data        剩余      8300  btrfs (系统数据卷 · @home/@postgres/...)
 #
 # 用法：
 #   install-to-disk.sh <target_disk>
-#   AGENTX_INSTALL_DISK=/dev/vda install-to-disk.sh
+#   AGENTX_INSTALL_DISK=/dev/nvme0n1 install-to-disk.sh
 #   install-to-disk.sh auto
 #
 # 危险：清空目标磁盘。需 root。
@@ -42,47 +46,77 @@ if [[ -n "$LIVE_SRC" && "$LIVE_SRC" == *"$(basename "$DISK")"* ]]; then
 fi
 log "目标磁盘：$DISK（将被清空）"
 
-SWAP_SIZE="${AGENTX_SWAP_SIZE:-}"
+# NVMe/mmcblk 用 pN，SATA 用 N
 case "$DISK" in
-  *nvme*|*mmcblk*) P1="${DISK}p1"; P2="${DISK}p2"; P3="${DISK}p3" ;;
-  *) P1="${DISK}1"; P2="${DISK}2"; P3="${DISK}3" ;;
+  *nvme*|*mmcblk*)
+    P1="${DISK}p1"; P2="${DISK}p2"; P3="${DISK}p3"; P4="${DISK}p4"; P5="${DISK}p5" ;;
+  *)
+    P1="${DISK}1";  P2="${DISK}2";  P3="${DISK}3";  P4="${DISK}4";  P5="${DISK}5" ;;
 esac
 
+# ISO 介质挂载点探测（用于 recovery.squashfs / rootfs.squashfs 提取）
+find_iso_medium() {
+  for cand in \
+    /run/live/medium \
+    /lib/live/mount/medium \
+    /run/live/rootfs \
+    /cdrom \
+    /media/cdrom \
+    /mnt/cdrom
+  do
+    if [[ -d "$cand" ]] && { [[ -f "$cand/live/recovery.squashfs" ]] || ls "$cand"/*.squashfs >/dev/null 2>&1; }; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # ── 2. 分区 + 格式化 ──────────────────────────────────────────────────────────
-if [[ -n "$SWAP_SIZE" ]]; then
-  log "GPT 分区（ESP 512M + root 剩余 - $SWAP_SIZE swap）..."
-else
-  log "GPT 分区（ESP 512M + root 剩余）..."
-fi
+log "GPT 分区（p1 BIOS boot 2M + p2 ESP 1G + p3 rootfs 32G btrfs + p4 recovery 6G + p5 data 剩余 btrfs）..."
 wipefs -a "$DISK" >/dev/null 2>&1 || true
 sgdisk -Z "$DISK" >/dev/null
-sgdisk -n1:0:+512M -t1:ef00 -c1:ESP "$DISK" >/dev/null
-if [[ -n "$SWAP_SIZE" ]]; then
-  sgdisk -n2:0:-"$SWAP_SIZE" -t2:8300 -c2:root "$DISK" >/dev/null
-  sgdisk -n3:0:0            -t3:8200 -c3:swap "$DISK" >/dev/null
-else
-  sgdisk -n2:0:0     -t2:8300 -c2:root "$DISK" >/dev/null
-fi
+sgdisk -n1:0:+2M    -t1:ef02 -c1:BIOSBOOT "$DISK" >/dev/null
+sgdisk -n2:0:+1G    -t2:ef00 -c2:ESP       "$DISK" >/dev/null
+sgdisk -n3:0:+32G   -t3:8300 -c3:rootfs    "$DISK" >/dev/null
+sgdisk -n4:0:+6G    -t4:8300 -c4:recovery  "$DISK" >/dev/null
+sgdisk -n5:0:0      -t5:8300 -c5:data      "$DISK" >/dev/null
 partprobe "$DISK" 2>/dev/null || true
 udevadm settle 2>/dev/null || true
 sleep 1
 
-log "格式化 ESP(vfat) + root(ext4)..."
-mkfs.fat -F32 -n ESP "$P1" >/dev/null
-mkfs.ext4 -F -L agentos-root "$P2" >/dev/null
-if [[ -n "$SWAP_SIZE" ]]; then
-  log "格式化 swap $SWAP_SIZE..."
-  mkswap -L agentos-swap "$P3" >/dev/null
-fi
+log "格式化：ESP(vfat) + rootfs(btrfs) + data(btrfs)..."
+mkfs.fat -F32 -n ESP "$P2" >/dev/null
+mkfs.btrfs -f -L agentos-root "$P3" >/dev/null
+mkfs.btrfs -f -L agentos-data "$P5" >/dev/null
+# p4 (recovery) 不格式化 — 后续 dd 写 recovery.squashfs 整分区镜像
 
-# ── 3. 挂载 + rsync live rootfs → 磁盘 ────────────────────────────────────────
+# ── 3. 创建 p3 系统卷子卷 + 挂载 @rootfs ────────────────────────────────────
+log "创建 p3 系统卷子卷（@rootfs）..."
+P3_TOP=/mnt/p3-top
+mkdir -p "$P3_TOP"
+mount -t btrfs -o subvol=/ "$P3" "$P3_TOP"
+btrfs subvolume create "$P3_TOP/@rootfs" >/dev/null
+umount "$P3_TOP"
+
+# ── 4. 创建 p5 数据卷子卷 ─────────────────────────────────────────────────────
+log "创建 p5 数据卷子卷（@home/@postgres/@secrets/@agentos-state/@etc-local/@agpk/@logs/@snapshots）..."
+P5_TOP=/mnt/p5-top
+mkdir -p "$P5_TOP"
+mount -t btrfs -o subvol=/ "$P5" "$P5_TOP"
+for sub in @home @postgres @secrets @agentos-state @etc-local @agpk @logs @snapshots; do
+  btrfs subvolume create "$P5_TOP/$sub" >/dev/null
+done
+umount "$P5_TOP"
+
+# ── 5. 挂载目标根 + rsync live rootfs → @rootfs ─────────────────────────────
 TARGET=/mnt/agentos-target
 mkdir -p "$TARGET"
-mount "$P2" "$TARGET"
+mount -t btrfs -o subvol=@rootfs,compress=zstd:1 "$P3" "$TARGET"
 mkdir -p "$TARGET/boot/efi"
-mount "$P1" "$TARGET/boot/efi"
+mount "$P2" "$TARGET/boot/efi"
 
-log "rsync live rootfs → $TARGET（排除虚拟 fs + live 残留）..."
+log "rsync live rootfs → $TARGET（@rootfs · 排除虚拟 fs + live 残留）..."
 # 注意：squashfs 烤盘时 -e boot，live /boot 往往没有 vmlinuz；内核在 ISO 介质侧。
 rsync -aHAXx --numeric-ids \
   --exclude=/proc/ --exclude=/sys/ --exclude=/dev/ --exclude=/run/ \
@@ -90,14 +124,26 @@ rsync -aHAXx --numeric-ids \
   --exclude=/lost+found --exclude=/cdrom/ --exclude=/etc/fstab \
   --exclude='/var/lib/live/*' \
   --exclude='/lib/live/*' \
+  --exclude='/home/agentx/data/secrets/' \
+  --exclude='/var/lib/postgresql/' \
+  --exclude='/var/lib/agentos-state/' \
+  --exclude='/etc/agentos-local/' \
+  --exclude='/home/agentx/data/agpk/' \
+  --exclude='/var/log/agentos/' \
   / "$TARGET/"
 mkdir -p "$TARGET"/{proc,sys,dev,run,tmp,mnt,media,boot}
+mkdir -p "$TARGET/home/agentx/data/secrets" \
+         "$TARGET/var/lib/postgresql" \
+         "$TARGET/var/lib/agentos-state" \
+         "$TARGET/etc/agentos-local" \
+         "$TARGET/home/agentx/data/agpk" \
+         "$TARGET/var/log/agentos"
 chmod 1777 "$TARGET/tmp"
 # 顶层所有权质量（镜像/落盘均要求 root:root 755）
 chown root:root "$TARGET" "$TARGET/etc" 2>/dev/null || true
 chmod 755 "$TARGET" "$TARGET/etc" 2>/dev/null || true
 
-# ── 3b. 内核/initrd → 目标 /boot（强制 · 禁止靠「碰巧 rsync 到」）────────────
+# ── 5b. 内核/initrd → 目标 /boot（强制 · 禁止靠「碰巧 rsync 到」）────────────
 # 烤盘 mksquashfs -e boot：内核不在 squashfs 内。来源优先级（装盘铁律）：
 #   1) 烤入 seed：/usr/lib/agentos-x/install-boot/（非 live 钩子污染的版本化镜像 · 首选）
 #   2) live 合并根 /boot 版本化文件 vmlinuz-KVER
@@ -219,38 +265,66 @@ KVER="$(cat /tmp/agentos-install-kver 2>/dev/null || true)"
 [[ -f "$TARGET/boot/initrd.img-$KVER" ]] || die "目标缺少 /boot/initrd.img-$KVER"
 log "目标 /boot 内核就位：vmlinuz-$KVER + initrd.img-$KVER"
 
-# ── 4. /etc/fstab（按 UUID）──────────────────────────────────────────────────
-ROOT_UUID="$(blkid -s UUID -o value "$P2")"
-ESP_UUID="$(blkid -s UUID -o value "$P1")"
-if [[ -n "$SWAP_SIZE" ]]; then
-  SWAP_UUID="$(blkid -s UUID -o value "$P3")"
-  cat > "$TARGET/etc/fstab" <<FSTAB
-# AgentOS X 桌面（install-to-disk 生成）
-UUID=$ROOT_UUID  /          ext4  errors=remount-ro  0 1
-UUID=$ESP_UUID   /boot/efi  vfat  umask=0077         0 2
-UUID=$SWAP_UUID  none       swap  sw                 0 0
-FSTAB
-  log "fstab: root=$ROOT_UUID esp=$ESP_UUID swap=$SWAP_UUID"
-else
-  cat > "$TARGET/etc/fstab" <<FSTAB
-# AgentOS X 桌面（install-to-disk 生成）
-UUID=$ROOT_UUID  /          ext4  errors=remount-ro  0 1
-UUID=$ESP_UUID   /boot/efi  vfat  umask=0077         0 2
-FSTAB
-  log "fstab: root=$ROOT_UUID esp=$ESP_UUID"
+# ── 6. dd recovery.squashfs → p4（整个分区一个镜像）──────────────────────────
+log "写 recovery.squashfs → p4 ..."
+RECOVERY_SRC=""
+ISO_MEDIUM="$(find_iso_medium 2>/dev/null || true)"
+if [[ -n "$ISO_MEDIUM" ]]; then
+  if [[ -f "$ISO_MEDIUM/live/recovery.squashfs" ]]; then
+    RECOVERY_SRC="$ISO_MEDIUM/live/recovery.squashfs"
+  elif [[ -f "$ISO_MEDIUM/recovery.squashfs" ]]; then
+    RECOVERY_SRC="$ISO_MEDIUM/recovery.squashfs"
+  fi
 fi
+if [[ -z "$RECOVERY_SRC" && -f /usr/lib/agentos-x/install-boot/recovery.squashfs" ]]; then
+  RECOVERY_SRC=/usr/lib/agentos-x/install-boot/recovery.squashfs
+fi
+if [[ -z "$RECOVERY_SRC" ]]; then
+  die "未找到 recovery.squashfs（ISO:/live/recovery.squashfs 或 install-boot seed）"
+fi
+log "  源：$RECOVERY_SRC"
+dd if="$RECOVERY_SRC" of="$P4" bs=4M conv=fsync status=progress
+sync
 
-# ── 5. chroot：purge live-boot → 重建 initramfs → grub + Found linux ─────────
+# ── 7. /etc/fstab（按 UUID · btrfs subvol）──────────────────────────────────
+ROOT_UUID="$(blkid -s UUID -o value "$P3")"
+ESP_UUID="$(blkid -s UUID -o value "$P2")"
+DATA_UUID="$(blkid -s UUID -o value "$P5")"
+RECOVERY_UUID="$(blkid -s UUID -o value "$P4")"
+
+cat > "$TARGET/etc/fstab" <<FSTAB
+# AgentOS X 桌面（install-to-disk v2.1 单槽位+恢复分区生成）
+UUID=$ROOT_UUID  /                       btrfs  subvol=@rootfs,compress=zstd:1,errors=remount-ro  0 1
+UUID=$ESP_UUID   /boot/efi               vfat   umask=0077                                  0 2
+UUID=$DATA_UUID  /home/agentx            btrfs  subvol=@home,compress=zstd:1                0 2
+UUID=$DATA_UUID  /var/lib/postgresql     btrfs  subvol=@postgres,compress=zstd:1            0 2
+UUID=$DATA_UUID  /home/agentx/data/secrets  btrfs  subvol=@secrets,compress=zstd:1         0 2
+UUID=$DATA_UUID  /var/lib/agentos-state  btrfs  subvol=@agentos-state,compress=zstd:1       0 2
+UUID=$DATA_UUID  /etc/agentos-local      btrfs  subvol=@etc-local,compress=zstd:1           0 2
+UUID=$DATA_UUID  /home/agentx/data/agpk  btrfs  subvol=@agpk,compress=zstd:1                0 2
+UUID=$DATA_UUID  /var/log/agentos        btrfs  subvol=@logs,compress=zstd:1                0 2
+FSTAB
+log "fstab: root=$ROOT_UUID esp=$ESP_UUID data=$DATA_UUID recovery=$RECOVERY_UUID"
+
+# 数据卷子卷挂载点目录预创建（fstab 挂载前 rootfs 内要有挂载点）
+mkdir -p "$TARGET/home/agentx/data/secrets" \
+         "$TARGET/var/lib/postgresql" \
+         "$TARGET/var/lib/agentos-state" \
+         "$TARGET/etc/agentos-local" \
+         "$TARGET/home/agentx/data/agpk" \
+         "$TARGET/var/log/agentos"
+
+# ── 8. chroot：purge live-boot → 重建 initramfs → grub-install → grub.cfg ───
 for m in proc sys dev dev/pts run; do mount --bind "/$m" "$TARGET/$m"; done
 # resolv 供 purge/apt 需要时用（无网时 purge 仍应本地成功）
 if [[ -f /etc/resolv.conf ]]; then
   cp -a /etc/resolv.conf "$TARGET/etc/resolv.conf" 2>/dev/null || true
 fi
 
-# Desktop 铁律：禁止 GRUB_TERMINAL=serial（无串口机器黑屏/卡死，表现为「装完进不了系统」）
+# Desktop 铁律：禁止 GRUB_TERMINAL=serial（无串口机器黑屏/卡死）
 cat > "$TARGET/etc/default/grub" <<'GRUBDEF'
 GRUB_DEFAULT=0
-GRUB_TIMEOUT=3
+GRUB_TIMEOUT=5
 GRUB_DISTRIBUTOR="AgentOS X Desktop"
 GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
 GRUB_CMDLINE_LINUX=""
@@ -282,8 +356,12 @@ ROOTFS="$TARGET" REPAIR=0 bash "$_SETUID_LIVE" \
 # BIOS grub-install 需要目标盘名（chroot 内可读）
 mkdir -p "$TARGET/tmp"
 echo "$DISK" > "$TARGET/tmp/agentos-install-disk"
+# 传 chroot 内可读的分区 UUID（生成 grub.cfg 用）
+echo "$ROOT_UUID" > "$TARGET/tmp/agentos-install-root-uuid"
+echo "$RECOVERY_UUID" > "$TARGET/tmp/agentos-install-recovery-uuid"
+echo "$KVER" > "$TARGET/tmp/agentos-install-kver"
 
-log "chroot: purge live-boot* → update-initramfs → grub-install → grub-mkconfig..."
+log "chroot: purge live-boot* → update-initramfs → grub-install → grub.cfg ..."
 chroot "$TARGET" /bin/bash -eu <<'CHROOT'
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C
@@ -291,10 +369,7 @@ unset TMPDIR TEMP TMP 2>/dev/null || true
 export TMPDIR=/tmp TEMP=/tmp TMP=/tmp
 mkdir -p /tmp
 
-# 5a) 去掉 live 行为：purge live-boot 全家 + 清残留配置
-# 禁止装完仍像 live（boot=live / live-boot hooks / casper）
-# 只列「已安装」(Status-Abbrev=ii)：dpkg-query -W 通配会返回未装但已知的包名
-# （如 live-boot-backend / live-boot-doc）→ 误 purge/误终态失败（事故 2026-07-21）
+# 8a) 去掉 live 行为：purge live-boot 全家 + 清残留配置
 _live_installed_pkgs() {
   dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\n' \
     'live-boot*' 'live-tools*' 'live-config*' 'casper*' 2>/dev/null \
@@ -319,15 +394,16 @@ rm -f /usr/share/initramfs-tools/scripts/live* 2>/dev/null || true
 rm -f /usr/share/initramfs-tools/scripts/boot-live* 2>/dev/null || true
 rm -rf /etc/casper.conf /usr/share/casper 2>/dev/null || true
 
-# 5b) 确认 /boot 有版本化内核 + modules
+# 8b) 确认 /boot 有版本化内核 + modules
 kcount="$(ls -1 /boot/vmlinuz-* 2>/dev/null | wc -l | tr -d ' ')"
 [[ "${kcount:-0}" -ge 1 ]] || { echo "[install-to-disk][ERR] chroot 内 /boot 无 vmlinuz-*" >&2; exit 1; }
-KVER="$(ls -1 /boot/vmlinuz-* 2>/dev/null | head -1 | sed 's|.*/vmlinuz-||')"
+KVER="$(cat /tmp/agentos-install-kver 2>/dev/null || echo "")"
+[[ -n "$KVER" ]] || KVER="$(ls -1 /boot/vmlinuz-* 2>/dev/null | head -1 | sed 's|.*/vmlinuz-||')"
 [[ -d "/lib/modules/$KVER" ]] || { echo "[install-to-disk][ERR] 无 /lib/modules/$KVER — 内核模块缺失，装盘后必无法启动" >&2; exit 1; }
 echo "[install-to-disk] /boot kernels + modules/$KVER OK"
 ls -la /boot/vmlinuz-* /boot/initrd.img-* 2>/dev/null || ls -la /boot/
 
-# 5c) 重建非 live initramfs（硬失败 · 禁止沿用 live 介质 initrd）
+# 8c) 重建非 live initramfs（硬失败 · 禁止沿用 live 介质 initrd）
 if ! command -v update-initramfs >/dev/null 2>&1; then
   echo "[install-to-disk][ERR] 无 update-initramfs" >&2
   exit 1
@@ -337,7 +413,6 @@ update-initramfs -c -k "$KVER" \
   || { echo "[install-to-disk][ERR] update-initramfs -c -k $KVER 失败" >&2; exit 1; }
 [[ -s "/boot/initrd.img-$KVER" ]] || { echo "[install-to-disk][ERR] 重建后 initrd 为空/缺失" >&2; exit 1; }
 ln -sfn "initrd.img-$KVER" /boot/initrd.img
-# 拒绝 initrd 仍含 live-boot 脚本
 if command -v lsinitramfs >/dev/null 2>&1; then
   if lsinitramfs "/boot/initrd.img-$KVER" 2>/dev/null | grep -Eiq 'scripts/live|live-boot|casper'; then
     echo "[install-to-disk][ERR] 重建 initrd 仍含 live/casper 钩子" >&2
@@ -346,7 +421,7 @@ if command -v lsinitramfs >/dev/null 2>&1; then
 fi
 echo "[install-to-disk] initramfs rebuilt (non-live) ✓"
 
-# 5d) GRUB：UEFI removable + 尝试 BIOS（桌面机不全是 EFI）
+# 8d) GRUB：UEFI removable + 尝试 BIOS（桌面机不全是 EFI）
 GRUB_OK=0
 if [[ -d /sys/firmware/efi ]]; then
   if grub-install --target=x86_64-efi --efi-directory=/boot/efi \
@@ -365,33 +440,85 @@ if [[ -n "$DISK_FOR_BIOS" ]] && command -v grub-install >/dev/null 2>&1; then
 fi
 [[ "$GRUB_OK" -eq 1 ]] || { echo "[install-to-disk][ERR] grub-install 全部失败（EFI+BIOS）" >&2; exit 1; }
 
-# 5e) grub.cfg · 必须 Found linux image · 禁止 boot=live
-GRUB_OUT="$(grub-mkconfig -o /boot/grub/grub.cfg 2>&1)" || {
-  echo "$GRUB_OUT"
-  echo "[install-to-disk][ERR] grub-mkconfig 失败" >&2
-  exit 1
-}
-echo "$GRUB_OUT"
-echo "$GRUB_OUT" | grep -Eiq 'Found linux image' \
-  || { echo "[install-to-disk][ERR] grub-mkconfig 未 Found linux image — /boot 内核未进 GRUB" >&2; exit 1; }
-echo "[install-to-disk] GRUB: Found linux image ✓"
+# 8e) 生成 GRUB 配置（boot_fallback 头部 + agentos + recovery · 见设计文档 §9.1）
+# 用手写 grub.cfg 替代 grub-mkconfig（避免 OS prober / 重复 menuentry）
+ROOT_UUID="$(cat /tmp/agentos-install-root-uuid)"
+RECOVERY_UUID="$(cat /tmp/agentos-install-recovery-uuid)"
+VERSION_STR="$(cat /etc/agentos-version 2>/dev/null | head -1 || echo unknown)"
+KERNEL_CMDLINE="quiet splash"
 
-# 5f) 终态断言 — 仅已安装 (ii)；禁止把「未装但已知」包名当残留
+mkdir -p /boot/grub
+cat > /boot/grub/grub.cfg <<GRUBCFG
+# AgentOS X — GRUB 单槽位 + recovery 配置（install-to-disk.sh 生成）
+# 设计文档 §9.1
+# grubenv 位于 ESP:/EFI/agentos/grubenv（vfat，不依赖 btrfs 子卷）
+
+insmod part_gpt
+insmod btrfs
+insmod fat
+insmod squashfs
+insmod ext2
+
+# ── boot_fallback 机制（头部）────────────────────────────────
+load_env
+if [ "\${boot_fallback}" = "true" ]; then
+    set boot_fallback_count=\$((boot_fallback_count + 1))
+    save_env boot_fallback_count
+    if [ \${boot_fallback_count} -ge 3 ]; then
+        set default=recovery
+        set boot_fallback=false
+        save_env boot_fallback boot_fallback_count
+    else
+        set default=agentos
+    fi
+else
+    set default=agentos
+fi
+set timeout=5
+
+# ── 系统卷（默认）─────────────────────────────────────────────
+menuentry "AgentOS X v${VERSION_STR}" --id agentos {
+    insmod btrfs
+    search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
+    linux /@rootfs/boot/vmlinuz-${KVER} root=UUID=${ROOT_UUID} rootflags=subvol=@rootfs ro ${KERNEL_CMDLINE}
+    initrd /@rootfs/boot/initrd.img-${KVER}
+}
+
+# ── Recovery ──────────────────────────────────────────────────
+menuentry "AgentOS X Recovery" --id recovery {
+    insmod squashfs
+    search --no-floppy --fs-uuid --set=root ${RECOVERY_UUID}
+    linux /vmlinuz root=/dev/ram0 ro recovery ${KERNEL_CMDLINE}
+    initrd /initrd.img
+}
+GRUBCFG
+
+# 校验 grub.cfg 不含 boot=live/casper
+if grep -Eiq 'boot=live|boot=casper' /boot/grub/grub.cfg 2>/dev/null; then
+  echo "[install-to-disk][ERR] grub.cfg 仍含 boot=live/casper" >&2
+  exit 1
+fi
+echo "[install-to-disk] grub.cfg generated (single-slot + recovery + boot_fallback) ✓"
+
+# 8f) 初始化 grubenv（ESP:/EFI/agentos/grubenv · vfat，不依赖 btrfs）
+mkdir -p /boot/efi/EFI/agentos
+if ! [ -f /boot/efi/EFI/agentos/grubenv ]; then
+  grub-editenv /boot/efi/EFI/agentos/grubenv create
+fi
+# 初装系统默认 boot_fallback=false（无升级进行中）
+grub-editenv /boot/efi/EFI/agentos/grubenv set boot_fallback=false boot_fallback_count=0
+echo "[install-to-disk] grubenv initialized at /boot/efi/EFI/agentos/grubenv ✓"
+
+# 8g) 终态断言 — 仅已安装 (ii)；禁止把「未装但已知」包名当残留
 _live_left="$(_live_installed_pkgs)"
 if [[ -n "${_live_left// }" ]]; then
   echo "[install-to-disk][ERR] purge 后仍有已安装 live/casper 包:" >&2
   echo "$_live_left" | sed 's/^/  /' >&2
-  dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' \
-    'live-boot*' 'live-tools*' 'live-config*' 'casper*' 2>/dev/null \
-    | awk '$1 ~ /^ii/' >&2 || true
   exit 1
 fi
 echo "[install-to-disk] live-boot*/casper* installed packages: none ✓"
-if grep -Eiq 'boot=live|boot=casper' /boot/grub/grub.cfg 2>/dev/null; then
-  echo "[install-to-disk][ERR] grub.cfg 仍含 boot=live/casper — 装完仍像 live" >&2
-  exit 1
-fi
-# 装盘完成后禁用无人值守装盘 unit（装到磁盘后不应再可被误触发）
+
+# 装盘完成后禁用无人值守装盘 unit
 systemctl disable agentx-autoinstall.service 2>/dev/null || true
 rm -f /etc/systemd/system/multi-user.target.wants/agentx-autoinstall.service 2>/dev/null || true
 mkdir -p /etc/agentx
@@ -399,8 +526,7 @@ echo "installed=1" > /etc/agentx/install-to-disk.done
 date -u +%Y-%m-%dT%H:%M:%SZ >> /etc/agentx/install-to-disk.done
 echo "[install-to-disk] post-install: not-live · autoinstall disabled ✓"
 
-# 5g) 产品服务 re-enable + 硬断言（烤盘 wants 若丢 rsync / 静默失败 → 装盘收口）
-# 关键：NetworkManager · agentx-daemon · agentx-api · gdm · default=graphical
+# 8h) 产品服务 re-enable + 硬断言（烤盘 wants 若丢 rsync / 静默失败 → 装盘收口）
 _sys_assert=/usr/local/lib/agentos-x/assert-desktop-systemd-enable.sh
 if [[ ! -f "$_sys_assert" ]]; then
   _sys_assert=/usr/local/lib/agentx/assert-desktop-systemd-enable.sh
@@ -412,12 +538,24 @@ fi
 ROOTFS=/ bash "$_sys_assert" enable \
   || { echo "[install-to-disk][ERR] Desktop systemd enable/assert 失败" >&2; exit 1; }
 echo "[install-to-disk] Desktop systemd enable PASS ✓"
+
+# 8i) 启用 boot-commit / post-install / recovery-autorollback 服务
+# 这三个服务由本装盘流程写入 systemd unit，启用后首启自动触发
+for _svc in agentos-boot-commit.service agentos-post-install.service; do
+  if [ -f "/etc/systemd/system/$_svc" ] || [ -f "/lib/systemd/system/$_svc" ]; then
+    systemctl enable "$_svc" 2>/dev/null || true
+  fi
+done
+echo "[install-to-disk] boot-commit + post-install services enabled ✓"
 CHROOT
 
-# ── 6. 收尾 ────────────────────────────────────────────────────────────────────
+# ── 9. 收尾 ────────────────────────────────────────────────────────────────────
 sync
 for m in dev/pts dev proc sys run; do umount -lf "$TARGET/$m" 2>/dev/null || true; done
 umount -lf "$TARGET/boot/efi" 2>/dev/null || true
 umount -lf "$TARGET" 2>/dev/null || true
-log "完成：AgentOS X 桌面已装到 $DISK（seed 内核 · 非 live initrd · GRUB Found linux · setuid · systemd enable 过闸）。"
+log "完成：AgentOS X 桌面已装到 $DISK"
+log "  布局：p1 BIOS boot / p2 ESP / p3 rootfs btrfs (@rootfs) / p4 recovery squashfs / p5 data btrfs (8 子卷)"
+log "  GRUB：单槽位 + boot_fallback + recovery menuentry"
+log "  grubenv：ESP:/EFI/agentos/grubenv"
 log "移除 ISO 后从磁盘启动（UEFI 或 BIOS）。"

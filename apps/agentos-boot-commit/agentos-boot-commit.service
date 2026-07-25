@@ -1,8 +1,12 @@
 [Unit]
-Description=AgentOS X First-Boot Health-Gate Commit Service
+Description=AgentOS X First-Boot Health-Gate Commit Service (single-slot + snapshot)
 Documentation=https://aiagentnet.cloud
 After=agentos-updated.service
-Wants=agentos-updated.service rauc.service
+Wants=agentos-updated.service
+# RAUC is no longer used for slot management (single-slot design, see
+# docs/DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md §12). The
+# boot-commit service now writes marker files + clears boot_fallback in
+# grubenv instead of calling RAUC Mark.
 # DO NOT add After=multi-user.target or Before=systemd-user-sessions.service —
 # those create an ordering cycle (multi-user → boot-commit → user-sessions → multi-user)
 # that causes systemd to delete the user-sessions start job, leaving /run/nologin
@@ -25,11 +29,16 @@ RemainAfterExit=yes
 # internal timeout fires and records a structured failure.
 TimeoutStartSec=300
 User=root
+# Do NOT restart on failure — the failure path triggers `systemctl reboot`
+# (to enter recovery); a systemd restart would race with the reboot.
+Restart=no
 
-# Security hardening.
+# Security hardening — relaxed from `ProtectSystem=strict` because boot-commit
+# must write marker files under /var/lib/agentos-state, /etc/agentx, and
+# invoke `grub-editenv` / `grub-reboot` / `systemctl reboot`.
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/agentos-update /var/lib/agentx /var/cache/agentos-update
+ReadWritePaths=/var/lib/agentos-update /var/lib/agentx /var/cache/agentos-update /var/lib/agentos-state /etc/agentx /boot/efi/EFI/agentos /var/lib/agentos
 NoNewPrivileges=true
 PrivateTmp=yes
 

@@ -78,6 +78,14 @@ struct _CcAgentosPanel
   GtkButton           *agentos_reinstall_prepare_button;
   GtkButton           *agentos_reinstall_reboot_button;
   gboolean             reinstall_prepared;  /* TRUE after prepare_reinstall succeeds */
+  /* 单槽位 + 快照方案新增（设计文档 v2.1 §11.1） */
+  AdwActionRow        *agentos_reinstall_wipe_row;        /* 「清空所有数据」开关行 */
+  GtkSwitch           *agentos_reinstall_wipe_switch;     /* 全量重装开关 */
+  AdwActionRow        *agentos_reinstall_backup_row;      /* 「一键备份到 sda1」行 */
+  GtkButton           *agentos_reinstall_backup_button;   /* 触发 backup_to_data_disk */
+  AdwActionRow        *agentos_reinstall_rollback_row;    /* 「回滚到升级前版本」行 */
+  GtkButton           *agentos_reinstall_rollback_button; /* 触发 request_rollback */
+  char                *reinstall_iso_path;                /* 用户选定的 ISO 路径（NULL 则需选择） */
 
   guint       poll_id;
   gboolean    in_action;      /* TRUE while Download/Install is in flight */
@@ -1383,11 +1391,63 @@ on_prepare_reinstall_done (GObject      *source,
 static void
 on_agentos_reinstall_prepare_clicked (CcAgentosPanel *self)
 {
-  /* 触发 D-Bus prepare_reinstall：扫描数据盘 ISO → 生成 40_custom →
-   * update-grub → grub-reboot agentos-reinstall。不重启，等用户点「立即重启」。 */
+  /* 触发 D-Bus prepare_reinstall(iso_path, wipe_data)：
+   *   - iso_path: 用户选定的本地 ISO 路径（若未选，弹 FileChooserNative）
+   *   - wipe_data: 由 self->agentos_reinstall_wipe_switch 决定
+   * daemon 创建快照（常规重装）或清空数据卷（全量重装）→ 写新系统 →
+   * dd recovery → 写 trial 标记 + 武装 boot_fallback。不重启，等用户点「立即重启」。 */
   GDBusProxy *proxy = NULL;
   g_autoptr(GError) err = NULL;
   AsyncCallCtx *ctx = NULL;
+  gboolean wipe_data = FALSE;
+  const char *iso_path = NULL;
+
+  /* 若未选 ISO，弹 FileChooserNative 让用户选 */
+  if (self->reinstall_iso_path == NULL || *self->reinstall_iso_path == '\0')
+    {
+      GtkFileChooserNative *chooser = NULL;
+      GtkFileFilter *filter = NULL;
+      GtkWidget *toplevel = GTK_WIDGET (self);
+      GtkRoot *root = gtk_widget_get_root (toplevel);
+      gint resp;
+
+      chooser = gtk_file_chooser_native_new (
+          _("选择 AgentOS X 安装 ISO"),
+          GTK_WINDOW (root),
+          GTK_FILE_CHOOSER_ACTION_OPEN,
+          _("打开"), _("取消"));
+      filter = gtk_file_filter_new ();
+      gtk_file_filter_set_name (filter, _("AgentOS ISO 镜像 (*.iso)"));
+      gtk_file_filter_add_pattern (filter, "*.iso");
+      gtk_file_chooser_add_filter (GTK_FILE_CHOOSER (chooser), filter);
+
+      resp = gtk_native_dialog_run (GTK_NATIVE_DIALOG (chooser));
+      if (resp == GTK_RESPONSE_ACCEPT)
+        {
+          g_autofree char *path = gtk_file_chooser_get_filename (GTK_FILE_CHOOSER (chooser));
+          g_clear_pointer (&self->reinstall_iso_path, g_free);
+          self->reinstall_iso_path = g_strdup (path);
+          if (self->agentos_reinstall_iso_row)
+            {
+              adw_action_row_set_subtitle (self->agentos_reinstall_iso_row, path);
+              gtk_widget_set_visible (GTK_WIDGET (self->agentos_reinstall_iso_row), TRUE);
+            }
+        }
+      g_object_unref (chooser);
+
+      if (self->reinstall_iso_path == NULL || *self->reinstall_iso_path == '\0')
+        {
+          /* 用户取消选择 — 不进入重装流程 */
+          if (self->agentos_reinstall_status_row)
+            adw_action_row_set_subtitle (self->agentos_reinstall_status_row,
+                                         _("未选择 ISO，已取消"));
+          return;
+        }
+    }
+
+  iso_path = self->reinstall_iso_path;
+  if (self->agentos_reinstall_wipe_switch)
+    wipe_data = gtk_switch_get_active (self->agentos_reinstall_wipe_switch);
 
   proxy = ensure_dbus_proxy (self, &err);
   if (proxy == NULL)
@@ -1403,15 +1463,18 @@ on_agentos_reinstall_prepare_clicked (CcAgentosPanel *self)
   set_busy (self, TRUE);
   if (self->agentos_reinstall_status_row)
     adw_action_row_set_subtitle (self->agentos_reinstall_status_row,
-                                 _("正在扫描数据盘 ISO 并配置 GRUB…"));
+                                 wipe_data
+                                   ? _("正在清空数据卷 + 写新系统 + 武装 boot_fallback…")
+                                   : _("正在创建快照 + 写新系统 + 武装 boot_fallback…"));
 
   ctx = g_new0 (AsyncCallCtx, 1);
   ctx->self = self;
   ctx->method_name = g_strdup ("prepare_reinstall");
   ctx->expected_phase = g_strdup ("reinstall_preparing");
 
+  /* 签名: prepare_reinstall(iso_path:s, wipe_data:b) → JSON string */
   g_dbus_proxy_call (proxy, "prepare_reinstall",
-                     g_variant_new ("()"),
+                     g_variant_new ("(sb)", iso_path, wipe_data),
                      G_DBUS_CALL_FLAGS_NONE, -1, NULL,
                      on_prepare_reinstall_done, ctx);
 }
@@ -1460,6 +1523,152 @@ on_agentos_reinstall_reboot_clicked (CcAgentosPanel *self)
                      on_void_method_done, ctx);
 }
 
+/* ── 单槽位 + 快照方案新增 callbacks（设计文档 v2.1 §11.1） ─────────── */
+
+/* 「清空所有数据」开关状态变化：勾选后显示「一键备份到 sda1」行 + 警告。
+ * 不勾选时隐藏备份行。开关状态通过 self->agentos_reinstall_wipe_switch 读取，
+ * 在 on_agentos_reinstall_prepare_clicked 时传入 prepare_reinstall(wipe_data)。 */
+static void
+on_agentos_reinstall_wipe_switched (CcAgentosPanel *self)
+{
+  gboolean wipe = FALSE;
+
+  if (self->agentos_reinstall_wipe_switch)
+    wipe = gtk_switch_get_active (self->agentos_reinstall_wipe_switch);
+
+  /* 勾选时弹二次确认对话框（清空数据不可回滚） */
+  if (wipe)
+    {
+      GtkWidget *toplevel = GTK_WIDGET (self);
+      GtkWidget *dialog = gtk_message_dialog_new (
+          GTK_WINDOW (gtk_widget_get_root (toplevel)),
+          GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+          GTK_MESSAGE_WARNING,
+          GTK_BUTTONS_OK_CANCEL,
+          _("确认清空所有数据？"));
+      gtk_message_dialog_format_secondary_text (
+          GTK_MESSAGE_DIALOG (dialog),
+          _("此操作将清空用户文件、数据库、密钥等数据卷内容，且不支持自动回滚。建议先点「一键备份」。"));
+      gint resp = gtk_dialog_run (GTK_DIALOG (dialog));
+      gtk_widget_destroy (dialog);
+      if (resp != GTK_RESPONSE_OK)
+        {
+          /* 用户取消 — 把开关拨回 FALSE */
+          if (self->agentos_reinstall_wipe_switch)
+            gtk_switch_set_active (self->agentos_reinstall_wipe_switch, FALSE);
+          wipe = FALSE;
+        }
+    }
+
+  /* 显示/隐藏备份行 */
+  if (self->agentos_reinstall_backup_row)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_reinstall_backup_row), wipe);
+
+  /* 更新状态行提示 */
+  if (self->agentos_reinstall_status_row)
+    {
+      if (wipe)
+        adw_action_row_set_subtitle (self->agentos_reinstall_status_row,
+                                     _("已选「清空所有数据」模式（全量重装，不可回滚）"));
+      else
+        adw_action_row_set_subtitle (self->agentos_reinstall_status_row,
+                                     _("空闲"));
+    }
+}
+
+/* 「一键备份到 sda1」点击：调用 D-Bus backup_to_data_disk(target_path)
+ * target_path 传空字符串 → 由 daemon 用默认 sda1 路径
+ * /srv/agentnet-data/reinstall-backup-YYYYMMDD-HHMMSS/（设计文档 §10.4 / §15.1） */
+static void
+on_agentos_reinstall_backup_clicked (CcAgentosPanel *self)
+{
+  GDBusProxy *proxy = NULL;
+  g_autoptr(GError) err = NULL;
+  AsyncCallCtx *ctx = NULL;
+
+  proxy = ensure_dbus_proxy (self, &err);
+  if (proxy == NULL)
+    {
+      g_autofree char *msg = g_strdup_printf (_("无法连接到更新服务：%s"),
+                                              err ? err->message : _("未知"));
+      if (self->agentos_reinstall_status_row)
+        adw_action_row_set_subtitle (self->agentos_reinstall_status_row, msg);
+      return;
+    }
+
+  self->in_action = TRUE;
+  set_busy (self, TRUE);
+  if (self->agentos_reinstall_status_row)
+    adw_action_row_set_subtitle (self->agentos_reinstall_status_row,
+                                 _("正在备份 @home/@postgres/@secrets/@agentos-state/@etc-local/@agpk 到 sda1…"));
+
+  ctx = g_new0 (AsyncCallCtx, 1);
+  ctx->self = self;
+  ctx->method_name = g_strdup ("backup_to_data_disk");
+  ctx->expected_phase = g_strdup ("backup_in_progress");
+
+  /* target_path 传空字符串 → daemon 用默认路径 */
+  g_dbus_proxy_call (proxy, "backup_to_data_disk",
+                     g_variant_new ("(s)", ""),
+                     G_DBUS_CALL_FLAGS_NONE, -1, NULL,
+                     on_prepare_reinstall_done, ctx);
+}
+
+/* 「回滚到升级前版本」点击：调用 D-Bus request_rollback()
+ * 主系统无法直接回滚（@rootfs 已挂载无法删除）→ daemon 写 upgrade-failed 标记 +
+ * grub-reboot recovery + reboot → recovery 自动回滚（设计文档 §10.3 / §6.3） */
+static void
+on_agentos_rollback_clicked (CcAgentosPanel *self)
+{
+  GDBusProxy *proxy = NULL;
+  g_autoptr(GError) err = NULL;
+  AsyncCallCtx *ctx = NULL;
+  GtkWidget *toplevel = GTK_WIDGET (self);
+  GtkWidget *dialog = NULL;
+  gint resp;
+
+  /* 二次确认 — 此操作会立即重启进入恢复环境 */
+  dialog = gtk_message_dialog_new (
+      GTK_WINDOW (gtk_widget_get_root (toplevel)),
+      GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+      GTK_MESSAGE_WARNING,
+      GTK_BUTTONS_OK_CANCEL,
+      _("确认回滚到升级前版本？"));
+  gtk_message_dialog_format_secondary_text (
+      GTK_MESSAGE_DIALOG (dialog),
+      _("系统将立即重启进入恢复环境并自动回滚到升级前快照。未保存的工作将丢失。"));
+  resp = gtk_dialog_run (GTK_DIALOG (dialog));
+  gtk_widget_destroy (dialog);
+  if (resp != GTK_RESPONSE_OK)
+    return;
+
+  proxy = ensure_dbus_proxy (self, &err);
+  if (proxy == NULL)
+    {
+      g_autofree char *msg = g_strdup_printf (_("无法连接到更新服务：%s"),
+                                              err ? err->message : _("未知"));
+      if (self->agentos_reinstall_status_row)
+        adw_action_row_set_subtitle (self->agentos_reinstall_status_row, msg);
+      return;
+    }
+
+  self->in_action = TRUE;
+  set_busy (self, TRUE);
+  if (self->agentos_reinstall_status_row)
+    adw_action_row_set_subtitle (self->agentos_reinstall_status_row,
+                                 _("正在触发回滚（写 upgrade-failed + grub-reboot recovery）…"));
+
+  ctx = g_new0 (AsyncCallCtx, 1);
+  ctx->self = self;
+  ctx->method_name = g_strdup ("request_rollback");
+  ctx->expected_phase = g_strdup ("rollback_rebooting");
+
+  g_dbus_proxy_call (proxy, "request_rollback",
+                     g_variant_new ("()"),
+                     G_DBUS_CALL_FLAGS_NONE, -1, NULL,
+                     on_void_method_done, ctx);
+}
+
 /* ── GObject ─────────────────────────────────────────────────────────── */
 
 static void
@@ -1469,6 +1678,7 @@ cc_agentos_panel_dispose (GObject *object)
 
   stop_poll (self);
   g_clear_pointer (&self->last_update_id, g_free);
+  g_clear_pointer (&self->reinstall_iso_path, g_free);
   g_clear_object (&self->dbus_proxy);
   gtk_widget_dispose_template (GTK_WIDGET (self), CC_TYPE_AGENTOS_PANEL);
 
@@ -1507,6 +1717,13 @@ cc_agentos_panel_class_init (CcAgentosPanelClass *klass)
   gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_iso_row);
   gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_prepare_button);
   gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_reboot_button);
+  /* 单槽位 + 快照方案新增（设计文档 v2.1 §11.1） */
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_wipe_row);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_wipe_switch);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_backup_row);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_backup_button);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_rollback_row);
+  gtk_widget_class_bind_template_child (widget_class, CcAgentosPanel, agentos_reinstall_rollback_button);
 
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_check_clicked);
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_apply_clicked);
@@ -1515,6 +1732,9 @@ cc_agentos_panel_class_init (CcAgentosPanelClass *klass)
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_ota_diagnostics_clicked);
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_reinstall_prepare_clicked);
   gtk_widget_class_bind_template_callback (widget_class, on_agentos_reinstall_reboot_clicked);
+  gtk_widget_class_bind_template_callback (widget_class, on_agentos_reinstall_wipe_switched);
+  gtk_widget_class_bind_template_callback (widget_class, on_agentos_reinstall_backup_clicked);
+  gtk_widget_class_bind_template_callback (widget_class, on_agentos_rollback_clicked);
 }
 
 static void
@@ -1549,6 +1769,16 @@ cc_agentos_panel_init (CcAgentosPanel *self)
     gtk_widget_set_visible (GTK_WIDGET (self->agentos_reinstall_iso_row), FALSE);
   if (self->agentos_reinstall_reboot_button)
     gtk_widget_set_visible (GTK_WIDGET (self->agentos_reinstall_reboot_button), FALSE);
+  /* 单槽位 + 快照方案新增默认状态（设计文档 v2.1 §11.1）
+   *   - 清空所有数据：默认不勾选
+   *   - 一键备份到 sda1：默认隐藏（勾选清空数据后显示）
+   *   - 回滚到升级前版本：默认隐藏（poll 状态检测到 upgrade-in-progress 标记后显示） */
+  if (self->agentos_reinstall_wipe_switch)
+    gtk_switch_set_active (self->agentos_reinstall_wipe_switch, FALSE);
+  if (self->agentos_reinstall_backup_row)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_reinstall_backup_row), FALSE);
+  if (self->agentos_reinstall_rollback_row)
+    gtk_widget_set_visible (GTK_WIDGET (self->agentos_reinstall_rollback_row), FALSE);
 
   /* Try to connect to agentos-updated on first show; refresh status once. */
   g_idle_add (poll_status_idle_once, self);

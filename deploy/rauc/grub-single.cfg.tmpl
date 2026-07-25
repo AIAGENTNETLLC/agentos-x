@@ -1,0 +1,58 @@
+# AgentOS X — GRUB 单槽位 + recovery 配置模板（v2.1）
+#
+# 由 install-to-disk.sh 实例化，写入 ESP:/EFI/agentos/grub.cfg
+# grubenv 位于 ESP:/EFI/agentos/grubenv（vfat，不依赖 btrfs 子卷）
+#
+# 变量 ${var} 由 install-to-disk.sh 注入：
+#   ${version}           — AgentOS 版本字符串
+#   ${kernel_version}    — KVER（vmlinuz-${kernel_version}）
+#   ${rootfs_uuid}       — p3 系统卷 btrfs UUID
+#   ${recovery_uuid}     — p4 recovery 分区 squashfs UUID
+#   ${kernel_cmdline}    — 通用 kernel cmdline（quiet splash / serial 等）
+#   ${boot_timeout}      — GRUB 菜单超时（秒）
+#
+# 单槽位 + boot_fallback 契约：
+#   - grubenv.boot_fallback=true 时，每次启动 boot_fallback_count 递增
+#   - count >= 3 时自动切 recovery（系统启不来时的兜底）
+#   - agentos-boot-commit 健康门禁全过后清除 boot_fallback
+#   - boot-commit 失败时主动 grub-reboot recovery（不等 3 次）
+#   - 手动回滚：request_rollback → grub-reboot recovery
+
+insmod part_gpt
+insmod btrfs
+insmod fat
+insmod squashfs
+insmod ext2
+
+# ── boot_fallback 机制（头部）────────────────────────────────
+load_env
+if [ "${boot_fallback}" = "true" ]; then
+    set boot_fallback_count=$((boot_fallback_count + 1))
+    save_env boot_fallback_count
+    if [ ${boot_fallback_count} -ge 3 ]; then
+        set default=recovery
+        set boot_fallback=false
+        save_env boot_fallback boot_fallback_count
+    else
+        set default=agentos
+    fi
+else
+    set default=agentos
+fi
+set timeout=${boot_timeout}
+
+# ── 系统卷（默认）─────────────────────────────────────────────
+menuentry "AgentOS X v${version}" --id agentos {
+    insmod btrfs
+    search --no-floppy --fs-uuid --set=root ${rootfs_uuid}
+    linux /@rootfs/boot/vmlinuz-${kernel_version} root=UUID=${rootfs_uuid} rootflags=subvol=@rootfs ro ${kernel_cmdline}
+    initrd /@rootfs/boot/initrd.img-${kernel_version}
+}
+
+# ── Recovery ──────────────────────────────────────────────────
+menuentry "AgentOS X Recovery" --id recovery {
+    insmod squashfs
+    search --no-floppy --fs-uuid --set=root ${recovery_uuid}
+    linux /vmlinuz root=/dev/ram0 ro recovery ${kernel_cmdline}
+    initrd /initrd.img
+}
