@@ -776,7 +776,39 @@ do
   fi
 done
 
+# edition-profile 禁止 A/B rootfs_a/rootfs_b（v2.2 单槽 + recovery）
+_EP="$SELF_DIR/edition-profile-desktop.json"
+if [ -f "$_EP" ]; then
+  if grep -qE '"rootfs_a"|"rootfs_b"' "$_EP" 2>/dev/null; then
+    bad "edition-profile-desktop.json still has rootfs_a/rootfs_b (delete A/B slots)"
+  elif grep -qE '"rootfs"' "$_EP" 2>/dev/null; then
+    ok "edition-profile: single-slot rootfs (no A/B)"
+  else
+    bad "edition-profile-desktop.json missing single-slot rootfs partition"
+  fi
+fi
+
+# system-update-entry 源码必须存在；bake [3sue] 必须烤进 rootfs
+_SUE="$SELF_DIR/../ota/system-update-entry"
+for f in \
+  "$_SUE/agentos-system-update" \
+  "$_SUE/agentos-system-update.desktop" \
+  "$_SUE/gnome-agentos-panel.desktop"
+do
+  if [ -f "$f" ] || [ -x "$f" ]; then
+    ok "system-update-entry source: $(basename "$f")"
+  else
+    bad "missing system-update-entry source: $f"
+  fi
+done
+
 _B="$SELF_DIR/build-desktop-iso.sh"
+if grep -q '\[3sue\] system-update-entry' "$_B" 2>/dev/null \
+  || grep -q 'system-update-entry → rootfs' "$_B" 2>/dev/null; then
+  ok "build-desktop-iso: [3sue] system-update-entry bake stage present"
+else
+  bad "build-desktop-iso: missing [3sue] system-update-entry bake into rootfs"
+fi
 # autoinstall 必须默认单槽（install-to-disk.sh），不得再 A/B-first
 if grep -q '单槽主路径\|v2.2 single-slot\|run_single_slot' "$_B" 2>/dev/null \
   && grep -q 'install-to-disk.sh' "$_B" 2>/dev/null; then

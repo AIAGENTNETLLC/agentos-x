@@ -646,6 +646,40 @@ sudo ln -sf ../agentos-boot-commit.service \
 
 echo "  [3ctrl] agentos-updated + agentos-boot-commit + D-Bus service + systemd units 已烤入"
 
+echo "=== [3sue] system-update-entry → rootfs（v2.2 人入口 · fail-closed）==="
+# tip 真源：deploy/ota/system-update-entry/（替代已退役 settings-panel-system-ota）
+_SUE_DIR="$SELF_DIR/../ota/system-update-entry"
+if [ ! -d "$_SUE_DIR" ]; then
+  echo "ERR: system-update-entry dir missing: $_SUE_DIR" >&2
+  exit 1
+fi
+require_file "$_SUE_DIR/agentos-system-update" "agentos-system-update launcher"
+require_file "$_SUE_DIR/agentos-system-update.desktop" "agentos-system-update.desktop"
+require_file "$_SUE_DIR/gnome-agentos-panel.desktop" "gnome-agentos-panel.desktop"
+sudo install -D -m 755 "$_SUE_DIR/agentos-system-update" \
+  "$WORK_DIR/rootfs/usr/local/bin/agentos-system-update"
+sudo install -D -m 644 "$_SUE_DIR/agentos-system-update.desktop" \
+  "$WORK_DIR/rootfs/usr/share/applications/agentos-system-update.desktop"
+sudo install -D -m 644 "$_SUE_DIR/agentos-system-update.desktop" \
+  "$WORK_DIR/rootfs/usr/local/share/applications/agentos-system-update.desktop"
+# CC 侧栏 panel desktop（NoDisplay；由 settings-shell Categories 控制可见性）
+sudo mkdir -p "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications"
+sudo install -D -m 644 "$_SUE_DIR/gnome-agentos-panel.desktop" \
+  "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications/gnome-agentos-panel.desktop"
+# 源码副本（settings-shell / tip-vertical 回退路径）
+sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/system-update-entry"
+sudo install -D -m 755 "$_SUE_DIR/agentos-system-update" \
+  "$WORK_DIR/rootfs/usr/share/agentos-x/system-update-entry/agentos-system-update"
+sudo install -D -m 644 "$_SUE_DIR/agentos-system-update.desktop" \
+  "$WORK_DIR/rootfs/usr/share/agentos-x/system-update-entry/agentos-system-update.desktop"
+sudo install -D -m 644 "$_SUE_DIR/gnome-agentos-panel.desktop" \
+  "$WORK_DIR/rootfs/usr/share/agentos-x/system-update-entry/gnome-agentos-panel.desktop"
+if ! sudo test -x "$WORK_DIR/rootfs/usr/local/bin/agentos-system-update"; then
+  echo "ERR: agentos-system-update not installed into rootfs" >&2
+  exit 1
+fi
+echo "  [3sue] agentos-system-update + desktop + gnome-agentos-panel 已烤入 rootfs"
+
 echo "=== [3rauc] SKIP by default (RAUC/A-B DEPRECATED v2.2) ==="
 if [ "${AGENTOS_BAKE_INCLUDE_LEGACY_AB:-0}" = "1" ]; then
   echo "  WARN: AGENTOS_BAKE_INCLUDE_LEGACY_AB=1 → optional RAUC package/scripts (not product path)"
@@ -2188,12 +2222,22 @@ check "setup-btrfs-subvolumes.sh" "$ROOTFS/usr/local/lib/agentos-x/setup-btrfs-s
 check "mount-data-subvolumes.sh" "$ROOTFS/usr/local/lib/agentos-x/mount-data-subvolumes.sh"
 check "agentos-data-mount.service" "$ROOTFS/etc/systemd/system/agentos-data-mount.service"
 check "agentos-data-mount enabled" "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentos-data-mount.service"
-# system-update entry (v2.2) — may be staged later via tip-vertical OTA; warn if missing on ISO tip
+# system-update entry (v2.2) — ISO tip 必须齐；禁止只靠事后 tip-vertical OTA
 if sudo test -x "$ROOTFS/usr/local/bin/agentos-system-update" \
-  || sudo test -f "$ROOTFS/usr/share/applications/agentos-system-update.desktop"; then
+  && sudo test -f "$ROOTFS/usr/share/applications/agentos-system-update.desktop"; then
   printf '  [OK]   system-update entry present on rootfs\n'
 else
-  printf '  [WARN] system-update entry not on rootfs (expect tip-vertical OTA or bake stage)\n'
+  printf '  [MISS] system-update entry missing on rootfs (agentos-system-update + .desktop required)\n'
+  CHECK_OK=0
+fi
+# edition-profile 不得再描述 A/B rootfs_a/rootfs_b（v2.2 单槽）
+if sudo test -f "$ROOTFS/etc/agentos-x/edition-profile.json"; then
+  if sudo grep -qE '"rootfs_a"|"rootfs_b"' "$ROOTFS/etc/agentos-x/edition-profile.json" 2>/dev/null; then
+    printf '  [MISS] edition-profile still has rootfs_a/rootfs_b (must be single-slot)\n'
+    CHECK_OK=0
+  else
+    printf '  [OK]   edition-profile has no rootfs_a/rootfs_b\n'
+  fi
 fi
 # legacy A/B media optional
 if [ "${AGENTOS_BAKE_INCLUDE_LEGACY_AB:-0}" = "1" ]; then

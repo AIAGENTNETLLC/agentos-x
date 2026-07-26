@@ -1,6 +1,7 @@
 {
   "schema": "agentos.edition_profile/v1",
   "edition": "desktop",
+  "layout": "single_slot_recovery",
   "min_disk_gb": 80,
   "partitions": {
     "bios_boot": {
@@ -17,28 +18,22 @@
       "mountpoint": "/boot/efi",
       "purpose": "signed EFI bootloader + GRUB core (minimal boot manager only)"
     },
-    "rootfs_a": {
+    "rootfs": {
       "size_mib": 32768,
       "type_code": "8300",
-      "filesystem": "ext4",
-      "label": "agentos-root-a",
-      "bootname": "A",
-      "purpose": "active rootfs slot A (kernel + initramfs + modules in /boot)"
-    },
-    "rootfs_b": {
-      "size_mib": 32768,
-      "type_code": "8300",
-      "filesystem": "ext4",
-      "label": "agentos-root-b",
-      "bootname": "B",
-      "purpose": "inactive rootfs slot B (symmetric to A)"
+      "filesystem": "btrfs",
+      "label": "agentos-root",
+      "subvolumes": [
+        "@rootfs"
+      ],
+      "purpose": "single-slot system volume (v2.2; no rootfs_a/rootfs_b)"
     },
     "recovery": {
       "size_mib": 6144,
       "type_code": "8300",
       "filesystem": "squashfs",
       "label": "agentos-recovery",
-      "purpose": "signed minimal recovery environment"
+      "purpose": "signed minimal recovery environment (whole partition image)"
     },
     "data": {
       "size_mib": 0,
@@ -56,16 +51,17 @@
         "@logs",
         "@snapshots"
       ],
-      "purpose": "shared persistent data across A/B slots"
+      "purpose": "persistent data volume (survives single-slot system reinstall/upgrade)"
     }
   },
   "bootloader": {
     "type": "grub",
     "efi_bootloader_id": "AgentOS",
     "efi_filename_pattern": "agentos-x-v${version}.efi",
-    "grubenv_slot_switching": true,
+    "grubenv_slot_switching": false,
     "boot_attempts_default": 3,
-    "boot_timeout_sec": 5
+    "boot_timeout_sec": 5,
+    "notes": "v2.2 single-slot + recovery menu; A/B slot switching disabled"
   },
   "services": {
     "enabled": [
