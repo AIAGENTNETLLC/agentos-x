@@ -52,30 +52,11 @@ fi
 . "$APT_CACHE_ENV"
 KERNEL_PKG="${KERNEL_PKG:-linux-image-generic}"
 # base-security 钉包真源（NEED 内核/tar/ntfs · 与 OTA agentos-base 同源）
-# 方案 B：.env 已废弃（v2.2）；版本号由 sync-pins-from-archive.sh 写入 package-pins.json
+# 方案 B：.env 已废弃（v2.2）；版本号由 sync-pins-from-archive.sh 生成
+# pin sync 必须在 preflight 之后、且不得写回 tip 工作树（否则 P5 clean 自相矛盾）
 BASE_SECURITY_DIR="${BASE_SECURITY_DIR:-$SELF_DIR/../base-security}"
 if [ -f "$BASE_SECURITY_DIR/package-pins.env" ]; then
   echo "ERR: legacy package-pins.env still present (removed in v2.2 plan-B; delete it and run sync-pins-from-archive.sh)" >&2
-  exit 1
-fi
-# 在 chroot 之前先把 package-pins.json 同步到 noble tip（fail-closed）
-# AGENTOS_SKIP_PIN_SYNC=1：用仓内已有 package-pins.json（离线 / 镜像不可达时）
-if [ "${AGENTOS_SKIP_PIN_SYNC:-0}" = "1" ]; then
-  if [ -f "$BASE_SECURITY_DIR/package-pins.json" ]; then
-    echo "=== [2b.0] SKIP pin sync (AGENTOS_SKIP_PIN_SYNC=1) use existing package-pins.json ==="
-  else
-    echo "ERR: AGENTOS_SKIP_PIN_SYNC=1 but package-pins.json missing" >&2
-    exit 1
-  fi
-elif [ -x "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" ] || [ -f "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" ]; then
-  echo "=== [2b.0] sync base-security pins from noble tip ==="
-  bash "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" \
-    || {
-      echo "WARN: pin sync failed — retry with AGENTOS_SKIP_PIN_SYNC=1 if pins file is acceptable" >&2
-      exit 1
-    }
-else
-  echo "ERR: sync-pins-from-archive.sh missing at $BASE_SECURITY_DIR (plan-B requires dynamic sync)" >&2
   exit 1
 fi
 
@@ -160,6 +141,32 @@ for m in rootfs/dev/pts rootfs/dev rootfs/sys rootfs/proc; do
 done
 sudo rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR"/iso/{boot/grub,live}
+
+# [2b.0] pin sync → 仅写入 WORK_DIR（禁止改 tip 仓内 package-pins.json）
+# AGENTOS_SKIP_PIN_SYNC=1：复制仓内已有 pins 到 work
+_BAKE_PINS_JSON="$WORK_DIR/package-pins.json"
+if [ "${AGENTOS_SKIP_PIN_SYNC:-0}" = "1" ]; then
+  if [ -f "$BASE_SECURITY_DIR/package-pins.json" ]; then
+    echo "=== [2b.0] SKIP pin sync — copy tip package-pins.json → work ==="
+    cp -a "$BASE_SECURITY_DIR/package-pins.json" "$_BAKE_PINS_JSON"
+  else
+    echo "ERR: AGENTOS_SKIP_PIN_SYNC=1 but package-pins.json missing" >&2
+    exit 1
+  fi
+elif [ -x "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" ] || [ -f "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" ]; then
+  echo "=== [2b.0] sync base-security pins from noble tip → work (not tip tree) ==="
+  bash "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" --out "$_BAKE_PINS_JSON" \
+    || {
+      echo "WARN: pin sync failed — retry with AGENTOS_SKIP_PIN_SYNC=1 if tip pins are acceptable" >&2
+      exit 1
+    }
+else
+  echo "ERR: sync-pins-from-archive.sh missing at $BASE_SECURITY_DIR (plan-B requires dynamic sync)" >&2
+  exit 1
+fi
+export BASE_SECURITY_PINS_JSON="$_BAKE_PINS_JSON"
+test -f "$_BAKE_PINS_JSON" || { echo "ERR: bake pins missing: $_BAKE_PINS_JSON" >&2; exit 1; }
+echo "  pins for this bake: $_BAKE_PINS_JSON"
 
 echo "=== [2] debootstrap $SUITE ==="
 echo "  MIRROR=$MIRROR APT_DIRECT=${AGENTOS_APT_DIRECT:-1}"
