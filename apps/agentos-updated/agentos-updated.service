@@ -1,9 +1,8 @@
 [Unit]
 Description=AgentOS X OTA Update Daemon
 Documentation=https://aiagentnet.cloud
-After=systemd-udevd.service dbus.service
-Wants=rauc.service
-After=rauc.service
+# v2.2: no RAUC dependency — single-slot + snapshot OTA via this daemon + agentx upgrade
+After=systemd-udevd.service dbus.service local-fs.target
 
 [Service]
 Type=dbus

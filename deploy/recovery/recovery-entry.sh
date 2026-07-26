@@ -248,12 +248,14 @@ do_reinstall() {
     [[ -n "${ISO_DIR}" ]] || die "--iso-dir required for reinstall action"
     [[ -d "${ISO_DIR}" ]] || die "iso-dir not found: ${ISO_DIR}"
 
-    # 受控重装：调用 install-to-disk-ab.sh（若 recovery 镜像内可用）
+    # v2.2 受控重装：单槽 install-to-disk.sh（A/B installer 已废弃）
     local installer=""
     for cand in \
-        /usr/local/bin/install-to-disk-ab.sh \
-        "$(dirname "$0")/../desktop-image/install-to-disk-ab.sh" \
-        "$(dirname "$0")/../server-image/install-to-disk-ab.sh"
+        /usr/local/lib/agentx/install-to-disk.sh \
+        /usr/local/bin/agentos-install-to-disk \
+        /usr/local/bin/install-to-disk.sh \
+        "$(dirname "$0")/../desktop-image/install-to-disk.sh" \
+        "$(dirname "$0")/../server-image/install-to-disk.sh"
     do
         if [[ -x "${cand}" || -f "${cand}" ]]; then
             installer="${cand}"
@@ -261,50 +263,25 @@ do_reinstall() {
         fi
     done
     if [[ -z "${installer}" ]]; then
-        die "install-to-disk-ab.sh not found in recovery image"
+        die "install-to-disk.sh (single-slot) not found in recovery image"
     fi
 
-    # 探测 ISO 内的 rootfs image + boot artifacts + recovery image
-    local rootfs_img="" boot_dir="" recovery_img="" edition_profile=""
-    for cand in "${ISO_DIR}/rootfs.ext4" "${ISO_DIR}/live/rootfs.ext4" "${ISO_DIR}/casper/rootfs.ext4"; do
-        if [[ -f "${cand}" ]]; then rootfs_img="${cand}"; break; fi
-    done
-    for cand in "${ISO_DIR}/boot" "${ISO_DIR}/live/boot" "${ISO_DIR}/install-boot"; do
-        if [[ -d "${cand}" ]]; then boot_dir="${cand}"; break; fi
-    done
-    for cand in "${ISO_DIR}/recovery.squashfs" "${ISO_DIR}/live/recovery.squashfs"; do
-        if [[ -f "${cand}" ]]; then recovery_img="${cand}"; break; fi
-    done
-    for cand in "${ISO_DIR}/edition-profile.json" "${ISO_DIR}/edition-profile-desktop.json"; do
-        if [[ -f "${cand}" ]]; then edition_profile="${cand}"; break; fi
-    done
-
-    [[ -n "${rootfs_img}" ]] || die "rootfs.ext4 not found in ${ISO_DIR}"
-    [[ -n "${boot_dir}" ]]   || die "boot dir not found in ${ISO_DIR}"
-    [[ -n "${recovery_img}" ]] || die "recovery.squashfs not found in ${ISO_DIR}"
-    [[ -n "${edition_profile}" ]] || die "edition-profile.json not found in ${ISO_DIR}"
-
-    # 选盘（交互）
+    # 选盘（交互）；单槽 install-to-disk.sh 用法: install-to-disk.sh <disk|auto>
     local disk="${AGENTOS_INSTALL_DISK:-}"
     if [[ -z "${disk}" ]]; then
         echo "可用磁盘："
         lsblk -dno NAME,SIZE,TYPE | awk '$3=="disk"'
-        read -r -p "输入目标磁盘（如 /dev/sda）: " disk
+        read -r -p "输入目标磁盘（如 /dev/sda 或 auto）: " disk
     fi
     [[ -n "${disk}" ]] || die "未指定目标磁盘"
 
     agentos_log_warn "recovery_reinstall" \
-        "DANGEROUS: will wipe ${disk} and reinstall from ${ISO_DIR}"
+        "DANGEROUS: will wipe ${disk} and reinstall (single-slot) via ${installer}"
 
     read -r -p "确认重装 ${disk}？输入 YES 继续: " confirm
     [[ "${confirm}" == "YES" ]] || die "用户取消重装"
 
-    bash "${installer}" \
-        --disk "${disk}" \
-        --edition-profile "${edition_profile}" \
-        --rootfs-image "${rootfs_img}" \
-        --boot-artifacts "${boot_dir}" \
-        --recovery-image "${recovery_img}"
+    bash "${installer}" "${disk}"
 
     agentos_log_ok "recovery_reinstall" "reinstall complete on ${disk}"
 }

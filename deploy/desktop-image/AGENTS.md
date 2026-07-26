@@ -40,7 +40,7 @@
 | `../gates/preflight-desktop-iso-bake.sh` | 点火前门禁；路径、tip、FULL、宿主依赖、**单槽装盘主路径**、no-tar |
 | `build-desktop-iso.sh` | Desktop ISO；入口会再次执行 preflight |
 | `install-to-disk.sh` | **v2.2 装盘主路径**：单槽 + recovery（autoinstall + GUI） |
-| `install-to-disk-ab.sh` | **DEPRECATED 可选**；仅 `AGENTOS_ALLOW_AB_INSTALL=1` |
+| `install-to-disk-ab.sh` | **DEPRECATED**；默认不烤入；`AGENTOS_BAKE_INCLUDE_LEGACY_AB=1` 才装；autoinstall 另需 `AGENTOS_ALLOW_AB_INSTALL=1` |
 | `../ota/build_runtime_ui_ota.sh` | tip → OTA 包；与 ISO 分轨 |
 | `../ota/system-update-entry/` | 系统更新人入口（替代已删 `settings-panel-system-ota`） |
 
