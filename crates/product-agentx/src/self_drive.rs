@@ -128,15 +128,34 @@ impl StatePlanner for LlmStatePlanner {
             .or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.agentx")))
             .ok();
         let network: std::sync::Arc<dyn agentx_mechanism::network::NetworkAccess> = std::sync::Arc::new(agentx_mechanism::reqwest_network::ReqwestNetwork::new());
+        // OAuth profiles store tokens in 0600 sidecar files; LlmClient only sees api_key.
+        // Must materialize (oauth access_token → api_key + model id normalize) before call —
+        // same path as runtime.rs resilient_for / llm_profiles::test_profile.
         let client = if let Some(ref home_str) = home_dir {
             let home = std::path::Path::new(home_str);
             if let Some(routing) = LlmRoutingConfig::load_from_sidecar(home) {
-                LlmClient::for_scenario(&routing, Scenario::Reasoning, std::sync::Arc::clone(&network)).map_err(|e| e.to_string())?
+                let routing = crate::llm_profiles::materialize_routing_for_scenario(
+                    home,
+                    &routing,
+                    Scenario::Reasoning,
+                )
+                .map_err(|e| e.to_string())?;
+                LlmClient::for_scenario(
+                    &routing,
+                    Scenario::Reasoning,
+                    std::sync::Arc::clone(&network),
+                )
+                .map_err(|e| e.to_string())?
             } else {
-                LlmClient::new(self.config.clone(), std::sync::Arc::clone(&network)).map_err(|e| e.to_string())?
+                let ep = crate::llm_profiles::materialize_endpoint_for_request(home, &self.config)
+                    .map_err(|e| e.to_string())?;
+                LlmClient::new(ep, std::sync::Arc::clone(&network)).map_err(|e| e.to_string())?
             }
         } else {
-            LlmClient::new(self.config.clone(), network).map_err(|e| e.to_string())?
+            // No AGENTX_HOME: best-effort model normalize only (no oauth file).
+            let mut ep = self.config.clone();
+            ep.model = crate::llm_profiles::normalize_provider_model(&ep.base_url, &ep.model);
+            LlmClient::new(ep, network).map_err(|e| e.to_string())?
         };
         let messages = build_planner_messages(goal, ctx, constraints);
         let completion = client

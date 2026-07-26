@@ -152,9 +152,18 @@ pub fn builtin_presets() -> Vec<PresetView> {
             auth: "api_key".into(),
             protocol: "openai_chat".into(),
             base_url: "https://api.x.ai/v1".into(),
-            model: "grok-3".into(),
-            model_choices: choices(&["grok-3", "grok-3-mini", "grok-2", "grok-2-vision-1212", "grok-4.5"]),
-            notes: "console API key".into(),
+            // Official catalog ids are lowercase (GET /v1/models); UI labels may show GROK-4.5.
+            model: "grok-4.5".into(),
+            model_choices: choices(&[
+                "grok-4.5",
+                "grok-4.3",
+                "grok-4.20-0309-reasoning",
+                "grok-4.20-0309-non-reasoning",
+                "grok-4.20-multi-agent-0309",
+                "grok-3",
+                "grok-3-mini",
+            ]),
+            notes: "console API key · model ids are case-sensitive lowercase (grok-4.5 not GROK-4.5)".into(),
         },
         PresetView {
             preset_id: "xai_oauth".into(),
@@ -162,9 +171,17 @@ pub fn builtin_presets() -> Vec<PresetView> {
             auth: "oauth".into(),
             protocol: "openai_chat".into(),
             base_url: "https://api.x.ai/v1".into(),
-            model: "grok-3".into(),
-            model_choices: choices(&["grok-3", "grok-3-mini", "grok-2", "grok-2-vision-1212", "grok-4.5"]),
-            notes: "OAuth device login: browser + pairing code (Grok-style). No user env needed.".into(),
+            model: "grok-4.5".into(),
+            model_choices: choices(&[
+                "grok-4.5",
+                "grok-4.3",
+                "grok-4.20-0309-reasoning",
+                "grok-4.20-0309-non-reasoning",
+                "grok-4.20-multi-agent-0309",
+                "grok-3",
+                "grok-3-mini",
+            ]),
+            notes: "OAuth device login · model ids lowercase (grok-4.5). No user env needed.".into(),
         },
         PresetView {
             preset_id: "deepseek_api".into(),
@@ -348,6 +365,23 @@ pub fn materialize_routing_for_scenario(
     Ok(out)
 }
 
+/// Normalize vendor model id before wire / persist.
+///
+/// xAI (`api.x.ai`) catalog ids are **lowercase** (`grok-4.5`). Marketing labels like
+/// `GROK-4.5` / `Grok-4.5` must not be sent as-is — provider returns
+/// `Model not found: GROK-4.5`.
+pub fn normalize_provider_model(base_url: &str, model: &str) -> String {
+    let m = model.trim();
+    if m.is_empty() {
+        return String::new();
+    }
+    let base = base_url.to_ascii_lowercase();
+    if base.contains("api.x.ai") || base.contains("x.ai/") || base.ends_with("x.ai") {
+        return m.to_ascii_lowercase();
+    }
+    m.to_string()
+}
+
 /// Fill `api_key` with bearer material for LlmClient (api_key or oauth access_token).
 pub fn materialize_endpoint_for_request(
     storage: &Path,
@@ -355,8 +389,10 @@ pub fn materialize_endpoint_for_request(
 ) -> Result<LlmEndpoint, LlmError> {
     match endpoint.auth {
         LlmAuthKind::ApiKey => {
-            endpoint.validate()?;
-            Ok(endpoint.clone())
+            let mut e = endpoint.clone();
+            e.model = normalize_provider_model(&e.base_url, &e.model);
+            e.validate()?;
+            Ok(e)
         }
         LlmAuthKind::Oauth => {
             // structural oauth validate without requiring token
@@ -385,6 +421,7 @@ pub fn materialize_endpoint_for_request(
                 }
             }
             let mut e = endpoint.clone();
+            e.model = normalize_provider_model(&e.base_url, &e.model);
             e.api_key = tok.access_token;
             // Client validate expects api_key for ApiKey path — temporarily treat as api_key for HTTP
             e.auth = LlmAuthKind::ApiKey;
@@ -647,6 +684,8 @@ pub fn upsert_profile(storage: &Path, req: UpsertProfileRequest) -> Result<Profi
             model = m.trim().to_string();
         }
     }
+    // Always normalize against final base_url (xAI ids are case-sensitive lowercase).
+    model = normalize_provider_model(&base_url, &model);
     if let Some(a) = req.auth.as_deref() {
         auth = parse_auth(a)?;
     }
@@ -1526,6 +1565,56 @@ fn parse_interval_json(v: Option<&serde_json::Value>) -> Option<u64> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn xai_model_id_normalized_to_lowercase() {
+        assert_eq!(
+            normalize_provider_model("https://api.x.ai/v1", "GROK-4.5"),
+            "grok-4.5"
+        );
+        assert_eq!(
+            normalize_provider_model("https://api.x.ai/v1", "Grok-4.5"),
+            "grok-4.5"
+        );
+        assert_eq!(
+            normalize_provider_model("https://api.x.ai/v1", "grok-4.5"),
+            "grok-4.5"
+        );
+        // Non-xAI: leave case alone
+        assert_eq!(
+            normalize_provider_model("https://api.openai.com/v1", "GPT-4o"),
+            "GPT-4o"
+        );
+    }
+
+    #[test]
+    fn upsert_xai_upper_model_persists_lowercase() {
+        let dir = tempdir().unwrap();
+        let storage = dir.path();
+        let p = upsert_profile(
+            storage,
+            UpsertProfileRequest {
+                id: "xai_oauth".into(),
+                name: "xAI OAuth".into(),
+                preset_id: Some("xai_oauth".into()),
+                protocol: None,
+                base_url: None,
+                model: Some("GROK-4.5".into()),
+                auth: None,
+                api_key: None,
+                oauth: None,
+                enable: true,
+            },
+        )
+        .expect("upsert");
+        assert_eq!(p.model, "grok-4.5");
+        let xai = builtin_presets()
+            .into_iter()
+            .find(|p| p.preset_id == "xai_oauth")
+            .unwrap();
+        assert_eq!(xai.model, "grok-4.5");
+        assert!(xai.model_choices.iter().any(|m| m == "grok-4.5"));
+    }
 
     #[test]
     fn oauth_profile_saves_without_client_id() {

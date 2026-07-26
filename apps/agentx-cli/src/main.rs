@@ -5068,18 +5068,38 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 println!("{}", serde_json::json!({ "status": "ok", "logged_in": false }));
             }
             LlmAction::Check => {
-                // 方案③:从 ~/.agentx/llm.json 读配置(含 api_key 明文),不再 require master_key/vault。
-                let llm_json = home.join("llm.json");
-                let data = std::fs::read_to_string(&llm_json).map_err(|e| {
-                    format!("LLM not configured (cannot read {}): {e}", llm_json.display())
-                })?;
-                let v: serde_json::Value = serde_json::from_str(&data)
-                    .map_err(|e| format!("llm.json parse error: {e}"))?;
-                let llm_config: product_agentx::config::LlmConfig =
-                    serde_json::from_value(v)
+                // Prefer multi-profile store (oauth materialize + model normalize); fall back to llm.json.
+                use agentx_soul::model_access::client::LlmClient;
+                use agentx_soul::model_access::routing::Scenario;
+                use product_agentx::config::LlmRoutingSidecarExt;
+                use product_agentx::llm_profiles::{
+                    materialize_endpoint_for_request, materialize_routing_for_scenario,
+                };
+                let _network: std::sync::Arc<dyn agentx_mechanism::network::NetworkAccess> =
+                    std::sync::Arc::new(agentx_mechanism::reqwest_network::ReqwestNetwork::new());
+                let client = if let Some(routing) =
+                    agentx_soul::model_access::routing::LlmRoutingConfig::load_from_sidecar(&home)
+                {
+                    let routing = materialize_routing_for_scenario(
+                        &home,
+                        &routing,
+                        Scenario::Conversation,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    LlmClient::for_scenario(&routing, Scenario::Conversation, _network)?
+                } else {
+                    let llm_json = home.join("llm.json");
+                    let data = std::fs::read_to_string(&llm_json).map_err(|e| {
+                        format!("LLM not configured (cannot read {}): {e}", llm_json.display())
+                    })?;
+                    let v: serde_json::Value = serde_json::from_str(&data)
+                        .map_err(|e| format!("llm.json parse error: {e}"))?;
+                    let llm_config: product_agentx::config::LlmConfig = serde_json::from_value(v)
                         .map_err(|e| format!("llm.json field error: {e}"))?;
-                let _network: std::sync::Arc<dyn agentx_mechanism::network::NetworkAccess> = std::sync::Arc::new(agentx_mechanism::reqwest_network::ReqwestNetwork::new());
-                let client = agentx_soul::model_access::client::LlmClient::new(llm_config, _network)?;
+                    let llm_config = materialize_endpoint_for_request(&home, &llm_config)
+                        .map_err(|e| e.to_string())?;
+                    LlmClient::new(llm_config, _network)?
+                };
                 let started_at = std::time::Instant::now();
                 let result = client.health_check().await;
                 let latency_ms = started_at.elapsed().as_millis() as u64;
@@ -5127,29 +5147,54 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 }
             }
             LlmAction::Show => {
-                // 读 ~/.agentx/llm.json 报当前 LLM 摘要;绝不输出 api_key 本体,只报 set 与否。
-                let llm_json = home.join("llm.json");
-                let out = match std::fs::read_to_string(&llm_json) {
-                    Ok(data) => match serde_json::from_str::<serde_json::Value>(&data) {
-                        Ok(v) => {
-                            let api_key_set = v
-                                .get("api_key")
-                                .and_then(|x| x.as_str())
-                                .map(|s| !s.trim().is_empty())
-                                .unwrap_or(false);
-                            serde_json::json!({
-                                "llm": "configured",
-                                "protocol": v.get("protocol").and_then(|x| x.as_str()).unwrap_or_default(),
-                                "model": v.get("model").and_then(|x| x.as_str()).unwrap_or_default(),
-                                "base_url": v.get("base_url").and_then(|x| x.as_str()).unwrap_or_default(),
-                                "api_key_set": api_key_set,
-                            })
-                        }
+                // Prefer multi-profile status (auth + oauth login); fall back to llm.json summary.
+                let st = product_agentx::llm_profiles::status(&home);
+                if st.configured || st.profile_count > 0 {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "llm": if st.configured { "configured" } else { "partial" },
+                            "auth": st.auth,
+                            "protocol": st.protocol,
+                            "model": st.model,
+                            "base_url": st.base_url,
+                            "has_credential": st.has_credential,
+                            "enabled_profile_id": st.enabled_profile_id,
+                            "profile_count": st.profile_count,
+                            // legacy field: true when api_key track has key OR oauth logged in
+                            "api_key_set": st.has_credential && st.auth == "api_key",
+                        })
+                    );
+                } else {
+                    let llm_json = home.join("llm.json");
+                    let out = match std::fs::read_to_string(&llm_json) {
+                        Ok(data) => match serde_json::from_str::<serde_json::Value>(&data) {
+                            Ok(v) => {
+                                let api_key_set = v
+                                    .get("api_key")
+                                    .and_then(|x| x.as_str())
+                                    .map(|s| !s.trim().is_empty())
+                                    .unwrap_or(false);
+                                let auth = v
+                                    .get("auth")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("api_key");
+                                serde_json::json!({
+                                    "llm": "configured",
+                                    "auth": auth,
+                                    "protocol": v.get("protocol").and_then(|x| x.as_str()).unwrap_or_default(),
+                                    "model": v.get("model").and_then(|x| x.as_str()).unwrap_or_default(),
+                                    "base_url": v.get("base_url").and_then(|x| x.as_str()).unwrap_or_default(),
+                                    "api_key_set": api_key_set,
+                                    "has_credential": api_key_set || auth == "oauth",
+                                })
+                            }
+                            Err(_) => serde_json::json!({ "llm": "not_configured" }),
+                        },
                         Err(_) => serde_json::json!({ "llm": "not_configured" }),
-                    },
-                    Err(_) => serde_json::json!({ "llm": "not_configured" }),
-                };
-                println!("{}", serde_json::to_string(&out)?);
+                    };
+                    println!("{}", serde_json::to_string(&out)?);
+                }
             }
             LlmAction::SetLlmRouting { json_file } => {
                 // 读取 JSON 文件 → 解析 LlmRoutingConfig → validate() → 写 0600 llm_routing.json。
