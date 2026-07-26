@@ -10,136 +10,77 @@
 #   5. 池内脚本 MUST NOT 硬编码路径/版本/分区大小，须走 profile / composition.lock.json
 #   6. digest 字段在脚本创建后由 sha256 计算回填；空 digest 表示尚未入池固化
 #   7. [[excluded]] 段标记池外 legacy/REMOVED 脚本，新发通道不得调用
+#
+# v2.2 清理（2026-07-26）：
+#   - RAUC / A/B / legacy-with-ab-iso 系列脚本随 A/B 槽位方案废弃，全部移入 [[excluded]]
+#   - 现存有效脚本 digest 全部回填 sha256，不再保留空串
 
 [meta]
-version = "1"
-description = "AgentOS X 基础设施 shell 脚本受控集合"
+version = "2"
+description = "AgentOS X 基础设施 shell 脚本受控集合（v2.2 · 单槽位+快照方案后清零空 digest）"
 
-# 以下脚本为预计入池项（实现时创建后回填 digest）
-# digest 字段在脚本创建后由 sha256 计算填入
+# ─────────────────────────────────────────────────────────────────────────
+# 池内有效脚本（digest 已回填 sha256）
+# ─────────────────────────────────────────────────────────────────────────
 
 [[scripts]]
 name = "system-compose-entry"
 path = "deploy/system-compose/compose-rootfs.sh"
 role = "composer-entry"
-digest = ""  # 待创建后回填
+digest = "4d84a93faeefddc89c93008e768c67babde776e59ab97310cd5996008177a452"
 
 [[scripts]]
 name = "desktop-install-to-disk"
 path = "deploy/desktop-image/install-to-disk.sh"
 role = "installer"
-digest = ""  # 待 A/B 改造后回填
-
-[[scripts]]
-name = "desktop-install-to-disk-ab"
-path = "deploy/desktop-image/install-to-disk-ab.sh"
-role = "installer-ab"
-digest = ""  # A/B 裸盘装盘器（AX-OTA-01）
-
-[[scripts]]
-name = "rauc-key-setup"
-path = "deploy/rauc/rauc-key-setup.sh"
-role = "rauc-key"
-digest = ""  # AX-OTA-04
-
-[[scripts]]
-name = "setup-grub-ab"
-path = "deploy/rauc/setup-grub-ab.sh"
-role = "rauc-grub"
-digest = ""  # AX-OTA-04
-
-[[scripts]]
-name = "build-recovery-image"
-path = "deploy/recovery/build-recovery-image.sh"
-role = "recovery-build"
-digest = ""  # AX-OTA-05
+digest = "acf139f5ea386220809dd65a5238eb78182a1ca78ffff6f972f90728cf87c9fa"
 
 [[scripts]]
 name = "setup-btrfs-subvolumes"
 path = "deploy/data/setup-btrfs-subvolumes.sh"
 role = "data-btrfs"
-digest = ""  # AX-OTA-03
+digest = "134801ed1257e9efa55ac4f82172f8aba98d2a640311fc83b14899c7bd6fcb50"
 
 [[scripts]]
 name = "mount-data-subvolumes"
 path = "deploy/data/mount-data-subvolumes.sh"
 role = "data-mount"
-digest = ""  # AX-OTA-03
+digest = "8682ba97a8966ef98921837a3e2e6a014787da32261745e40ab0c5f85d4129c7"
 
 [[scripts]]
 name = "server-install-to-disk"
 path = "deploy/server-image/install-to-disk.sh"
 role = "installer"
-digest = ""  # 待 A/B 改造后回填
+digest = "d8ad88a71b8a87e95c8f4882439bce12da724906445b693f14df829244976b30"
 
 [[scripts]]
-name = "rauc-system-conf-gen"
-path = "deploy/rauc/generate-system-conf.sh"
-role = "rauc-config"
-digest = ""  # 待创建后回填
+name = "build-recovery-image"
+path = "deploy/recovery/build-recovery-image.sh"
+role = "recovery-build"
+digest = "2ae58dcfc64de43f0b284932fca5a57810528dbba2306cb9048280582a99abe1"
 
 [[scripts]]
 name = "recovery-entry"
 path = "deploy/recovery/recovery-entry.sh"
 role = "recovery"
-digest = ""  # 待创建后回填
+digest = "0d1b104e7111a5dc3f9262856d14275dda02dd3238339bf7141019949c3b293c"
 
 [[scripts]]
 name = "migration-runner-entry"
 path = "deploy/migration/run-migration.sh"
 role = "migration"
-digest = ""  # 待创建后回填
+digest = "65edec8fada00c5df5622004c9fbdb907a6fa30cd1f9bd71f253763a2f625fa8"
 
 [[scripts]]
 name = "edition-transition-server-to-desktop"
 path = "deploy/edition-transition/server-to-desktop.sh"
 role = "edition-transition"
-digest = ""  # 待创建后回填
+digest = "af2b32701a5c53d8515f2e6e00597193c04db7486e28328f3584fe0282ca3f7b"
 
-# 阶段八：Legacy 单槽设备一次性迁移工具链（Task 18）
-[[scripts]]
-name = "legacy-preflight"
-path = "deploy/legacy-migration/preflight-legacy.sh"
-role = "migration"
-digest = ""  # 待创建后回填
+# ─────────────────────────────────────────────────────────────────────────
+# 池外 / legacy / REMOVED（v2.2 起新发通道不得调用）
+# ─────────────────────────────────────────────────────────────────────────
 
-[[scripts]]
-name = "legacy-export-manifest"
-path = "deploy/legacy-migration/export-manifest.sh"
-role = "migration"
-digest = ""  # 待创建后回填
-
-[[scripts]]
-name = "legacy-verify-backup"
-path = "deploy/legacy-migration/verify-backup.sh"
-role = "migration"
-digest = ""  # 待创建后回填
-
-[[scripts]]
-name = "legacy-reinstall-with-ab-iso"
-path = "deploy/legacy-migration/reinstall-with-ab-iso.sh"
-role = "migration"
-digest = ""  # 待创建后回填
-
-[[scripts]]
-name = "legacy-verify-first-boot"
-path = "deploy/legacy-migration/verify-first-boot.sh"
-role = "migration"
-digest = ""  # 待创建后回填
-
-[[scripts]]
-name = "legacy-import-supported-data"
-path = "deploy/legacy-migration/import-supported-data.sh"
-role = "migration"
-digest = ""  # 待创建后回填
-
-[[scripts]]
-name = "legacy-establish-baseline"
-path = "deploy/legacy-migration/establish-baseline.sh"
-role = "migration"
-digest = ""  # 待创建后回填
-
-# 以下脚本明确标记为池外 legacy/REMOVED
 [[excluded]]
 name = "build_runtime_ui_ota"
 path = "deploy/ota/build_runtime_ui_ota.sh"
@@ -154,3 +95,62 @@ reason = "实验室解包，正式 ISO 烤盘已禁用，仅 legacy 通道"
 name = "ota-apply"
 path = "AgentOS-Sources/components/ui/settings-panel-system-ota/bin/ota-apply.sh"
 reason = "UI spawn shell helper，改为 D-Bus 调用 agentos-updated"
+
+# ── v2.2 废弃：A/B 槽位 / RAUC 方案 ─────────────────────────────────────
+
+[[excluded]]
+name = "desktop-install-to-disk-ab"
+path = "deploy/desktop-image/install-to-disk-ab.sh"
+reason = "v2.2 起 A/B 槽位方案废弃，改单槽位 + btrfs 快照（见 DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md）"
+
+[[excluded]]
+name = "rauc-key-setup"
+path = "deploy/rauc/rauc-key-setup.sh"
+reason = "v2.2 起 RAUC 槽位管理废弃；签名验证由 agentos-updated D-Bus 状态机承担"
+
+[[excluded]]
+name = "setup-grub-ab"
+path = "deploy/rauc/setup-grub-ab.sh"
+reason = "v2.2 起 A/B GRUB 槽位切换废弃；改 GRUB boot_fallback + recovery 分区"
+
+[[excluded]]
+name = "rauc-system-conf-gen"
+path = "deploy/rauc/generate-system-conf.sh"
+reason = "v2.2 起 RAUC 配置文件废弃"
+
+# ── v2.2 废弃：legacy-migration with ab-iso（依赖 A/B 方案） ───────────
+
+[[excluded]]
+name = "legacy-preflight"
+path = "deploy/legacy-migration/preflight-legacy.sh"
+reason = "v2.2 起 legacy→A/B 一次性迁移工具链废弃"
+
+[[excluded]]
+name = "legacy-export-manifest"
+path = "deploy/legacy-migration/export-manifest.sh"
+reason = "v2.2 起 legacy→A/B 一次性迁移工具链废弃"
+
+[[excluded]]
+name = "legacy-verify-backup"
+path = "deploy/legacy-migration/verify-backup.sh"
+reason = "v2.2 起 legacy→A/B 一次性迁移工具链废弃"
+
+[[excluded]]
+name = "legacy-reinstall-with-ab-iso"
+path = "deploy/legacy-migration/reinstall-with-ab-iso.sh"
+reason = "v2.2 起 legacy→A/B 一次性迁移工具链废弃（A/B 方案废弃）"
+
+[[excluded]]
+name = "legacy-verify-first-boot"
+path = "deploy/legacy-migration/verify-first-boot.sh"
+reason = "v2.2 起 legacy→A/B 一次性迁移工具链废弃"
+
+[[excluded]]
+name = "legacy-import-supported-data"
+path = "deploy/legacy-migration/import-supported-data.sh"
+reason = "v2.2 起 legacy→A/B 一次性迁移工具链废弃"
+
+[[excluded]]
+name = "legacy-establish-baseline"
+path = "deploy/legacy-migration/establish-baseline.sh"
+reason = "v2.2 起 legacy→A/B 一次性迁移工具链废弃"

@@ -22,8 +22,12 @@ else
   pass "check system-ui path (warn-level if missing strings)"
 fi
 
-# strings check on overlay C for apply path
-grep -rq 'agentos-ota-apply' "$CC/overlay" && pass "agentos-ota-apply in overlay"
+# strings check on overlay C — v2.2: refuse legacy shell-helper
+if grep -rq 'agentos-ota-apply' "$CC/overlay" 2>/dev/null; then
+  fail "overlay still references legacy agentos-ota-apply shell helper (retired in v2.2)"
+else
+  pass "no legacy agentos-ota-apply shell helper in overlay"
+fi
 # pkill only in NEVER comments
 if grep -rn 'pkill' "$CC/overlay" 2>/dev/null | grep -viE 'NEVER|never|禁止|//|/\*|\*'; then
   fail "live pkill in overlay"

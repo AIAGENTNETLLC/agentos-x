@@ -500,8 +500,38 @@ set -euo pipefail
 PRODUCT_NAME="{product_name}"
 VERSION="{version}"
 INSTALL_DIR="/usr/local/bin"
-install -m 755 bin/agentx "$INSTALL_DIR/agentx"
-echo "$PRODUCT_NAME v$VERSION installed to $INSTALL_DIR/agentx"
+TARGET="$INSTALL_DIR/agentx"
+
+# Text file busy (ETXTBSY) 防护：install agentx 前停掉可能 mmap 旧二进制的服务。
+# install(1) 自身是 unlink+create，但旧 agentx 仍被 mmap 时部分 fs/内核组合仍会
+# 报 ETXTBSY；stop → install → sync → start 是稳妥顺序。
+_STOPPED_UNITS=()
+if command -v systemctl >/dev/null 2>&1; then
+  # glob 匹配所有 agentx / agentos 服务；忽略不存在的 unit
+  while IFS= read -r unit; do
+    [ -n "$unit" ] || continue
+    if systemctl is-active --quiet "$unit" 2>/dev/null; then
+      if systemctl stop "$unit" 2>/dev/null; then
+        _STOPPED_UNITS+=("$unit")
+      fi
+    fi
+  done < <(systemctl list-units --type=service --no-legend --no-pager 2>/dev/null \
+            | awk '{{print $1}}' \
+            | grep -E '^(agentx|agentos-).*\.service$' || true)
+fi
+
+install -m 755 bin/agentx "$TARGET"
+# fsync 目标文件落盘；sync -f 不支持时退到全量 sync
+sync -f "$TARGET" 2>/dev/null || sync
+
+# 恢复先前停掉的服务（保持原有相对顺序）
+if [ "${{#_STOPPED_UNITS[@]}}" -gt 0 ] && command -v systemctl >/dev/null 2>&1; then
+  for unit in "${{_STOPPED_UNITS[@]}}"; do
+    systemctl start "$unit" 2>/dev/null || true
+  done
+fi
+
+echo "$PRODUCT_NAME v$VERSION installed to $TARGET"
 "#,
                     product_name = product_name,
                     version = version,

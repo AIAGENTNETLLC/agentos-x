@@ -93,20 +93,32 @@ if [ ! -d "$BASE_SEC" ]; then
 fi
 install -m 755 "$BASE_SEC/apply-base-security.sh" "$STAGE/base/apply-base-security.sh"
 install -m 644 "$BASE_SEC/package-pins.json" "$STAGE/base/package-pins.json"
-install -m 644 "$BASE_SEC/package-pins.env" "$STAGE/base/package-pins.env" 2>/dev/null || true
+# 方案 B：package-pins.env 已废弃（v2.2）；版本号由 sync-pins-from-archive.sh 生成到 json 里
+# 若 bake runner 忘了跑 sync，这里能拦住陈旧 json
+if [ -f "$BASE_SEC/package-pins.env" ]; then
+  echo "ERR: legacy package-pins.env still present (removed in v2.2 plan-B; run sync-pins-from-archive.sh)" >&2
+  exit 1
+fi
 # offline pool if present (bake/OTA offline)
 if [ -d "$BASE_SEC/pool" ]; then
   rsync -a "$BASE_SEC/pool/" "$STAGE/base/pool/" 2>/dev/null || true
 fi
 # Replacement wave: stage agentos shell-stack debs + apply helper into base/
+# v2.2 fix: only stage the TIP version (sort -V | tail -1) — staging every deb
+# in the pool causes apply-side dpkg thrash if anything globs pool/*.
 SHELL_DEB_DIR="${AGENTOS_SHELL_STACK_DEB_DIR:-/srv/agentnet-data/dev/debs/agentos-shell-stack}"
 SHELL_STAGED=0
 if [ -d "$SHELL_DEB_DIR" ]; then
-  for deb in "$SHELL_DEB_DIR"/agentos-mutter_*.deb "$SHELL_DEB_DIR"/agentos-gnome-shell_*.deb; do
+  MUT_DEB=$(ls "$SHELL_DEB_DIR"/agentos-mutter_*.deb 2>/dev/null | sort -V | tail -1 || true)
+  GS_DEB=$(ls "$SHELL_DEB_DIR"/agentos-gnome-shell_*.deb 2>/dev/null | sort -V | tail -1 || true)
+  for deb in $MUT_DEB $GS_DEB; do
     [ -f "$deb" ] || continue
     cp -a "$deb" "$STAGE/base/pool/"
     SHELL_STAGED=$((SHELL_STAGED + 1))
   done
+  if [ "$SHELL_STAGED" -gt 0 ]; then
+    echo "  staged TIP shell-stack debs only: $(basename ${MUT_DEB:-none}) + $(basename ${GS_DEB:-none})"
+  fi
 fi
 install -m 755 "$SELF/apply-shell-stack-from-pool.sh" "$STAGE/base/apply-shell-stack-from-pool.sh"
 if [ "$SHELL_STAGED" -gt 0 ]; then

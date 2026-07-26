@@ -2,14 +2,16 @@
 # 构建 agentos-base OTA 制品（tar.gz）：META + pins + apply + 可选离线 deb pool
 # 在宇数据盘执行；本机可 --skip-debs 只打结构包做 dry-run。
 # 不上传 CDN、不签发、不改现机。
+#
+# 方案 B：默认在打 tar 前先跑 sync-pins-from-archive.sh，把 package-pins.json
+# 与 noble tip 对齐。CI 重现 / 紧急回滚场景传 --frozen 跳过 sync。
 set -euo pipefail
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=/dev/null
-source "$SELF_DIR/package-pins.env"
 
 OUT="${OUT:-}"
 SKIP_DEBS=0
+FROZEN=0
 FLAVOR_POOL="${FLAVOR_POOL:-all}" # all|desktop|server|common
 ARCH="${BASE_SECURITY_ARCH:-amd64}"
 MIRROR="${AGENTOS_BASE_APT_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/ubuntu}"
@@ -19,19 +21,32 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUT="$2"; shift 2 ;;
     --skip-debs) SKIP_DEBS=1; shift ;;
+    --frozen) FROZEN=1; shift ;;
     --flavor) FLAVOR_POOL="$2"; shift 2 ;;
     --arch) ARCH="$2"; shift 2 ;;
     --mirror) MIRROR="$2"; shift 2 ;;
     -h|--help)
-      echo "usage: $0 --out /path/agentos-base-VERSION.tar.gz [--skip-debs] [--flavor all|desktop|server|common]"
+      echo "usage: $0 --out /path/agentos-base-VERSION.tar.gz [--skip-debs] [--frozen] [--flavor all|desktop|server|common]"
       exit 0
       ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
 
-VERSION="${BASE_SECURITY_VERSION:-0.1.0}"
-BUILD="${BASE_SECURITY_BUILD:-0}"
+# 方案 B：先 sync 到 noble tip（除非显式 --frozen）
+if [[ "$FROZEN" == "1" ]]; then
+  echo "[build] --frozen · skip sync-pins-from-archive (use existing package-pins.json)"
+else
+  echo "[build] sync pins from $SUITE tip (arch=$ARCH mirror=$MIRROR)"
+  BASE_SECURITY_SUITE="$SUITE" \
+  BASE_SECURITY_ARCH="$ARCH" \
+  AGENTOS_BASE_APT_MIRROR="$MIRROR" \
+    bash "$SELF_DIR/sync-pins-from-archive.sh"
+fi
+
+# version/build 从刚同步好的 package-pins.json 读
+VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$SELF_DIR/package-pins.json")"
+BUILD="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["build"])'    "$SELF_DIR/package-pins.json")"
 if [[ -z "$OUT" ]]; then
   OUT="$(pwd)/agentos-base-${VERSION}.tar.gz"
 fi
@@ -43,7 +58,6 @@ trap cleanup EXIT
 mkdir -p "$STAGE/base/pool" "$STAGE/bin"
 
 cp -a "$SELF_DIR/package-pins.json" "$STAGE/base/package-pins.json"
-cp -a "$SELF_DIR/package-pins.env" "$STAGE/base/package-pins.env"
 cp -a "$SELF_DIR/apply-base-security.sh" "$STAGE/base/apply.sh"
 chmod 755 "$STAGE/base/apply.sh"
 

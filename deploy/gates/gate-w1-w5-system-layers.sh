@@ -202,8 +202,12 @@ if wave_match w4; then
   else
     pass "no pkill anti-pattern in overlay sources"
   fi
-  grep -rq 'agentos-ota-apply' "$CC/overlay" || fail "overlay missing agentos-ota-apply"
-  pass "agentos-ota-apply referenced in overlay"
+  # v2.2: OTA now goes via cc-agentos-panel (D-Bus) — refuse legacy shell-helper
+  if grep -rq 'agentos-ota-apply' "$CC/overlay" 2>/dev/null; then
+    fail "overlay still references legacy agentos-ota-apply shell helper (retired in v2.2)"
+  else
+    pass "no legacy agentos-ota-apply shell helper in overlay"
+  fi
   [ -x "$AX/deploy/ota/control-center-install.sh" ] || fail "control-center-install not executable"
   grep -q 'agentos-control-center' "$AX/deploy/ota/control-center-install.sh" || fail "CC install path wrong"
   if grep -q '_recovery' "$CC/scripts/build-l1-payload.sh" 2>/dev/null; then

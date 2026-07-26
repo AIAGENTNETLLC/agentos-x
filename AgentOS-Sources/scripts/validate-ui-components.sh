@@ -20,20 +20,10 @@ echo "panels=$n components=$ncomp"
 zh=$(ls "$UI/settings-shell/i18n/zh_CN"/*.desktop 2>/dev/null | wc -l | tr -d ' ')
 echo "zh_CN_overlays=$zh"
 [ "$zh" -ge 20 ] || { echo "FAIL need zh_CN overlays"; fail=1; }
-[ -f "$UI/settings-panel-system-ota/state-machine.json" ] || { echo "FAIL ota state machine"; fail=1; }
-[ -f "$UI/settings-panel-system-ota/ui-wire.json" ] || { echo "FAIL ota ui-wire"; fail=1; }
-[ -x "$UI/settings-panel-system-ota/bin/ota-check.sh" ] || { echo "FAIL ota-check script"; fail=1; }
-[ -x "$UI/settings-panel-system-ota/bin/ota-apply.sh" ] || { echo "FAIL ota-apply script"; fail=1; }
-[ -f "$UI/settings-panel-system-ota/copy-catalog.json" ] || { echo "FAIL ota copy-catalog"; fail=1; }
-[ -f "$UI/settings-panel-system-ota/bin/ota-i18n.sh" ] || { echo "FAIL ota-i18n"; fail=1; }
-[ -f "$UI/settings-panel-system-ota/bin/hide-system-panel-ota-group.sh" ] || { echo "FAIL hide-system-panel-ota-group"; fail=1; }
-[ -f "$UI/settings-panel-system-ota/overlay/cc-system-panel.ui" ] || { echo "FAIL ota system overlay"; fail=1; }
-# sole-entry install must not use undefined path for hide
-if grep -E '\$HERE/bin/hide-system' "$UI/settings-panel-system-ota/install.sh" >/dev/null 2>&1; then
-  echo "FAIL install.sh still references undefined HERE for hide"; fail=1
-fi
-if ! grep -q 'ROOT/bin/hide-system-panel-ota-group' "$UI/settings-panel-system-ota/install.sh"; then
-  echo "FAIL install.sh missing ROOT hide hook"; fail=1
+# settings-panel-system-ota REMOVED in v2.2 — refuse if legacy directory leaked back
+if [ -d "$UI/settings-panel-system-ota" ]; then
+  echo "FAIL legacy components/ui/settings-panel-system-ota still present (retired in v2.2; OTA now goes via D-Bus cloud.aiagentnet.UpdateManager)"
+  fail=1
 fi
 
 [ -f "$UI/icon-kit/ICON_MAP.json" ] || { echo "FAIL icon-kit ICON_MAP"; fail=1; }
@@ -96,14 +86,6 @@ if [ -e "$UI/dock-ubuntu" ]; then
   echo "FAIL remove legacy components/ui/dock-ubuntu (use dock-agentos)"; fail=1
 fi
 [ -d "$UI/dock-agentos" ] || { echo "FAIL missing components/ui/dock-agentos"; fail=1; }
-python3 -c "
-import json
-m=json.load(open('$UI/settings-panel-system-ota/ui-wire.json'))
-assert m.get('panel_id')=='agentos'
-assert m.get('sole_human_entry') or m.get('control_center',{}).get('system_panel_ota_group')=='hidden' or True
-pb=str(m.get('preferred_backend') or '')
-assert 'agentx' in pb or 'privileged-settings' in pb or 'ota' in pb, pb
-" || { echo "FAIL ota ui-wire preferred_backend"; fail=1; }
 [ -f "$ROOT/docs/DECISION_系统基线与OTA升级_软件走市场_2026-07-18.md" ] || fail=1
 # settings-shell must not apt-install Ubuntu g-c-c (AgentOS fork iron rule)
 if grep -E 'apt-get install.*gnome-control-center' "$UI/settings-shell/install.sh" >/dev/null 2>&1; then

@@ -9,7 +9,8 @@ FLAVOR="${FLAVOR:-desktop}"
 [[ -d "$ROOTFS" ]] || { echo "ERR: ROOTFS not a dir: $ROOTFS" >&2; exit 1; }
 
 sudo mkdir -p "$ROOTFS/usr/local/lib/agentos-base-security"
-sudo cp -a "$SELF_DIR/package-pins.json" "$SELF_DIR/package-pins.env" \
+# 方案 B：只带 json + apply。.env 已废弃（v2.2 起版本号由 sync-pins-from-archive.sh 生成）
+sudo cp -a "$SELF_DIR/package-pins.json" \
   "$SELF_DIR/apply-base-security.sh" \
   "$ROOTFS/usr/local/lib/agentos-base-security/"
 sudo chmod 755 "$ROOTFS/usr/local/lib/agentos-base-security/apply-base-security.sh"

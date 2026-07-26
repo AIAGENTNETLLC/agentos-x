@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# ═════════════════════════════════════════════════════════════════════════
+# DEPRECATED (v2.2 · 2026-07-26)
+# RAUC 槽位管理方案已废弃，改单槽位 + btrfs 快照 + recovery 分区。
+# 本文件保留仅为考古/回滚参考，新发版/MR 不得在新代码路径中引用。
+# 详见 docs/DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md
+# ═════════════════════════════════════════════════════════════════════════
 # AgentOS X — RAUC 签名 key 轮换 / 吊销 / 校验（shell 池脚本）
 #
 # 维护 RAUC X.509 内层签名 key 的生命周期，对齐 signing-config.json::rotation：

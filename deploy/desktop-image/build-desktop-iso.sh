@@ -52,12 +52,19 @@ fi
 . "$APT_CACHE_ENV"
 KERNEL_PKG="${KERNEL_PKG:-linux-image-generic}"
 # base-security 钉包真源（NEED 内核/tar/ntfs · 与 OTA agentos-base 同源）
+# 方案 B：.env 已废弃（v2.2）；版本号由 sync-pins-from-archive.sh 写入 package-pins.json
 BASE_SECURITY_DIR="${BASE_SECURITY_DIR:-$SELF_DIR/../base-security}"
 if [ -f "$BASE_SECURITY_DIR/package-pins.env" ]; then
-  # shellcheck source=/dev/null
-  source "$BASE_SECURITY_DIR/package-pins.env"
-  # meta 版本可覆盖 debootstrap 默认；实际 ABI 由 install-pinned 钉死
-  KERNEL_PKG="${KERNEL_PKG:-linux-image-generic}"
+  echo "ERR: legacy package-pins.env still present (removed in v2.2 plan-B; delete it and run sync-pins-from-archive.sh)" >&2
+  exit 1
+fi
+# 在 chroot 之前先把 package-pins.json 同步到 noble tip（fail-closed）
+if [ -x "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" ] || [ -f "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" ]; then
+  echo "=== [2b.0] sync base-security pins from noble tip ==="
+  bash "$BASE_SECURITY_DIR/sync-pins-from-archive.sh"
+else
+  echo "ERR: sync-pins-from-archive.sh missing at $BASE_SECURITY_DIR (plan-B requires dynamic sync)" >&2
+  exit 1
 fi
 
 # agentos-x 仓根 = deploy/desktop-image 的 ../..
@@ -1082,32 +1089,11 @@ do
   fi
 done
 
-# UI meta-lib: OTA helper scripts (settings-panel-system-ota) if present
-_OTA_UI="${AGENTOS_SOURCES_OTA_UI:-}"
-for _cand in \
-  "$_OTA_UI" \
-  "/Users/kentlee/project/AgentOS X/agentos-x/AgentOS-Sources/components/ui/settings-panel-system-ota" \
-  "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui/settings-panel-system-ota" \
-  "/srv/agentnet-data/src/agentos-x/AgentOS-Sources/components/ui/settings-panel-system-ota" \
-  "/srv/agentnet-data/src/AgentOS-Sources/components/ui/settings-panel-system-ota"
-do
-  if [ -n "$_cand" ] && [ -x "$_cand/bin/ota-check.sh" ]; then
-    sudo mkdir -p "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/bin"
-    sudo install -m 0755 "$_cand/bin/"*.sh \
-      "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/bin/"
-    sudo install -m 0644 "$_cand/state-machine.json" "$_cand/ui-wire.json" "$_cand/contract.json" \
-      "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/" 2>/dev/null || true
-    sudo mkdir -p "$WORK_DIR/rootfs/usr/local/bin"
-    sudo ln -sfn /usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-status.sh \
-      "$WORK_DIR/rootfs/usr/local/bin/agentos-ota-status"
-    sudo ln -sfn /usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-check.sh \
-      "$WORK_DIR/rootfs/usr/local/bin/agentos-ota-check"
-    sudo ln -sfn /usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-apply.sh \
-      "$WORK_DIR/rootfs/usr/local/bin/agentos-ota-apply"
-    echo "  UI OTA helpers from AgentOS-Sources baked"
-    break
-  fi
-done
+# UI meta-lib: OTA helper scripts (settings-panel-system-ota) — REMOVED in v2.2
+# Legacy shell helper channel retired; OTA now goes exclusively through
+# cloud.aiagentnet.UpdateManager D-Bus (cc-agentos-panel / agentos-updated).
+# Do NOT bake ota-apply.sh / agentos-ota-apply / ota-check.sh / ota-status.sh
+# into the ISO. See docs/DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md.
 
 # UI meta-lib: agentx-llm-config (OAuth device pairing · from Sources tip)
 _LLM_UI="${AGENTOS_SOURCES_LLM_UI:-}"
@@ -1237,7 +1223,7 @@ if [ -z "$_SOURCES_ROOT" ]; then
   exit 1
 fi
 # Gate: every component in install-all ORDER must exist
-_UI_ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota system-notify files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
+_UI_ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell system-notify files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
 _ui_miss=0
 for _comp in $_UI_ORDER; do
   if [ ! -f "$_SOURCES_ROOT/components/ui/$_comp/install.sh" ]; then
@@ -1286,8 +1272,6 @@ else
         exit 1
       }
     done
-    test -x /usr/local/bin/agentos-ota-apply -o -x /usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-apply.sh \
-      -o -f /usr/share/agentos-x/AgentOS-Sources/components/ui/settings-panel-system-ota/bin/ota-apply.sh
     # system-notify UI (tip 114b7f5+) must land
     test -x /usr/local/bin/agentos-system-notify \
       -o -f /usr/share/agentos-x/ui/system-notify/bin/agentos-system-notify \
@@ -1696,9 +1680,6 @@ sudo mkdir -p "$WORK_DIR/rootfs/etc/agentx"
 for _need in \
   /usr/local/bin/agentx \
   /usr/local/bin/agentx-api \
-  /usr/local/bin/agentos-ota-status \
-  /usr/local/bin/agentos-ota-check \
-  /usr/local/bin/agentos-ota-apply \
   /usr/local/lib/agentos-x/privileged-settings \
   /opt/agentos-control-center/bin/agentos-control-center \
   /usr/share/agentos-x/ui/shell-chrome-gnome \
@@ -1709,14 +1690,18 @@ do
     exit 1
   fi
 done
-if ! sudo test -d "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/bin"; then
-  echo "ERR: tip seal gate MISS: settings-panel-system-ota/bin (from Sources tip)" >&2
-  exit 1
-fi
-if ! sudo test -x "$WORK_DIR/rootfs/usr/local/lib/agentos/ui/settings-panel-system-ota/bin/ota-apply.sh"; then
-  echo "ERR: tip seal gate MISS: ota-apply.sh (from Sources tip)" >&2
-  exit 1
-fi
+# settings-panel-system-ota REMOVED in v2.2 — refuse if legacy helpers leaked back in
+for _banned in \
+  /usr/local/bin/agentos-ota-status \
+  /usr/local/bin/agentos-ota-check \
+  /usr/local/bin/agentos-ota-apply \
+  /usr/local/lib/agentos/ui/settings-panel-system-ota
+do
+  if sudo test -e "$WORK_DIR/rootfs$_banned" || sudo test -L "$WORK_DIR/rootfs$_banned"; then
+    echo "ERR: legacy tar OTA helper leaked into ISO: $_banned (retired in v2.2, see DESIGN doc)" >&2
+    exit 1
+  fi
+done
 # Refuse accidental re-entry: if someone set FORCE_OTA_TAR_INTO_ISO=1, hard fail (explicit ban)
 if [ "${FORCE_OTA_TAR_INTO_ISO:-0}" = "1" ]; then
   echo "ERR: FORCE_OTA_TAR_INTO_ISO=1 forbidden — tip is sole fact source for ISO content" >&2

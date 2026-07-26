@@ -54,9 +54,9 @@ bash vendor/agentos-control-center/scripts/build-l1-payload.sh
 
 ## 契约对齐
 
-- AgentOS-Sources `components/ui/settings-panel-system-ota`：`ui-wire.json` · `copy-catalog.json` · `ota-*.sh`
-- 面板只 spawn `agentos-ota-check` / `agentos-ota-apply` / `agentos-ota-status`
-- **禁止** `pkill` 设置进程
+- **v2.2 更新：** 旧 `settings-panel-system-ota` shell helper 已下线（`agentos-ota-check` / `agentos-ota-apply` / `agentos-ota-status` 全部 REMOVED）
+- 面板现在通过 D-Bus `cloud.aiagentnet.UpdateManager` 调用 `agentos-updated` 系统服务（见 `panels/agentos/cc-agentos-panel.c`）
+- **禁止** `pkill` 设置进程；**禁止** spawn 任何 shell helper
 
 ## 重建范围（诚实）
 

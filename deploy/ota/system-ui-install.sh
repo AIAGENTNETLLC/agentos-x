@@ -189,7 +189,8 @@ WRAP
   echo "system-ui-install: browser launcher"
 fi
 
-# privileged-settings (ota-apply + other verbs; bake NOPASSWD target)
+# privileged-settings (network/ssh/hostname verbs; bake NOPASSWD target)
+# v2.2: ota-apply verb REMOVED — OTA goes via agentos-updated D-Bus only.
 for cand in \
   "$HERE/lib/privileged-settings" \
   "$HERE/../system-ui/lib/privileged-settings" \

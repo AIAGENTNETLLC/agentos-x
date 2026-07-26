@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# ═════════════════════════════════════════════════════════════════════════
+# DEPRECATED (v2.2 · 2026-07-26)
+# RAUC 槽位管理方案已废弃，改单槽位 + btrfs 快照 + recovery 分区。
+# 本文件保留仅为考古/回滚参考，新发版/MR 不得在新代码路径中引用。
+# 详见 docs/DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md
+# ═════════════════════════════════════════════════════════════════════════
 # AgentOS X — RAUC bundle 打包入口（shell 池脚本）
 #
 # 全栈原子 OTA 的内层打包：把 system-compose 产出的 ota-input/ 组装成
