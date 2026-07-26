@@ -301,15 +301,21 @@ install -m 755 "$PROD_SH" "$STAGE/tip-vertical/bin/agentos-desktop-productize"
 install -m 755 "$LOC_SH" "$STAGE/tip-vertical/bin/agentos-sync-user-locale"
 install -m 755 "$PROD_SH" "$STAGE/tip-vertical/agentos-desktop-productize.sh"
 install -m 755 "$LOC_SH" "$STAGE/tip-vertical/agentos-sync-user-locale.sh"
-# system-update from Sources
-SU_DESK="$AGENTOS_SOURCES/components/ui/settings-panel-system-ota/templates/agentos-system-update.desktop"
-SU_BIN="$AGENTOS_SOURCES/components/ui/settings-panel-system-ota/bin/agentos-system-update"
-if [ -f "$SU_DESK" ]; then
-  install -m 644 "$SU_DESK" "$STAGE/tip-vertical/share/applications/agentos-system-update.desktop"
+# system-update entry (v2.2: deploy/ota/system-update-entry — not settings-panel-system-ota)
+SU_ENTRY="$SELF/system-update-entry"
+SU_DESK="$SU_ENTRY/agentos-system-update.desktop"
+SU_BIN="$SU_ENTRY/agentos-system-update"
+SU_PANEL="$SU_ENTRY/gnome-agentos-panel.desktop"
+if [ ! -f "$SU_DESK" ] || [ ! -f "$SU_BIN" ]; then
+  echo "ERR: system-update-entry missing under $SU_ENTRY" >&2
+  exit 1
 fi
-if [ -x "$SU_BIN" ]; then
-  install -m 755 "$SU_BIN" "$STAGE/tip-vertical/bin/agentos-system-update"
+install -m 644 "$SU_DESK" "$STAGE/tip-vertical/share/applications/agentos-system-update.desktop"
+install -m 755 "$SU_BIN" "$STAGE/tip-vertical/bin/agentos-system-update"
+if [ -f "$SU_PANEL" ]; then
+  install -m 644 "$SU_PANEL" "$STAGE/tip-vertical/share/applications/gnome-agentos-panel.desktop"
 fi
+echo "OK: tip-vertical system-update-entry staged"
 # IM binary (required for tip full vertical)
 IM_INCLUDED=0
 IM_BIN="${AGENTNET_IM_APP_BIN:-}"
@@ -359,9 +365,13 @@ if [ "$CC_INCLUDED" = "1" ] && [ -x "$STAGE/control-center/opt/agentos-control-c
         install -m 644 "$SU_DESK" \
           "$STAGE/control-center/opt/agentos-control-center/share/applications/agentos-system-update.desktop"
       fi
-      if [ -x "$SU_BIN" ]; then
+      if [ -f "$SU_BIN" ]; then
         install -m 755 "$SU_BIN" \
           "$STAGE/control-center/opt/agentos-control-center/bin/agentos-system-update"
+      fi
+      if [ -f "$SU_PANEL" ]; then
+        install -m 644 "$SU_PANEL" \
+          "$STAGE/control-center/opt/agentos-control-center/share/applications/gnome-agentos-panel.desktop"
       fi
     )
     echo "OK: tip overlay applied into staged control-center (/opt tree)"
@@ -373,19 +383,16 @@ for req in \
   "$STAGE/tip-vertical/install.sh" \
   "$STAGE/tip-vertical/bin/agentos-desktop-productize" \
   "$STAGE/tip-vertical/bin/agentos-sync-user-locale" \
-  "$STAGE/tip-vertical/usr/bin/agentnet-im-app"
+  "$STAGE/tip-vertical/usr/bin/agentnet-im-app" \
+  "$STAGE/tip-vertical/bin/agentos-system-update" \
+  "$STAGE/tip-vertical/share/applications/agentos-system-update.desktop"
 do
   if [ ! -e "$req" ]; then
     echo "ERR: tip-vertical pack gate missing $req" >&2
     exit 1
   fi
 done
-if [ ! -f "$STAGE/tip-vertical/share/applications/agentos-system-update.desktop" ] \
-  && [ ! -f "$STAGE/control-center/opt/agentos-control-center/share/applications/agentos-system-update.desktop" ]; then
-  echo "ERR: system-update desktop missing in tip-vertical and control-center" >&2
-  exit 1
-fi
-echo "OK: tip-vertical pack gate PASS (productize+locale+IM+system-update)"
+echo "OK: tip-vertical pack gate PASS (productize+locale+IM+system-update-entry)"
 
 SOURCES_TIP_SHORT="$(cat "$STAGE/system-ui/SOURCES_REV.txt" 2>/dev/null || echo unknown)"
 SOURCES_TIP_FULL="$(cat "$STAGE/system-ui/SOURCES_REV_FULL.txt" 2>/dev/null || echo unknown)"

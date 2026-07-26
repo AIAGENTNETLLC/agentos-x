@@ -127,14 +127,19 @@ for f in \
   "$SELF_DIR/install-to-disk.sh" \
   "$SELF_DIR/assert-rootfs-setuid.sh" \
   "$SELF_DIR/assert-desktop-systemd-enable.sh" \
-  "$SELF_DIR/apply-ota-package-into-rootfs.sh" \
   "$SELF_DIR/desktop-base/install-agentos-desktop-base.sh" \
   "$SELF_DIR/desktop-base/package-set.list" \
   "$SELF_DIR/desktop-base/src/scripts/apply-login-brand.sh" \
-  "$SELF_DIR/desktop-base/src/scripts/apply-material-rebrand.sh"
+  "$SELF_DIR/desktop-base/src/scripts/apply-material-rebrand.sh" \
+  "$SELF_DIR/../ota/system-update-entry/agentos-system-update" \
+  "$SELF_DIR/../ota/system-update-entry/agentos-system-update.desktop"
 do
   if [ -f "$f" ]; then ok "script $(basename "$f")"; else bad "missing $f"; fi
 done
+# apply-ota-package-into-rootfs.sh removed v2.2 (tip-only bake; lab tar reapply retired)
+if [ -f "$SELF_DIR/apply-ota-package-into-rootfs.sh" ]; then
+  bad "legacy apply-ota-package-into-rootfs.sh still present (must not return)"
+fi
 
 # install-to-disk 必须含本轮 boot 铁律
 if [ -f "$SELF_DIR/install-to-disk.sh" ]; then
@@ -403,7 +408,8 @@ if [ ! -f "$_SOURCES/scripts/install-all-ui.sh" ] || [ ! -d "$_SOURCES/component
   bad "AgentOS-Sources missing at $_SOURCES (need scripts/install-all-ui.sh + components/ui)"
 else
   ok "Sources root=$_SOURCES (in agentos-x tree)"
-  _ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell settings-panel-system-ota system-notify files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
+  # v2.2: settings-panel-system-ota 已退役（UpdateManager D-Bus）；ORDER 不再要求该目录
+  _ORDER="theme-yaru-agentos wallpaper-agentos window-chrome-gtk settings-shell system-notify files-nautilus terminal-gnome icon-kit app-entry-kit applications-browser software-manager agentx-llm-config dock-agentos shell-chrome-gnome"
   _miss=0
   for c in $_ORDER; do
     if [ ! -f "$_SOURCES/components/ui/$c/install.sh" ]; then
@@ -411,7 +417,11 @@ else
       _miss=1
     fi
   done
-  [ "$_miss" = "0" ] && ok "all 14 UI components have install.sh"
+  if [ -d "$_SOURCES/components/ui/settings-panel-system-ota" ]; then
+    bad "legacy settings-panel-system-ota still present (retired v2.2; OTA via UpdateManager)"
+    _miss=1
+  fi
+  [ "$_miss" = "0" ] && ok "all required UI components have install.sh (no legacy system-ota)"
 
   # tip = parent agentos-x git (Sources has no .git)
   _AX_GIT="${BUILD_DIR:-}"
@@ -744,97 +754,78 @@ else
   fi
 fi
 
-# ── P12 · A/B OTA 装盘链路产物（新增 · AX-OTA 集成）─────────────────────────
-echo "--- P12 A/B OTA install chain artifacts ---"
-# A/B 装盘器 + common lib
+# ── P12 · 装盘主路径 = 单槽 v2.2（RAUC/A-B 硬闸已降级）───────────────────
+echo "--- P12 single-slot install primary (v2.2) ---"
+# 主路径硬要求
 for f in \
-  "$SELF_DIR/install-to-disk-ab.sh" \
-  "$SELF_DIR/../lib/agentos-common.sh" \
-  "$SELF_DIR/edition-profile-desktop.json" \
-  "$SELF_DIR/../rauc/generate-system-conf.sh" \
-  "$SELF_DIR/../rauc/setup-grub-ab.sh" \
-  "$SELF_DIR/../rauc/grub-slot.cfg.tmpl" \
-  "$SELF_DIR/../rauc/rauc-key-setup.sh" \
-  "$SELF_DIR/../data/setup-btrfs-subvolumes.sh" \
-  "$SELF_DIR/../data/mount-data-subvolumes.sh" \
-  "$SELF_DIR/../data/pg-safe-snapshot.sh" \
-  "$SELF_DIR/../data/pg-restore-snapshot.sh" \
-  "$SELF_DIR/../recovery/build-recovery-image.sh" \
-  "$SELF_DIR/../recovery/recovery-entry.sh" \
-  "$SELF_DIR/../recovery/export-diagnostics.sh"
+  "$SELF_DIR/install-to-disk.sh" \
+  "$SELF_DIR/assert-rootfs-setuid.sh" \
+  "$SELF_DIR/assert-desktop-systemd-enable.sh" \
+  "$SELF_DIR/edition-profile-desktop.json"
 do
   if [ -f "$f" ]; then
-    ok "A/B artifact $(basename "$f")"
+    ok "single-slot required $(basename "$f")"
   else
-    bad "missing A/B artifact: $f"
+    bad "missing single-slot required: $f"
   fi
 done
 
-# install-to-disk-ab.sh 必须支持 squashfs 输入（避免 ISO 膨胀）
-if grep -q 'ROOTFS_IMG_TYPE.*squashfs' "$SELF_DIR/install-to-disk-ab.sh" 2>/dev/null; then
-  ok "install-to-disk-ab: squashfs input supported"
-else
-  bad "install-to-disk-ab: missing squashfs input support (ROOTFS_IMG_TYPE)"
-fi
-
-# install-to-disk-ab.sh 必须有多路径 source（rootfs 内 + 开发环境）
-if grep -q '/usr/local/lib/agentos-x/agentos-common.sh' "$SELF_DIR/install-to-disk-ab.sh" 2>/dev/null; then
-  ok "install-to-disk-ab: multi-path agentos-common.sh source"
-else
-  bad "install-to-disk-ab: missing multi-path source for agentos-common.sh"
-fi
-
-# install-to-disk-ab.sh 必须生成 RAUC system.conf
-if grep -q 'generate-system-conf.sh' "$SELF_DIR/install-to-disk-ab.sh" 2>/dev/null; then
-  ok "install-to-disk-ab: RAUC system.conf generation wired"
-else
-  bad "install-to-disk-ab: missing RAUC system.conf generation"
-fi
-
-# build-desktop-iso.sh 必须有 A/B 集成段
 _B="$SELF_DIR/build-desktop-iso.sh"
-for _seg in '\[3install-ab\]' '\[3ctrl\]' '\[3rauc\]' '\[3data\]' '\[7\.5ab\]'; do
-  if grep -q "$_seg" "$_B" 2>/dev/null; then
-    ok "build-desktop-iso: A/B segment $_seg present"
-  else
-    bad "build-desktop-iso: missing A/B segment $_seg"
-  fi
-done
-
-# build-desktop-iso.sh autoinstall-guard 必须走 A/B 优先
-if grep -q 'install-to-disk-ab.sh' "$_B" 2>/dev/null \
-  && grep -q 'fallback.*install-to-disk.sh' "$_B" 2>/dev/null; then
-  ok "build-desktop-iso: autoinstall-guard A/B-first + single-slot fallback"
+# autoinstall 必须默认单槽（install-to-disk.sh），不得再 A/B-first
+if grep -q '单槽主路径\|v2.2 single-slot\|run_single_slot' "$_B" 2>/dev/null \
+  && grep -q 'install-to-disk.sh' "$_B" 2>/dev/null; then
+  ok "build-desktop-iso: autoinstall single-slot primary"
 else
-  bad "build-desktop-iso: autoinstall-guard missing A/B-first fallback logic"
+  bad "build-desktop-iso: autoinstall not single-slot primary (v2.2)"
+fi
+if grep -q '默认走 A/B 装盘器' "$_B" 2>/dev/null; then
+  bad "build-desktop-iso: still documents A/B as default autoinstall"
+fi
+# [7.5ab] 不得再 refuse 出盘
+if grep -q 'A/B artifacts incomplete — refuse to ship ISO' "$_B" 2>/dev/null; then
+  bad "build-desktop-iso [7.5ab] still refuses ISO when A/B incomplete"
+else
+  ok "build-desktop-iso: A/B incomplete does not refuse ISO ship"
 fi
 
-# agentos-updated + agentos-boot-commit 源码目录
+# 控制面（UpdateManager / boot-commit）— 源码硬要求；binary 缺仅 warn
 _AX_ROOT="$(cd "$SELF_DIR/../.." && pwd)"
 for d in \
   "$_AX_ROOT/apps/agentos-updated" \
   "$_AX_ROOT/apps/agentos-boot-commit"
 do
   if [ -d "$d" ] && [ -f "$d/Cargo.toml" ]; then
-    ok "A/B control plane source: $(basename "$d")"
+    ok "update control plane source: $(basename "$d")"
   else
-    bad "missing A/B control plane source: $d/Cargo.toml"
+    bad "missing update control plane source: $d/Cargo.toml"
   fi
 done
-
-# agentos-updated/agentos-boot-commit 二进制（在宇上编译后存在）
 _AGENTOS_UPDATED="${AGENTOS_UPDATED_BINARY:-$_AX_ROOT/target/release/agentos-updated}"
 _AGENTOS_BOOT_COMMIT="${AGENTOS_BOOT_COMMIT_BINARY:-$_AX_ROOT/target/release/agentos-boot-commit}"
 if [ -x "$_AGENTOS_UPDATED" ]; then
   ok "agentos-updated binary present"
 else
-  warn "agentos-updated binary not built (will fail at bake [3ctrl] if missing)"
+  warn "agentos-updated binary not built (bake [3ctrl] needs it)"
 fi
 if [ -x "$_AGENTOS_BOOT_COMMIT" ]; then
   ok "agentos-boot-commit binary present"
 else
-  warn "agentos-boot-commit binary not built (will fail at bake [3ctrl] if missing)"
+  warn "agentos-boot-commit binary not built (bake [3ctrl] needs it)"
 fi
+
+# 可选遗留 A/B / RAUC 文件：仅 warn，不 bad（DEPRECATED）
+echo "--- P12b optional legacy A/B+RAUC (warn only) ---"
+for f in \
+  "$SELF_DIR/install-to-disk-ab.sh" \
+  "$SELF_DIR/../rauc/generate-system-conf.sh" \
+  "$SELF_DIR/../rauc/setup-grub-ab.sh" \
+  "$SELF_DIR/../data/pg-safe-snapshot.sh" \
+  "$SELF_DIR/../recovery/build-recovery-image.sh"
+do
+  if [ -f "$f" ]; then
+    warn "legacy optional present: $(basename "$f") (not required for v2.2 ship)"
+  fi
+done
 
 # ── 汇总 ──────────────────────────────────────────────────────────────────
 echo ""

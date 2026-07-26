@@ -37,10 +37,14 @@
 | 脚本 | 职责 |
 |------|------|
 | **`../gates/ensure-iso-bake-host-deps.sh`** | 宇宿主依赖门禁；禁缺件开烤 |
-| `../gates/preflight-desktop-iso-bake.sh` | 点火前 P0–P11；路径、tip、FULL 输入、宿主依赖与 no-tar 硬闸 |
+| `../gates/preflight-desktop-iso-bake.sh` | 点火前门禁；路径、tip、FULL、宿主依赖、**单槽装盘主路径**、no-tar |
 | `build-desktop-iso.sh` | Desktop ISO；入口会再次执行 preflight |
-| `apply-ota-package-into-rootfs.sh` | 仅实验室/救援验证；正式 ISO 烤盘不得调用 |
+| `install-to-disk.sh` | **v2.2 装盘主路径**：单槽 + recovery（autoinstall + GUI） |
+| `install-to-disk-ab.sh` | **DEPRECATED 可选**；仅 `AGENTOS_ALLOW_AB_INSTALL=1` |
 | `../ota/build_runtime_ui_ota.sh` | tip → OTA 包；与 ISO 分轨 |
+| `../ota/system-update-entry/` | 系统更新人入口（替代已删 `settings-panel-system-ota`） |
+
+**已删 / 禁止再引入：** `apply-ota-package-into-rootfs.sh`（tip-only bake；禁 OTA tar 盖盘）。
 
 ## 开烤回执（未齐不得进入长构建）
 

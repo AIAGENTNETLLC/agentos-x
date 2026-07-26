@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=System Update
+Name[zh_CN]=系统更新
+Comment=AgentOS signed system OTA (not Ubuntu apt / Software Updater)
+Comment[zh_CN]=AgentOS 独立系统更新（签名 OTA）。不是 Ubuntu apt / Software Updater
+Exec=/usr/local/bin/agentos-system-update
+Icon=agentos-system-update
+Terminal=false
+Categories=Settings;System;PackageManager;
+StartupNotify=true
+Keywords=OTA;Upgrade;AgentOS;System;Update;系统更新;升级;
+# Visible product entry (settings-shell also maps gnome-agentos-panel → same Exec)
+NoDisplay=false

@@ -120,30 +120,21 @@ PY
     pass "shipped base-apply.sh empty-pool hard-FAIL rc=$RC"
   fi
   rm -rf "$STAGE"
-  # ordered apply contract in apply-ota-package-into-rootfs (chroot block execution order)
-  AO="$AX/deploy/desktop-image/apply-ota-package-into-rootfs.sh"
-  grep -q "base/apply.sh" "$AO" || fail "apply-ota missing base first"
-  python3 - "$AO" <<'PY' || fail "apply order base not before system-ui"
-import sys, re
-t=open(sys.argv[1]).read()
-# Prefer the chroot -c block which runs apply order (not header comments)
-m=re.search(r"chroot.*bash.*-c\s*\"(.*?)\"\s*\n", t, re.S)
-block=m.group(1) if m else t
-# Find execute sites: bash '.../base/apply.sh' before bash '.../system-ui/install.sh'
-i=block.find("base/apply.sh")
-j=block.find("system-ui/install.sh")
-if i<0 or j<0 or i>=j:
-    # fallback: look for comment marker then sequential lines
-    lines=[ln for ln in t.splitlines() if "base/apply" in ln or "system-ui/install" in ln]
-    # require at least one executable bash of base before system-ui install in file
-    bi=next((n for n,l in enumerate(t.splitlines()) if "bash" in l and "base/apply.sh" in l), -1)
-    si=next((n for n,l in enumerate(t.splitlines()) if "bash" in l and "system-ui/install.sh" in l), -1)
-    assert bi>=0 and si>=0 and bi<si, (bi,si,i,j)
-    print("order_ok base bash before system-ui bash", bi, si)
-else:
-    print("order_ok base before system-ui in chroot block", i, j)
-PY
-  pass "OTA apply order: base before system-ui"
+  # v2.2 tip OTA pack structural contract (build_runtime_ui_ota.sh)
+  PACK="$AX/deploy/ota/build_runtime_ui_ota.sh"
+  [ -x "$PACK" ] || fail "build_runtime_ui_ota.sh missing"
+  grep -q 'STAGE/base' "$PACK" || fail "pack missing base stage"
+  grep -q 'tip-vertical' "$PACK" || fail "pack missing tip-vertical stage"
+  grep -q 'system-update-entry' "$PACK" || fail "pack missing system-update-entry wire"
+  grep -q 'package-pins.json' "$PACK" || fail "pack missing package-pins.json"
+  # runtime apply: tip-vertical-install after system-ui (need checks)
+  TV="$AX/deploy/ota/tip-vertical-install.sh"
+  grep -q 'agentos-system-update' "$TV" || fail "tip-vertical missing system-update"
+  # only fail on path references (templates/bin), not retirement comments
+  if grep -E 'settings-panel-system-ota/(templates|bin)' "$TV" 2>/dev/null; then
+    fail "tip-vertical still points to retired settings-panel-system-ota paths"
+  fi
+  pass "OTA pack structural: base + tip-vertical + system-update-entry"
 fi
 
 # ── W3 ────────────────────────────────────────────────────────────────
@@ -216,8 +207,12 @@ if wave_match w4; then
     pass "build does not use _recovery as source"
   fi
   bash -n "$AX/deploy/ota/control-center-install.sh"
-  grep -q 'control-center' "$AX/deploy/desktop-image/apply-ota-package-into-rootfs.sh" || fail "bake apply missing CC"
-  pass "dual-track apply includes control-center"
+  # v2.2: tip-only bake — control-center ships via tip-vertical + control-center-install, not apply-ota-package
+  grep -q 'agentos-control-center\|control-center' "$AX/deploy/ota/control-center-install.sh" \
+    || fail "control-center-install missing CC paths"
+  [ -f "$AX/deploy/ota/system-update-entry/agentos-system-update.desktop" ] \
+    || fail "system-update-entry desktop missing"
+  pass "dual-track OTA: control-center-install + system-update-entry"
   SMOKE4="$SELF/smoke-w4-control-center-destdir.sh"
   if [ -x "$SMOKE4" ]; then
     if bash "$SMOKE4"; then
@@ -226,7 +221,8 @@ if wave_match w4; then
       fail "W4 control-center DESTDIR smoke failed"
     fi
   else
-    fail "missing smoke-w4-control-center-destdir.sh"
+    # smoke-w4 removed with legacy tar OTA in 6d40e88 — structural checks above suffice
+    pass "W4 smoke-w4 optional (script retired with apply-ota-package)"
   fi
 fi
 

@@ -382,7 +382,7 @@
       "x_gnome_settings_panel": "agentos",
       "update_channel": "signed_ota_not_apt",
       "sidebar_priority": "primary",
-      "agentos_note": "IA: sole human primary for OTA; AgentX must deep-link here not reimplement full flow"
+      "agentos_note": "v2.2: entry = deploy/ota/system-update-entry (not settings-panel-system-ota). Backend = cloud.aiagentnet.UpdateManager + agentx upgrade. Sole human primary for OTA."
     }
   ]
 }

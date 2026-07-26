@@ -331,9 +331,16 @@ if [ "$(id -u)" -eq 0 ]; then
         # agentos panel: if no stock-quality file, allow overlay install once
         if [ "$base" = "gnome-agentos-panel.desktop" ]; then
           if [ ! -f "$tgt" ] || ! grep -q 'X-GNOME-Settings-Panel=agentos' "$tgt" 2>/dev/null; then
-            # keep full agentos desktop from settings-panel package if available
-            if [ -f "$HERE/../settings-panel-system-ota/templates/gnome-agentos-panel.desktop" ]; then
-              install -m 644 "$HERE/../settings-panel-system-ota/templates/gnome-agentos-panel.desktop" "$tgt"
+            # v2.2: system-update-entry (not retired settings-panel-system-ota)
+            _SUE=""
+            for _c in \
+              "$HERE/../../../deploy/ota/system-update-entry/gnome-agentos-panel.desktop" \
+              "/usr/share/agentos-x/system-update-entry/gnome-agentos-panel.desktop"
+            do
+              [ -f "$_c" ] && _SUE="$_c" && break
+            done
+            if [ -n "$_SUE" ]; then
+              install -m 644 "$_SUE" "$tgt"
             else
               install -m 644 "$f" "$tgt"
             fi

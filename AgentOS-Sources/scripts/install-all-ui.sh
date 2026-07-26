@@ -48,13 +48,13 @@ else
   fi
 fi
 
-# Order: UI tip 114b7f5+ system-notify after OTA panel; shell-chrome last.
+# Order: shell-chrome last. settings-panel-system-ota RETIRED v2.2
+# (system update → deploy/ota/system-update-entry + UpdateManager D-Bus).
 ORDER="
 theme-yaru-agentos
 wallpaper-agentos
 window-chrome-gtk
 settings-shell
-settings-panel-system-ota
 system-notify
 files-nautilus
 terminal-gnome

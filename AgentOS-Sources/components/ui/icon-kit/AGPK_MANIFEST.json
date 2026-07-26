@@ -34,7 +34,8 @@
     "applications-browser",
     "software-manager",
     "agentx-llm-config",
-    "settings-panel-system-ota",
+    "settings-shell",
+    "system-update-entry",
     "dock-agentos"
   ],
   "regenerate": "python3 scripts/generate_icons.py (requires Pillow + brand/derived/mark-flat-512.png)"

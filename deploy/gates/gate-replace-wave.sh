@@ -23,8 +23,13 @@ pass "shell replace wiring"
 [ -f "$AX/deploy/ota/control-center-install.sh" ] || fail "CC install missing"
 grep -q 'DESTDIR' "$AX/deploy/ota/control-center-install.sh" || fail "CC install missing DESTDIR"
 grep -q 'CONTROL_CENTER_PAYLOAD auto\|control-center-L1-payload' "$AX/deploy/ota/build_runtime_ui_ota.sh" || fail "CC payload auto-discover missing"
-bash "$SELF/smoke-w4-control-center-destdir.sh" || fail "CC DESTDIR smoke"
-pass "CC dual-track DESTDIR smoke"
+if [ -x "$SELF/smoke-w4-control-center-destdir.sh" ]; then
+  bash "$SELF/smoke-w4-control-center-destdir.sh" || fail "CC DESTDIR smoke"
+  pass "CC dual-track DESTDIR smoke"
+else
+  # smoke-w4 retired with apply-ota-package (v2.2); structural CC checks remain
+  pass "CC dual-track structural (smoke-w4 optional/retired)"
+fi
 
 # Sources map
 [ -f "$AX/deploy/VERSION_MAP.md" ] || fail "VERSION_MAP missing"
@@ -41,7 +46,9 @@ do
 done
 if [ -n "$SRC" ]; then
   [ -f "$SRC/components/os/desktop-base-os/install.sh" ] || fail "Sources desktop-base-os install missing"
-  [ -d "$SRC/components/ui/settings-panel-system-ota" ] || fail "Sources settings-panel-system-ota missing"
+  [ -f "$SRC/components/ui/settings-shell/install.sh" ] || fail "Sources settings-shell missing"
+  [ -d "$SRC/components/ui/settings-panel-system-ota" ] && fail "legacy settings-panel-system-ota still present (retired v2.2)"
+  [ -f "$AX/deploy/ota/system-update-entry/agentos-system-update" ] || fail "system-update-entry missing under deploy/ota"
   pass "Sources components present at $SRC"
 else
   fail "AgentOS-Sources not found"

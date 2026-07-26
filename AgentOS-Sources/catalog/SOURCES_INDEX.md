@@ -2,7 +2,9 @@
 
 **Baseline:** Ubuntu 24.04 LTS · GNOME 46  
 **System (service+UI):** signed OTA · **Software:** AGPK-MARKET  
-**Release UI:** `ui-meta-0.5.0` (+ settings-panel-system-ota 0.4.1 asset)
+**Release UI:** settings-shell + system-update-entry (v2.2)  
+**System update:** `deploy/ota/system-update-entry/` → `agentos-system-update` + UpdateManager D-Bus  
+**Retired:** `settings-panel-system-ota` (do not reintroduce)
 
 ## System UI
 
@@ -14,7 +16,6 @@
 | `org.agentnet.agentos-x.ui.icon-kit` | **0.2.0** | `icon-kit` |
 | `org.agentnet.agentos-x.ui.software-manager` | **0.2.0** | `software-manager` |
 | `org.agentnet.agentos-x.ui.files-nautilus` | **0.3.0** | `files-nautilus` |
-| `org.agentnet.agentos-x.ui.settings-panel-system-ota` | **0.4.7** | `settings-panel-system-ota` |
 | `org.agentnet.agentos-x.ui.settings-shell` | **0.3.2** | `settings-shell` |
 | `org.agentnet.agentos-x.ui.shell-chrome-gnome` | **0.5.5** | `shell-chrome-gnome` |
 | `org.agentnet.agentos-x.ui.terminal-gnome` | **0.3.0** | `terminal-gnome` |

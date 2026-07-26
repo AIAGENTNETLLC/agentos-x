@@ -320,7 +320,8 @@ sudo install -D -m 755 "$SELF_DIR/assert-desktop-systemd-enable.sh" \
 sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentx/autoinstall-guard.sh" >/dev/null <<'AIEOF'
 #!/usr/bin/env bash
 # Desktop 无人值守装盘守卫：cmdline agentx.autoinstall=<disk|auto> 触发
-# 默认走 A/B 装盘器（install-to-disk-ab.sh），若 A/B 产物缺失则 fallback 旧单槽
+# v2.2 主路径 = 单槽 + btrfs 快照 + recovery（install-to-disk.sh）。
+# A/B / RAUC 已废弃；仅 AGENTOS_ALLOW_AB_INSTALL=1 且产物齐全时才尝试 A/B（诊断/过渡）。
 set -uo pipefail
 CMDLINE="$(cat /proc/cmdline 2>/dev/null || true)"
 DISK=""
@@ -336,50 +337,57 @@ for cand in /run/live/medium /live /cdrom /run/initramfs/live; do
   if [ -d "$cand" ]; then ISO_MEDIUM="$cand"; break; fi
 done
 
-# A/B 装盘器 + 产物检查
-AB_INSTALLER="/usr/local/lib/agentos-x/install-to-disk-ab.sh"
-AB_DIR="${ISO_MEDIUM}/install-ab"
-# rootfs image：优先 ext4，否则用 live squashfs（install-to-disk-ab.sh 支持 squashfs 输入）
-AB_ROOTFS=""
-if [ -f "${AB_DIR}/rootfs.ext4" ]; then
-  AB_ROOTFS="${AB_DIR}/rootfs.ext4"
-elif [ -f "${ISO_MEDIUM}/live/filesystem.squashfs" ]; then
-  AB_ROOTFS="${ISO_MEDIUM}/live/filesystem.squashfs"
-elif [ -f "${ISO_MEDIUM}/casper/filesystem.squashfs" ]; then
-  AB_ROOTFS="${ISO_MEDIUM}/casper/filesystem.squashfs"
-fi
-if [ -x "$AB_INSTALLER" ] && [ -n "$AB_ROOTFS" ] \
-  && [ -f "${AB_DIR}/recovery.squashfs" ] \
-  && [ -f "${AB_DIR}/edition-profile.json" ] \
-  && [ -d "${AB_DIR}/boot-artifacts" ]; then
-  echo "[autoinstall] A/B 模式：install-to-disk-ab.sh (rootfs=${AB_ROOTFS})"
-  TARGET_DISK="$DISK"
-  if [ "$DISK" = "auto" ]; then
-    TARGET_DISK="$(lsblk -dnpo NAME,TYPE,SIZE | awk '$2=="disk" {print $1; exit}')"
-    [ -n "$TARGET_DISK" ] || { echo "[autoinstall][ERR] 无法自动探测磁盘"; exit 1; }
-  fi
-  if bash "$AB_INSTALLER" \
-    --disk "$TARGET_DISK" \
-    --edition-profile "${AB_DIR}/edition-profile.json" \
-    --rootfs-image "$AB_ROOTFS" \
-    --boot-artifacts "${AB_DIR}/boot-artifacts" \
-    --recovery-image "${AB_DIR}/recovery.squashfs"; then
-    echo "[autoinstall] A/B 装盘成功，3s 后 poweroff（请移除 ISO 后从磁盘启动）"
-    sleep 3; systemctl poweroff
-  else
-    echo "[autoinstall][ERR] A/B 装盘失败，保留 live 供排查"
-    exit 1
-  fi
-else
-  echo "[autoinstall] A/B 产物缺失，fallback 旧单槽 install-to-disk.sh"
+run_single_slot() {
+  echo "[autoinstall] 单槽主路径：install-to-disk.sh (v2.2 single-slot + recovery)"
   if /usr/local/lib/agentx/install-to-disk.sh "$DISK"; then
     echo "[autoinstall] 装盘成功，3s 后 poweroff（请移除 ISO 后从磁盘启动）"
     sleep 3; systemctl poweroff
   else
-    echo "[autoinstall][ERR] 装盘失败，保留 live 供排查"
+    echo "[autoinstall][ERR] 单槽装盘失败，保留 live 供排查" >&2
     exit 1
   fi
+}
+
+# 可选 A/B（默认关闭；与 v2.2 / RAUC DEPRECATED 一致）
+if [ "${AGENTOS_ALLOW_AB_INSTALL:-0}" = "1" ]; then
+  AB_INSTALLER="/usr/local/lib/agentos-x/install-to-disk-ab.sh"
+  AB_DIR="${ISO_MEDIUM}/install-ab"
+  AB_ROOTFS=""
+  if [ -f "${AB_DIR}/rootfs.ext4" ]; then
+    AB_ROOTFS="${AB_DIR}/rootfs.ext4"
+  elif [ -f "${ISO_MEDIUM}/live/filesystem.squashfs" ]; then
+    AB_ROOTFS="${ISO_MEDIUM}/live/filesystem.squashfs"
+  elif [ -f "${ISO_MEDIUM}/casper/filesystem.squashfs" ]; then
+    AB_ROOTFS="${ISO_MEDIUM}/casper/filesystem.squashfs"
+  fi
+  if [ -x "$AB_INSTALLER" ] && [ -n "$AB_ROOTFS" ] \
+    && [ -f "${AB_DIR}/recovery.squashfs" ] \
+    && [ -f "${AB_DIR}/edition-profile.json" ] \
+    && [ -d "${AB_DIR}/boot-artifacts" ]; then
+    echo "[autoinstall] AGENTOS_ALLOW_AB_INSTALL=1 → A/B 模式 install-to-disk-ab.sh"
+    TARGET_DISK="$DISK"
+    if [ "$DISK" = "auto" ]; then
+      TARGET_DISK="$(lsblk -dnpo NAME,TYPE,SIZE | awk '$2=="disk" {print $1; exit}')"
+      [ -n "$TARGET_DISK" ] || { echo "[autoinstall][ERR] 无法自动探测磁盘"; exit 1; }
+    fi
+    if bash "$AB_INSTALLER" \
+      --disk "$TARGET_DISK" \
+      --edition-profile "${AB_DIR}/edition-profile.json" \
+      --rootfs-image "$AB_ROOTFS" \
+      --boot-artifacts "${AB_DIR}/boot-artifacts" \
+      --recovery-image "${AB_DIR}/recovery.squashfs"; then
+      echo "[autoinstall] A/B 装盘成功，3s 后 poweroff"
+      sleep 3; systemctl poweroff
+    else
+      echo "[autoinstall][ERR] A/B 装盘失败 → fallback 单槽" >&2
+      run_single_slot
+    fi
+    exit 0
+  fi
+  echo "[autoinstall] ALLOW_AB 但产物不全 → 单槽主路径"
 fi
+
+run_single_slot
 AIEOF
 sudo chmod 755 "$WORK_DIR/rootfs/usr/local/lib/agentx/autoinstall-guard.sh"
 sudo tee "$WORK_DIR/rootfs/etc/systemd/system/agentx-autoinstall.service" >/dev/null <<'AISVC'
@@ -1653,7 +1661,7 @@ echo "=== [6d] tip 封盘门禁（事实源=git tip · 禁止再合 OTA tar 盖�
 # [6d] 再 apply-ota-package 把 OTA 包内旧 Sources@2948127 (0.5.4) 盖回去。
 # 正确双轨：tip → 打 OTA（已装盘升级）与 tip → 烤 ISO（新装）各走一次装配；
 # ISO bake **不再**把 OTA tar 当二次事实源解包进 rootfs。
-# apply-ota-package-into-rootfs.sh 仅保留给实验室/救援，禁止 bake 调用。
+# apply-ota-package-into-rootfs.sh 已删除（v2.2 tip-only）；禁止 bake 再合 OTA tar。
 export AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-}"
 if [ -n "${AGENTOS_RUNTIME_VERSION}" ]; then
   echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/runtime.version" >/dev/null
@@ -1878,8 +1886,9 @@ else
   echo "  WARN: build-recovery-image.sh or recovery-entry.sh missing; recovery.squashfs not built" >&2
 fi
 
-# 硬闸：A/B 产物必须存在（否则 autoinstall-guard fallback 旧单槽）
-_AB_FAIL=0
+# v2.2：A/B 产物仅诊断可选（AGENTOS_ALLOW_AB_INSTALL=1）；缺省不阻 ISO 出盘。
+# 主装盘路径 = install-to-disk.sh 单槽（autoinstall + GUI wizard）。
+_AB_MISS=0
 for _af in \
   "$_AB_ISO_DIR/boot-artifacts/vmlinuz-$KVER" \
   "$_AB_ISO_DIR/boot-artifacts/initrd.img-$KVER" \
@@ -1888,18 +1897,19 @@ for _af in \
   "$_AB_ISO_DIR/edition-profile.json"
 do
   if ! sudo test -s "$_af"; then
-    echo "ERR: [7.5ab] A/B artifact missing/empty: $_af" >&2
-    _AB_FAIL=1
+    echo "  WARN: [7.5ab] optional A/B artifact missing/empty: $_af" >&2
+    _AB_MISS=1
   fi
 done
 if ! sudo test -f "$_AB_ISO_DIR/recovery.squashfs"; then
-  echo "  WARN: [7.5ab] recovery.squashfs missing — A/B recovery menuentry will fail" >&2
+  echo "  WARN: [7.5ab] recovery.squashfs missing (optional A/B path only)" >&2
+  _AB_MISS=1
 fi
-if [ "$_AB_FAIL" -ne 0 ]; then
-  echo "ERR: [7.5ab] A/B artifacts incomplete — refuse to ship ISO" >&2
-  exit 1
+if [ "$_AB_MISS" -ne 0 ]; then
+  echo "  WARN: [7.5ab] A/B 产物不完整 — 仍允许出盘；主路径为单槽 install-to-disk.sh" >&2
+else
+  echo "  [7.5ab] optional A/B 装盘产物就绪 (boot-artifacts + edition-profile + recovery)"
 fi
-echo "  [7.5ab] A/B 装盘产物就绪 (boot-artifacts + edition-profile + recovery.squashfs)"
 
 echo "=== [8] kernel + initrd（ISO 介质侧 · live / GRUB 安装菜单）==="
 # 铁律：GRUB 必须能从 ISO9660 读到内核。hybrid ISO 的 EFI 小分区上没有 vmlinuz，

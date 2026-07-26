@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# agentos-system-update — human entry for AgentOS signed system OTA (v2.2)
+#
+# settings-panel-system-ota (legacy shell tar helpers) RETIRED.
+# Product path:
+#   1) Control Center / settings-shell 「系统更新」panel (agentos)
+#   2) D-Bus cloud.aiagentnet.UpdateManager (agentos-updated)
+#   3) CLI: agentx upgrade check|download|install|reboot
+#
+# This launcher never calls apt / Software Updater / ota-apply.
+set -euo pipefail
+
+open_cc_agentos() {
+  if command -v agentos-control-center >/dev/null 2>&1; then
+    exec agentos-control-center agentos "$@"
+  fi
+  if command -v gnome-control-center >/dev/null 2>&1; then
+    # Some CC builds expose panel id agentos
+    exec gnome-control-center agentos "$@" 2>/dev/null || true
+  fi
+  return 1
+}
+
+# Prefer native settings UI
+if open_cc_agentos "$@"; then
+  exit 0
+fi
+
+# Fallback: CLI check (human can continue with agentx upgrade *)
+if command -v agentx >/dev/null 2>&1; then
+  echo "agentos-system-update: opening CLI path (UI panel binary missing)"
+  echo "  agentx upgrade check"
+  exec agentx upgrade check
+fi
+
+echo "agentos-system-update: no Control Center panel and no agentx CLI." >&2
+echo "Install agentos-control-center / agentx, or use:" >&2
+echo "  busctl --system call cloud.aiagentnet.UpdateManager /cloud/aiagentnet/UpdateManager cloud.aiagentnet.UpdateManager Check s stable" >&2
+exit 1

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # AgentOS OTA · base stage: security pins + desktop-base re-adapt (penetrate OS base)
-# Invoked from package base/apply.sh or apply-ota-package-into-rootfs before system-ui.
+# Invoked from OTA package base/apply.sh (tip pack) before system-ui / tip-vertical.
 # FORBIDDEN: empty no-op that only re-runs system-ui-install.
 set -euo pipefail
 

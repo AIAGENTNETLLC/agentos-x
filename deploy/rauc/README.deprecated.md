@@ -36,4 +36,5 @@
 
 ## 引用清理
 
-`build-desktop-iso.sh` 与 `preflight-desktop-iso-bake.sh` 仍引用部分 RAUC 脚本——属 P2-2 RAUC 路径审计范畴，在 v2.2 发版前必须迁完。
+**2026-07-26 收口：** preflight **P12** 与 autoinstall **默认单槽**（`install-to-disk.sh`）；RAUC/A/B 产物仅 warn/可选，**不再 hard-fail 出盘**。  
+`build-desktop-iso.sh` 仍可 *可选* 拷贝遗留 A/B 脚本到 rootfs（诊断），主装盘与 ship 门禁不依赖本目录。

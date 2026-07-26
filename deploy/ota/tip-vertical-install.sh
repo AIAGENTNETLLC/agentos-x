@@ -100,12 +100,11 @@ W
   chmod 755 /usr/bin/agentnet-im
 fi
 
-# ── 3) 系统更新入口：/opt 与 /usr/share 对齐 ─────────────────────
-# 优先 Sources 模板；其次 tip-vertical；再从 /opt 已装副本
+# ── 3) 系统更新入口（v2.2 system-update-entry · 非 settings-panel-system-ota）──
 SU_DESK=""
 for c in \
-  "$UI_ROOT/components/ui/settings-panel-system-ota/templates/agentos-system-update.desktop" \
   "$TV/share/applications/agentos-system-update.desktop" \
+  "$(dirname "$0")/system-update-entry/agentos-system-update.desktop" \
   "/opt/agentos-control-center/share/applications/agentos-system-update.desktop" \
   "/usr/share/applications/agentos-system-update.desktop"
 do
@@ -113,37 +112,47 @@ do
 done
 SU_BIN=""
 for c in \
-  "$UI_ROOT/components/ui/settings-panel-system-ota/bin/agentos-system-update" \
   "$TV/bin/agentos-system-update" \
+  "$(dirname "$0")/system-update-entry/agentos-system-update" \
   "/usr/local/bin/agentos-system-update" \
   "/opt/agentos-control-center/bin/agentos-system-update"
 do
-  [ -x "$c" ] && SU_BIN="$c" && break
+  if [ -f "$c" ]; then SU_BIN="$c"; break; fi
 done
-if [ -n "$SU_BIN" ]; then
-  install -D -m 755 "$SU_BIN" /usr/local/bin/agentos-system-update
-  mkdir -p /opt/agentos-control-center/bin
-  install -D -m 755 "$SU_BIN" /opt/agentos-control-center/bin/agentos-system-update 2>/dev/null || true
+SU_PANEL=""
+for c in \
+  "$TV/share/applications/gnome-agentos-panel.desktop" \
+  "$(dirname "$0")/system-update-entry/gnome-agentos-panel.desktop"
+do
+  [ -f "$c" ] && SU_PANEL="$c" && break
+done
+if [ -z "$SU_BIN" ] || [ -z "$SU_DESK" ]; then
+  echo "tip-vertical: ERR system-update-entry missing (bin+desktop required)" >&2
+  exit 1
 fi
-if [ -n "$SU_DESK" ]; then
-  mkdir -p /usr/share/applications /usr/local/share/applications \
-    /opt/agentos-control-center/share/applications
-  install -m 644 "$SU_DESK" /usr/share/applications/agentos-system-update.desktop
-  install -m 644 "$SU_DESK" /usr/local/share/applications/agentos-system-update.desktop
-  install -m 644 "$SU_DESK" /opt/agentos-control-center/share/applications/agentos-system-update.desktop
-  # 统一 Exec
-  for d in \
-    /usr/share/applications/agentos-system-update.desktop \
-    /usr/local/share/applications/agentos-system-update.desktop \
-    /opt/agentos-control-center/share/applications/agentos-system-update.desktop
-  do
-    [ -f "$d" ] || continue
-    if [ -x /usr/local/bin/agentos-system-update ]; then
-      sed -i 's|^Exec=.*|Exec=/usr/local/bin/agentos-system-update|' "$d" 2>/dev/null || true
-    fi
-  done
-  echo "tip-vertical: system-update desktop aligned /opt + /usr/share"
+install -D -m 755 "$SU_BIN" /usr/local/bin/agentos-system-update
+mkdir -p /opt/agentos-control-center/bin
+install -D -m 755 "$SU_BIN" /opt/agentos-control-center/bin/agentos-system-update 2>/dev/null || true
+mkdir -p /usr/share/applications /usr/local/share/applications \
+  /opt/agentos-control-center/share/applications
+install -m 644 "$SU_DESK" /usr/share/applications/agentos-system-update.desktop
+install -m 644 "$SU_DESK" /usr/local/share/applications/agentos-system-update.desktop
+install -m 644 "$SU_DESK" /opt/agentos-control-center/share/applications/agentos-system-update.desktop
+for d in \
+  /usr/share/applications/agentos-system-update.desktop \
+  /usr/local/share/applications/agentos-system-update.desktop \
+  /opt/agentos-control-center/share/applications/agentos-system-update.desktop
+do
+  [ -f "$d" ] || continue
+  sed -i 's|^Exec=.*|Exec=/usr/local/bin/agentos-system-update|' "$d" 2>/dev/null || true
+done
+if [ -n "$SU_PANEL" ]; then
+  install -m 644 "$SU_PANEL" /usr/share/applications/gnome-agentos-panel.desktop
+  install -m 644 "$SU_PANEL" /opt/agentos-control-center/share/applications/gnome-agentos-panel.desktop 2>/dev/null || true
+  sed -i 's|^Exec=.*|Exec=agentos-system-update|' \
+    /usr/share/applications/gnome-agentos-panel.desktop 2>/dev/null || true
 fi
+echo "tip-vertical: system-update-entry aligned /opt + /usr/share"
 
 # ── 4) settings-shell 再叠层（必须在 CC rsync 之后）────────────────
 if [ -n "$UI_ROOT" ] && [ -f "$UI_ROOT/components/ui/settings-shell/install.sh" ]; then

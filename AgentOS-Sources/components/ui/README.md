@@ -18,8 +18,9 @@
 | window-chrome-gtk | **0.3.1** | 窗控 |
 | shell-chrome-gnome | **0.5.5** | 顶栏 + mask 更新 + **系统 IME** + **IM Talk 全局热键** |
 | app-entry-kit | **0.4.2** | 入口 desktop · **IM Talk** 名/Talk 图标 |
-| settings-shell | 0.3.x | 设置叠层/中文 |
-| settings-panel-system-ota | **0.4.7** | 系统更新唯一入口 |
+| settings-shell | 0.3.x | 设置叠层/中文 + 侧栏「系统更新」registry |
+| system-update-entry | v2.2 | **不在 components/ui** — `deploy/ota/system-update-entry/`（UpdateManager + agentx upgrade） |
+| ~~settings-panel-system-ota~~ | retired | **勿再引入** |
 | agentx-llm-config | **0.6.1** | 模型配置预装 UI |
 | files-nautilus / terminal-gnome | 0.3.x | 文件/终端 |
 
