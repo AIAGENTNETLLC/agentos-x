@@ -1,37 +1,60 @@
 {
   "schema": "agentos.base_security.pins/v1",
   "version": "0.1.0",
-  "build": 2026071901,
+  "build": 2026072622,
   "suite": "noble",
   "arch_default": "amd64",
   "product": "agentos-base",
   "channel": "stable",
   "requires_reboot": true,
-  "notes": "NEED 2026-07-18: kernel meta 6.8.0-136 + tar USN-8477-2 + ntfs-3g USN-8554-1 (Desktop)",
+  "notes": "v2.2 plan-B: pins auto-synced from noble-security/-updates tip by sync-pins-from-archive.sh",
   "usn_refs": [
-    "USN-8477-2",
-    "USN-8554-1",
-    "kernel-ga-security-roll-6.8.0-136 (vs baseline 6.8.0-31; USN-8490 family / noble Security)"
+    "auto-resolved at build time (no hand-maintained list)"
   ],
   "packages": {
     "common": [
-      { "name": "tar", "version": "1.35+dfsg-3ubuntu0.3" },
-      { "name": "linux-image-generic", "version": "6.8.0-136.136" },
-      { "name": "linux-image-6.8.0-136-generic", "version": "6.8.0-136.136" },
-      { "name": "linux-modules-6.8.0-136-generic", "version": "6.8.0-136.136" }
+      {
+        "name": "tar",
+        "version": "1.35+dfsg-3ubuntu0.4"
+      },
+      {
+        "name": "linux-image-generic",
+        "version": "6.8.0-136.136"
+      },
+      {
+        "name": "linux-image-6.8.0-136-generic",
+        "version": "6.8.0-136.136"
+      },
+      {
+        "name": "linux-modules-6.8.0-136-generic",
+        "version": "6.8.0-136.136"
+      }
     ],
     "desktop": [
-      { "name": "ntfs-3g", "version": "1:2022.10.3-1.2ubuntu3.2" },
-      { "name": "libntfs-3g89t64", "version": "1:2022.10.3-1.2ubuntu3.2" }
+      {
+        "name": "ntfs-3g",
+        "version": "1:2022.10.3-1.2ubuntu3.2"
+      },
+      {
+        "name": "libntfs-3g89t64",
+        "version": "1:2022.10.3-1.2ubuntu3.2"
+      }
     ],
     "server": [],
     "optional_headers": [
-      { "name": "linux-headers-generic", "version": "6.8.0-136.136" }
+      {
+        "name": "linux-headers-generic",
+        "version": "6.8.0-136.136"
+      }
     ]
   },
   "apply": {
     "method": "offline_dpkg_pool",
-    "forbid": ["unattended-upgrade", "update-manager", "apt full-upgrade without pins"],
+    "forbid": [
+      "unattended-upgrade",
+      "update-manager",
+      "apt full-upgrade without pins"
+    ],
     "keep_old_kernels": true
   }
 }
