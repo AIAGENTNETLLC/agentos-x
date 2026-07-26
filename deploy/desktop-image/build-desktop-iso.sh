@@ -59,9 +59,21 @@ if [ -f "$BASE_SECURITY_DIR/package-pins.env" ]; then
   exit 1
 fi
 # 在 chroot 之前先把 package-pins.json 同步到 noble tip（fail-closed）
-if [ -x "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" ] || [ -f "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" ]; then
+# AGENTOS_SKIP_PIN_SYNC=1：用仓内已有 package-pins.json（离线 / 镜像不可达时）
+if [ "${AGENTOS_SKIP_PIN_SYNC:-0}" = "1" ]; then
+  if [ -f "$BASE_SECURITY_DIR/package-pins.json" ]; then
+    echo "=== [2b.0] SKIP pin sync (AGENTOS_SKIP_PIN_SYNC=1) use existing package-pins.json ==="
+  else
+    echo "ERR: AGENTOS_SKIP_PIN_SYNC=1 but package-pins.json missing" >&2
+    exit 1
+  fi
+elif [ -x "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" ] || [ -f "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" ]; then
   echo "=== [2b.0] sync base-security pins from noble tip ==="
-  bash "$BASE_SECURITY_DIR/sync-pins-from-archive.sh"
+  bash "$BASE_SECURITY_DIR/sync-pins-from-archive.sh" \
+    || {
+      echo "WARN: pin sync failed — retry with AGENTOS_SKIP_PIN_SYNC=1 if pins file is acceptable" >&2
+      exit 1
+    }
 else
   echo "ERR: sync-pins-from-archive.sh missing at $BASE_SECURITY_DIR (plan-B requires dynamic sync)" >&2
   exit 1

@@ -20,7 +20,8 @@ SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 SUITE="${BASE_SECURITY_SUITE:-noble}"
 ARCH="${BASE_SECURITY_ARCH:-amd64}"
-MIRROR="${AGENTOS_BASE_APT_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/ubuntu}"
+# tuna 偶发 403；默认优先 ustc/aliyun，可用 AGENTOS_BASE_APT_MIRROR 覆盖
+MIRROR="${AGENTOS_BASE_APT_MIRROR:-}"
 OUT_JSON="${BASE_SECURITY_PINS_OUT:-$SELF_DIR/package-pins.json}"
 DRY_RUN=0
 
@@ -46,6 +47,18 @@ command -v apt-get   >/dev/null 2>&1 || die "apt-get required (run on Ubuntu/Deb
 command -v apt-cache >/dev/null 2>&1 || die "apt-cache required"
 command -v python3   >/dev/null 2>&1 || die "python3 required"
 
+# 候选镜像（先显式 MIRROR，再国内可用源）
+MIRROR_CANDIDATES=()
+if [ -n "$MIRROR" ]; then
+  MIRROR_CANDIDATES+=("$MIRROR")
+fi
+MIRROR_CANDIDATES+=(
+  "https://mirrors.ustc.edu.cn/ubuntu"
+  "https://mirrors.aliyun.com/ubuntu"
+  "https://mirrors.tuna.tsinghua.edu.cn/ubuntu"
+  "http://archive.ubuntu.com/ubuntu"
+)
+
 # ── 要钉的包名清单（真源 · 不再有版本号）─────────────────────────────
 # 分类与 package-pins.json 的 packages.{common,desktop,server,optional_headers} 对应。
 # 新增/移除包 = 改这里 + commit，不再去改 json。
@@ -69,38 +82,60 @@ PIN_OPTIONAL_HEADERS_NAMES=(
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/agentos-sync-pins.XXXXXX")"
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
-mkdir -p "$WORK/etc/apt" "$WORK/var/lib/apt/lists/partial" "$WORK/var/cache/apt/archives/partial"
+mkdir -p "$WORK/etc/apt/sources.list.d" \
+  "$WORK/var/lib/apt/lists/partial" \
+  "$WORK/var/cache/apt/archives/partial" \
+  "$WORK/etc/apt/preferences.d" \
+  "$WORK/etc/apt/apt.conf.d"
 
-cat >"$WORK/sources.list" <<EOF
-deb [arch=${ARCH}] ${MIRROR} ${SUITE} main universe
-deb [arch=${ARCH}] ${MIRROR} ${SUITE}-security main universe
-deb [arch=${ARCH}] ${MIRROR} ${SUITE}-updates main universe
-EOF
-
-APT_OPTS=(
+# 勿把 sourceparts 指到主机 /dev/null（部分沙盒报 RealFileExists / 无 /dev/null）
+# 使用空目录 + 显式 sourcelist 即可。
+APT_BASE_OPTS=(
   -o "Dir::Etc::sourcelist=$WORK/sources.list"
-  -o "Dir::Etc::sourceparts=/dev/null"
+  -o "Dir::Etc::sourceparts=$WORK/etc/apt/sources.list.d"
+  -o "Dir::Etc::preferencesparts=$WORK/etc/apt/preferences.d"
+  -o "Dir::Etc::parts=$WORK/etc/apt/apt.conf.d"
+  -o "Dir::State=$WORK/var/lib/apt"
   -o "Dir::State::lists=$WORK/var/lib/apt/lists"
   -o "Dir::Cache=$WORK/var/cache/apt"
+  -o "Dir::Cache::archives=$WORK/var/cache/apt/archives"
   -o "APT::Architecture=$ARCH"
   -o "Acquire::Languages=none"
+  -o "Acquire::Retries=2"
 )
 
-log "apt-get update (sandbox) suite=$SUITE arch=$ARCH mirror=$MIRROR"
-APT_CONFIG=/dev/null apt-get "${APT_OPTS[@]}" update -qq \
-  || die "apt-get update failed (network / mirror / suite wrong?)"
+# 选第一个能 apt-get update 的镜像
+MIRROR=""
+UPDATE_OK=0
+for try in "${MIRROR_CANDIDATES[@]}"; do
+  log "try mirror: $try"
+  cat >"$WORK/sources.list" <<EOF
+deb [arch=${ARCH}] ${try} ${SUITE} main universe
+deb [arch=${ARCH}] ${try} ${SUITE}-security main universe
+deb [arch=${ARCH}] ${try} ${SUITE}-updates main universe
+EOF
+  APT_OPTS=("${APT_BASE_OPTS[@]}")
+  if apt-get "${APT_OPTS[@]}" update -qq 2>"$WORK/apt-update.err"; then
+    MIRROR="$try"
+    UPDATE_OK=1
+    log "apt-get update OK suite=$SUITE arch=$ARCH mirror=$MIRROR"
+    break
+  fi
+  log "mirror failed: $try ($(head -c 200 "$WORK/apt-update.err" | tr '\n' ' '))"
+done
+[[ "$UPDATE_OK" -eq 1 ]] || die "apt-get update failed on all mirrors (network / suite wrong?)"
 
 # candidate_version <pkg> — 沙盒内查 tip；找不到返回空
 candidate_version() {
   local pkg="$1"
-  APT_CONFIG=/dev/null apt-cache "${APT_OPTS[@]}" policy "$pkg" 2>/dev/null \
+  apt-cache "${APT_OPTS[@]}" policy "$pkg" 2>/dev/null \
     | awk '/Candidate:/ {print $2; exit}'
 }
 
 # depends_field <pkg> — 拿 Depends 行（用于解析 linux-image-generic 的 ABI 包名）
 depends_field() {
   local pkg="$1"
-  APT_CONFIG=/dev/null apt-cache "${APT_OPTS[@]}" show "$pkg" 2>/dev/null \
+  apt-cache "${APT_OPTS[@]}" show "$pkg" 2>/dev/null \
     | awk -F': ' '/^Depends:/ {print $2; exit}'
 }
 
