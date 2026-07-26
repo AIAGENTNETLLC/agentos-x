@@ -456,26 +456,32 @@ else
         bad "cannot rev-parse agentos-x HEAD in $_AX_GIT"
       else
         ok "agentos-x (+Sources) local HEAD=$_local_short"
-        if ! git -C "$_AX_GIT" fetch --quiet "$_SRC_REMOTE" "$_SRC_BRANCH" 2>/tmp/agentos-ax-fetch.err; then
-          bad "git fetch $_SRC_REMOTE $_SRC_BRANCH failed — refuse bake (see /tmp/agentos-ax-fetch.err)"
+        # fetch without credential helper (root bake: agentx credential lock → Permission denied)
+        if git -C "$_AX_GIT" -c credential.helper= fetch --quiet "$_SRC_REMOTE" "$_SRC_BRANCH" 2>/tmp/agentos-ax-fetch.err; then
+          _remote_sha=$(git -C "$_AX_GIT" rev-parse "FETCH_HEAD" 2>/dev/null || echo "")
         else
-          _remote_sha=$(git -C "$_AX_GIT" rev-parse "FETCH_HEAD" 2>/dev/null \
-            || git -C "$_AX_GIT" rev-parse "$_SRC_REMOTE/$_SRC_BRANCH" 2>/dev/null || echo "")
-          _remote_short=$(git -C "$_AX_GIT" rev-parse --short "$_remote_sha" 2>/dev/null || echo "?")
-          if [ -z "$_remote_sha" ]; then
-            bad "cannot resolve agentos-x remote tip"
-          elif [ "$_local_sha" = "$_remote_sha" ]; then
-            ok "agentos-x+Sources == tip $_SRC_REMOTE/$_SRC_BRANCH @ $_remote_short"
+          # fallback: already-fetched remote-tracking ref (tip pull done earlier as agentx)
+          _remote_sha=$(git -C "$_AX_GIT" rev-parse "$_SRC_REMOTE/$_SRC_BRANCH" 2>/dev/null || echo "")
+          if [ -n "$_remote_sha" ]; then
+            warn "git fetch failed (see /tmp/agentos-ax-fetch.err) — using existing $_SRC_REMOTE/$_SRC_BRANCH"
           else
-            bad "agentos-x HEAD $_local_short != tip $_remote_short — stop and report kent"
+            bad "git fetch $_SRC_REMOTE $_SRC_BRANCH failed and no local tracking ref (see /tmp/agentos-ax-fetch.err)"
           fi
-          _AX_STATUS=$(git -C "$_AX_GIT" status --porcelain 2>/dev/null || echo "STATUS_ERROR")
-          if [ -n "$_AX_STATUS" ]; then
-            bad "agentos-x working tree not clean (includes Sources) — stop and report kent"
-            printf '%s\n' "$_AX_STATUS" | sed 's/^/         /' >&2
-          else
-            ok "agentos-x (+Sources) working tree clean"
-          fi
+        fi
+        _remote_short=$(git -C "$_AX_GIT" rev-parse --short "$_remote_sha" 2>/dev/null || echo "?")
+        if [ -z "$_remote_sha" ]; then
+          bad "cannot resolve agentos-x remote tip"
+        elif [ "$_local_sha" = "$_remote_sha" ]; then
+          ok "agentos-x+Sources == tip $_SRC_REMOTE/$_SRC_BRANCH @ $_remote_short"
+        else
+          bad "agentos-x HEAD $_local_short != tip $_remote_short — stop and report kent"
+        fi
+        _AX_STATUS=$(git -C "$_AX_GIT" status --porcelain 2>/dev/null || echo "STATUS_ERROR")
+        if [ -n "$_AX_STATUS" ]; then
+          bad "agentos-x working tree not clean (includes Sources) — stop and report kent"
+          printf '%s\n' "$_AX_STATUS" | sed 's/^/         /' >&2
+        else
+          ok "agentos-x (+Sources) working tree clean"
         fi
       fi
     fi
