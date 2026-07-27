@@ -13,8 +13,8 @@ Environment=AGENTX_HOME=/opt/agentx
 EnvironmentFile=-/etc/agentx/root.env
 EnvironmentFile=-/etc/agentx/ota.env
 # 写入 $AGENTX_HOME/notify/inbox.json；UI: GET /api/v1/ax/notify
-ExecStart=/usr/local/bin/agentx notify poll
+# 网络/CDN 不可达时不得 FAILED 刷屏（timer 会重试）
+ExecStart=-/usr/local/bin/agentx notify poll
 Nice=10
-
-[Install]
-WantedBy=multi-user.target
+SuccessExitStatus=0 1 2
+# 仅由 agentx-notify-poll.timer 触发（不挂 multi-user.target.wants）

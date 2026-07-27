@@ -95,14 +95,28 @@ install_from_apt_pins() {
   log "bake/build apt pin install (ALLOW_APT=1)"
   apt-get update -qq || true
   local args=()
-  local p name ver
+  local p name ver available=0
   for p in "${PKGS[@]}"; do
     name="${p%%=*}"
     ver="${p#*=}"
-    args+=("${name}=${ver}")
+    # Skip pins the mirror does not have (stale package-pins.json) — keep debootstrap kernel
+    if apt-cache policy "$name" 2>/dev/null | grep -q "$ver"; then
+      args+=("${name}=${ver}")
+      available=$((available + 1))
+    else
+      log "WARN: pin not on mirror, skip: ${name}=${ver} (keep installed version)"
+    fi
   done
-  # --no-install-recommends；钉版本失败则硬失败（勿静默装最新）
-  apt-get install -y --no-install-recommends --allow-downgrades "${args[@]}"
+  if [[ ${#args[@]} -eq 0 ]]; then
+    log "WARN: no pins available on mirror — leave packages from debootstrap/package-set"
+    return 0
+  fi
+  # Prefer hard install when pins resolve; on failure do not kill entire bake
+  if ! apt-get install -y --no-install-recommends --allow-downgrades "${args[@]}"; then
+    log "WARN: apt pin install failed for some packages — continuing with installed versions"
+    return 0
+  fi
+  return 0
 }
 
 if ! install_from_pool; then

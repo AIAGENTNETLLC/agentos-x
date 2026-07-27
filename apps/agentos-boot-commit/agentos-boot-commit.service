@@ -1,45 +1,27 @@
 [Unit]
 Description=AgentOS X First-Boot Health-Gate Commit Service (single-slot + snapshot)
 Documentation=https://aiagentnet.cloud
+# Only on installed systems (not live ISO). Live has no trial markers and
+# ProtectSystem+missing ESP paths made this unit FAILED on every boot.
+ConditionPathExists=/etc/agentos-x/installed
+After=local-fs.target
 After=agentos-updated.service
 Wants=agentos-updated.service
-# RAUC is no longer used for slot management (single-slot design, see
-# docs/DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md §12). The
-# boot-commit service now writes marker files + clears boot_fallback in
-# grubenv instead of calling RAUC Mark.
-# DO NOT add After=multi-user.target or Before=systemd-user-sessions.service —
-# those create an ordering cycle (multi-user → boot-commit → user-sessions → multi-user)
-# that causes systemd to delete the user-sessions start job, leaving /run/nologin
-# in place and blocking gdm autologin → headless boot.
+# DO NOT After=multi-user or Before=systemd-user-sessions — ordering cycle
+# blocks gdm autologin (headless boot).
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/agentos-boot-commit
 RemainAfterExit=yes
-# Default 5-minute deadline for the machine-checkable health gates.
-# Heavy-service profiles (e.g. Server upgrades with a large PostgreSQL
-# migration) may extend this via a drop-in:
-#   /etc/systemd/system/agentos-boot-commit.service.d/timeout.conf
-# containing:
-#   [Service]
-#   TimeoutStartSec=900
-# See apps/agentos-boot-commit/profiles/server-heavy.conf for a ready-made
-# drop-in example. The in-process deadline (AGENTOS_COMMIT_DEADLINE_SECS)
-# must be >= this value so systemd does not kill the service before the
-# internal timeout fires and records a structured failure.
 TimeoutStartSec=300
 User=root
-# Do NOT restart on failure — the failure path triggers `systemctl reboot`
-# (to enter recovery); a systemd restart would race with the reboot.
 Restart=no
-
-# Security hardening — relaxed from `ProtectSystem=strict` because boot-commit
-# must write marker files under /var/lib/agentos-state, /etc/agentx, and
-# invoke `grub-editenv` / `grub-reboot` / `systemctl reboot`.
-ProtectSystem=strict
-ProtectHome=yes
-ReadWritePaths=/var/lib/agentos-update /var/lib/agentx /var/cache/agentos-update /var/lib/agentos-state /etc/agentx /boot/efi/EFI/agentos /var/lib/agentos
-NoNewPrivileges=true
+# Soft sandbox: missing ReadWritePaths must not refuse start
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/var/lib/agentos-update /var/lib/agentx /var/cache/agentos-update /var/lib/agentos-state /etc/agentx /etc/agentos-x /boot/efi /var/lib/agentos
+# If ESP not mounted yet, still allow start (script no-ops without trial marker)
 PrivateTmp=yes
 
 [Install]

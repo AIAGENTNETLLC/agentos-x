@@ -1728,6 +1728,14 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
     systemctl disable "$_snapu" 2>/dev/null || true
     systemctl mask "$_snapu" 2>/dev/null || true
   done
+  # NM 管 Wi‑Fi；独立 wpa_supplicant.service 在 Desktop 上常 FAILED（截图）
+  systemctl disable wpa_supplicant.service 2>/dev/null || true
+  systemctl mask wpa_supplicant.service 2>/dev/null || true
+  # notify：只 enable timer，禁止 enable service@multi-user
+  systemctl disable agentx-notify-poll.service 2>/dev/null || true
+  rm -f /etc/systemd/system/multi-user.target.wants/agentx-notify-poll.service 2>/dev/null || true
+  # boot-commit：仅装盘后有 /etc/agentos-x/installed 才跑（unit ConditionPathExists）
+  mkdir -p /var/lib/agentos-state /etc/agentx /etc/agentos-x /boot/efi/EFI/agentos 2>/dev/null || true
 
   # GDM 自动登录 agentx + 钉死产品会话 agentos-x（非 ubuntu.desktop）
   mkdir -p /etc/gdm3 /var/lib/AccountsService/users
