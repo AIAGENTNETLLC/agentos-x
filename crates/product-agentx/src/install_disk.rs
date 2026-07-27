@@ -135,13 +135,23 @@ where
     })
 }
 
-/// live 根挂载点判据：根 `/` 或 live 系统典型只读 squashfs 挂载点。
+/// live 介质挂载点判据。
+///
+/// **禁止**把裸 `/` 当成 live：已装系统的 root 分区挂在 `/`，若算 live
+/// 会导致「唯一系统盘」被过滤 → GUI 显示 **No disks found**（x.0.3-test 实测）。
+/// live 介质特征：`/run/live/*`、`/lib/live/*`、`/cdrom` 等。
 fn is_live_mountpoint(mp: &str) -> bool {
     matches!(
         mp,
-        "/" | "/run/live/medium" | "/lib/live/mount/medium" | "/cdrom" | "/run/live/rootfs"
+        "/run/live/medium"
+            | "/lib/live/mount/medium"
+            | "/lib/live/mount/rootfs"
+            | "/cdrom"
+            | "/run/live/rootfs"
+            | "/run/initramfs/live"
     ) || mp.starts_with("/run/live/")
         || mp.starts_with("/lib/live/")
+        || mp.starts_with("/run/initramfs/live")
 }
 
 /// 递归判断节点（含其子分区）是否挂载着 live 根。
@@ -1361,6 +1371,30 @@ mod tests {
         assert!(sdb.hosts_live_root, "子分区挂 live 根 → 整盘标 live");
         assert!(sdb.is_live_medium());
         assert!(!sdb.is_installable());
+    }
+
+    /// x.0.3-test 回归：已装系统 root 挂在 `/` 时，**不得**整盘当 live 过滤掉
+    /// （否则 GUI 唯一系统盘消失 → 「No disks found」）。
+    #[test]
+    fn root_mount_alone_is_not_live_medium() {
+        let json = r#"{
+          "blockdevices": [
+            {
+              "name": "nvme0n1", "size": 512110190592, "model": "SYSTEM DISK",
+              "type": "disk", "rm": false, "ro": false, "mountpoint": null,
+              "children": [
+                {"name":"nvme0n1p1","size":536870912,"model":null,"type":"part","rm":false,"ro":false,"mountpoint":"/boot/efi","children":[]},
+                {"name":"nvme0n1p2","size":500000000000,"model":null,"type":"part","rm":false,"ro":false,"mountpoint":"/","children":[]}
+              ]
+            }
+          ]
+        }"#;
+        let devs = parse_lsblk_json(json).unwrap();
+        assert_eq!(devs.len(), 1);
+        let d = &devs[0];
+        assert!(!d.hosts_live_root, "/  alone must NOT mark live medium");
+        assert!(!d.is_live_medium());
+        assert!(d.is_installable(), "installed system disk must remain installable for reinstall");
     }
 
     #[test]

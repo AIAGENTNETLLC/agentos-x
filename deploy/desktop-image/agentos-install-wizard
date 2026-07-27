@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""AgentOS X · 装盘向导（live 桌面入口）
+
+修复 x.0.3-test 实测问题：
+  - 「No disks found」：枚举真实 disk，不把已装系统的 `/` 当 live 介质整盘排除
+  - 提供 Refresh / 选盘 / Wipe 确认 / 调用 install-to-disk.sh
+
+依赖：python3 + lsblk；可选 gi.Gtk 3；无 GTK 时退回 zenity。
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Optional
+
+
+INSTALL_SH = "/usr/local/lib/agentx/install-to-disk.sh"
+LIVE_MOUNT_PREFIXES = (
+    "/run/live/",
+    "/lib/live/",
+    "/run/initramfs/live",
+)
+LIVE_MOUNT_EXACT = {
+    "/run/live/medium",
+    "/lib/live/mount/medium",
+    "/lib/live/mount/rootfs",
+    "/cdrom",
+    "/run/live/rootfs",
+    "/run/initramfs/live",
+}
+
+
+@dataclass
+class Disk:
+    name: str
+    path: str
+    size_bytes: int
+    model: str
+    removable: bool
+    read_only: bool
+    hosts_live_medium: bool
+    hosts_root: bool
+
+    @property
+    def size_gb(self) -> float:
+        return self.size_bytes / (1024**3)
+
+    @property
+    def label(self) -> str:
+        bits = [self.path, f"{self.size_gb:.1f}G"]
+        if self.model:
+            bits.append(self.model)
+        tags = []
+        if self.hosts_live_medium:
+            tags.append("LIVE-MEDIUM")
+        if self.hosts_root:
+            tags.append("HAS-/")
+        if self.removable:
+            tags.append("RM")
+        if self.read_only:
+            tags.append("RO")
+        if tags:
+            bits.append("[" + ",".join(tags) + "]")
+        return "  ".join(bits)
+
+    @property
+    def installable(self) -> bool:
+        # 可装：真实 disk、非只读、非 live 启动介质本身
+        # 允许 HAS-/（已装系统盘重装），由用户确认 wipe
+        if self.read_only:
+            return False
+        if self.hosts_live_medium:
+            return False
+        return True
+
+
+def _is_live_mp(mp: Optional[str]) -> bool:
+    if not mp:
+        return False
+    if mp in LIVE_MOUNT_EXACT:
+        return True
+    return any(mp.startswith(p) for p in LIVE_MOUNT_PREFIXES)
+
+
+def _walk_live_or_root(node: dict, live: bool, root: bool) -> tuple[bool, bool]:
+    mp = node.get("mountpoint")
+    if isinstance(mp, str):
+        if _is_live_mp(mp):
+            live = True
+        if mp == "/":
+            root = True
+    for ch in node.get("children") or []:
+        live, root = _walk_live_or_root(ch, live, root)
+    return live, root
+
+
+def enumerate_disks() -> List[Disk]:
+    out = subprocess.check_output(
+        ["lsblk", "-J", "-b", "-o", "NAME,SIZE,MODEL,TYPE,RM,RO,MOUNTPOINT"],
+        text=True,
+    )
+    data = json.loads(out)
+    disks: List[Disk] = []
+    for n in data.get("blockdevices") or []:
+        if (n.get("type") or "") != "disk":
+            continue
+        name = n.get("name") or ""
+        if not name:
+            continue
+        live, root = _walk_live_or_root(n, False, False)
+        size = n.get("size") or 0
+        if isinstance(size, str):
+            try:
+                size = int(size)
+            except ValueError:
+                size = 0
+        rm = n.get("rm") in (True, 1, "1", "true", "TRUE")
+        ro = n.get("ro") in (True, 1, "1", "true", "TRUE")
+        model = (n.get("model") or "").strip()
+        disks.append(
+            Disk(
+                name=name,
+                path=f"/dev/{name}",
+                size_bytes=int(size),
+                model=model,
+                removable=rm,
+                read_only=ro,
+                hosts_live_medium=live,
+                hosts_root=root,
+            )
+        )
+    return disks
+
+
+def is_live_boot() -> bool:
+    try:
+        cmd = Path("/proc/cmdline").read_text()
+    except OSError:
+        return False
+    return "boot=live" in cmd or "boot=casper" in cmd
+
+
+def run_install(disk: str) -> int:
+    if not Path(INSTALL_SH).is_file():
+        _err(f"missing {INSTALL_SH}")
+        return 2
+    env = os.environ.copy()
+    # install-to-disk 需要 root
+    cmd = ["bash", INSTALL_SH, disk]
+    if os.geteuid() != 0:
+        if shutil.which("pkexec"):
+            cmd = ["pkexec", "bash", INSTALL_SH, disk]
+        else:
+            _err("need root (pkexec/sudo)")
+            return 2
+    return subprocess.call(cmd, env=env)
+
+
+def _err(msg: str) -> None:
+    print(msg, file=sys.stderr)
+    if shutil.which("zenity") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        subprocess.call(
+            ["zenity", "--error", "--width=480", "--title=AgentOS Install", f"--text={msg}"]
+        )
+
+
+def gui_gtk(disks: List[Disk]) -> int:
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib
+
+    installable = [d for d in disks if d.installable]
+    win = Gtk.Window(title="Install AgentOS X to disk")
+    win.set_default_size(520, 320)
+    win.set_border_width(16)
+    win.set_position(Gtk.WindowPosition.CENTER)
+
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    win.add(box)
+
+    mode = "LIVE" if is_live_boot() else "INSTALLED"
+    hdr = Gtk.Label()
+    hdr.set_line_wrap(True)
+    hdr.set_xalign(0)
+    hdr.set_markup(
+        "<b>Install AgentOS X to disk</b>\n"
+        "Write this system onto a selected disk "
+        f"(single-slot + recovery).  Session: <tt>{mode}</tt>"
+    )
+    box.pack_start(hdr, False, False, 0)
+
+    if mode == "LIVE":
+        warn = Gtk.Label()
+        warn.set_xalign(0)
+        warn.set_line_wrap(True)
+        warn.set_markup(
+            '<span foreground="#b58900">AgentOS Live: not yet installed on the target disk. '
+            "Choose a disk and Install (will erase that disk).</span>"
+        )
+        box.pack_start(warn, False, False, 0)
+
+    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    box.pack_start(row, False, False, 0)
+    row.pack_start(Gtk.Label(label="Disk:"), False, False, 0)
+    combo = Gtk.ComboBoxText()
+    combo.set_hexpand(True)
+    row.pack_start(combo, True, True, 0)
+
+    def fill_combo(ds: List[Disk]) -> None:
+        combo.remove_all()
+        ok = [d for d in ds if d.installable]
+        if not ok:
+            combo.append_text("No installable disks found")
+            combo.set_active(0)
+            combo.set_sensitive(False)
+        else:
+            combo.set_sensitive(True)
+            for d in ok:
+                combo.append_text(d.label)
+            combo.set_active(0)
+
+    fill_combo(disks)
+
+    wipe = Gtk.CheckButton(label="Wipe disk (erase all partitions)")
+    wipe.set_active(True)
+    wipe.set_sensitive(False)  # install-to-disk always wipes full disk layout
+    box.pack_start(wipe, False, False, 0)
+
+    hint = Gtk.Label()
+    hint.set_xalign(0)
+    hint.set_line_wrap(True)
+    hint.set_markup(
+        "<small>Live USB / ISO medium is excluded. "
+        "Disks already holding <tt>/</tt> can still be chosen for full reinstall. "
+        "Multi-disk: prefer system NVMe explicitly.</small>"
+    )
+    box.pack_start(hint, False, False, 0)
+
+    status = Gtk.Label()
+    status.set_xalign(0)
+    box.pack_start(status, False, False, 0)
+
+    btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    box.pack_end(btns, False, False, 0)
+
+    def on_refresh(_b):
+        try:
+            ds = enumerate_disks()
+            fill_combo(ds)
+            n = sum(1 for d in ds if d.installable)
+            status.set_text(f"Refreshed: {n} installable / {len(ds)} disk(s)")
+        except Exception as e:
+            status.set_text(f"Refresh failed: {e}")
+            _err(str(e))
+
+    def on_close(_b):
+        Gtk.main_quit()
+
+    def on_install(_b):
+        ok = [d for d in enumerate_disks() if d.installable]
+        if not ok:
+            _err(
+                "No installable disks.\n\n"
+                "Check: lsblk -d\n"
+                "Live medium is excluded; if every disk is the USB/ISO, plug a target disk."
+            )
+            return
+        idx = combo.get_active()
+        if idx < 0 or idx >= len(ok):
+            _err("Select a disk first.")
+            return
+        disk = ok[idx]
+        msg = (
+            f"ERASE ALL DATA on {disk.path} and install AgentOS X?\n\n"
+            f"{disk.label}\n\nThis cannot be undone."
+        )
+        dlg = Gtk.MessageDialog(
+            parent=win,
+            flags=0,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.OK_CANCEL,
+            text="Confirm install",
+        )
+        dlg.format_secondary_text(msg)
+        resp = dlg.run()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.OK:
+            return
+        status.set_text(f"Installing to {disk.path}… do not reboot.")
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        code = run_install(disk.path)
+        if code == 0:
+            status.set_text("Install finished. Remove media and reboot when prompted.")
+            okd = Gtk.MessageDialog(
+                parent=win,
+                flags=0,
+                message_type=Gtk.MessageType.INFO,
+                buttons=Gtk.ButtonsType.OK,
+                text="Install completed",
+            )
+            okd.format_secondary_text(
+                "Remove the USB/ISO if present, then reboot into the hard disk."
+            )
+            okd.run()
+            okd.destroy()
+        else:
+            _err(
+                f"Install failed (exit {code}).\n"
+                "Do NOT reboot if the target was wiped mid-way.\n"
+                "See terminal / journalctl for install-to-disk errors."
+            )
+            status.set_text(f"FAILED exit={code} — do not reboot")
+
+    b_ref = Gtk.Button(label="Refresh")
+    b_inst = Gtk.Button(label="Install")
+    b_close = Gtk.Button(label="Close")
+    b_ref.connect("clicked", on_refresh)
+    b_inst.connect("clicked", on_install)
+    b_close.connect("clicked", on_close)
+    btns.pack_end(b_close, False, False, 0)
+    btns.pack_end(b_inst, False, False, 0)
+    btns.pack_end(b_ref, False, False, 0)
+
+    if not installable:
+        status.set_markup(
+            '<span foreground="#c0392b"><b>No installable disks found.</b></span> '
+            "Plug a target disk or Refresh. Live USB is excluded."
+        )
+        b_inst.set_sensitive(False)
+
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+def gui_zenity(disks: List[Disk]) -> int:
+    ok = [d for d in disks if d.installable]
+    if not ok:
+        _err(
+            "No installable disks found.\n"
+            "Live medium is excluded. Attach a target disk and retry."
+        )
+        return 1
+    rows = []
+    for d in ok:
+        rows.extend([d.path, d.label])
+    try:
+        out = subprocess.check_output(
+            [
+                "zenity",
+                "--list",
+                "--title=Install AgentOS X to disk",
+                "--text=Select target disk (WILL BE ERASED). Live USB excluded.",
+                "--column=Device",
+                "--column=Details",
+                "--width=640",
+                "--height=360",
+                *rows,
+            ],
+            text=True,
+        ).strip()
+    except subprocess.CalledProcessError:
+        return 0
+    if not out:
+        return 0
+    disk = out.split("|")[0].strip() if "|" in out else out.strip()
+    if not subprocess.call(
+        [
+            "zenity",
+            "--question",
+            f"--text=Erase {disk} and install AgentOS X?",
+        ]
+    ):
+        return run_install(disk)
+    return 0
+
+
+def main(argv: List[str]) -> int:
+    # CLI: agentos-install-wizard [/dev/xxx|auto]
+    if len(argv) >= 2 and argv[1] not in ("", "--gui"):
+        disk = argv[1]
+        if disk == "auto":
+            # defer to install-to-disk auto_pick
+            return run_install("auto")
+        return run_install(disk)
+
+    try:
+        disks = enumerate_disks()
+    except Exception as e:
+        _err(f"Disk enumeration failed: {e}")
+        return 1
+
+    # Prefer GTK GUI when display present
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        try:
+            return gui_gtk(disks)
+        except Exception as e:
+            print(f"GTK UI unavailable ({e}), trying zenity…", file=sys.stderr)
+            if shutil.which("zenity"):
+                return gui_zenity(disks)
+            _err(f"No GUI toolkit: {e}")
+            return 1
+
+    # TTY fallback
+    ok = [d for d in disks if d.installable]
+    print("Installable disks:")
+    for i, d in enumerate(ok):
+        print(f"  [{i}] {d.label}")
+    if not ok:
+        print("No installable disks.", file=sys.stderr)
+        return 1
+    try:
+        choice = int(input("Index to install (or empty cancel): ").strip() or "-1")
+    except ValueError:
+        return 0
+    if choice < 0 or choice >= len(ok):
+        return 0
+    return run_install(ok[choice].path)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

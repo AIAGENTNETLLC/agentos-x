@@ -443,40 +443,29 @@ AISVC
 sudo mkdir -p "$WORK_DIR/rootfs/etc/systemd/system/multi-user.target.wants"
 sudo ln -sf ../agentx-autoinstall.service \
   "$WORK_DIR/rootfs/etc/systemd/system/multi-user.target.wants/agentx-autoinstall.service"
-# 人类入口：应用菜单「安装到本机磁盘」（需 pkexec/root）
-sudo tee "$WORK_DIR/rootfs/usr/local/bin/agentos-install-wizard" >/dev/null <<'WIZ'
-#!/usr/bin/env bash
-# GUI/TTY 装盘入口：确认后调用 install-to-disk auto（或 $1）
-set -euo pipefail
-DISK="${1:-auto}"
-if [ "$(id -u)" -ne 0 ]; then
-  if command -v pkexec >/dev/null 2>&1; then
-    exec pkexec /usr/local/bin/agentos-install-wizard "$DISK"
-  fi
-  echo "need root: sudo agentos-install-wizard $DISK" >&2
+# 人类入口：装盘向导（枚举磁盘 · 禁止 No disks found 假空）
+if [ ! -f "$SELF_DIR/agentos-install-wizard" ]; then
+  echo "ERR: missing $SELF_DIR/agentos-install-wizard" >&2
   exit 1
 fi
-if command -v zenity >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-  zenity --question --title="AgentOS X 装盘" \
-    --text="将清空目标磁盘并安装 AgentOS X Desktop。\n目标: ${DISK}\n继续？" || exit 0
-fi
-exec /usr/local/lib/agentx/install-to-disk.sh "$DISK"
-WIZ
-sudo chmod 755 "$WORK_DIR/rootfs/usr/local/bin/agentos-install-wizard"
+sudo install -D -m 755 "$SELF_DIR/agentos-install-wizard" \
+  "$WORK_DIR/rootfs/usr/local/bin/agentos-install-wizard"
 sudo tee "$WORK_DIR/rootfs/usr/share/applications/agentos-install-to-disk.desktop" >/dev/null <<'DESK'
 [Desktop Entry]
 Type=Application
 Name=Install AgentOS X to disk
 Name[zh_CN]=安装 AgentOS X 到本机磁盘
-Comment=Wipe target disk and install from this live system
-Comment[zh_CN]=清空目标盘并从当前 live 系统装盘（危险操作）
-Exec=agentos-install-wizard auto
-Icon=system-software-install
-Terminal=true
+Comment=Select a disk and install (single-slot + recovery). Live USB is excluded.
+Comment[zh_CN]=选择磁盘并安装（单槽+恢复）。自动排除 live U 盘。
+Exec=agentos-install-wizard
+TryExec=agentos-install-wizard
+Icon=agentos-install
+Terminal=false
 Categories=System;Settings;
-Keywords=install;disk;setup;
+Keywords=install;disk;setup;装盘;
+StartupNotify=true
 DESK
-echo "  install-to-disk.sh + autoinstall unit + wizard desktop 已烤入"
+echo "  install-to-disk.sh + autoinstall unit + GUI install wizard 已烤入"
 
 echo "=== [3install-ab] legacy A/B tools (OPTIONAL · default off) + common/data for single-slot ==="
 # v2.2 主路径 = 单槽。A/B 装盘器仅 AGENTOS_BAKE_INCLUDE_LEGACY_AB=1 时烤入。
@@ -823,22 +812,42 @@ sudo rm -rf "$WORK_DIR/rootfs/usr/share/agentos-x/web" 2>/dev/null || true
 sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x"  # keep dir for icons-final etc.
 echo "  web console removed: no HTML pages, agentx-api.service not enabled"
 
-echo "=== [3b3] FINAL dock icons + Chinese launchers ==="
-if [ -x "$SELF_DIR/install-final-dock.sh" ] || [ -f "$SELF_DIR/install-final-dock.sh" ]; then
-  # install into rootfs by temporarily bind + chroot, or copy assets then run with ROOT override
-  if [ -d "$SELF_DIR/icons-final" ]; then
-    sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x/icons-final"
-    sudo cp -a "$SELF_DIR/icons-final/." "$WORK_DIR/rootfs/usr/share/agentos-x/icons-final/"
+echo "=== [3b3] FINAL dock icons + Chinese launchers (early desktop entries; icons re-pinned after UI) ==="
+# Stage icon sources: icons-final (if present) OR AgentOS-Sources icon-kit / monorepo legacy path
+_ICON_STAGE="$WORK_DIR/rootfs/usr/share/agentos-x/icons-final"
+sudo mkdir -p "$_ICON_STAGE"
+_icon_staged=0
+for _ic_src in \
+  "$SELF_DIR/icons-final" \
+  "${AGENTOS_SOURCES:-}/components/ui/icon-kit/icons" \
+  "/Users/kentlee/project/AgentOS X/agentos-x/AgentOS-Sources/components/ui/icon-kit/icons" \
+  "/Users/kentlee/project/AgentOS X/AgentOS-Sources/components/ui/icon-kit/icons" \
+  "/srv/agentnet-data/src/agentos-x/AgentOS-Sources/components/ui/icon-kit/icons" \
+  "/Users/kentlee/project/产品线/AGENT X/代码/deploy/desktop-image/icons-final"
+do
+  if [ -n "$_ic_src" ] && [ -d "$_ic_src" ] && ls "$_ic_src"/agentos-files*.png >/dev/null 2>&1; then
+    sudo cp -a "$_ic_src"/. "$_ICON_STAGE/"
+    _icon_staged=1
+    echo "  staged dock icons from $_ic_src"
+    break
   fi
+done
+if [ "$_icon_staged" != "1" ]; then
+  echo "  [WARN] no early icon stage (will require icon-kit after UI install)" >&2
+fi
+if [ -x "$SELF_DIR/install-final-dock.sh" ] || [ -f "$SELF_DIR/install-final-dock.sh" ]; then
   sudo cp "$SELF_DIR/install-final-dock.sh" "$WORK_DIR/rootfs/tmp/install-final-dock.sh"
   sudo chmod +x "$WORK_DIR/rootfs/tmp/install-final-dock.sh"
   sudo mount --bind /proc "$WORK_DIR/rootfs/proc" 2>/dev/null || true
-  sudo chroot "$WORK_DIR/rootfs" /bin/bash /tmp/install-final-dock.sh /usr/share/agentos-x/icons-final || true
+  # Early pass: desktop entries; icon hard-fail deferred to post-UI re-pin
+  sudo chroot "$WORK_DIR/rootfs" /bin/bash /tmp/install-final-dock.sh /usr/share/agentos-x/icons-final \
+    || echo "  [WARN] early install-final-dock soft (icons re-pin after UI)" >&2
   sudo umount -lf "$WORK_DIR/rootfs/proc" 2>/dev/null || true
   sudo rm -f "$WORK_DIR/rootfs/tmp/install-final-dock.sh"
-  echo "  install-final-dock applied"
+  echo "  install-final-dock early applied"
 else
-  echo "  [WARN] install-final-dock.sh missing" >&2
+  echo "  [ERR] install-final-dock.sh missing" >&2
+  exit 1
 fi
 
 
@@ -1096,6 +1105,38 @@ echo "  agentos-control-center fork + independent OTA surface baked (runtime $AG
 
 
 echo "=== [3c] firstboot + privileged-settings + brand ==="
+# Session brand + NTP (live vs installed; fix 00:00 UTC clock)
+if [ -f "$SELF_DIR/agentos-session-brand.sh" ]; then
+  sudo install -D -m 755 "$SELF_DIR/agentos-session-brand.sh" \
+    "$WORK_DIR/rootfs/usr/local/bin/agentos-session-brand"
+  # bake-time stamp for offline clock seed when RTC is epoch
+  sudo mkdir -p "$WORK_DIR/rootfs/etc/agentos-x"
+  date -u +"%Y-%m-%d %H:%M:%S" | sudo tee "$WORK_DIR/rootfs/etc/agentos-x/build-time" >/dev/null
+  sudo tee "$WORK_DIR/rootfs/etc/systemd/system/agentos-session-brand.service" >/dev/null <<'EOF'
+[Unit]
+Description=AgentOS X session brand + time sync
+After=network-online.target systemd-timesyncd.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/agentos-session-brand
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo ln -sf ../agentos-session-brand.service \
+    "$WORK_DIR/rootfs/etc/systemd/system/multi-user.target.wants/agentos-session-brand.service"
+  sudo tee "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-session-brand.desktop" >/dev/null <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=AgentOS session brand
+Exec=/usr/local/bin/agentos-session-brand
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+EOF
+fi
 # Prefer product-tree firstboot next to bake script (monorepo FINAL 02)
 if [ -f "$SELF_DIR/agentos-x-firstboot" ]; then
   sudo install -D -m 755 "$SELF_DIR/agentos-x-firstboot" \
@@ -1330,7 +1371,9 @@ echo "=== [3ui-all] AgentOS-Sources install-all-ui (full UI components) ==="
 _SOURCES_ROOT=""
 for _sr in \
   "${AGENTOS_SOURCES:-}" \
+  "/Users/kentlee/project/AgentOS X/agentos-x/AgentOS-Sources" \
   "/Users/kentlee/project/AgentOS X/AgentOS-Sources" \
+  "/srv/agentnet-data/src/agentos-x/AgentOS-Sources" \
   "/srv/agentnet-data/src/AgentOS-Sources"
 do
   if [ -n "$_sr" ] && [ -f "$_sr/scripts/install-all-ui.sh" ] && [ -d "$_sr/components/ui" ]; then
@@ -1400,6 +1443,38 @@ else
   '
 fi
 echo "  install-all-ui full set baked into rootfs"
+
+# ── Re-pin dock icons AFTER icon-kit / app-entry-kit (x.0.3-test blank dock root cause) ──
+echo "=== [3ui-dock-repin] re-run install-final-dock with icon-kit sources ==="
+if [ -f "$SELF_DIR/install-final-dock.sh" ]; then
+  sudo cp "$SELF_DIR/install-final-dock.sh" "$WORK_DIR/rootfs/tmp/install-final-dock.sh"
+  sudo chmod +x "$WORK_DIR/rootfs/tmp/install-final-dock.sh"
+  for m in proc sys dev; do
+    sudo mountpoint -q "$WORK_DIR/rootfs/$m" 2>/dev/null || sudo mount --bind "/$m" "$WORK_DIR/rootfs/$m" 2>/dev/null || true
+  done
+  # Prefer in-rootfs icon-kit path written by install-all-ui
+  _repin_src="/usr/share/agentos-x/ui/icon-kit/icons"
+  if ! sudo test -d "$WORK_DIR/rootfs$_repin_src"; then
+    _repin_src="/usr/share/agentos-x/icons-final"
+  fi
+  sudo chroot "$WORK_DIR/rootfs" /bin/bash /tmp/install-final-dock.sh "$_repin_src" \
+    || { echo "ERR: post-UI install-final-dock failed (dock icons)" >&2; exit 1; }
+  sudo rm -f "$WORK_DIR/rootfs/tmp/install-final-dock.sh"
+  # hard assert 48px favorites
+  for _ic in agentos-files agentos-settings agentos-browser agentos-talk agentos-term \
+    agentos-applications agentos-software agentos-llm-config; do
+    if ! sudo test -f "$WORK_DIR/rootfs/usr/share/icons/hicolor/48x48/apps/${_ic}.png" \
+      && ! sudo test -f "$WORK_DIR/rootfs/usr/share/icons/hicolor/128x128/apps/${_ic}.png"; then
+      echo "ERR: missing dock icon after repin: $_ic" >&2
+      exit 1
+    fi
+  done
+  echo "  dock icons re-pinned + asserted"
+else
+  echo "ERR: install-final-dock.sh missing for repin" >&2
+  exit 1
+fi
+
 # settings-shell 会重写 agentos-settings；再钉一次 stock 回退（防分辨率等灰掉）
 if sudo test -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock" \
   || sudo test -x "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center"; then
@@ -1615,6 +1690,12 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
     || { echo "ERR: [5] enable systemd-resolved.service failed" >&2; exit 1; }
   systemctl enable systemd-timesyncd.service \
     || { echo "ERR: [5] enable systemd-timesyncd.service failed" >&2; exit 1; }
+  systemctl enable agentos-session-brand.service 2>/dev/null || true
+  # seed reasonable timezone if unset (user can change in Settings)
+  if [ ! -e /etc/localtime ] || [ -L /etc/localtime ]; then
+    ln -sfn /usr/share/zoneinfo/Asia/Shanghai /etc/localtime 2>/dev/null || true
+    echo Asia/Shanghai >/etc/timezone 2>/dev/null || true
+  fi
   # agentx-api.service NOT enabled — desktop 禁止 web 套壳（HTML console removed）
   systemctl disable agentx-api.service 2>/dev/null || true
   systemctl enable agentx-daemon.service \
@@ -2440,6 +2521,34 @@ check "autoinstall-guard" "$ROOTFS/usr/local/lib/agentx/autoinstall-guard.sh"
 check "autoinstall unit" "$ROOTFS/etc/systemd/system/agentx-autoinstall.service"
 check "autoinstall enabled" "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentx-autoinstall.service"
 check "install wizard desktop" "$ROOTFS/usr/share/applications/agentos-install-to-disk.desktop"
+check "install wizard binary" "$ROOTFS/usr/local/bin/agentos-install-wizard"
+# wizard must enumerate disks (not empty stub)
+if sudo grep -q 'enumerate_disks\|No installable disks' "$ROOTFS/usr/local/bin/agentos-install-wizard" 2>/dev/null; then
+  printf '  [OK]   install wizard has disk enumeration\n'
+else
+  printf '  [MISS] install wizard missing disk enumeration\n'
+  CHECK_OK=0
+fi
+if sudo test -x "$ROOTFS/usr/local/bin/agentos-session-brand"; then
+  printf '  [OK]   agentos-session-brand present\n'
+else
+  printf '  [MISS] agentos-session-brand missing\n'
+  CHECK_OK=0
+fi
+# dock product icons must exist in hicolor
+_icon_miss=0
+for _ic in agentos-files agentos-settings agentos-browser agentos-talk agentos-applications agentos-software agentos-llm-config; do
+  if ! sudo test -f "$ROOTFS/usr/share/icons/hicolor/48x48/apps/${_ic}.png" \
+    && ! sudo test -f "$ROOTFS/usr/share/icons/hicolor/128x128/apps/${_ic}.png"; then
+    printf '  [MISS] dock icon missing: %s\n' "$_ic"
+    _icon_miss=1
+  fi
+done
+if [ "$_icon_miss" = "0" ]; then
+  printf '  [OK]   product dock icons present in hicolor\n'
+else
+  CHECK_OK=0
+fi
 # v2.2 单槽主路径 + OTA 控制面（不要求 RAUC / install-to-disk-ab / /install-ab）
 check "agentos-common.sh (abs)" "$ROOTFS/usr/local/lib/agentos-x/agentos-common.sh"
 check "agentos-common.sh (rel)" "$ROOTFS/usr/local/lib/agentos-common.sh"

@@ -648,10 +648,29 @@ echo "[install-to-disk] live-boot*/casper* installed packages: none ✓"
 # 装盘完成后禁用无人值守装盘 unit
 systemctl disable agentx-autoinstall.service 2>/dev/null || true
 rm -f /etc/systemd/system/multi-user.target.wants/agentx-autoinstall.service 2>/dev/null || true
-mkdir -p /etc/agentx
+mkdir -p /etc/agentx /etc/agentos-x
 echo "installed=1" > /etc/agentx/install-to-disk.done
 date -u +%Y-%m-%dT%H:%M:%SZ >> /etc/agentx/install-to-disk.done
-echo "[install-to-disk] post-install: not-live · autoinstall disabled ✓"
+# Mark installed for session-brand (kill "Live Session" after first boot from disk)
+touch /etc/agentos-x/installed
+echo installed > /etc/agentos-x/boot-mode
+# Seed brand + timezone + NTP (clock not stuck UTC epoch on first boot)
+if [ -x /usr/local/bin/agentos-session-brand ]; then
+  /usr/local/bin/agentos-session-brand || true
+fi
+systemctl enable systemd-timesyncd.service 2>/dev/null || true
+systemctl enable agentos-session-brand.service 2>/dev/null || true
+# Hostname / pretty for installed disk
+hostnamectl set-hostname agentos-x 2>/dev/null || echo agentos-x >/etc/hostname
+hostnamectl set-pretty "AgentOS X" 2>/dev/null || true
+if [ -f /etc/os-release ]; then
+  sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME="AgentOS X"/' /etc/os-release 2>/dev/null || true
+fi
+if [ ! -f /etc/agentos-x/timezone.user ]; then
+  ln -sfn /usr/share/zoneinfo/Asia/Shanghai /etc/localtime 2>/dev/null || true
+  echo Asia/Shanghai >/etc/timezone 2>/dev/null || true
+fi
+echo "[install-to-disk] post-install: not-live · brand/time seeded · autoinstall disabled ✓"
 
 # 8h) 产品服务 re-enable + 硬断言（烤盘 wants 若丢 rsync / 静默失败 → 装盘收口）
 _sys_assert=/usr/local/lib/agentos-x/assert-desktop-systemd-enable.sh

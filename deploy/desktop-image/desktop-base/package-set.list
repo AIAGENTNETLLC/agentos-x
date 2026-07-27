@@ -123,6 +123,12 @@ iptables
 nftables
 iproute2
 
+# 时间同步（实测桌面时钟 Mon 00:00 UTC = RTC/NTP 未工作）
+systemd-timesyncd
+# python3-gi for install wizard GTK（zenity 已有）
+python3-gi
+gir1.2-gtk-3.0
+
 # firmware / drivers helpers
 # 内核本体由 debootstrap KERNEL_PKG=linux-image-generic 装入（含 modules）
 # 此处不重复 linux-image-generic，避免双装；modules 完整性 bake/install-to-disk assert
