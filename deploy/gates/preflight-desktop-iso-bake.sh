@@ -628,7 +628,8 @@ if [ -f "$_CATALOG" ]; then
 fi
 # package-set 关键桌面预装包（apt 清单）
 if [ -f "$SELF_DIR/desktop-base/package-set.list" ]; then
-  for _need in gdm3 gnome-session nautilus gnome-terminal network-manager sudo accountsservice; do
+  for _need in gdm3 gnome-session nautilus gnome-terminal network-manager sudo accountsservice \
+    iptables nftables gnome-control-center colord power-profiles-daemon; do
     if grep -Eiq "^[[:space:]]*${_need}([[:space:]]|$)" "$SELF_DIR/desktop-base/package-set.list"; then
       ok "package-set: $_need"
     else

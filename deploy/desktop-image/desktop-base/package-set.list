@@ -46,8 +46,9 @@ gnome-session
 # 产品默认会话 = agentos-x（AccountsService Session=agentos-x · 见 src/accountsservice/）
 ubuntu-session
 gnome-settings-daemon
-# stock settings panels; product entry redirects via agentos-control-center
+# stock settings panels + data（产品入口 agentos-settings；fork 不完整时回退 stock）
 gnome-control-center
+gnome-control-center-data
 dbus-user-session
 libpam-systemd
 policykit-1
@@ -56,6 +57,25 @@ polkitd
 accountsservice
 # PAM modules used by gdm/login (accident: pam_gnome_keyring missing)
 libpam-gnome-keyring
+
+# --- settings panels runtime（缺则分辨率/电源/蓝牙等灰掉或空白）---
+# display: Mutter DisplayConfig + colord；power: power-profiles-daemon；sound: pipewire 已上
+colord
+colord-data
+gnome-color-manager
+power-profiles-daemon
+switcheroo-control
+gnome-bluetooth
+cups-pk-helper
+ibus
+ibus-gtk3
+libcanberra-gtk3-module
+gkbd-capplet
+# 显示/会话辅助（portal 供设置/截图/权限对话框）
+xdg-desktop-portal
+xdg-desktop-portal-gnome
+xdg-user-dirs
+xdg-user-dirs-gtk
 
 # extensions
 gnome-shell-extension-appindicator
@@ -84,7 +104,7 @@ locales
 fcitx5
 fcitx5-chinese-addons
 
-# network / audio
+# network / audio / firewall tools
 # Network stack: packages alone insufficient — bake also installs
 #   conf.d/10-globally-managed-devices.conf  (ethernet under NM)
 #   system-connections/AgentOS-Wired.nmconnection (default DHCP wired)
@@ -97,6 +117,11 @@ wireplumber
 wpasupplicant
 wireless-tools
 iw
+# 防火墙用户态（Server 已有；Desktop 此前漏装 → 系统无 iptables 命令）
+# noble 默认 iptables 走 nft 后端；同时保留 debootstrap 已装的 nftables
+iptables
+nftables
+iproute2
 
 # firmware / drivers helpers
 # 内核本体由 debootstrap KERNEL_PKG=linux-image-generic 装入（含 modules）

@@ -881,9 +881,22 @@ if [ ! -x "${AGENTOS_CC_BIN:-}" ]; then
   echo "  vendor/agentos-control-center/scripts/build-l1-payload.sh  (Yu)" >&2
   exit 1
 fi
+# 先保全 stock gnome-control-center ELF（apt 装入 /usr/bin）再写 wrapper
+# 事故：fork stage-l1 只有 shell 无 panels → 分辨率/电源等灰掉；必须能回退 stock
+sudo mkdir -p "$WORK_DIR/rootfs/usr/libexec/agentos"
+if sudo test -x "$WORK_DIR/rootfs/usr/bin/gnome-control-center" \
+  && ! sudo grep -q 'agentos-control-center' "$WORK_DIR/rootfs/usr/bin/gnome-control-center" 2>/dev/null; then
+  # 真实 ELF（非我们的 shell wrapper）
+  if sudo file -b "$WORK_DIR/rootfs/usr/bin/gnome-control-center" 2>/dev/null | grep -qi 'ELF'; then
+    sudo cp -a "$WORK_DIR/rootfs/usr/bin/gnome-control-center" \
+      "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock"
+    echo "  preserved stock gnome-control-center → /usr/libexec/agentos/gnome-control-center-stock"
+  fi
+fi
+
 if [ -d "$AGENTOS_CC_PREFIX/share" ] || [ -d "$AGENTOS_CC_PREFIX" ]; then
   sudo mkdir -p "$WORK_DIR/rootfs/opt/agentos-control-center"
-  if [ -d "$AGENTOS_CC_PREFIX/share" ]; then
+  if [ -d "$AGENTOS_CC_PREFIX/share" ] || [ -d "$AGENTOS_CC_PREFIX/bin" ] || [ -d "$AGENTOS_CC_PREFIX/lib" ]; then
     sudo rsync -a \
       --exclude 'share/locale' \
       "$AGENTOS_CC_PREFIX/" "$WORK_DIR/rootfs/opt/agentos-control-center/" || true
@@ -891,26 +904,78 @@ if [ -d "$AGENTOS_CC_PREFIX/share" ] || [ -d "$AGENTOS_CC_PREFIX" ]; then
 fi
 sudo install -D -m 755 "$AGENTOS_CC_BIN" \
   "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center"
-# x.0.1 设置打不开：wrapper 只硬 exec 单路径 / OTA 重装 UI 时可能抹掉；
-# 多候选 + 失败可读（与 settings-shell force_agentos_settings_entry 同源）
+
+# fork 是否带 display 等 panel 插件（缺则分辨率等不可用）
+_CC_PANELS_OK=0
+if sudo find "$WORK_DIR/rootfs/opt/agentos-control-center" \
+  \( -path '*/gnome-control-center*/panels/*' -o -path '*/panels/*display*' \) \
+  \( -name '*.so' -o -name 'libdisplay*' -o -name '*display*.so' \) 2>/dev/null | grep -q .; then
+  _CC_PANELS_OK=1
+  echo "  [OK] agentos-control-center fork has panel plugins (display)"
+else
+  echo "  [WARN] agentos-control-center fork missing panel .so — settings will use stock for panels" >&2
+fi
+if [ "$_CC_PANELS_OK" != "1" ] \
+  && ! sudo test -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock"; then
+  echo "ERR: [3cc] fork has no panels AND stock gnome-control-center not preserved — refuse bake" >&2
+  echo "  Fix: install gnome-control-center in package-set AND/OR rebuild full L1 CC with panels" >&2
+  exit 1
+fi
+# 标记给 wrapper / 自检
+echo "$_CC_PANELS_OK" | sudo tee "$WORK_DIR/rootfs/etc/agentos-x/cc-fork-panels.ok" >/dev/null
+
+# agentos-settings：fork 完整 panels 才优先 fork；否则 stock（XDG 仍注入 fork share 供 OTA 面板/desktop）
 sudo tee "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" >/dev/null <<'CCWRAP'
 #!/bin/bash
+# AgentOS Settings launcher
+# - Prefer full agentos-control-center fork (panels/*.so present)
+# - Else stock /usr/libexec/agentos/gnome-control-center-stock (Ubuntu panels: display/power/…)
+# - XDG_DATA_DIRS always prefers fork share for AgentOS OTA panel desktops / branding
 set -euo pipefail
 export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-for _c in \
-  /opt/agentos-control-center/bin/agentos-control-center \
-  /usr/lib/agentos-control-center/bin/agentos-control-center \
-  /usr/local/lib/agentos-control-center/bin/agentos-control-center
-do
-  [ -x "$_c" ] && exec "$_c" "$@"
-done
-if [ -x /usr/bin/gnome-control-center ] && [ ! -L /usr/bin/gnome-control-center ]; then
-  case "$(readlink -f /usr/bin/gnome-control-center 2>/dev/null || true)" in
-    /usr/local/bin/*) ;;
-    *) exec /usr/bin/gnome-control-center "$@" ;;
-  esac
+
+_fork_has_panels() {
+  local d
+  for d in \
+    /opt/agentos-control-center/lib \
+    /opt/agentos-control-center/lib64 \
+    /opt/agentos-control-center/lib/x86_64-linux-gnu
+  do
+    [ -d "$d" ] || continue
+    find "$d" -type f \( -name '*display*.so' -o -name 'libdisplay.so' -o -path '*/panels/*.so' \) 2>/dev/null | grep -q .
+    return $?
+  done
+  return 1
+}
+
+# AgentOS-only panels (system update) always try fork first when requested
+_arg1="${1:-}"
+if [ "$_arg1" = "agentos" ] || [ "$_arg1" = "system" ]; then
+  if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
+    exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+  fi
 fi
-_msg="AgentOS 设置无法启动：未找到 agentos-control-center（/opt/agentos-control-center/bin/）。请 OTA 重装设置壳/CC。"
+
+if [ -x /opt/agentos-control-center/bin/agentos-control-center ] && _fork_has_panels; then
+  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+fi
+
+# Stock full panels (display / power / sound / …)
+if [ -x /usr/libexec/agentos/gnome-control-center-stock ]; then
+  exec /usr/libexec/agentos/gnome-control-center-stock "$@"
+fi
+# Rare: package still on /usr/bin and not our wrapper path
+if [ -x /usr/bin/gnome-control-center ] && [ ! -L /usr/bin/gnome-control-center ]; then
+  if file -b /usr/bin/gnome-control-center 2>/dev/null | grep -qi ELF; then
+    exec /usr/bin/gnome-control-center "$@"
+  fi
+fi
+# Last resort: fork shell even without panels (better than nothing)
+if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
+  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+fi
+
+_msg="AgentOS 设置无法启动：无完整 control-center（fork 缺 panels 且 stock 未安装）。请 OTA/重装设置栈。"
 command -v zenity >/dev/null 2>&1 && zenity --error --title="系统设置" --text="$_msg" 2>/dev/null || true
 echo "$_msg" >&2
 exit 127
@@ -918,38 +983,36 @@ CCWRAP
 sudo tee "$WORK_DIR/rootfs/usr/local/bin/agentos-control-center" >/dev/null <<'CCWRAP'
 #!/bin/bash
 export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
-  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-fi
 exec /usr/local/bin/agentos-settings "$@"
 CCWRAP
 sudo tee "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center" >/dev/null <<'CCWRAP'
 #!/bin/bash
+# Product: all Settings entry points go through agentos-settings resolution
 export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
-  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-fi
-if [ -x /usr/bin/gnome-control-center ] && [ ! -L /usr/bin/gnome-control-center ]; then
-  case "$(readlink -f /usr/bin/gnome-control-center 2>/dev/null || true)" in
-    /usr/local/bin/*) ;;
-    *) exec /usr/bin/gnome-control-center "$@" ;;
-  esac
-fi
 exec /usr/local/bin/agentos-settings "$@"
 CCWRAP
 sudo chmod 755 "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" \
   "$WORK_DIR/rootfs/usr/local/bin/agentos-control-center" \
   "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center"
+# Replace /usr/bin/gnome-control-center with wrapper (stock already preserved)
 sudo ln -sfn /usr/local/bin/agentos-settings "$WORK_DIR/rootfs/usr/bin/agentos-settings" || true
-# fail-closed: binary + wrapper must exist
-if [ ! -x "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center" ]; then
-  echo "ERR: rootfs missing agentos-control-center after [3cc]" >&2
-  exit 1
+if sudo test -e "$WORK_DIR/rootfs/usr/bin/gnome-control-center" \
+  || sudo test -L "$WORK_DIR/rootfs/usr/bin/gnome-control-center"; then
+  sudo rm -f "$WORK_DIR/rootfs/usr/bin/gnome-control-center"
 fi
+sudo ln -sfn /usr/local/bin/gnome-control-center "$WORK_DIR/rootfs/usr/bin/gnome-control-center"
+
+# fail-closed: wrapper + (fork binary OR stock)
 if [ ! -x "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" ]; then
   echo "ERR: rootfs missing agentos-settings wrapper after [3cc]" >&2
   exit 1
 fi
+if [ ! -x "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center" ] \
+  && [ ! -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock" ]; then
+  echo "ERR: neither agentos-control-center fork nor stock after [3cc]" >&2
+  exit 1
+fi
+echo "  [3cc] settings entry OK (fork_panels=${_CC_PANELS_OK} stock=$(sudo test -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock" && echo yes || echo no))"
 sudo mkdir -p "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications" \
   "$WORK_DIR/rootfs/usr/share/applications"
 sudo tee "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications/gnome-agentos-panel.desktop" >/dev/null <<'DESK'
@@ -2291,6 +2354,39 @@ if sudo test -s "$WORK_DIR/iso/live/recovery.squashfs"; then
   printf '  [OK]   iso/live/recovery.squashfs present\n'
 else
   printf '  [MISS] iso/live/recovery.squashfs missing — install-to-disk will die after wipe\n'
+  CHECK_OK=0
+fi
+# iptables / nftables 必须进盘（用户/agent 防火墙工具）
+if sudo test -x "$ROOTFS/usr/sbin/iptables" || sudo test -x "$ROOTFS/sbin/iptables" \
+  || sudo chroot "$ROOTFS" sh -c 'command -v iptables' >/dev/null 2>&1; then
+  printf '  [OK]   iptables present in rootfs\n'
+else
+  printf '  [MISS] iptables missing in rootfs (package-set must include iptables)\n'
+  CHECK_OK=0
+fi
+if sudo test -x "$ROOTFS/usr/sbin/nft" || sudo test -x "$ROOTFS/sbin/nft" \
+  || sudo chroot "$ROOTFS" sh -c 'command -v nft' >/dev/null 2>&1; then
+  printf '  [OK]   nftables (nft) present in rootfs\n'
+else
+  printf '  [MISS] nft missing in rootfs\n'
+  CHECK_OK=0
+fi
+# 设置面板：stock 或 fork panels 至少其一
+if sudo test -x "$ROOTFS/usr/libexec/agentos/gnome-control-center-stock"; then
+  printf '  [OK]   settings stock ELF preserved (display/power fallback)\n'
+elif sudo find "$ROOTFS/opt/agentos-control-center" -type f -name '*.so' 2>/dev/null \
+  | grep -E 'panels|display' | grep -q .; then
+  printf '  [OK]   settings fork has panel plugins\n'
+else
+  printf '  [MISS] settings: no stock ELF and no fork panels — display will be broken\n'
+  CHECK_OK=0
+fi
+if sudo test -x "$ROOTFS/usr/local/bin/agentos-settings" \
+  && sudo grep -q 'gnome-control-center-stock\|_fork_has_panels' \
+    "$ROOTFS/usr/local/bin/agentos-settings" 2>/dev/null; then
+  printf '  [OK]   agentos-settings wrapper has stock fallback\n'
+else
+  printf '  [MISS] agentos-settings wrapper missing stock fallback logic\n'
   CHECK_OK=0
 fi
 check "autoinstall-guard" "$ROOTFS/usr/local/lib/agentx/autoinstall-guard.sh"
