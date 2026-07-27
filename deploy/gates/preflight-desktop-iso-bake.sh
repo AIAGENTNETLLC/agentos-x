@@ -809,6 +809,53 @@ if grep -q '\[3sue\] system-update-entry' "$_B" 2>/dev/null \
 else
   bad "build-desktop-iso: missing [3sue] system-update-entry bake into rootfs"
 fi
+
+# P1: install-to-disk 必须通过 bash -n（防引号/语法漏烤）
+_ITD="$SELF_DIR/install-to-disk.sh"
+if [ -f "$_ITD" ]; then
+  if bash -n "$_ITD" 2>/dev/null; then
+    ok "install-to-disk.sh: bash -n syntax OK"
+  else
+    bad "install-to-disk.sh: bash -n FAILED (syntax error — refuse bake)"
+  fi
+  # 禁止再出现 recovery 路径多余引号（P1 实测：…recovery.squashfs" ]]）
+  if grep -nE 'install-boot/recovery\.squashfs"[[:space:]]*\]\]' "$_ITD" 2>/dev/null; then
+    bad "install-to-disk.sh: stray quote after recovery.squashfs path (P1 regression)"
+  else
+    ok "install-to-disk.sh: no stray quote on recovery.squashfs path"
+  fi
+  if grep -q 'resolve_recovery_src\|预检 recovery' "$_ITD" 2>/dev/null; then
+    ok "install-to-disk.sh: recovery resolved before wipe"
+  else
+    bad "install-to-disk.sh: recovery must be resolved before wipe (P2)"
+  fi
+  if grep -q '优先唯一 NVMe\|多块候选盘' "$_ITD" 2>/dev/null; then
+    ok "install-to-disk.sh: safe auto_pick_disk (P3)"
+  else
+    bad "install-to-disk.sh: auto_pick_disk still unsafe (P3)"
+  fi
+fi
+
+# P2: bake 必须有 [7r] 产出 recovery.squashfs 进 live + install-boot
+if grep -q '\[7r\] recovery' "$_B" 2>/dev/null \
+  && grep -q 'iso/live/recovery.squashfs' "$_B" 2>/dev/null; then
+  ok "build-desktop-iso: [7r] recovery.squashfs product path present"
+else
+  bad "build-desktop-iso: missing [7r] recovery.squashfs into ISO (P2)"
+fi
+if [ -f "$SELF_DIR/../recovery/build-recovery-image.sh" ] \
+  && [ -f "$SELF_DIR/../recovery/recovery-entry.sh" ]; then
+  ok "recovery builder sources present"
+else
+  bad "missing deploy/recovery/build-recovery-image.sh or recovery-entry.sh"
+fi
+# GRUB 不得再写「wipe first disk」
+if grep -q 'wipe first disk' "$_B" 2>/dev/null; then
+  bad "build-desktop-iso GRUB still says wipe first disk (P3)"
+else
+  ok "build-desktop-iso GRUB: no 'wipe first disk' wording"
+fi
+
 # autoinstall 必须默认单槽（install-to-disk.sh），不得再 A/B-first
 if grep -q '单槽主路径\|v2.2 single-slot\|run_single_slot' "$_B" 2>/dev/null \
   && grep -q 'install-to-disk.sh' "$_B" 2>/dev/null; then

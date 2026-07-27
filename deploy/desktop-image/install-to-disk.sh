@@ -26,14 +26,162 @@ set -euo pipefail
 
 DISK="${1:-${AGENTX_INSTALL_DISK:-}}"
 log() { echo "[install-to-disk] $*"; }
-die() { echo "[install-to-disk][ERR] $*" >&2; exit 1; }
+die() {
+  echo "[install-to-disk][ERR] $*" >&2
+  echo "[install-to-disk][ERR] ★ 装盘失败：请勿 reboot。保持 live 环境排障（journalctl -xe / dmesg）。" >&2
+  echo "[install-to-disk][ERR] ★ 若已分区/半写入，目标盘可能暂时不可引导，须 live 修复或重装。" >&2
+  exit 1
+}
 
 [[ $EUID -eq 0 ]] || die "需 root"
 
-# ── 1. 选盘 ────────────────────────────────────────────────────────────────────
-auto_pick_disk() {
-  lsblk -dno NAME,TYPE,RM,RO | awk '$2=="disk" && $3=="0" && $4=="0" {print "/dev/"$1; exit}'
+# ISO 介质挂载点探测（用于 recovery.squashfs / rootfs.squashfs 提取）
+find_iso_medium() {
+  for cand in \
+    /run/live/medium \
+    /lib/live/mount/medium \
+    /run/live/rootfs \
+    /cdrom \
+    /media/cdrom \
+    /mnt/cdrom \
+    /lib/live/mount/findiso \
+    /run/initramfs/live
+  do
+    if [[ -d "$cand" ]] && {
+      [[ -f "$cand/live/recovery.squashfs" ]] \
+        || [[ -f "$cand/live/filesystem.squashfs" ]] \
+        || ls "$cand"/*.squashfs >/dev/null 2>&1
+    }; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
 }
+
+# recovery.squashfs 解析（必须在 wipe 之前 fail-closed）
+resolve_recovery_src() {
+  local iso_medium="" src=""
+  iso_medium="$(find_iso_medium 2>/dev/null || true)"
+  if [[ -n "$iso_medium" ]]; then
+    if [[ -f "$iso_medium/live/recovery.squashfs" ]]; then
+      src="$iso_medium/live/recovery.squashfs"
+    elif [[ -f "$iso_medium/recovery.squashfs" ]]; then
+      src="$iso_medium/recovery.squashfs"
+    fi
+  fi
+  if [[ -z "$src" && -f /usr/lib/agentos-x/install-boot/recovery.squashfs ]]; then
+    src=/usr/lib/agentos-x/install-boot/recovery.squashfs
+  fi
+  if [[ -z "$src" && -f /usr/local/lib/agentos-x/install-boot/recovery.squashfs ]]; then
+    src=/usr/local/lib/agentos-x/install-boot/recovery.squashfs
+  fi
+  if [[ -n "$src" && -f "$src" ]]; then
+    echo "$src"
+    return 0
+  fi
+  return 1
+}
+
+# 收集 live/ISO 占用的底层 disk 名（不含 /dev/）
+_disks_holding_path() {
+  local path="$1" src majmin parent
+  src="$(findmnt -no SOURCE "$path" 2>/dev/null || true)"
+  [[ -n "$src" ]] || return 0
+  # loop device → backing file may sit on data disk; still exclude loop's parent if any
+  if [[ "$src" == /dev/loop* ]]; then
+    # exclude any disk that hosts the ISO file if findiso path known
+    local iso_path
+    iso_path="$(cat /proc/cmdline 2>/dev/null | tr ' ' '\n' | sed -n 's/^findiso=//p' | head -1)"
+    if [[ -n "$iso_path" && -f "$iso_path" ]]; then
+      src="$(df -P "$iso_path" 2>/dev/null | awk 'NR==2{print $1}')"
+    else
+      return 0
+    fi
+  fi
+  [[ -b "$src" ]] || return 0
+  # partition → parent disk
+  parent="$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)"
+  if [[ -n "$parent" ]]; then
+    echo "$parent"
+  else
+    basename "$src"
+  fi
+}
+
+# ── 1. 选盘（禁止 lsblk 第一块盲选 · 双盘机保护数据盘）─────────────────────
+auto_pick_disk() {
+  local exclude_names=() n name rm ro typ path
+  # 排除：live root / boot / ISO medium 所在盘
+  for p in / /run/live/medium /lib/live/mount/medium /cdrom /boot/efi; do
+    n="$(_disks_holding_path "$p" 2>/dev/null || true)"
+    [[ -n "$n" ]] && exclude_names+=("$n")
+  done
+  # findiso= 文件所在盘
+  local iso_path
+  iso_path="$(cat /proc/cmdline 2>/dev/null | tr ' ' '\n' | sed -n 's/^findiso=//p' | head -1)"
+  if [[ -n "$iso_path" && -e "$iso_path" ]]; then
+    n="$(_disks_holding_path "$(dirname "$iso_path")" 2>/dev/null || true)"
+    [[ -n "$n" ]] && exclude_names+=("$n")
+    # also df of the file itself
+    local dev
+    dev="$(df -P "$iso_path" 2>/dev/null | awk 'NR==2{print $1}')"
+    if [[ -b "$dev" ]]; then
+      n="$(lsblk -no PKNAME "$dev" 2>/dev/null | head -1)"
+      [[ -z "$n" ]] && n="$(basename "$dev")"
+      [[ -n "$n" ]] && exclude_names+=("$n")
+    fi
+  fi
+
+  local candidates=() nvme_c=() other_c=()
+  while read -r name typ rm ro; do
+    [[ "$typ" == "disk" ]] || continue
+    [[ "$rm" == "0" ]] || continue   # 可移动盘排除
+    [[ "$ro" == "0" ]] || continue
+    # 排除 live/ISO 所在盘
+    local skip=0 ex
+    for ex in "${exclude_names[@]:-}"; do
+      [[ "$name" == "$ex" ]] && skip=1 && break
+    done
+    [[ $skip -eq 1 ]] && continue
+    path="/dev/$name"
+    [[ -b "$path" ]] || continue
+    candidates+=("$path")
+    case "$name" in
+      nvme*|mmcblk*) nvme_c+=("$path") ;;
+      *) other_c+=("$path") ;;
+    esac
+  done < <(lsblk -dno NAME,TYPE,RM,RO 2>/dev/null)
+
+  if [[ ${#candidates[@]} -eq 0 ]]; then
+    die "auto 选盘：无可用固定盘（已排除 live/ISO 介质与可移动盘）。请显式指定 AGENTX_INSTALL_DISK=/dev/…"
+  fi
+  # 优先唯一 NVMe（典型：系统盘）；禁止在 sda 数据盘 + nvme 双盘时误选 sda
+  if [[ ${#nvme_c[@]} -eq 1 ]]; then
+    echo "${nvme_c[0]}"
+    return 0
+  fi
+  if [[ ${#nvme_c[@]} -gt 1 ]]; then
+    die "auto 选盘：检测到多块 NVMe（${nvme_c[*]}），禁止盲选。请显式 AGENTX_INSTALL_DISK=/dev/nvmeXn1"
+  fi
+  if [[ ${#candidates[@]} -eq 1 ]]; then
+    echo "${candidates[0]}"
+    return 0
+  fi
+  die "auto 选盘：多块候选盘（${candidates[*]}），禁止选「第一块」。请显式 AGENTX_INSTALL_DISK= 或 cmdline agentx.autoinstall=/dev/…"
+}
+
+# ── 0. 预检 recovery（fail-closed · 禁止 wipe 后再发现缺 recovery）──────────
+log "预检 recovery.squashfs（wipe 前）..."
+RECOVERY_SRC=""
+if ! RECOVERY_SRC="$(resolve_recovery_src)"; then
+  die "未找到 recovery.squashfs（需 ISO live/recovery.squashfs 或 /usr/lib/agentos-x/install-boot/recovery.squashfs）。禁止半截装盘。"
+fi
+log "  recovery 源：$RECOVERY_SRC ($(stat -c%s "$RECOVERY_SRC" 2>/dev/null || stat -f%z "$RECOVERY_SRC") bytes)"
+
+# cmdline findiso= 路径（排除 ISO 所在盘 / auto 用）
+ISO_PATH_CMDLINE="$(cat /proc/cmdline 2>/dev/null | tr ' ' '\n' | sed -n 's/^findiso=//p' | head -1 || true)"
+
 if [[ -z "$DISK" || "$DISK" == "auto" ]]; then
   DISK="$(auto_pick_disk)"
   [[ -n "$DISK" ]] || die "未找到可用目标磁盘（auto）"
@@ -44,6 +192,15 @@ LIVE_SRC="$(findmnt -no SOURCE / 2>/dev/null || true)"
 if [[ -n "$LIVE_SRC" && "$LIVE_SRC" == *"$(basename "$DISK")"* ]]; then
   die "目标磁盘 $DISK 疑似 live 介质（$LIVE_SRC），拒绝"
 fi
+# 再次确认不是 ISO 文件所在盘
+if [[ -n "$ISO_PATH_CMDLINE" && -e "$ISO_PATH_CMDLINE" ]]; then
+  _iso_dev="$(df -P "$ISO_PATH_CMDLINE" 2>/dev/null | awk 'NR==2{print $1}')"
+  _iso_pk="$(lsblk -no PKNAME "$_iso_dev" 2>/dev/null | head -1)"
+  [[ -z "$_iso_pk" ]] && _iso_pk="$(basename "${_iso_dev:-}")"
+  if [[ -n "$_iso_pk" && "$(basename "$DISK")" == "$_iso_pk" ]]; then
+    die "目标磁盘 $DISK 承载安装 ISO（$ISO_PATH_CMDLINE），拒绝 wipe"
+  fi
+fi
 log "目标磁盘：$DISK（将被清空）"
 
 # NVMe/mmcblk 用 pN，SATA 用 N
@@ -53,24 +210,6 @@ case "$DISK" in
   *)
     P1="${DISK}1";  P2="${DISK}2";  P3="${DISK}3";  P4="${DISK}4";  P5="${DISK}5" ;;
 esac
-
-# ISO 介质挂载点探测（用于 recovery.squashfs / rootfs.squashfs 提取）
-find_iso_medium() {
-  for cand in \
-    /run/live/medium \
-    /lib/live/mount/medium \
-    /run/live/rootfs \
-    /cdrom \
-    /media/cdrom \
-    /mnt/cdrom
-  do
-    if [[ -d "$cand" ]] && { [[ -f "$cand/live/recovery.squashfs" ]] || ls "$cand"/*.squashfs >/dev/null 2>&1; }; then
-      echo "$cand"
-      return 0
-    fi
-  done
-  return 1
-}
 
 # ── 2. 分区 + 格式化 ──────────────────────────────────────────────────────────
 log "GPT 分区（p1 BIOS boot 2M + p2 ESP 1G + p3 rootfs 32G btrfs + p4 recovery 6G + p5 data 剩余 btrfs）..."
@@ -266,22 +405,10 @@ KVER="$(cat /tmp/agentos-install-kver 2>/dev/null || true)"
 log "目标 /boot 内核就位：vmlinuz-$KVER + initrd.img-$KVER"
 
 # ── 6. dd recovery.squashfs → p4（整个分区一个镜像）──────────────────────────
+# 源已在 wipe 前 resolve_recovery_src 锁定（P1/P2 · 禁止路径引号语法错误 / 缺料半截）
 log "写 recovery.squashfs → p4 ..."
-RECOVERY_SRC=""
-ISO_MEDIUM="$(find_iso_medium 2>/dev/null || true)"
-if [[ -n "$ISO_MEDIUM" ]]; then
-  if [[ -f "$ISO_MEDIUM/live/recovery.squashfs" ]]; then
-    RECOVERY_SRC="$ISO_MEDIUM/live/recovery.squashfs"
-  elif [[ -f "$ISO_MEDIUM/recovery.squashfs" ]]; then
-    RECOVERY_SRC="$ISO_MEDIUM/recovery.squashfs"
-  fi
-fi
-if [[ -z "$RECOVERY_SRC" && -f /usr/lib/agentos-x/install-boot/recovery.squashfs" ]]; then
-  RECOVERY_SRC=/usr/lib/agentos-x/install-boot/recovery.squashfs
-fi
-if [[ -z "$RECOVERY_SRC" ]]; then
-  die "未找到 recovery.squashfs（ISO:/live/recovery.squashfs 或 install-boot seed）"
-fi
+[[ -n "${RECOVERY_SRC:-}" && -f "$RECOVERY_SRC" ]] \
+  || die "RECOVERY_SRC 无效（内部错误 · 应在 wipe 前已解析）"
 log "  源：$RECOVERY_SRC"
 dd if="$RECOVERY_SRC" of="$P4" bs=4M conv=fsync status=progress
 sync

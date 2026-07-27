@@ -356,14 +356,25 @@ for cand in /run/live/medium /live /cdrom /run/initramfs/live; do
   if [ -d "$cand" ]; then ISO_MEDIUM="$cand"; break; fi
 done
 
+fail_stay_live() {
+  echo "" >&2
+  echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!" >&2
+  echo "[autoinstall][ERR] 装盘失败 — ★ 请勿 reboot / 请勿关机 ★" >&2
+  echo "[autoinstall][ERR] 目标盘可能已 wipe/半写入且无 GRUB，重启将无启动项。" >&2
+  echo "[autoinstall][ERR] 保持 live：journalctl -u agentx-autoinstall -b ; dmesg | tail" >&2
+  echo "[autoinstall][ERR] 修复：live 内重跑 install 或换盘显式 agentx.autoinstall=/dev/…" >&2
+  echo "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!" >&2
+  exit 1
+}
+
 run_single_slot() {
   echo "[autoinstall] 单槽主路径：install-to-disk.sh (v2.2 single-slot + recovery)"
+  echo "[autoinstall] 目标参数：$DISK （auto=安全选盘，优先唯一 NVMe，排除 ISO 所在盘）"
   if /usr/local/lib/agentx/install-to-disk.sh "$DISK"; then
     echo "[autoinstall] 装盘成功，3s 后 poweroff（请移除 ISO 后从磁盘启动）"
     sleep 3; systemctl poweroff
   else
-    echo "[autoinstall][ERR] 单槽装盘失败，保留 live 供排查" >&2
-    exit 1
+    fail_stay_live
   fi
 }
 
@@ -386,8 +397,8 @@ if [ "${AGENTOS_ALLOW_AB_INSTALL:-0}" = "1" ]; then
     echo "[autoinstall] AGENTOS_ALLOW_AB_INSTALL=1 → A/B 模式 install-to-disk-ab.sh"
     TARGET_DISK="$DISK"
     if [ "$DISK" = "auto" ]; then
-      TARGET_DISK="$(lsblk -dnpo NAME,TYPE,SIZE | awk '$2=="disk" {print $1; exit}')"
-      [ -n "$TARGET_DISK" ] || { echo "[autoinstall][ERR] 无法自动探测磁盘"; exit 1; }
+      # 禁止 A/B 旁路用「第一块盘」；交由 install-to-disk auto_pick_disk
+      TARGET_DISK="auto"
     fi
     if bash "$AB_INSTALLER" \
       --disk "$TARGET_DISK" \
@@ -1804,6 +1815,56 @@ sudo chown -R root:root "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot"
 sudo chmod 644 "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot/"* 2>/dev/null || true
 echo "  install-boot seed kver=$KVER"
 
+echo "=== [7r] recovery.squashfs（产品装盘硬依赖 · fail-closed）==="
+# install-to-disk 硬依赖 live/recovery.squashfs 或 install-boot/recovery.squashfs
+# 不得仅 WARN 后出盘（x.0.3-test 实测：缺 recovery → wipe 后 die → 无启动项）
+_RECOVERY_OUT_DIR="$WORK_DIR/recovery-out"
+_RECOVERY_SQUASH="$_RECOVERY_OUT_DIR/recovery.squashfs"
+sudo rm -rf "$_RECOVERY_OUT_DIR"
+mkdir -p "$_RECOVERY_OUT_DIR"
+_RECOVERY_BUILDER="$SELF_DIR/../recovery/build-recovery-image.sh"
+_RECOVERY_ENTRY="$SELF_DIR/../recovery/recovery-entry.sh"
+_RECOVERY_KEY_DIR="$WORK_DIR/recovery-keys"
+mkdir -p "$_RECOVERY_KEY_DIR"
+if [ ! -f "$_RECOVERY_KEY_DIR/rauc-cert.pem" ] || [ ! -f "$_RECOVERY_KEY_DIR/rauc-key.pem" ]; then
+  # 烤盘用临时自签 key（仅签 recovery 镜像；产品 OTA 不走 RAUC）
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    -keyout "$_RECOVERY_KEY_DIR/rauc-key.pem" \
+    -out "$_RECOVERY_KEY_DIR/rauc-cert.pem" \
+    -subj "/CN=AgentOS-X-Recovery-Bake/O=AgentNet/" 2>/dev/null \
+    || { echo "ERR: [7r] openssl gen recovery key failed" >&2; exit 1; }
+fi
+if [ ! -f "$_RECOVERY_BUILDER" ] || [ ! -f "$_RECOVERY_ENTRY" ]; then
+  echo "ERR: [7r] missing recovery builder/entry: $_RECOVERY_BUILDER / $_RECOVERY_ENTRY" >&2
+  exit 1
+fi
+if ! bash "$_RECOVERY_BUILDER" \
+  --output-dir "$_RECOVERY_OUT_DIR" \
+  --recovery-entry "$_RECOVERY_ENTRY" \
+  --key-dir "$_RECOVERY_KEY_DIR" \
+  --version "${AGENTOS_RUNTIME_VERSION:-x.0.3-test}" \
+  --edition desktop; then
+  echo "ERR: [7r] build-recovery-image.sh failed — refuse ISO without recovery.squashfs" >&2
+  exit 1
+fi
+if [ ! -s "$_RECOVERY_SQUASH" ]; then
+  echo "ERR: [7r] recovery.squashfs missing/empty after build: $_RECOVERY_SQUASH" >&2
+  exit 1
+fi
+_rsz=$(stat -c%s "$_RECOVERY_SQUASH" 2>/dev/null || stat -f%z "$_RECOVERY_SQUASH")
+if [ "${_rsz:-0}" -lt 1048576 ]; then
+  echo "ERR: [7r] recovery.squashfs too small (${_rsz}) — refuse" >&2
+  exit 1
+fi
+# seed 进 rootfs install-boot（装盘 resolve 回退路径）
+sudo install -D -m 644 "$_RECOVERY_SQUASH" \
+  "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot/recovery.squashfs"
+# ISO 介质 live/（装盘首选路径）
+sudo install -d -m 755 "$WORK_DIR/iso/live"
+sudo install -D -m 644 "$_RECOVERY_SQUASH" \
+  "$WORK_DIR/iso/live/recovery.squashfs"
+echo "  [7r] recovery.squashfs=${_rsz}B → install-boot + iso/live/"
+
 echo "=== [7] squashfs ==="
 # 铁律（2026-07-21 双事故）：
 # 1) mksquashfs 前必须卸掉 chroot bind。仍挂 host /proc → 扫 kcore(~128T) 静默挂死数小时。
@@ -2005,7 +2066,9 @@ menuentry "AgentOS X Desktop (live)" --id agentos-live {
     sleep 10
   fi
 }
-menuentry "AgentOS X Desktop — Install to disk (auto · wipe first disk)" --id agentos-reinstall {
+# auto：装盘器安全选盘（优先唯一 NVMe；排除 live/ISO 所在盘；多盘拒绝盲选）
+# 双盘机（数据盘 sda + 系统 nvme）请用显式 agentx.autoinstall=/dev/nvme0n1
+menuentry "AgentOS X Desktop — Install (auto · safe pick; prefer NVMe, never ISO disk)" --id agentos-reinstall {
   insmod gzio
   insmod iso9660
   search --no-floppy --set=root --file /boot/vmlinuz
@@ -2014,6 +2077,21 @@ menuentry "AgentOS X Desktop — Install to disk (auto · wipe first disk)" --id
     initrd /boot/initrd.img
   elif [ -e /vmlinuz ]; then
     linux /vmlinuz boot=live components findiso=$iso_path agentx.autoinstall=auto quiet splash
+    initrd /initrd.img
+  else
+    echo "ERROR: kernel not found on ISO — cannot install"
+    sleep 10
+  fi
+}
+menuentry "AgentOS X Desktop — Install to /dev/nvme0n1 (explicit)" --id agentos-reinstall-nvme0n1 {
+  insmod gzio
+  insmod iso9660
+  search --no-floppy --set=root --file /boot/vmlinuz
+  if [ -e /boot/vmlinuz ]; then
+    linux /boot/vmlinuz boot=live components findiso=$iso_path agentx.autoinstall=/dev/nvme0n1 quiet splash
+    initrd /boot/initrd.img
+  elif [ -e /vmlinuz ]; then
+    linux /vmlinuz boot=live components findiso=$iso_path agentx.autoinstall=/dev/nvme0n1 quiet splash
     initrd /initrd.img
   else
     echo "ERROR: kernel not found on ISO — cannot install"
@@ -2049,9 +2127,14 @@ menuentry "AgentOS X Desktop (live)" --id agentos-live {
   linux /boot/vmlinuz boot=live components findiso=$iso_path quiet splash
   initrd /boot/initrd.img
 }
-menuentry "AgentOS X Desktop — Install to disk (auto · wipe first disk)" --id agentos-reinstall {
+menuentry "AgentOS X Desktop — Install (auto · safe pick; prefer NVMe, never ISO disk)" --id agentos-reinstall {
   set root=(loop)
   linux /boot/vmlinuz boot=live components findiso=$iso_path agentx.autoinstall=auto quiet splash
+  initrd /boot/initrd.img
+}
+menuentry "AgentOS X Desktop — Install to /dev/nvme0n1 (explicit)" --id agentos-reinstall-nvme0n1 {
+  set root=(loop)
+  linux /boot/vmlinuz boot=live components findiso=$iso_path agentx.autoinstall=/dev/nvme0n1 quiet splash
   initrd /boot/initrd.img
 }
 menuentry "AgentOS X Desktop — Install to /dev/vda (QEMU)" --id agentos-reinstall-vda {
@@ -2202,6 +2285,14 @@ check "install-to-disk.sh" "$ROOTFS/usr/local/lib/agentx/install-to-disk.sh"
 check "install-boot seed vmlinuz" "$ROOTFS/usr/lib/agentos-x/install-boot/vmlinuz"
 check "install-boot seed initrd" "$ROOTFS/usr/lib/agentos-x/install-boot/initrd.img"
 check "install-boot seed KVER" "$ROOTFS/usr/lib/agentos-x/install-boot/KVER"
+check "install-boot recovery.squashfs" "$ROOTFS/usr/lib/agentos-x/install-boot/recovery.squashfs"
+# ISO 介质 live/recovery（装盘首选）
+if sudo test -s "$WORK_DIR/iso/live/recovery.squashfs"; then
+  printf '  [OK]   iso/live/recovery.squashfs present\n'
+else
+  printf '  [MISS] iso/live/recovery.squashfs missing — install-to-disk will die after wipe\n'
+  CHECK_OK=0
+fi
 check "autoinstall-guard" "$ROOTFS/usr/local/lib/agentx/autoinstall-guard.sh"
 check "autoinstall unit" "$ROOTFS/etc/systemd/system/agentx-autoinstall.service"
 check "autoinstall enabled" "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentx-autoinstall.service"
@@ -2444,6 +2535,8 @@ fi
 if command -v xorriso >/dev/null 2>&1; then
   xorriso -indev "$ISO_OUT" -find /live/filesystem.squashfs -exec report_lba -- 2>/dev/null | grep -q . \
     || { echo "ERR: [9c] ISO missing /live/filesystem.squashfs" >&2; rm -f "$ISO_OUT"; exit 1; }
+  xorriso -indev "$ISO_OUT" -find /live/recovery.squashfs -exec report_lba -- 2>/dev/null | grep -q . \
+    || { echo "ERR: [9c] ISO missing /live/recovery.squashfs (P2 install hard-dep)" >&2; rm -f "$ISO_OUT"; exit 1; }
 fi
 _receipt="${ISO_OUT}.RECEIPT.txt"
 _shafile="${ISO_OUT}.sha256"
