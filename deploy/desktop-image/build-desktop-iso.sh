@@ -721,18 +721,25 @@ else
 fi
 
 echo "=== [3data] data subvolume mount service + migration scripts ==="
-# agentos-data-mount.service（首启时挂载 data subvolumes）
+# agentos-data-mount.service：单槽装盘后 fstab 已挂 data 子卷；本 unit 仅作补挂/幂等。
+# 禁止无 --data-device 就失败拖垮 multi-user（装后 gdm/ssh 级联 FAILED 事故）。
 sudo tee "$WORK_DIR/rootfs/etc/systemd/system/agentos-data-mount.service" >/dev/null <<'EOF'
 [Unit]
-Description=AgentOS X Data Subvolume Mount (Btrfs bind-mounts)
+Description=AgentOS X Data Subvolume Mount (Btrfs · fstab-first · auto LABEL=agentos-data)
+DefaultDependencies=yes
 After=local-fs.target
-Before=agentx-daemon.service agentos-updated.service
+Before=agentx-daemon.service agentos-updated.service gdm.service gdm3.service
 ConditionPathExists=/usr/local/lib/agentos-x/mount-data-subvolumes.sh
+# 不阻塞 graphical：失败也不拖 gdm
+OnFailure=
 
 [Service]
 Type=oneshot
+# 无参：脚本内 blkid LABEL=agentos-data 或 fstab 已挂则 exit 0
 ExecStart=/usr/local/lib/agentos-x/mount-data-subvolumes.sh
 RemainAfterExit=yes
+SuccessExitStatus=0
+TimeoutStartSec=30
 StandardOutput=journal+console
 StandardError=journal+console
 
@@ -742,7 +749,7 @@ EOF
 sudo ln -sf ../agentos-data-mount.service \
   "$WORK_DIR/rootfs/etc/systemd/system/multi-user.target.wants/agentos-data-mount.service"
 
-echo "  [3data] agentos-data-mount.service 已烤入"
+echo "  [3data] agentos-data-mount.service 已烤入（auto-detect / fstab no-op）"
 
 echo "=== [3im] IM Desktop（硬需求 · 无 stub）==="
 if [ ! -x "$IM_DESKTOP_APP_BINARY" ] && [ -x "$DESKTOP_PREINSTALL_DIR/usr/bin/agentnet-im-app" ]; then
@@ -1714,6 +1721,13 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   fi
   systemctl set-default graphical.target \
     || { echo "ERR: [5] set-default graphical.target failed" >&2; exit 1; }
+  # SSH host keys at bake (install path also regenerates) — 无 key 时 ssh.service 循环 FAILED
+  command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -A 2>/dev/null || true
+  # 产品不默认 snap 商店；mask 避免 snapd/seeded 刷 FAILED（现场截图）
+  for _snapu in snapd.service snapd.socket snapd.seeded.service snapd.failure.service; do
+    systemctl disable "$_snapu" 2>/dev/null || true
+    systemctl mask "$_snapu" 2>/dev/null || true
+  done
 
   # GDM 自动登录 agentx + 钉死产品会话 agentos-x（非 ubuntu.desktop）
   mkdir -p /etc/gdm3 /var/lib/AccountsService/users

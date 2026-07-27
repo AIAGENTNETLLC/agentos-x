@@ -419,19 +419,24 @@ ESP_UUID="$(blkid -s UUID -o value "$P2")"
 DATA_UUID="$(blkid -s UUID -o value "$P5")"
 RECOVERY_UUID="$(blkid -s UUID -o value "$P4")"
 
+# fstab 铁律（装盘后 systemd-remount-fs / gdm / ssh 级联）：
+# - btrfs 禁止 errors=remount-ro（ext4 选项；写进 btrfs → remount-fs FAILED → root 半只读 → gdm/ssh 全滅）
+# - btrfs fsck 位用 0（不用 1）
+# - GRUB rootflags 必须与 root 行选项对齐（subvol + compress）
+# - data 挂 nofail：data 盘异常不挡 graphical/gdm（仍会 journal 记失败）
 cat > "$TARGET/etc/fstab" <<FSTAB
-# AgentOS X 桌面（install-to-disk v2.1 单槽位+恢复分区生成）
-UUID=$ROOT_UUID  /                       btrfs  subvol=@rootfs,compress=zstd:1,errors=remount-ro  0 1
-UUID=$ESP_UUID   /boot/efi               vfat   umask=0077                                  0 2
-UUID=$DATA_UUID  /home/agentx            btrfs  subvol=@home,compress=zstd:1                0 2
-UUID=$DATA_UUID  /var/lib/postgresql     btrfs  subvol=@postgres,compress=zstd:1            0 2
-UUID=$DATA_UUID  /home/agentx/data/secrets  btrfs  subvol=@secrets,compress=zstd:1         0 2
-UUID=$DATA_UUID  /var/lib/agentos-state  btrfs  subvol=@agentos-state,compress=zstd:1       0 2
-UUID=$DATA_UUID  /etc/agentos-local      btrfs  subvol=@etc-local,compress=zstd:1           0 2
-UUID=$DATA_UUID  /home/agentx/data/agpk  btrfs  subvol=@agpk,compress=zstd:1                0 2
-UUID=$DATA_UUID  /var/log/agentos        btrfs  subvol=@logs,compress=zstd:1                0 2
+# AgentOS X 桌面（install-to-disk v2.2 单槽+恢复 · 装后可进桌面）
+UUID=$ROOT_UUID  /                       btrfs  subvol=@rootfs,compress=zstd:1,noatime  0 0
+UUID=$ESP_UUID   /boot/efi               vfat   umask=0077,nofail                       0 0
+UUID=$DATA_UUID  /home/agentx            btrfs  subvol=@home,compress=zstd:1,noatime,nofail,x-systemd.device-timeout=15  0 0
+UUID=$DATA_UUID  /var/lib/postgresql     btrfs  subvol=@postgres,compress=zstd:1,noatime,nofail,x-systemd.device-timeout=15  0 0
+UUID=$DATA_UUID  /home/agentx/data/secrets  btrfs  subvol=@secrets,compress=zstd:1,noatime,nofail,x-systemd.device-timeout=15  0 0
+UUID=$DATA_UUID  /var/lib/agentos-state  btrfs  subvol=@agentos-state,compress=zstd:1,noatime,nofail,x-systemd.device-timeout=15  0 0
+UUID=$DATA_UUID  /etc/agentos-local      btrfs  subvol=@etc-local,compress=zstd:1,noatime,nofail,x-systemd.device-timeout=15  0 0
+UUID=$DATA_UUID  /home/agentx/data/agpk  btrfs  subvol=@agpk,compress=zstd:1,noatime,nofail,x-systemd.device-timeout=15  0 0
+UUID=$DATA_UUID  /var/log/agentos        btrfs  subvol=@logs,compress=zstd:1,noatime,nofail,x-systemd.device-timeout=15  0 0
 FSTAB
-log "fstab: root=$ROOT_UUID esp=$ESP_UUID data=$DATA_UUID recovery=$RECOVERY_UUID"
+log "fstab: root=$ROOT_UUID esp=$ESP_UUID data=$DATA_UUID recovery=$RECOVERY_UUID (btrfs no errors=remount-ro)"
 
 # 数据卷子卷挂载点目录预创建（fstab 挂载前 rootfs 内要有挂载点）
 mkdir -p "$TARGET/home/agentx/data/secrets" \
@@ -607,7 +612,7 @@ set timeout=5
 menuentry "AgentOS X v${VERSION_STR}" --id agentos {
     insmod btrfs
     search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
-    linux /@rootfs/boot/vmlinuz-${KVER} root=UUID=${ROOT_UUID} rootflags=subvol=@rootfs ro ${KERNEL_CMDLINE}
+    linux /@rootfs/boot/vmlinuz-${KVER} root=UUID=${ROOT_UUID} rootflags=subvol=@rootfs,compress=zstd:1 ro ${KERNEL_CMDLINE}
     initrd /@rootfs/boot/initrd.img-${KVER}
 }
 
@@ -670,7 +675,26 @@ if [ ! -f /etc/agentos-x/timezone.user ]; then
   ln -sfn /usr/share/zoneinfo/Asia/Shanghai /etc/localtime 2>/dev/null || true
   echo Asia/Shanghai >/etc/timezone 2>/dev/null || true
 fi
-echo "[install-to-disk] post-install: not-live · brand/time seeded · autoinstall disabled ✓"
+# ── 进桌面铁律：gdm + ssh + 禁 snap 刷屏失败 ──
+# 现场级联：remount-fs/data-mount FAIL → gdm/ssh/snapd 全滅（用户截图）
+if grep -E 'errors=remount-ro' /etc/fstab 2>/dev/null | grep -v '^#' | grep -q btrfs; then
+  echo "[install-to-disk][ERR] fstab btrfs 行含 errors=remount-ro（非法）" >&2
+  exit 1
+fi
+# host keys（无 key 时 ssh.service 循环 FAILED）
+if command -v ssh-keygen >/dev/null 2>&1; then
+  ssh-keygen -A 2>/dev/null || true
+fi
+systemctl enable ssh.service 2>/dev/null || systemctl enable sshd.service 2>/dev/null || true
+systemctl enable gdm.service 2>/dev/null || systemctl enable gdm3.service 2>/dev/null || true
+# 产品路径不走 snap 商店；mask 避免 snapd/seeded 循环 FAILED 刷屏
+for _u in snapd.service snapd.socket snapd.seeded.service snapd.failure.service; do
+  systemctl disable "$_u" 2>/dev/null || true
+  systemctl mask "$_u" 2>/dev/null || true
+done
+# 默认图形目标
+systemctl set-default graphical.target 2>/dev/null || true
+echo "[install-to-disk] post-install: not-live · brand/time · gdm/ssh enable · snapd masked ✓"
 
 # 8h) 产品服务 re-enable + 硬断言（烤盘 wants 若丢 rsync / 静默失败 → 装盘收口）
 _sys_assert=/usr/local/lib/agentos-x/assert-desktop-systemd-enable.sh

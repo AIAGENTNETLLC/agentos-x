@@ -46,7 +46,31 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ -n "$DATA_DEVICE" || "$UMOUNT_MODE" == "1" ]] || { echo "ERROR: --data-device required (or --umount)" >&2; usage; }
+# Auto-detect data partition when unit starts with no args (product first boot).
+# install-to-disk labels p5 as agentos-data; fstab may already mount subvols — then we no-op OK.
+if [[ -z "$DATA_DEVICE" && "$UMOUNT_MODE" != "1" ]]; then
+  if command -v blkid >/dev/null 2>&1; then
+    DATA_DEVICE="$(blkid -L agentos-data 2>/dev/null || true)"
+    if [[ -z "$DATA_DEVICE" ]]; then
+      DATA_DEVICE="$(blkid -t LABEL=agentos-data -o device 2>/dev/null | head -1 || true)"
+    fi
+  fi
+fi
+
+# If fstab already mounted product data paths, do not double-mount / fail multi-user.
+if [[ "$UMOUNT_MODE" != "1" ]]; then
+  if findmnt -rn --target /home/agentx >/dev/null 2>&1 \
+    && findmnt -rn --target /var/lib/agentos-state >/dev/null 2>&1; then
+    echo "[mount-data-subvolumes] fstab data mounts already active — no-op OK"
+    exit 0
+  fi
+fi
+
+[[ -n "$DATA_DEVICE" || "$UMOUNT_MODE" == "1" ]] || {
+  echo "ERROR: --data-device required (or LABEL=agentos-data / fstab mounts)" >&2
+  # Soft for systemd: missing data disk must not block gdm forever when fstab has nofail
+  exit 0
+}
 
 [[ -n "$BIND_MAP_FILE" ]] || BIND_MAP_FILE="${MOUNTPOINT}/@agentos-state/bind-map.json"
 
