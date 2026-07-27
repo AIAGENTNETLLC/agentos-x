@@ -276,12 +276,24 @@ PREF
       dpkg -l agentos-mutter agentos-gnome-shell || true
       exit 1
     }
-    # gdm3 must remain installable after Provides swap (session login path)
+    # SESSION_MATRIX：shell Provides 就位后立刻装 gdm3/session（package-set 在后面，
+    # 旧逻辑在 package-set 之前断言 gdm3 → 必 FAIL，桌面整盘废）
+    echo "[desktop-base] install gdm3 + session after agentos shell Provides"
+    # shellcheck disable=SC2086
+    apt-get install -y --no-install-recommends $APT_OFFLINE_OPTS \
+      gdm3 gnome-session ubuntu-session accountsservice libpam-gnome-keyring \
+      || {
+        echo "[desktop-base][ERR] gdm3/session install failed after agentos shell" >&2
+        apt-cache policy gdm3 gnome-session 2>/dev/null | head -40 || true
+        dpkg -l agentos-gnome-shell 2>/dev/null || true
+        exit 1
+      }
     if ! dpkg -l gdm3 2>/dev/null | grep -q '^ii'; then
-      echo "[desktop-base][ERR] gdm3 not ii after agentos shell install — desktop cannot start" >&2
-      dpkg -l gdm3 gnome-session 2>/dev/null || true
+      echo "[desktop-base][ERR] gdm3 not ii after shell+Provides — desktop cannot start" >&2
+      dpkg -l gdm3 gnome-session ubuntu-session 2>/dev/null || true
       exit 1
     fi
+    echo "[desktop-base] gdm3 ii OK after agentos shell Provides"
     # Note: this block runs inside chroot bash -c '\''...'\'' — never use nested single quotes
     if [ -x /usr/bin/gnome-shell ] && command -v ldd >/dev/null 2>&1; then
       # one more pull for common X11 leftover deps then re-check
