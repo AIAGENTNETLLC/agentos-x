@@ -140,41 +140,57 @@ force_agentos_settings_entry() {
   [ "$(id -u)" -eq 0 ] || return 0
   mkdir -p /usr/local/bin /usr/local/share/applications
 
-  # Shared launcher body: prefer fork, then stock g-c-c
+  # Shared launcher: full fork panels first; else stock ELF (display/power…);
+  # preserved path = /usr/libexec/agentos/gnome-control-center-stock (bake [3cc])
   cat >/usr/local/bin/agentos-settings <<'W'
 #!/bin/bash
-# AgentOS Settings launcher (settings-shell) — must open or explain failure
+# AgentOS Settings launcher (settings-shell)
+# Prefer full agentos-control-center fork (panels/*.so); else stock for display/power/…
 set -euo pipefail
 export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-_CC_CANDIDATES=(
-  "/opt/agentos-control-center/bin/agentos-control-center"
-  "/usr/lib/agentos-control-center/bin/agentos-control-center"
-  "/usr/local/lib/agentos-control-center/bin/agentos-control-center"
-)
-for _c in "${_CC_CANDIDATES[@]}"; do
-  if [ -x "$_c" ]; then
-    exec "$_c" "$@"
+
+_fork_has_panels() {
+  local d
+  for d in \
+    /opt/agentos-control-center/lib \
+    /opt/agentos-control-center/lib64 \
+    /opt/agentos-control-center/lib/x86_64-linux-gnu
+  do
+    [ -d "$d" ] || continue
+    find "$d" -type f \( -name '*display*.so' -o -name 'libdisplay.so' -o -path '*/panels/*.so' \) 2>/dev/null | grep -q .
+    return $?
+  done
+  return 1
+}
+
+_arg1="${1:-}"
+if [ "$_arg1" = "agentos" ] || [ "$_arg1" = "system" ]; then
+  if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
+    exec /opt/agentos-control-center/bin/agentos-control-center "$@"
   fi
-done
-# Stock Ubuntu control-center (last resort — product prefers fork)
-if [ -x /usr/bin/gnome-control-center ] \
-  && [ "$(readlink -f /usr/bin/gnome-control-center 2>/dev/null || true)" != "$(readlink -f /usr/local/bin/gnome-control-center 2>/dev/null || true)" ]; then
-  exec /usr/bin/gnome-control-center "$@"
 fi
-# Avoid recursive loop if /usr/bin is a symlink into our wrapper
-if command -v gnome-control-center >/dev/null 2>&1; then
-  _g="$(command -v gnome-control-center)"
-  case "$_g" in
-    /usr/local/bin/*) ;;
-    *) [ -x "$_g" ] && exec "$_g" "$@" ;;
-  esac
+
+if [ -x /opt/agentos-control-center/bin/agentos-control-center ] && _fork_has_panels; then
+  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
 fi
-_msg="AgentOS 设置无法启动：未找到 agentos-control-center（应在 /opt/agentos-control-center/bin/）。请 OTA 重装 UI/CC 或联系支持。"
-if command -v zenity >/dev/null 2>&1; then
-  zenity --error --title="系统设置" --text="$_msg" 2>/dev/null || true
-elif command -v notify-send >/dev/null 2>&1; then
-  notify-send "系统设置" "$_msg" 2>/dev/null || true
+
+# Stock full panels (bake preserves ELF here when fork is thin)
+if [ -x /usr/libexec/agentos/gnome-control-center-stock ]; then
+  exec /usr/libexec/agentos/gnome-control-center-stock "$@"
 fi
+
+if [ -x /usr/bin/gnome-control-center ] && [ ! -L /usr/bin/gnome-control-center ]; then
+  if file -b /usr/bin/gnome-control-center 2>/dev/null | grep -qi ELF; then
+    exec /usr/bin/gnome-control-center "$@"
+  fi
+fi
+
+if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
+  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+fi
+
+_msg="AgentOS 设置无法启动：无完整 control-center（fork 缺 panels 且 stock 未安装）。"
+command -v zenity >/dev/null 2>&1 && zenity --error --title="系统设置" --text="$_msg" 2>/dev/null || true
 echo "$_msg" >&2
 exit 127
 W
@@ -182,27 +198,12 @@ W
   cat >/usr/local/bin/agentos-control-center <<'W'
 #!/bin/bash
 export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
-  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-fi
-# Delegate to agentos-settings resolution (same binaries)
 exec /usr/local/bin/agentos-settings "$@"
 W
 
   cat >/usr/local/bin/gnome-control-center <<'W'
 #!/bin/bash
 export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
-  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-fi
-# Real stock binary (avoid recursion into this wrapper)
-if [ -x /usr/bin/gnome-control-center ] && [ ! -L /usr/bin/gnome-control-center ]; then
-  # If /usr/bin is not our wrapper path
-  case "$(readlink -f /usr/bin/gnome-control-center 2>/dev/null || echo /usr/bin/gnome-control-center)" in
-    /usr/local/bin/*) ;;
-    *) exec /usr/bin/gnome-control-center "$@" ;;
-  esac
-fi
 exec /usr/local/bin/agentos-settings "$@"
 W
 

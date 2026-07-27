@@ -1400,6 +1400,53 @@ else
   '
 fi
 echo "  install-all-ui full set baked into rootfs"
+# settings-shell 会重写 agentos-settings；再钉一次 stock 回退（防分辨率等灰掉）
+if sudo test -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock" \
+  || sudo test -x "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center"; then
+  sudo tee "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" >/dev/null <<'CCWRAP'
+#!/bin/bash
+set -euo pipefail
+export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+_fork_has_panels() {
+  local d
+  for d in /opt/agentos-control-center/lib /opt/agentos-control-center/lib64 /opt/agentos-control-center/lib/x86_64-linux-gnu; do
+    [ -d "$d" ] || continue
+    find "$d" -type f \( -name '*display*.so' -o -path '*/panels/*.so' \) 2>/dev/null | grep -q .
+    return $?
+  done
+  return 1
+}
+_arg1="${1:-}"
+if [ "$_arg1" = "agentos" ] || [ "$_arg1" = "system" ]; then
+  [ -x /opt/agentos-control-center/bin/agentos-control-center ] && exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+fi
+if [ -x /opt/agentos-control-center/bin/agentos-control-center ] && _fork_has_panels; then
+  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+fi
+if [ -x /usr/libexec/agentos/gnome-control-center-stock ]; then
+  exec /usr/libexec/agentos/gnome-control-center-stock "$@"
+fi
+if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
+  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+fi
+echo "AgentOS 设置无法启动" >&2
+exit 127
+CCWRAP
+  sudo tee "$WORK_DIR/rootfs/usr/local/bin/agentos-control-center" >/dev/null <<'CCWRAP'
+#!/bin/bash
+export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+exec /usr/local/bin/agentos-settings "$@"
+CCWRAP
+  sudo tee "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center" >/dev/null <<'CCWRAP'
+#!/bin/bash
+export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+exec /usr/local/bin/agentos-settings "$@"
+CCWRAP
+  sudo chmod 755 "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" \
+    "$WORK_DIR/rootfs/usr/local/bin/agentos-control-center" \
+    "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center"
+  echo "  re-pinned agentos-settings stock fallback after install-all-ui"
+fi
 
 # meta apply + autostart (session gsettings)
 _UI_COMP_ROOT="$_SOURCES_ROOT/components/ui"
