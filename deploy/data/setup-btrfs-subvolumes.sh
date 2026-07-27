@@ -18,8 +18,22 @@
 #   - --dry-run 仅打印计划，不执行破坏性操作
 set -euo pipefail
 
+# agentos-common: 烤入绝对路径优先（见 mount-data-subvolumes.sh）
+_agentos_common=""
+for _c in \
+  /usr/local/lib/agentos-x/agentos-common.sh \
+  /usr/local/lib/agentos-common.sh \
+  "$(cd "$(dirname "$0")" 2>/dev/null && pwd)/agentos-common.sh" \
+  "$(cd "$(dirname "$0")" 2>/dev/null && pwd)/../lib/agentos-common.sh"
+do
+  if [[ -n "$_c" && -f "$_c" ]]; then
+    _agentos_common="$_c"
+    break
+  fi
+done
+[[ -n "$_agentos_common" ]] || { echo "ERROR: agentos-common.sh not found" >&2; exit 1; }
 # shellcheck source=/dev/null
-source "$(dirname "$0")/../lib/agentos-common.sh"
+source "$_agentos_common"
 
 # ── 参数 ────────────────────────────────────────────────────────────────────
 DATA_DEVICE=""

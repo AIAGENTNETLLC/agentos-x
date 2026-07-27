@@ -728,20 +728,20 @@ sudo tee "$WORK_DIR/rootfs/etc/systemd/system/agentos-data-mount.service" >/dev/
 Description=AgentOS X Data Subvolume Mount (Btrfs · fstab-first · auto LABEL=agentos-data)
 DefaultDependencies=yes
 After=local-fs.target
-Before=agentx-daemon.service agentos-updated.service gdm.service gdm3.service
+# 不 Before=gdm：补挂失败不得挡登录（fstab nofail 已是主路径）
+Before=agentx-daemon.service agentos-updated.service
 ConditionPathExists=/usr/local/lib/agentos-x/mount-data-subvolumes.sh
-# 不阻塞 graphical：失败也不拖 gdm
-OnFailure=
 
 [Service]
 Type=oneshot
-# 无参：脚本内 blkid LABEL=agentos-data 或 fstab 已挂则 exit 0
+# 无参：脚本内 blkid LABEL=agentos-data 或 fstab 已挂则 exit 0；source/common 缺失亦 soft 0
 ExecStart=/usr/local/lib/agentos-x/mount-data-subvolumes.sh
 RemainAfterExit=yes
-SuccessExitStatus=0
+# 任何非零也记 journal 但不标 FAILED 刷屏（产品主挂靠 fstab）
+SuccessExitStatus=0 1 2
 TimeoutStartSec=30
-StandardOutput=journal+console
-StandardError=journal+console
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target

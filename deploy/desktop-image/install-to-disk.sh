@@ -413,6 +413,62 @@ log "  源：$RECOVERY_SRC"
 dd if="$RECOVERY_SRC" of="$P4" bs=4M conv=fsync status=progress
 sync
 
+# ── 6b. 种子 data 子卷（致命：空 @home 会盖掉 rsync 进 @rootfs 的 /home/agentx）──
+# fstab 把 @home 挂到 /home/agentx：若不预填，首启 home 为空 → .dmrc/dconf/产品化全丢、底栏像废了。
+log "seed data subvolumes from rsynced rootfs (esp. @home)..."
+_seed_subvol() {
+  local sub="$1" src="$2" dest_mp
+  dest_mp="/mnt/agentos-seed-${sub#@}"
+  mkdir -p "$dest_mp"
+  if ! mount -t btrfs -o "subvol=${sub},compress=zstd:1" "$P5" "$dest_mp"; then
+    log "WARN: cannot mount $sub for seed — skip"
+    return 0
+  fi
+  if [[ -d "$src" ]] && [[ -n "$(ls -A "$src" 2>/dev/null || true)" ]]; then
+    # only seed when target subvol still empty (fresh install)
+    if [[ -z "$(ls -A "$dest_mp" 2>/dev/null || true)" ]]; then
+      rsync -aHAXx --numeric-ids "$src/" "$dest_mp/" \
+        || log "WARN: rsync seed $sub from $src failed"
+      log "  seeded $sub ← $src"
+    else
+      log "  $sub already has content — skip seed"
+    fi
+  else
+    log "  seed src missing/empty for $sub ($src) — leave empty"
+  fi
+  umount -lf "$dest_mp" 2>/dev/null || true
+  rmdir "$dest_mp" 2>/dev/null || true
+}
+# home：整棵 agentx 家目录（排除将由独立子卷覆盖的 data/* 路径）
+_seed_home_mp=/mnt/agentos-seed-home
+mkdir -p "$_seed_home_mp"
+if mount -t btrfs -o "subvol=@home,compress=zstd:1" "$P5" "$_seed_home_mp"; then
+  if [[ -d "$TARGET/home/agentx" ]] && [[ -z "$(ls -A "$_seed_home_mp" 2>/dev/null || true)" ]]; then
+    rsync -aHAXx --numeric-ids \
+      --exclude='data/secrets/' \
+      --exclude='data/agpk/' \
+      --exclude='data/pg/' \
+      --exclude='data/state/' \
+      "$TARGET/home/agentx/" "$_seed_home_mp/" \
+      || log "WARN: @home seed rsync failed"
+    mkdir -p "$_seed_home_mp/data/secrets" "$_seed_home_mp/data/agpk" \
+             "$_seed_home_mp/.config" "$_seed_home_mp/.local/share"
+    # ensure .dmrc for GDM session pin survives empty-home wipe
+    if [[ -f "$TARGET/home/agentx/.dmrc" && ! -f "$_seed_home_mp/.dmrc" ]]; then
+      cp -a "$TARGET/home/agentx/.dmrc" "$_seed_home_mp/.dmrc" || true
+    fi
+    log "  seeded @home ← $TARGET/home/agentx"
+  else
+    log "  @home seed skip (src missing or already non-empty)"
+  fi
+  umount -lf "$_seed_home_mp" 2>/dev/null || true
+fi
+rmdir "$_seed_home_mp" 2>/dev/null || true
+_seed_subvol @agentos-state "$TARGET/var/lib/agentos-state"
+_seed_subvol @etc-local     "$TARGET/etc/agentos-local"
+_seed_subvol @postgres      "$TARGET/var/lib/postgresql"
+_seed_subvol @logs          "$TARGET/var/log/agentos"
+
 # ── 7. /etc/fstab（按 UUID · btrfs subvol）──────────────────────────────────
 ROOT_UUID="$(blkid -s UUID -o value "$P3")"
 ESP_UUID="$(blkid -s UUID -o value "$P2")"

@@ -9,8 +9,27 @@
 #   - 接受 --umount 反向卸载所有 bind 与子卷
 set -euo pipefail
 
+# agentos-common: 烤入路径优先（install 后脚本在 /usr/local/lib/agentos-x/，
+# 旧相对路径 ../lib/ → /usr/local/lib/lib/ 不存在 → source 炸 → data-mount FAILED 刷屏）
+_agentos_common=""
+for _c in \
+  /usr/local/lib/agentos-x/agentos-common.sh \
+  /usr/local/lib/agentos-common.sh \
+  "$(cd "$(dirname "$0")" 2>/dev/null && pwd)/agentos-common.sh" \
+  "$(cd "$(dirname "$0")" 2>/dev/null && pwd)/../lib/agentos-common.sh"
+do
+  if [[ -n "$_c" && -f "$_c" ]]; then
+    _agentos_common="$_c"
+    break
+  fi
+done
+if [[ -z "$_agentos_common" ]]; then
+  echo "ERROR: agentos-common.sh not found (install /usr/local/lib/agentos-x/)" >&2
+  # Soft for systemd oneshot: missing lib must not cascade gdm/ssh FAILED
+  exit 0
+fi
 # shellcheck source=/dev/null
-source "$(dirname "$0")/../lib/agentos-common.sh"
+source "$_agentos_common"
 
 # ── 参数 ────────────────────────────────────────────────────────────────────
 DATA_DEVICE=""
