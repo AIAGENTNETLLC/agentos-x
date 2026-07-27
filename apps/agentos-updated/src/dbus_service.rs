@@ -66,6 +66,178 @@ fn to_json<T: serde::Serialize>(value: &T) -> fdo::Result<String> {
     serde_json::to_string(value).map_err(|e| fdo::Error::Failed(format!("serialization: {e}")))
 }
 
+fn fail_msg(msg: impl Into<String>) -> fdo::Error {
+    fdo::Error::Failed(msg.into())
+}
+
+/// UTC-ish compact timestamp for snapshot / backup names.
+fn chrono_like_timestamp() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // Prefer local wall clock when available (date -u +%Y%m%dT%H%M%SZ)
+    if let Ok(out) = std::process::Command::new("date")
+        .args(["-u", "+%Y%m%dT%H%M%SZ"])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    format!("{secs}")
+}
+
+/// From a root partition path (`/dev/nvme0n1p3` / `/dev/sda3`) derive disk + p3/p4/p5 + ESP (p2).
+fn derive_partitions(root_dev: &str) -> fdo::Result<(String, String, String, String, String)> {
+    let path = root_dev.trim();
+    let base = path.rsplit('/').next().unwrap_or(path);
+    // nvme0n1p3 / mmcblk0p3 → strip trailing pN; sda3 → strip trailing digits
+    let disk_name = if let Some(idx) = base.rfind('p') {
+        let (head, tail) = base.split_at(idx);
+        if tail.len() > 1 && tail[1..].chars().all(|c| c.is_ascii_digit()) && !head.is_empty() {
+            head.to_string()
+        } else {
+            // fallback: strip trailing digits (sda3)
+            base.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()
+        }
+    } else {
+        base.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()
+    };
+    if disk_name.is_empty() {
+        return Err(fail_msg(format!("无法从根设备推导磁盘名：{root_dev}")));
+    }
+    let sep = if disk_name
+        .chars()
+        .last()
+        .map(|c| c.is_ascii_digit())
+        .unwrap_or(false)
+    {
+        "p"
+    } else {
+        ""
+    };
+    let disk = format!("/dev/{disk_name}");
+    let p3 = format!("/dev/{disk_name}{sep}3");
+    let p4 = format!("/dev/{disk_name}{sep}4");
+    let p5 = format!("/dev/{disk_name}{sep}5");
+    let esp = format!("/dev/{disk_name}{sep}2");
+    Ok((disk, p3, p4, p5, esp))
+}
+
+/// Scan blkid for AgentOS layout partitions (p3 root btrfs, p4 recovery, p5 data, p2 ESP).
+fn find_agentos_partitions() -> fdo::Result<(String, String, String, String, String)> {
+    // Prefer root from /proc/mounts when available
+    if let Ok(m) = std::fs::read_to_string("/proc/mounts") {
+        if let Some(root_dev) = m.lines().find_map(|l| {
+            let mut parts = l.split_whitespace();
+            let dev = parts.next()?;
+            let mp = parts.next()?;
+            if mp == "/" && dev.starts_with("/dev/") {
+                Some(dev.to_string())
+            } else {
+                None
+            }
+        }) {
+            if let Ok(t) = derive_partitions(&root_dev) {
+                return Ok(t);
+            }
+        }
+    }
+    // Recovery / offline: blkid TYPE=btrfs and LABEL/PARTLABEL hints
+    let out = std::process::Command::new("blkid")
+        .output()
+        .map_err(|e| fail_msg(format!("blkid spawn: {e}")))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut candidates: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if !line.contains("TYPE=\"btrfs\"") {
+            continue;
+        }
+        if let Some(dev) = line.split(':').next() {
+            if dev.starts_with("/dev/") {
+                candidates.push(dev.to_string());
+            }
+        }
+    }
+    // Try each btrfs as p3-like (ends with 3)
+    for dev in &candidates {
+        if dev.ends_with('3') {
+            if let Ok(t) = derive_partitions(dev) {
+                return Ok(t);
+            }
+        }
+    }
+    if let Some(dev) = candidates.first() {
+        return derive_partitions(dev);
+    }
+    Err(fail_msg("无法枚举 AgentOS 分区（blkid 无 btrfs）"))
+}
+
+fn find_esp_partition() -> fdo::Result<String> {
+    let (_disk, _p3, _p4, _p5, esp) = find_agentos_partitions()?;
+    if std::path::Path::new(&esp).exists() {
+        return Ok(esp);
+    }
+    // blkid TYPE=vfat PARTLABEL=EFI or ESP
+    let out = std::process::Command::new("blkid")
+        .output()
+        .map_err(|e| fail_msg(format!("blkid spawn: {e}")))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if line.contains("TYPE=\"vfat\"")
+            && (line.contains("PARTLABEL=\"EFI\"")
+                || line.contains("PARTLABEL=\"ESP\"")
+                || line.contains("LABEL=\"EFI\""))
+        {
+            if let Some(dev) = line.split(':').next() {
+                return Ok(dev.to_string());
+            }
+        }
+    }
+    Err(fail_msg("找不到 ESP 分区"))
+}
+
+fn find_sda1_partition() -> fdo::Result<String> {
+    for cand in [
+        "/dev/sda1",
+        "/dev/nvme1n1p1",
+        "/dev/sdb1",
+        "/srv/agentnet-data",
+    ] {
+        if cand.starts_with("/dev/") && std::path::Path::new(cand).exists() {
+            return Ok(cand.to_string());
+        }
+    }
+    // Prefer mountpoint of /srv/agentnet-data if block-backed
+    if let Ok(m) = std::fs::read_to_string("/proc/mounts") {
+        for line in m.lines() {
+            let mut parts = line.split_whitespace();
+            let dev = parts.next().unwrap_or("");
+            let mp = parts.next().unwrap_or("");
+            if mp == "/srv/agentnet-data" && dev.starts_with("/dev/") {
+                return Ok(dev.to_string());
+            }
+        }
+    }
+    Err(fail_msg("找不到数据盘分区（sda1/nvme1n1p1）"))
+}
+
+fn is_mounted(dev_or_mp: &str) -> fdo::Result<bool> {
+    let m = std::fs::read_to_string("/proc/mounts")
+        .map_err(|e| fail_msg(format!("read /proc/mounts: {e}")))?;
+    Ok(m.lines().any(|l| {
+        let mut parts = l.split_whitespace();
+        let dev = parts.next().unwrap_or("");
+        let mp = parts.next().unwrap_or("");
+        dev == dev_or_mp || mp == dev_or_mp
+    }))
+}
+
 #[zbus::interface(name = "cloud.aiagentnet.UpdateManager")]
 impl UpdateManagerDBus {
     /// Check the channel for available updates.
