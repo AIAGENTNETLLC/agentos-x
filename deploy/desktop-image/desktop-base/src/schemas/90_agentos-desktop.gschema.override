@@ -6,7 +6,8 @@
 [org.gnome.desktop.interface]
 color-scheme='prefer-dark'
 gtk-theme='Yaru-dark'
-# hicolor holds agentos-* kit; Yaru falls through — keep Yaru for stock apps
+# Yaru inherits hicolor — product agentos-* must be planted in hicolor AND mirrored
+# into Yaru (icon-kit + install-final-dock). Bare hicolor breaks stock panel icons.
 icon-theme='Yaru'
 font-name='Noto Sans CJK SC 11'
 document-font-name='Noto Sans CJK SC 11'

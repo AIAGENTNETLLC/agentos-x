@@ -258,15 +258,30 @@ PREF
       }
     # Unpack local fat debs (config may fail until -f install), then fix
     echo "[desktop-base] dpkg agentos shell debs + apt -f"
-    dpkg -i /var/cache/agentos-shell-stack/agentos-mutter_*.deb \
-            /var/cache/agentos-shell-stack/agentos-gnome-shell_*.deb || true
-    apt-get -y -f install
-    dpkg --configure -a || true
+    # fail-closed: do not swallow dpkg -i (half-installed shell = black desktop)
+    if ! dpkg -i /var/cache/agentos-shell-stack/agentos-mutter_*.deb \
+            /var/cache/agentos-shell-stack/agentos-gnome-shell_*.deb; then
+      echo "[desktop-base][WARN] dpkg -i shell debs returned non-zero — apt -f then re-assert" >&2
+    fi
+    apt-get -y -f install || {
+      echo "[desktop-base][ERR] apt -f install failed after shell debs" >&2
+      exit 1
+    }
+    dpkg --configure -a || {
+      echo "[desktop-base][ERR] dpkg --configure -a failed after shell debs" >&2
+      exit 1
+    }
     dpkg -l agentos-mutter agentos-gnome-shell | grep -q '^ii' || {
       echo "[desktop-base][ERR] agentos shell packages not configured (ii)" >&2
       dpkg -l agentos-mutter agentos-gnome-shell || true
       exit 1
     }
+    # gdm3 must remain installable after Provides swap (session login path)
+    if ! dpkg -l gdm3 2>/dev/null | grep -q '^ii'; then
+      echo "[desktop-base][ERR] gdm3 not ii after agentos shell install — desktop cannot start" >&2
+      dpkg -l gdm3 gnome-session 2>/dev/null || true
+      exit 1
+    fi
     # Note: this block runs inside chroot bash -c '\''...'\'' — never use nested single quotes
     if [ -x /usr/bin/gnome-shell ] && command -v ldd >/dev/null 2>&1; then
       # one more pull for common X11 leftover deps then re-check

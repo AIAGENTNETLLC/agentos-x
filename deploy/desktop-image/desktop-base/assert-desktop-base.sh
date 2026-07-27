@@ -33,6 +33,22 @@ _mode_ubuntu="$(P /usr/share/gnome-shell/modes/ubuntu.json)"
 [ -f "$_mode_agentos" ] || fail "missing /usr/share/gnome-shell/modes/agentos.json (shell mode → black UI)"
 [ -f "$_mode_ubuntu" ] || fail "missing /usr/share/gnome-shell/modes/ubuntu.json (compat for ubuntu.desktop)"
 [ -f "$(P /usr/share/gnome-shell/theme/AgentOS/gnome-shell.css)" ] || fail "missing AgentOS gnome-shell.css source"
+# stylesheetName must resolve under /usr/share/gnome-shell/theme/ — bare gnome-shell.css
+# died after Conflicts gnome-shell-common (no default theme) → black desktop (x.0.3-test field)
+for _mf in "$_mode_agentos" "$_mode_ubuntu"; do
+  _ss=$(grep -o '"stylesheetName"[[:space:]]*:[[:space:]]*"[^"]*"' "$_mf" 2>/dev/null | head -1 | sed 's/.*"\([^"]*\)"$/\1/')
+  if [ -z "$_ss" ]; then
+    fail "mode $(basename "$_mf") missing stylesheetName"
+    continue
+  fi
+  if [ ! -f "$(P /usr/share/gnome-shell/theme/$_ss)" ]; then
+    fail "mode stylesheet not on disk: /usr/share/gnome-shell/theme/$_ss (from $(basename "$_mf"))"
+  fi
+  case "$_ss" in
+    AgentOS/*) ;;
+    *) fail "mode stylesheetName must be AgentOS/* after fat shell (got $_ss) — else black UI" ;;
+  esac
+done
 
 # NetworkManager: package-set alone is not enough — ethernet must be managed + default wired profile
 _nm_conf="$(P /etc/NetworkManager/conf.d/10-globally-managed-devices.conf)"
