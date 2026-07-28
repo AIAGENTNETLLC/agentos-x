@@ -141,13 +141,26 @@ force_agentos_settings_entry() {
   [ "$(id -u)" -eq 0 ] || return 0
   mkdir -p /usr/local/bin /usr/local/share/applications /usr/bin
 
-  _LAUNCHER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/launcher"
+  # Portable: this script is #!/bin/sh — never use BASH_SOURCE (bake 2026-07-28: Bad substitution)
+  # Prefer sibling launcher/ next to install.sh; fallback deploy settings-launcher if present.
+  _LAUNCHER_DIR="${HERE}/launcher"
+  if [ ! -x "$_LAUNCHER_DIR/agentos-settings" ]; then
+    for _cand in \
+      "${HERE}/../../../deploy/desktop-image/settings-launcher" \
+      "/srv/agentnet-data/src/agentos-x/deploy/desktop-image/settings-launcher"
+    do
+      if [ -x "$_cand/agentos-settings" ]; then
+        _LAUNCHER_DIR="$_cand"
+        break
+      fi
+    done
+  fi
   if [ -x "$_LAUNCHER_DIR/agentos-settings" ]; then
     install -m 755 "$_LAUNCHER_DIR/agentos-settings" /usr/local/bin/agentos-settings
     install -m 755 "$_LAUNCHER_DIR/agentos-control-center" /usr/local/bin/agentos-control-center
     install -m 755 "$_LAUNCHER_DIR/gnome-control-center" /usr/local/bin/gnome-control-center
   else
-    echo "ERR: settings-shell missing launcher/agentos-settings (canonical)" >&2
+    echo "ERR: settings-shell missing launcher/agentos-settings (canonical) HERE=$HERE" >&2
     return 1
   fi
   ln -sfn /usr/local/bin/agentos-settings /usr/bin/agentos-settings 2>/dev/null || true
