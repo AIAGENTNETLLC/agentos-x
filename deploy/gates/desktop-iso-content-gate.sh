@@ -183,7 +183,29 @@ if [ -n "$SQ" ] && [ -f "$SQ" ]; then
       fail "C-squash-sudo-setuid" "mode=$mode own=$own need 4755 root:root"
     fi
     [ -x "$MNT/usr/local/bin/agentx-api" ] && pass "C-squash-agentx-api-bin" || fail "C-squash-agentx-api-bin" "missing"
-    [ -x "$MNT/usr/local/bin/agentos-settings" ] && pass "C-squash-settings" || fail "C-squash-settings" "missing"
+    if [ -x "$MNT/usr/local/bin/agentos-settings" ]; then
+      pass "C-squash-settings"
+      # 2026-07-28: stock path must strip fork share (baked content, not tip-only)
+      if grep -qE '_run_stock|_xdg_without_fork_share' "$MNT/usr/local/bin/agentos-settings"; then
+        pass "C-squash-settings-stock-no-fork-xdg"
+      else
+        fail "C-squash-settings-stock-no-fork-xdg" "baked launcher missing stock XDG strip"
+      fi
+      if awk '
+        /^[[:space:]]*#/ {next}
+        /^[[:space:]]*$/ {next}
+        /^_run_fork|^_run_stock|^_ensure|^_fork|^_xdg/ {in_fn=1}
+        /^}/ {in_fn=0}
+        !in_fn && /^export XDG_DATA_DIRS=.*agentos-control-center/ { bad=1 }
+        END { exit bad ? 0 : 1 }
+      ' "$MNT/usr/local/bin/agentos-settings"; then
+        fail "C-squash-settings-no-global-fork-xdg" "baked launcher still global-exports fork share"
+      else
+        pass "C-squash-settings-no-global-fork-xdg"
+      fi
+    else
+      fail "C-squash-settings" "missing"
+    fi
     umount "$MNT" || true
   else
     warn "C-squash-mount" "cannot mount $SQ"
