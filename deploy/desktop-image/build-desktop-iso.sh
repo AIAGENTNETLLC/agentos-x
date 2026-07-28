@@ -2097,9 +2097,14 @@ fi
 if [ ! -e "$WORK_DIR/rootfs/dev/tty" ]; then
   sudo mknod -m 666 "$WORK_DIR/rootfs/dev/tty" c 5 0 2>/dev/null || true
 fi
-# 再次钉死顶层 owner（install-boot 等步骤后）
+# 再次钉死顶层 owner（install-boot 等步骤后）— 仅顶层，禁止 chown -R 整棵 rootfs
 sudo chown root:root "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
 sudo chmod 755 "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
+# [6e-final] squash 前最后一次 setuid 硬门禁（防 [6e] 之后被 agent chown 毒化 residual/盘）
+echo "=== [6e-final] setuid assert immediately before mksquashfs ==="
+sudo -E env ROOTFS="$WORK_DIR/rootfs" REPAIR=0 bash "$SETUID_ASSERT" \
+  || { echo "ERR: [6e-final] setuid assert FAIL before mksquashfs — refuse squash" >&2; exit 1; }
+echo "  [6e-final] setuid PASS"
 # 压缩：默认 xz（live 兼容）· -b 1M + 全核；可用 SQUASHFS_COMP=zstd 加速测试盘
 # 禁止裸 -comp xz 无 -b/-processors（宇 sda 上曾 ~2h+）
 _SQUASH_COMP="${SQUASHFS_COMP:-xz}"
