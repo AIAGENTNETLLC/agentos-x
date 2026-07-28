@@ -177,6 +177,10 @@ force_agentos_settings_entry() {
     echo "ERR: agentos-settings missing stock fallback" >&2
     return 1
   fi
+  if ! grep -qE '_run_stock|_xdg_without_fork_share' /usr/local/bin/agentos-settings; then
+    echo "ERR: agentos-settings missing stock-without-fork-share guard" >&2
+    return 1
+  fi
 
   cat >/usr/local/share/applications/org.gnome.Settings.desktop <<'DESK'
 [Desktop Entry]

@@ -1,4 +1,4 @@
 #!/bin/bash
-# Thin alias → agentos-settings (single resolution path)
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# Thin alias → agentos-settings (single resolution path).
+# Do NOT set fork XDG_DATA_DIRS here — agentos-settings injects only for fork.
 exec /usr/local/bin/agentos-settings "$@"

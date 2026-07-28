@@ -51,6 +51,24 @@ if [ -f "$LAUNCH" ]; then
   fi
   grep -q gnome-control-center-stock "$LAUNCH" && pass "A1-stock-fallback" || fail "A1-stock-fallback" "missing"
   grep -q _ensure_gnome_desktop "$LAUNCH" && pass "A1-gnome-force" || fail "A1-gnome-force" "missing"
+  # stock must not inherit fork share (2026-07-28 assert abort)
+  if grep -qE '_run_stock|_xdg_without_fork_share' "$LAUNCH"; then
+    pass "A1-stock-no-fork-share-poison"
+  else
+    fail "A1-stock-no-fork-share-poison" "launcher must strip fork share on stock path"
+  fi
+  if awk '
+    /^[[:space:]]*#/ {next}
+    /^[[:space:]]*$/ {next}
+    /^_run_fork|^_run_stock|^_ensure|^_fork|^_xdg/ {in_fn=1}
+    /^}/ {in_fn=0}
+    !in_fn && /^export XDG_DATA_DIRS=.*agentos-control-center/ { bad=1 }
+    END { exit bad ? 0 : 1 }
+  ' "$LAUNCH"; then
+    fail "A1-no-global-fork-xdg" "global export XDG_DATA_DIRS fork share still present"
+  else
+    pass "A1-no-global-fork-xdg"
+  fi
   # mode: install script forces 755; source should be executable too
   if [ -x "$LAUNCH" ]; then
     pass "A1-launcher-executable"

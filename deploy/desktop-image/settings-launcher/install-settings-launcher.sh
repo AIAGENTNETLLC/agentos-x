@@ -34,4 +34,21 @@ if ! grep -q 'gnome-control-center-stock' "$BIN/agentos-settings"; then
   echo "ERR: agentos-settings missing stock fallback" >&2
   exit 1
 fi
+# 2026-07-28: stock path must strip fork share (global XDG poison → assert abort)
+if ! grep -qE '_run_stock|_xdg_without_fork_share' "$BIN/agentos-settings"; then
+  echo "ERR: agentos-settings missing stock-without-fork-share (XDG poison guard)" >&2
+  exit 1
+fi
+# Fail if global (outside function) export injects fork share
+if awk '
+  /^[[:space:]]*#/ {next}
+  /^[[:space:]]*$/ {next}
+  /^_run_fork|^_run_stock|^_ensure|^_fork|^_xdg/ {in_fn=1}
+  /^}/ {in_fn=0}
+  !in_fn && /^export XDG_DATA_DIRS=.*agentos-control-center/ { bad=1 }
+  END { exit bad ? 0 : 1 }
+' "$BIN/agentos-settings"; then
+  echo "ERR: agentos-settings must not globally export fork share into XDG_DATA_DIRS" >&2
+  exit 1
+fi
 echo "settings-launcher: installed → $BIN (agentos-settings + aliases)"

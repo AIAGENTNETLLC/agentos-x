@@ -1,4 +1,4 @@
 #!/bin/bash
-# Product: all Settings entry points go through agentos-settings resolution
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# Product: all Settings entry points go through agentos-settings resolution.
+# Do NOT set fork XDG_DATA_DIRS here — agentos-settings injects only for fork.
 exec /usr/local/bin/agentos-settings "$@"

@@ -8,11 +8,16 @@
 #   the whole script before stock fallback — 2026-07-28 "设置打不开" root cause)
 # - Force GNOME into XDG_CURRENT_DESKTOP: stock gcc refuses non-GNOME desktops;
 #   AgentOS session is DesktopNames=AgentOS;GNOME but some launch paths lose it
-#
-# XDG_DATA_DIRS always prefers fork share for AgentOS OTA panel desktops / branding.
+# - 2026-07-28: NEVER globally prepend fork share into XDG_DATA_DIRS for stock.
+#   Incomplete fork panel .desktop (missing Categories subcategory) makes stock
+#   gcc hit cc_shell_model_set_panel_visibility assert → abort. Inject fork
+#   share only when actually launching the fork binary.
 
 set -u
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+
+_FORK_SHARE="/opt/agentos-control-center/share"
+_FORK_BIN="/opt/agentos-control-center/bin/agentos-control-center"
+_STOCK_BIN="/usr/libexec/agentos/gnome-control-center-stock"
 
 _ensure_gnome_desktop() {
   case ":${XDG_CURRENT_DESKTOP:-}:" in
@@ -25,6 +30,32 @@ _ensure_gnome_desktop() {
       fi
       ;;
   esac
+}
+
+# Drop any agentos-control-center share entries from XDG_DATA_DIRS (stock path).
+_xdg_without_fork_share() {
+  local in="${1:-${XDG_DATA_DIRS:-/usr/local/share:/usr/share}}"
+  local out="" part
+  IFS=':'
+  # shellcheck disable=SC2086
+  set -- $in
+  unset IFS
+  for part in "$@"; do
+    [ -n "$part" ] || continue
+    case "$part" in
+      */agentos-control-center/share|*/agentos-control-center/share/*) continue ;;
+      *agentos-control-center/share*) continue ;;
+    esac
+    if [ -z "$out" ]; then
+      out="$part"
+    else
+      out="${out}:${part}"
+    fi
+  done
+  if [ -z "$out" ]; then
+    out="/usr/local/share:/usr/share"
+  fi
+  printf '%s' "$out"
 }
 
 # Return 0 only when fork has real panel plugins (not mere empty lib dirs).
@@ -45,44 +76,54 @@ _fork_has_panels() {
   return 1
 }
 
-_run() {
+_run_fork() {
   local bin="$1"
   shift
   _ensure_gnome_desktop
+  export XDG_DATA_DIRS="${_FORK_SHARE}:$(_xdg_without_fork_share)"
+  exec "$bin" "$@"
+}
+
+_run_stock() {
+  local bin="$1"
+  shift
+  _ensure_gnome_desktop
+  # Stock must not see incomplete fork panel desktops.
+  export XDG_DATA_DIRS="$(_xdg_without_fork_share)"
   exec "$bin" "$@"
 }
 
 _arg1="${1:-}"
 # AgentOS-only panels (system update) always try fork first when requested
 if [ "$_arg1" = "agentos" ] || [ "$_arg1" = "system" ]; then
-  if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
-    _run /opt/agentos-control-center/bin/agentos-control-center "$@"
+  if [ -x "$_FORK_BIN" ]; then
+    _run_fork "$_FORK_BIN" "$@"
   fi
 fi
 
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ] && _fork_has_panels; then
-  _run /opt/agentos-control-center/bin/agentos-control-center "$@"
+if [ -x "$_FORK_BIN" ] && _fork_has_panels; then
+  _run_fork "$_FORK_BIN" "$@"
 fi
 
 # Stock full panels (display / power / sound / …) — bake preserves ELF here
-if [ -x /usr/libexec/agentos/gnome-control-center-stock ]; then
-  _run /usr/libexec/agentos/gnome-control-center-stock "$@"
+if [ -x "$_STOCK_BIN" ]; then
+  _run_stock "$_STOCK_BIN" "$@"
 fi
 
 # Rare: package still on /usr/bin and not our wrapper symlink
 if [ -x /usr/bin/gnome-control-center ] && [ ! -L /usr/bin/gnome-control-center ]; then
   if command -v file >/dev/null 2>&1; then
     if file -b /usr/bin/gnome-control-center 2>/dev/null | grep -qi ELF; then
-      _run /usr/bin/gnome-control-center "$@"
+      _run_stock /usr/bin/gnome-control-center "$@"
     fi
   else
-    _run /usr/bin/gnome-control-center "$@"
+    _run_stock /usr/bin/gnome-control-center "$@"
   fi
 fi
 
 # Last resort: thin fork shell (agentos-only panels may still open)
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
-  _run /opt/agentos-control-center/bin/agentos-control-center "$@"
+if [ -x "$_FORK_BIN" ]; then
+  _run_fork "$_FORK_BIN" "$@"
 fi
 
 _msg="AgentOS 设置无法启动：无完整 control-center（fork 缺 panels 且 stock 未安装）。请 OTA/重装设置栈。"
