@@ -547,6 +547,7 @@ echo "$DISK" > "$TARGET/tmp/agentos-install-disk"
 # 传 chroot 内可读的分区 UUID（生成 grub.cfg 用）
 echo "$ROOT_UUID" > "$TARGET/tmp/agentos-install-root-uuid"
 echo "$RECOVERY_UUID" > "$TARGET/tmp/agentos-install-recovery-uuid"
+echo "$ESP_UUID" > "$TARGET/tmp/agentos-install-esp-uuid"
 echo "$KVER" > "$TARGET/tmp/agentos-install-kver"
 
 log "chroot: purge live-boot* → update-initramfs → grub-install → grub.cfg ..."
@@ -609,16 +610,37 @@ if command -v lsinitramfs >/dev/null 2>&1; then
 fi
 echo "[install-to-disk] initramfs rebuilt (non-live) ✓"
 
-# 8d) GRUB：UEFI removable + 尝试 BIOS（桌面机不全是 EFI）
+# 8c2) 内核/initrd 落到 ESP(vfat) —— 事故 2026-07-28：
+# GRUB 从 btrfs @rootfs/boot 读大 initrd → "sparse file not allowed" → 装后进不了系统。
+# ESP 是 vfat，无此限制；/boot 仍保留副本供 update-initramfs / 工具链。
+ESP_BOOT_DIR=/boot/efi/EFI/AgentOS
+mkdir -p "$ESP_BOOT_DIR"
+# --sparse=never：禁止再产生 hole（vfat 上也会被 cp 搞稀疏时更糟）
+if command -v cp >/dev/null 2>&1; then
+  cp --sparse=never -f "/boot/vmlinuz-$KVER" "$ESP_BOOT_DIR/vmlinuz" \
+    || cp -f "/boot/vmlinuz-$KVER" "$ESP_BOOT_DIR/vmlinuz"
+  cp --sparse=never -f "/boot/initrd.img-$KVER" "$ESP_BOOT_DIR/initrd.img" \
+    || cp -f "/boot/initrd.img-$KVER" "$ESP_BOOT_DIR/initrd.img"
+else
+  install -m 644 "/boot/vmlinuz-$KVER" "$ESP_BOOT_DIR/vmlinuz"
+  install -m 644 "/boot/initrd.img-$KVER" "$ESP_BOOT_DIR/initrd.img"
+fi
+[[ -s "$ESP_BOOT_DIR/vmlinuz" && -s "$ESP_BOOT_DIR/initrd.img" ]] \
+  || { echo "[install-to-disk][ERR] ESP 内核/initrd 拷贝失败" >&2; exit 1; }
+echo "[install-to-disk] ESP boot payload: $ESP_BOOT_DIR/vmlinuz + initrd.img ✓"
+
+# 8d) GRUB：UEFI 模块+cfg 放在 ESP（避免 btrfs /boot 上读模块/大文件失败）
 GRUB_OK=0
+# EFI：boot-directory 指到 ESP 上的 AgentOS 前缀，使 grub.cfg / modules 在 vfat
 if [[ -d /sys/firmware/efi ]]; then
   if grub-install --target=x86_64-efi --efi-directory=/boot/efi \
-    --boot-directory=/boot --bootloader-id=AgentOS --removable --no-nvram; then
+    --boot-directory=/boot/efi/EFI/AgentOS --bootloader-id=AgentOS --removable --no-nvram; then
     GRUB_OK=1
-    echo "[install-to-disk] grub-install EFI OK"
+    echo "[install-to-disk] grub-install EFI OK (boot-directory=ESP/EFI/AgentOS)"
   fi
 fi
 # BIOS/CSM fallback（目标盘由外层注入 /tmp/agentos-install-disk）
+# BIOS 仍用 /boot 作 boot-directory（i386-pc 需要），但 linux/initrd 仍从 ESP 读
 DISK_FOR_BIOS="$(cat /tmp/agentos-install-disk 2>/dev/null || true)"
 if [[ -n "$DISK_FOR_BIOS" ]] && command -v grub-install >/dev/null 2>&1; then
   if grub-install --target=i386-pc --boot-directory=/boot "$DISK_FOR_BIOS" 2>/dev/null; then
@@ -628,34 +650,45 @@ if [[ -n "$DISK_FOR_BIOS" ]] && command -v grub-install >/dev/null 2>&1; then
 fi
 [[ "$GRUB_OK" -eq 1 ]] || { echo "[install-to-disk][ERR] grub-install 全部失败（EFI+BIOS）" >&2; exit 1; }
 
-# 8e) 生成 GRUB 配置（boot_fallback 头部 + agentos + recovery · 见设计文档 §9.1）
-# 用手写 grub.cfg 替代 grub-mkconfig（避免 OS prober / 重复 menuentry）
+# 8e) 生成 GRUB 配置 —— 内核/initrd 只从 ESP(vfat) 加载（QEMU smoke 2026-07-28）
 ROOT_UUID="$(cat /tmp/agentos-install-root-uuid)"
 RECOVERY_UUID="$(cat /tmp/agentos-install-recovery-uuid)"
+ESP_UUID="$(cat /tmp/agentos-install-esp-uuid 2>/dev/null || true)"
 VERSION_STR="$(cat /etc/agentos-version 2>/dev/null | head -1 || echo unknown)"
+# 保留 quiet splash；串口机可另加 console=（产品默认不绑死 ttyS0）
 KERNEL_CMDLINE="quiet splash"
 
-mkdir -p /boot/grub
-cat > /boot/grub/grub.cfg <<GRUBCFG
-# AgentOS X — GRUB 单槽位 + recovery 配置（install-to-disk.sh 生成）
-# 设计文档 §9.1
-# grubenv 位于 ESP:/EFI/agentos/grubenv（vfat，不依赖 btrfs 子卷）
+_write_grub_cfg() {
+  local dest="$1"
+  mkdir -p "$(dirname "$dest")"
+  cat > "$dest" <<GRUBCFG
+# AgentOS X — GRUB 单槽 + recovery（install-to-disk）
+# 铁律：vmlinuz/initrd 从 ESP(vfat) 加载，禁止从 btrfs @rootfs/boot 读大文件
+# （btrfs+GRUB → sparse file not allowed → 装后黑屏）
 
 insmod part_gpt
-insmod btrfs
 insmod fat
-insmod squashfs
+insmod btrfs
 insmod ext2
+insmod gzio
+insmod squashfs
 
-# ── boot_fallback 机制（头部）────────────────────────────────
-load_env
+# grubenv 在 ESP
+search --no-floppy --fs-uuid --set=esp ${ESP_UUID}
+if [ -n "\${esp}" ]; then
+  load_env -f (\${esp})/EFI/agentos/grubenv
+fi
 if [ "\${boot_fallback}" = "true" ]; then
     set boot_fallback_count=\$((boot_fallback_count + 1))
-    save_env boot_fallback_count
+    if [ -n "\${esp}" ]; then
+      save_env -f (\${esp})/EFI/agentos/grubenv boot_fallback_count
+    fi
     if [ \${boot_fallback_count} -ge 3 ]; then
         set default=recovery
         set boot_fallback=false
-        save_env boot_fallback boot_fallback_count
+        if [ -n "\${esp}" ]; then
+          save_env -f (\${esp})/EFI/agentos/grubenv boot_fallback boot_fallback_count
+        fi
     else
         set default=agentos
     fi
@@ -664,15 +697,13 @@ else
 fi
 set timeout=5
 
-# ── 系统卷（默认）─────────────────────────────────────────────
 menuentry "AgentOS X v${VERSION_STR}" --id agentos {
-    insmod btrfs
-    search --no-floppy --fs-uuid --set=root ${ROOT_UUID}
-    linux /@rootfs/boot/vmlinuz-${KVER} root=UUID=${ROOT_UUID} rootflags=subvol=@rootfs,compress=zstd:1 ro ${KERNEL_CMDLINE}
-    initrd /@rootfs/boot/initrd.img-${KVER}
+    insmod fat
+    search --no-floppy --fs-uuid --set=root ${ESP_UUID}
+    linux /EFI/AgentOS/vmlinuz root=UUID=${ROOT_UUID} rootflags=subvol=@rootfs,compress=zstd:1 ro ${KERNEL_CMDLINE}
+    initrd /EFI/AgentOS/initrd.img
 }
 
-# ── Recovery ──────────────────────────────────────────────────
 menuentry "AgentOS X Recovery" --id recovery {
     insmod squashfs
     search --no-floppy --fs-uuid --set=root ${RECOVERY_UUID}
@@ -680,20 +711,39 @@ menuentry "AgentOS X Recovery" --id recovery {
     initrd /initrd.img
 }
 GRUBCFG
+}
 
-# 校验 grub.cfg 不含 boot=live/casper
-if grep -Eiq 'boot=live|boot=casper' /boot/grub/grub.cfg 2>/dev/null; then
+[[ -n "$ESP_UUID" ]] || { echo "[install-to-disk][ERR] 缺少 ESP_UUID（无法写 GRUB 从 ESP 引导）" >&2; exit 1; }
+
+# EFI 主路径 cfg
+_write_grub_cfg /boot/efi/EFI/AgentOS/grub/grub.cfg
+# 兼容：部分 grub-install 也读 /boot/grub/grub.cfg（BIOS / 旧路径）
+_write_grub_cfg /boot/grub/grub.cfg
+# removable 路径常见 BOOTX64 旁
+mkdir -p /boot/efi/EFI/BOOT
+if [[ -f /boot/efi/EFI/AgentOS/grub/grub.cfg ]]; then
+  cp -f /boot/efi/EFI/AgentOS/grub/grub.cfg /boot/efi/EFI/BOOT/grub.cfg 2>/dev/null || true
+fi
+
+if grep -Eiq 'boot=live|boot=casper' /boot/efi/EFI/AgentOS/grub/grub.cfg 2>/dev/null; then
   echo "[install-to-disk][ERR] grub.cfg 仍含 boot=live/casper" >&2
   exit 1
 fi
-echo "[install-to-disk] grub.cfg generated (single-slot + recovery + boot_fallback) ✓"
+if ! grep -q 'EFI/AgentOS/vmlinuz' /boot/efi/EFI/AgentOS/grub/grub.cfg; then
+  echo "[install-to-disk][ERR] grub.cfg 未指向 ESP 内核路径" >&2
+  exit 1
+fi
+if grep -E '/@rootfs/boot/vmlinuz|/@rootfs/boot/initrd' /boot/efi/EFI/AgentOS/grub/grub.cfg; then
+  echo "[install-to-disk][ERR] grub.cfg 仍从 btrfs @rootfs/boot 读内核（禁止）" >&2
+  exit 1
+fi
+echo "[install-to-disk] grub.cfg generated (ESP kernel + recovery + boot_fallback) ✓"
 
-# 8f) 初始化 grubenv（ESP:/EFI/agentos/grubenv · vfat，不依赖 btrfs）
+# 8f) 初始化 grubenv（ESP:/EFI/agentos/grubenv · vfat）
 mkdir -p /boot/efi/EFI/agentos
 if ! [ -f /boot/efi/EFI/agentos/grubenv ]; then
   grub-editenv /boot/efi/EFI/agentos/grubenv create
 fi
-# 初装系统默认 boot_fallback=false（无升级进行中）
 grub-editenv /boot/efi/EFI/agentos/grubenv set boot_fallback=false boot_fallback_count=0
 echo "[install-to-disk] grubenv initialized at /boot/efi/EFI/agentos/grubenv ✓"
 
