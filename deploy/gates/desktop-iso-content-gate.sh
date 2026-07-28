@@ -125,7 +125,8 @@ if [ -x "$FULL_DIR/agentx" ]; then
 fi
 need_elf "$FULL_DIR/agentx-api" 10000000 agentx-api
 need_elf "$FULL_DIR/agentnet-im-app" 15000000 im-app
-if [ -x "$FULL_DIR/agentnet-im-app" ] && strings "$FULL_DIR/agentnet-im-app" | grep -q operator_session_token; then
+if [ -x "$FULL_DIR/agentnet-im-app" ] \
+  && (grep -aao 'operator_session_token' "$FULL_DIR/agentnet-im-app" 2>/dev/null | head -1 | grep -q .); then
   pass "B-im-operator-session-token"
 else
   fail "B-im-operator-session-token" "binary lacks operator_session_token string"
