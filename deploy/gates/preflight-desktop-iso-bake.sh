@@ -288,11 +288,14 @@ if [ -x "${AGENTX_BINARY:-}" ]; then
   else
     bad "agentx size $_sz ≤30MB — thin CLI = 整盘废 ($AGENTX_BINARY)"
   fi
-  if "$AGENTX_BINARY" upgrade --help 2>&1 | grep -q -- '--package' \
-    && "$AGENTX_BINARY" upgrade --help 2>&1 | grep -q -- '--ota-manifest'; then
-    ok "agentx upgrade --package + --ota-manifest"
+  # FULL 新路径：顶层 upgrade 走 D-Bus/AB；tar 路径在 `upgrade legacy`（仍须 --package/--ota-manifest）。
+  _uh=$("$AGENTX_BINARY" upgrade --help 2>&1 || true)
+  _ulh=$("$AGENTX_BINARY" upgrade legacy --help 2>&1 || true)
+  if { echo "$_uh" | grep -q -- '--package' && echo "$_uh" | grep -q -- '--ota-manifest'; } \
+    || { echo "$_ulh" | grep -q -- '--package' && echo "$_ulh" | grep -q -- '--ota-manifest'; }; then
+    ok "agentx upgrade [--legacy] --package + --ota-manifest"
   else
-    bad "agentx missing --package/--ota-manifest (thin CLI)"
+    bad "agentx missing --package/--ota-manifest (thin CLI; check upgrade and upgrade legacy --help)"
   fi
 else
   bad "AGENTX_BINARY not executable (${AGENTX_BINARY:-unset})"
