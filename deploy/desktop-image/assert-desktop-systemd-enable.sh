@@ -185,10 +185,12 @@ assert_unit_enabled() {
 }
 
 # ── required Desktop product units ──────────────────────────────────────────
-# agentx-api.service NOT required — desktop 禁止 web 套壳 (DECISION 2026-07-23)
+# agentx-api.service REQUIRED：原生 UI（模型配置 LLM）依赖 127.0.0.1:18086 IPC
+# 去 web HTML 控制台 ≠ 关 api（事故 2026-07-28：误 disable → 模型配置「连不上」）
 REQUIRED_MULTI_USER=(
   NetworkManager.service
   agentx-daemon.service
+  agentx-api.service
 )
 
 do_enable() {
@@ -196,7 +198,12 @@ do_enable() {
   # NetworkManager may live only under lib
   enable_unit NetworkManager.service
   enable_unit agentx-daemon.service
-  # agentx-api.service intentionally NOT enabled (web console removed from desktop)
+  # Native IPC for LLM config / product UI (not HTML shell)
+  if find_unit agentx-api.service >/dev/null 2>&1; then
+    enable_unit agentx-api.service
+  else
+    die "agentx-api.service unit missing — required for Desktop native UI"
+  fi
   # optional but attempt
   if find_unit office-suite-api.service >/dev/null 2>&1; then
     enable_unit office-suite-api.service || true

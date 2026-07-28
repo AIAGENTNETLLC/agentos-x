@@ -72,8 +72,8 @@
     if (low.includes("404")) {
       return "后端 LLM 接口未部署（需 oauth/login + oauth/poll）";
     }
-    if (low.includes("connection refused")) {
-      return "连不上 agentx-api";
+    if (low.includes("connection refused") || low.includes("errno 111")) {
+      return "连不上 agentx-api（127.0.0.1:18086）。请确认 systemctl is-active agentx-api 为 active 后重试。";
     }
     return raw
       .replace(/AGENTX_[A-Z0-9_*]+_OAUTH_CLIENT_ID/gi, "")

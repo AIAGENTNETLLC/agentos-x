@@ -265,12 +265,15 @@ sudo rm -f "$WORK_DIR/rootfs/usr/sbin/policy-rc.d"
 echo "=== [3] 安装 agentx / agentx-api / office ==="
 sudo install -D -m 755 "$AGENTX_BINARY" "$WORK_DIR/rootfs/usr/local/bin/agentx"
 sudo ln -sf /usr/local/bin/agentx "$WORK_DIR/rootfs/usr/bin/agentx"
-# agentx-api: binary installed (IPC backend for native apps) but NOT enabled as service.
-# Desktop 禁止 web 套壳 — agentx-api HTML console removed; service stays disabled.
-if [ -e "$AGENTX_API_BINARY" ]; then
+# agentx-api: required IPC for native Desktop UI (LLM config @ 127.0.0.1:18086).
+# HTML web console pages remain forbidden; binary+service are not the web shell.
+if [ -x "$AGENTX_API_BINARY" ]; then
   sudo install -D -m 755 "$AGENTX_API_BINARY" "$WORK_DIR/rootfs/usr/local/bin/agentx-api"
+  echo "  agentx-api → /usr/local/bin/agentx-api (IPC for LLM/native UI)"
 else
-  echo "  WARN: agentx-api binary missing — service disabled (web console not needed)" >&2
+  echo "ERR: agentx-api binary missing at AGENTX_API_BINARY=$AGENTX_API_BINARY" >&2
+  echo "  Desktop requires agentx-api (模型配置等); set AGENTX_API_BINARY= FULL path" >&2
+  exit 1
 fi
 if [ -e "$OFFICE_SUITE_API_BINARY" ]; then
   sudo install -D -m 755 "$OFFICE_SUITE_API_BINARY" "$WORK_DIR/rootfs/usr/local/bin/office-suite-api"
@@ -842,11 +845,12 @@ fi
 
 echo "=== [3b2] web console REMOVED — no HTML pages in desktop (禁止 web 套壳) ==="
 # DECISION 2026-07-23: 桌面禁止 web 页面套壳。不装 index.html / firstboot.html / talk.html。
-# agentx-api.service 也不 enable（彻底去除 web 控制台入口）。
-# OTA 设置 = 原生 GTK4 cc-agentos-panel（D-Bus），不走 web。
+# agentx-api.service 仍须 enable：原生 UI（模型配置 LLM / 本地 IPC）依赖 127.0.0.1:18086。
+# 事故 2026-07-28：为「去 web 控制台」误 disable api → Dock「模型配置」永久「连不上 agentx-api」。
+# OTA 设置 = 原生 GTK4 cc-agentos-panel（D-Bus），不走 web HTML。
 sudo rm -rf "$WORK_DIR/rootfs/usr/share/agentos-x/web" 2>/dev/null || true
 sudo mkdir -p "$WORK_DIR/rootfs/usr/share/agentos-x"  # keep dir for icons-final etc.
-echo "  web console removed: no HTML pages, agentx-api.service not enabled"
+echo "  web HTML removed; agentx-api.service stays enabled for native LLM/IPC"
 
 echo "=== [3b3] FINAL dock icons + Chinese launchers (early desktop entries; icons re-pinned after UI) ==="
 # Stage icon sources: icons-final (if present) OR AgentOS-Sources icon-kit / monorepo legacy path
@@ -1673,8 +1677,14 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
     ln -sfn /usr/share/zoneinfo/Asia/Shanghai /etc/localtime 2>/dev/null || true
     echo Asia/Shanghai >/etc/timezone 2>/dev/null || true
   fi
-  # agentx-api.service NOT enabled — desktop 禁止 web 套壳（HTML console removed）
-  systemctl disable agentx-api.service 2>/dev/null || true
+  # agentx-api = native IPC (LLM 配置 UI 等) · 禁止再为「去 web」而 disable
+  if [ -x /usr/local/bin/agentx-api ]; then
+    systemctl enable agentx-api.service \
+      || { echo "ERR: [5] enable agentx-api.service failed" >&2; exit 1; }
+  else
+    echo "ERR: [5] agentx-api binary missing but required for Desktop native UI" >&2
+    exit 1
+  fi
   systemctl enable agentx-daemon.service \
     || { echo "ERR: [5] enable agentx-daemon.service failed" >&2; exit 1; }
   systemctl enable agentx-autoinstall.service \
@@ -2433,11 +2443,12 @@ check() {
   else printf '  [MISS] %s → %s\n' "$1" "$2"; CHECK_OK=0; fi
 }
 check "agentx" "$ROOTFS/usr/local/bin/agentx"
-# agentx-api binary optional (service disabled — no web console in desktop)
-if sudo test -e "$ROOTFS/usr/local/bin/agentx-api"; then
-  printf '  [OK]   agentx-api binary (service disabled, no web console)\n'
+# agentx-api binary REQUIRED (native LLM/IPC; HTML console still forbidden)
+if sudo test -x "$ROOTFS/usr/local/bin/agentx-api"; then
+  printf '  [OK]   agentx-api binary (service must be enabled for LLM/IPC)\n'
 else
-  printf '  [SKIP] agentx-api binary absent (web console not needed in desktop)\n'
+  printf '  [MISS] agentx-api binary absent — Desktop native UI (LLM config) will fail\n'
+  CHECK_OK=0
 fi
 check "agentos-agentx" "$ROOTFS/usr/local/bin/agentos-agentx"
 check "AgentX.desktop" "$ROOTFS/usr/share/applications/net.agentnet.AgentX.desktop"

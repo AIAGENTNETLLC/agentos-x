@@ -254,8 +254,12 @@ def humanize(err: str) -> str:
         return "本机 agentx-api 仍要求 agent 鉴权。请升级含 loopback LLM 放行的版本。"
     if "404" in low:
         return "后端 LLM 接口未部署（需 oauth/login + oauth/poll）"
-    if "connection refused" in low:
-        return "连不上 agentx-api（默认 127.0.0.1:18086）"
+    if "connection refused" in low or "errno 111" in low:
+        return (
+            "连不上 agentx-api（默认 127.0.0.1:18086）。"
+            "模型配置依赖本机 agentx-api 服务，不是公网。"
+            "请执行：systemctl status agentx-api && systemctl start agentx-api"
+        )
     if "session" in low and ("required" in low or "not_found" in low or "expired" in low):
         return "授权会话已失效，请重新点「登录」"
     if "cannot_delete_last_profile" in low:
