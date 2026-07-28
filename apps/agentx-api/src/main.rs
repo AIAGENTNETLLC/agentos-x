@@ -1834,8 +1834,14 @@ async fn set_llm_config(
     ) {
         Ok(_) => {
             state.shell.reload_llm();
-            Json(serde_json::json!({ "status": "ok", "configured": true, "profile_id": id }))
-                .into_response()
+            let st = llm_profiles::status(&state.storage_path);
+            Json(serde_json::json!({
+                "status": "ok",
+                "configured": st.configured,
+                "has_credential": st.has_credential,
+                "profile_id": id
+            }))
+            .into_response()
         }
         Err(e) => (
             StatusCode::BAD_REQUEST,

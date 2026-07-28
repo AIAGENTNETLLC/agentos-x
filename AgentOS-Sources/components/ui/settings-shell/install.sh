@@ -36,7 +36,8 @@ normalize_panel_categories_file() {
   fi
   case "$panel" in
     agentos)
-      cat_line='Categories=GNOME;GTK;Settings;DesktopSettings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;'
+      # 系统更新：System hub（与电源/显示同组；Personalization 易被用户当「没了」）
+      cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;'
       ;;
     background|applications|notifications|search|multitasking|ubuntu|color)
       cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;'

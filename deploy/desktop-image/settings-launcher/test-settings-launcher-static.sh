@@ -21,6 +21,10 @@ grep -qE '^set -e' "$L" && fail "set -e present" || pass "no set -e"
 grep -q gnome-control-center-stock "$L" || fail "no stock fallback"
 grep -q _ensure_gnome_desktop "$L" || fail "no gnome force"
 grep -qE '_run_stock|_xdg_without_fork_share' "$L" || fail "no stock XDG strip"
+grep -q 'CcDisplayPanel' "$L" || fail "no embedded-panel ELF probe (GNOME46)"
+grep -q 'cc_display_panel' "$L" || fail "no cc_display_panel probe"
+grep -q 'cc_agentos_panel\|CcAgentosPanel' "$L" || fail "no agentos system-update panel probe"
+grep -q '系统更新' "$L" || fail "launcher must document 系统更新/fork-only"
 if awk '
   /^[[:space:]]*#/ {next}
   /^[[:space:]]*$/ {next}

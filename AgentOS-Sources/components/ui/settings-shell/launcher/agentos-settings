@@ -58,7 +58,29 @@ _xdg_without_fork_share() {
   printf '%s' "$out"
 }
 
-# Return 0 only when fork has real panel plugins (not mere empty lib dirs).
+# True if fork ELF contains any of the given fixed strings (panel symbols).
+_fork_elf_has() {
+  local needle
+  [ -x "$_FORK_BIN" ] && [ -r "$_FORK_BIN" ] || return 1
+  if command -v grep >/dev/null 2>&1; then
+    for needle in "$@"; do
+      grep -aF "$needle" "$_FORK_BIN" >/dev/null 2>&1 && return 0
+    done
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import sys
+d=open(sys.argv[1],"rb").read()
+sys.exit(0 if any(n.encode() in d for n in sys.argv[2:]) else 1)
+' "$_FORK_BIN" "$@" 2>/dev/null && return 0
+  fi
+  return 1
+}
+
+# Return 0 when fork is a *full* control-center (panels usable), not a thin shell.
+# GNOME 46 embeds panels in the main ELF (no standalone panel .so). Detect either:
+#   - panel .so plugins under lib/, OR
+#   - embedded panel symbols (display / agentos system-update).
+# 「系统更新」= cc-agentos-panel，仅 fork 有；走 stock 则侧栏永远没有系统更新。
 _fork_has_panels() {
   local d found
   for d in \
@@ -70,9 +92,14 @@ _fork_has_panels() {
     # head -1: avoid grep -q under pipelines; empty → found empty string
     found=$(find "$d" -type f \( \
       -name '*display*.so' -o -name 'libdisplay.so' -o -path '*/panels/*.so' \
+      -o -name '*agentos*.so' \
       \) 2>/dev/null | head -1 || true)
     [ -n "$found" ] && return 0
   done
+  # Embedded: hardware panels and/or AgentOS system-update panel.
+  if _fork_elf_has "CcDisplayPanel" "cc_display_panel" "CcAgentosPanel" "cc_agentos_panel"; then
+    return 0
+  fi
   return 1
 }
 

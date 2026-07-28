@@ -541,10 +541,13 @@ pub fn status(storage: &Path) -> LlmStatusView {
             }
         })
         .unwrap_or(false);
+    // configured = runtime-ready (endpoint + real credential). Profile-only
+    // without key/oauth login must NOT look "configured" to UI / IM banners.
+    let endpoint_ok = enabled
+        .map(|v| !v.base_url.is_empty() && !v.model.is_empty())
+        .unwrap_or(false);
     LlmStatusView {
-        configured: enabled
-            .map(|v| !v.base_url.is_empty() && !v.model.is_empty())
-            .unwrap_or(false),
+        configured: endpoint_ok && has_credential,
         enabled_profile_id: enabled.map(|v| v.id.clone()),
         enabled_name: enabled.map(|v| v.name.clone()),
         auth: enabled.map(|v| v.auth.clone()).unwrap_or_else(|| "api_key".into()),
@@ -1712,6 +1715,37 @@ mod tests {
         let st = status(storage);
         assert_eq!(st.enabled_profile_id.as_deref(), Some("local"));
         assert!(st.has_credential);
+        assert!(st.configured, "configured requires credential");
+    }
+
+    #[test]
+    fn status_not_configured_without_credential() {
+        let dir = tempdir().unwrap();
+        let storage = dir.path();
+        // OAuth profile without completed login → has_credential false
+        upsert_profile(
+            storage,
+            UpsertProfileRequest {
+                id: "xai_oauth".into(),
+                name: "xAI".into(),
+                preset_id: Some("xai_oauth".into()),
+                protocol: None,
+                base_url: None,
+                model: None,
+                auth: Some("oauth".into()),
+                api_key: None,
+                oauth: None,
+                enable: true,
+            },
+        )
+        .expect("xai_oauth preset upsert");
+        let st = status(storage);
+        assert!(!st.has_credential, "oauth without token must not have credential");
+        assert!(
+            !st.configured,
+            "configured must be false without credential even if profile exists"
+        );
+        assert!(st.profile_count >= 1);
     }
 
     #[test]

@@ -2817,7 +2817,8 @@ impl RuntimeShell {
             Ok(c) => c,
             Err(_) => {
                 return ReplyOutcome {
-                    text: "我还没配好大模型，暂时没法思考回复。点右上角【设置】重新打开配置向导，在「模型」一步选个厂商（如 DeepSeek / OpenAI）填上 API key 就能用了。"
+                    // Honest: need usable credential in AGENTX_HOME, not just a profile row.
+                    text: "大模型还不能用：请打开「模型配置」，启用带 API Key 或已完成登录的配置（仅添加预设不够）。保存后重试。IM 对话还需本机 agent 已注册/绑定。"
                         .to_string(),
                     pending_approval: None,
                 };

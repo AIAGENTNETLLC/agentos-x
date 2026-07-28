@@ -26,7 +26,7 @@ import urllib.request
 from typing import Any, Callable, Optional, Tuple
 
 API = os.environ.get("AGENTX_API_BASE", "http://127.0.0.1:18086").rstrip("/")
-APP_VERSION = "0.8.2"
+APP_VERSION = "0.8.3"
 POLL_TIMEOUT_SECS = 15 * 60
 # Login hits vendor (auth.x.ai); fail fast so UI is not frozen 30–45s.
 OAUTH_LOGIN_TIMEOUT_SECS = 18
@@ -736,6 +736,12 @@ def gui() -> int:
             if auth:
                 body["auth"] = auth
             key = self._key.get_text().strip()
+            if auth != "oauth" and not key:
+                self._parent.toast(
+                    "API Key 必填：没有 Key 的配置不能用于对话（不会显示为「已配置」）",
+                    err=True,
+                )
+                return
             if key:
                 body["api_key"] = key
             try:
@@ -746,10 +752,10 @@ def gui() -> int:
             self.destroy()
             # OAuth: after create → 设备登录 style immediate device login
             if auth == "oauth":
-                self._parent.reload("已添加 · 开始设备登录")
+                self._parent.reload("已添加 · 须完成设备登录后才算配置就绪")
                 self._parent.oauth_in(profile_id)
             else:
-                self._parent.reload("已添加并启用")
+                self._parent.reload("已添加并启用（含 API Key）")
 
     class MainWindow(Adw.ApplicationWindow):
         def __init__(self, app: Adw.Application) -> None:
@@ -865,14 +871,24 @@ def gui() -> int:
             self.presets = pr if isinstance(pr, list) else (pr.get("presets") or [])
             self.profiles = pf if isinstance(pf, list) else (pf.get("profiles") or [])
 
-            if st.get("configured"):
+            # configured == has usable credential (API key or OAuth logged in)
+            has_cred = bool(st.get("has_credential") or st.get("has_api_key"))
+            if st.get("configured") and has_cred:
                 name = st.get("enabled_name") or st.get("enabled_profile_id") or "—"
                 model = st.get("model") or ""
                 auth = st.get("auth") or ""
-                self._banner.set_title(f"当前启用：{name}  ·  {model}  ·  {auth}")
+                self._banner.set_title(f"可用：{name}  ·  {model}  ·  {auth}")
                 self._banner.remove_css_class("error")
+            elif st.get("profile_count") or self.profiles:
+                self._banner.set_title(
+                    "有配置行但凭据未就绪 · API Key 未填或 OAuth 未登录 → 对话仍会提示未配置"
+                )
+                self._banner.add_css_class("error")
             else:
-                self._banner.set_title("尚未启用配置 · 从左侧预设添加，或点「添加配置」")
+                self._banner.set_title(
+                    "尚未可用 · 从左侧预设添加（API Key 必填；OAuth 须完成登录）"
+                )
+                self._banner.remove_css_class("error")
 
             # presets
             while True:

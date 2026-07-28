@@ -9,7 +9,8 @@ Terminal=false
 Type=Application
 NoDisplay=true
 StartupNotify=true
-Categories=GNOME;GTK;Settings;DesktopSettings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;
+# System group (not Personalization) so 「系统更新」sits with system panels
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
 OnlyShowIn=GNOME;Unity;
 X-GNOME-Settings-Panel=agentos
 Keywords=OTA;Upgrade;AgentOS;System;Update;系统更新;升级;
