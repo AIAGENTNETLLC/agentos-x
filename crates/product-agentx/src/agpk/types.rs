@@ -217,6 +217,10 @@ pub struct AgpkManifest {
     /// IoT/edge package metadata (transports, gateway_required, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<serde_json::Value>,
+    /// Documentation pointers: short in-package + optional longform on AGPK-MARKET.
+    /// See monorepo `delivery/DECISION_AGPK_文档分层_长文档市场仓_包内指针_2026-07-28.md`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<serde_json::Value>,
 }
 
 fn default_source_class() -> String {
@@ -332,8 +336,12 @@ pub struct CommandFaceRegistration {
     pub package_id: String,
     pub version: String,
     pub commands_path: PathBuf,
+    /// Local short usage guidance (C1) — agent may read or skip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_path: Option<PathBuf>,
+    /// From agpk.json `docs` — longform URIs / market paths; agent chooses whether to fetch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<serde_json::Value>,
     pub command_ids: Vec<String>,
     pub command_count: usize,
     pub registered_at: String,

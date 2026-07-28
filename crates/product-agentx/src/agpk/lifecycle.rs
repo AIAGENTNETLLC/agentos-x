@@ -372,11 +372,21 @@ impl AgpkService {
         }
         // drop previous command face if reinstall
         let _ = self.host.unregister_commands(&m.id);
-        let cmd_reg = match self.host.register_commands(
+        // Prefer short USAGE.md for local registry when both exist (C1 brief + market longform pointers).
+        let usage_src = {
+            let prefer = ["USAGE.md", "AGENT_CAPABILITIES.md", "USAGE.txt"];
+            prefer
+                .iter()
+                .map(|n| path.join(n))
+                .find(|p| p.is_file())
+                .or(usage_src)
+        };
+        let cmd_reg = match self.host.register_commands_with_docs(
             &m.id,
             &m.version,
             &commands_src,
             usage_src.as_deref(),
+            m.docs.clone(),
         ) {
             Ok(r) => r,
             Err(e) => {

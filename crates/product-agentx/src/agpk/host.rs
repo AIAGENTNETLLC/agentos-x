@@ -141,6 +141,18 @@ impl AhcpHostRegistry {
         commands_src: &Path,
         usage_src: Option<&Path>,
     ) -> Result<CommandFaceRegistration, AgpkError> {
+        self.register_commands_with_docs(package_id, version, commands_src, usage_src, None)
+    }
+
+    /// Register command face + optional `agpk.json` docs pointers (longform on market repo).
+    pub fn register_commands_with_docs(
+        &self,
+        package_id: &str,
+        version: &str,
+        commands_src: &Path,
+        usage_src: Option<&Path>,
+        docs: Option<serde_json::Value>,
+    ) -> Result<CommandFaceRegistration, AgpkError> {
         self.store.ensure_layout()?;
         if !commands_src.is_file() {
             return Err(AgpkError::new(
@@ -212,6 +224,7 @@ impl AhcpHostRegistry {
             version: version.to_string(),
             commands_path: dest,
             usage_path,
+            docs,
             command_count: command_ids.len(),
             command_ids,
             registered_at: chrono::Utc::now().to_rfc3339(),
@@ -439,6 +452,7 @@ pub mod sdk {
             capability_domain: Some("software".into()),
             locale: Some(serde_json::json!({ "mode": "follow_system" })),
             edge: None,
+            docs: None,
         }
     }
 }
