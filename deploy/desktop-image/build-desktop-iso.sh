@@ -373,7 +373,11 @@ wait_live_root_ready() {
 # 探测 ISO 介质挂载路径（live-boot 标准）
 ISO_MEDIUM=""
 for cand in /run/live/medium /lib/live/mount/medium /live /cdrom /run/initramfs/live; do
-  if [ -d "$cand" ] && { [ -f "$cand/live/filesystem.squashfs" ] || [ -f "$cand/live/recovery.squashfs" ]; }; then
+  if [ -d "$cand" ] && {
+    [ -f "$cand/live/filesystem.squashfs" ] \
+      || [ -f "$cand/agentos/recovery.squashfs" ] \
+      || [ -f "$cand/live/recovery.squashfs" ]
+  }; then
     ISO_MEDIUM="$cand"
     break
   fi
@@ -447,11 +451,11 @@ sudo chmod 755 "$WORK_DIR/rootfs/usr/local/lib/agentx/autoinstall-guard.sh"
 sudo tee "$WORK_DIR/rootfs/etc/systemd/system/agentx-autoinstall.service" >/dev/null <<'AISVC'
 [Unit]
 Description=AgentOS X Desktop 无人值守装盘（cmdline agentx.autoinstall 触发·否则 no-op）
-# 必须等 multi-user：live-boot 挂好 squashfs 且用户库完整（禁 local-fs 过早 rsync）
+# 勿 After=multi-user + Before=agentx-daemon（ordering cycle 会删 job）
+# live 完整性靠 guard 内 wait_live_root_ready（agentx/sshd/gdm，最长 180s）
 DefaultDependencies=yes
-After=multi-user.target systemd-udev-settle.service
-Wants=systemd-udev-settle.service
-Before=agentx-daemon.service agentx-api.service office-suite-api.service
+After=local-fs.target systemd-udev-settle.service network-online.target
+Wants=systemd-udev-settle.service network-online.target
 ConditionKernelCommandLine=agentx.autoinstall
 
 [Service]
@@ -2090,7 +2094,9 @@ sudo chmod 644 "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot/"* 2>/dev/null |
 echo "  install-boot seed kver=$KVER"
 
 echo "=== [7r] recovery.squashfs（产品装盘硬依赖 · fail-closed）==="
-# install-to-disk 硬依赖 live/recovery.squashfs 或 install-boot/recovery.squashfs
+# install-to-disk 硬依赖 agentos/recovery.squashfs 或 install-boot/recovery.squashfs
+# 禁止放进 iso/live/*.squashfs：live-boot 会叠层 upper 盖掉 filesystem 的 /etc/passwd
+# （2026-07-28 QEMU：live 只见 recovery 用户库 → 装后无 agentx/sshd）
 # 不得仅 WARN 后出盘（x.0.3-test 实测：缺 recovery → wipe 后 die → 无启动项）
 _RECOVERY_OUT_DIR="$WORK_DIR/recovery-out"
 _RECOVERY_SQUASH="$_RECOVERY_OUT_DIR/recovery.squashfs"
@@ -2133,11 +2139,14 @@ fi
 # seed 进 rootfs install-boot（装盘 resolve 回退路径）
 sudo install -D -m 644 "$_RECOVERY_SQUASH" \
   "$WORK_DIR/rootfs/usr/lib/agentos-x/install-boot/recovery.squashfs"
-# ISO 介质 live/（装盘首选路径）
-sudo install -d -m 755 "$WORK_DIR/iso/live"
+# ISO 介质：/agentos/ 而非 /live/ —— live-boot 会叠 /live/*.squashfs
+# recovery 作 upper 会盖掉 filesystem 的 passwd（无 agentx/sshd）→ 装后 gdm/ssh 全滅
+sudo install -d -m 755 "$WORK_DIR/iso/agentos" "$WORK_DIR/iso/live"
 sudo install -D -m 644 "$_RECOVERY_SQUASH" \
-  "$WORK_DIR/iso/live/recovery.squashfs"
-echo "  [7r] recovery.squashfs=${_rsz}B → install-boot + iso/live/"
+  "$WORK_DIR/iso/agentos/recovery.squashfs"
+# 确保 live/ 内无 recovery.squashfs 残留（旧 work 复用时）
+sudo rm -f "$WORK_DIR/iso/live/recovery.squashfs"
+echo "  [7r] recovery.squashfs=${_rsz}B → install-boot + iso/agentos/ (not live/ stack)"
 
 echo "=== [7] squashfs ==="
 # 铁律（2026-07-21 双事故）：
@@ -2560,12 +2569,18 @@ check "install-boot seed vmlinuz" "$ROOTFS/usr/lib/agentos-x/install-boot/vmlinu
 check "install-boot seed initrd" "$ROOTFS/usr/lib/agentos-x/install-boot/initrd.img"
 check "install-boot seed KVER" "$ROOTFS/usr/lib/agentos-x/install-boot/KVER"
 check "install-boot recovery.squashfs" "$ROOTFS/usr/lib/agentos-x/install-boot/recovery.squashfs"
-# ISO 介质 live/recovery（装盘首选）
-if sudo test -s "$WORK_DIR/iso/live/recovery.squashfs"; then
-  printf '  [OK]   iso/live/recovery.squashfs present\n'
+# ISO 介质 agentos/recovery（装盘；禁止 live/ 叠层毒 passwd）
+if sudo test -s "$WORK_DIR/iso/agentos/recovery.squashfs"; then
+  printf '  [OK]   iso/agentos/recovery.squashfs present\n'
 else
-  printf '  [MISS] iso/live/recovery.squashfs missing — install-to-disk will die after wipe\n'
+  printf '  [MISS] iso/agentos/recovery.squashfs missing — install-to-disk will die after wipe\n'
   CHECK_OK=0
+fi
+if sudo test -e "$WORK_DIR/iso/live/recovery.squashfs"; then
+  printf '  [MISS] iso/live/recovery.squashfs must NOT exist (live-boot stack poison)\n'
+  CHECK_OK=0
+else
+  printf '  [OK]   iso/live/ has no recovery.squashfs\n'
 fi
 # iptables / nftables 必须进盘（用户/agent 防火墙工具）
 if sudo test -x "$ROOTFS/usr/sbin/iptables" || sudo test -x "$ROOTFS/sbin/iptables" \
@@ -2870,8 +2885,13 @@ fi
 if command -v xorriso >/dev/null 2>&1; then
   xorriso -indev "$ISO_OUT" -find /live/filesystem.squashfs -exec report_lba -- 2>/dev/null | grep -q . \
     || { echo "ERR: [9c] ISO missing /live/filesystem.squashfs" >&2; rm -f "$ISO_OUT"; exit 1; }
-  xorriso -indev "$ISO_OUT" -find /live/recovery.squashfs -exec report_lba -- 2>/dev/null | grep -q . \
-    || { echo "ERR: [9c] ISO missing /live/recovery.squashfs (P2 install hard-dep)" >&2; rm -f "$ISO_OUT"; exit 1; }
+  xorriso -indev "$ISO_OUT" -find /agentos/recovery.squashfs -exec report_lba -- 2>/dev/null | grep -q . \
+    || { echo "ERR: [9c] ISO missing /agentos/recovery.squashfs (P2 install hard-dep)" >&2; rm -f "$ISO_OUT"; exit 1; }
+  if xorriso -indev "$ISO_OUT" -find /live/recovery.squashfs -exec report_lba -- 2>/dev/null | grep -q .; then
+    echo "ERR: [9c] ISO still has /live/recovery.squashfs (live-boot stack poison)" >&2
+    rm -f "$ISO_OUT"
+    exit 1
+  fi
 fi
 _receipt="${ISO_OUT}.RECEIPT.txt"
 _shafile="${ISO_OUT}.sha256"

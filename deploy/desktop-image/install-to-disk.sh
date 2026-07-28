@@ -48,8 +48,9 @@ find_iso_medium() {
     /run/initramfs/live
   do
     if [[ -d "$cand" ]] && {
-      [[ -f "$cand/live/recovery.squashfs" ]] \
+      [[ -f "$cand/agentos/recovery.squashfs" ]] \
         || [[ -f "$cand/live/filesystem.squashfs" ]] \
+        || [[ -f "$cand/live/recovery.squashfs" ]] \
         || ls "$cand"/*.squashfs >/dev/null 2>&1
     }; then
       echo "$cand"
@@ -64,7 +65,10 @@ resolve_recovery_src() {
   local iso_medium="" src=""
   iso_medium="$(find_iso_medium 2>/dev/null || true)"
   if [[ -n "$iso_medium" ]]; then
-    if [[ -f "$iso_medium/live/recovery.squashfs" ]]; then
+    # 优先 /agentos/（不进 live-boot 叠层）；兼容历史 live/ 路径
+    if [[ -f "$iso_medium/agentos/recovery.squashfs" ]]; then
+      src="$iso_medium/agentos/recovery.squashfs"
+    elif [[ -f "$iso_medium/live/recovery.squashfs" ]]; then
       src="$iso_medium/live/recovery.squashfs"
     elif [[ -f "$iso_medium/recovery.squashfs" ]]; then
       src="$iso_medium/recovery.squashfs"
