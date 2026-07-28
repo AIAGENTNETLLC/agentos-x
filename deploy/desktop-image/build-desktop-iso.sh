@@ -864,21 +864,55 @@ echo "=== [3cc] AgentOS control-center fork + independent OTA surface (1.2.0) ==
 # Prefer CONTROL_CENTER_PAYLOAD tar / vendor L1 payload; host ws path is fallback only.
 AGENTOS_CC_PREFIX="${AGENTOS_CC_PREFIX:-/opt/agentos-control-center}"
 AGENTOS_CC_BIN="${AGENTOS_CC_BIN-}"
-# unpack payload into work if provided
-if [ -n "${CONTROL_CENTER_PAYLOAD:-}" ] && [ -f "$CONTROL_CENTER_PAYLOAD" ]; then
-  _cc_stage=$(mktemp -d)
-  tar -xzf "$CONTROL_CENTER_PAYLOAD" -C "$_cc_stage"
-  if [ -x "$_cc_stage/control-center/opt/agentos-control-center/bin/agentos-control-center" ]; then
-    AGENTOS_CC_PREFIX="$_cc_stage/control-center/opt/agentos-control-center"
-    AGENTOS_CC_BIN="$AGENTOS_CC_PREFIX/bin/agentos-control-center"
-  elif [ -x "$_cc_stage/opt/agentos-control-center/bin/agentos-control-center" ]; then
-    AGENTOS_CC_PREFIX="$_cc_stage/opt/agentos-control-center"
-    AGENTOS_CC_BIN="$AGENTOS_CC_PREFIX/bin/agentos-control-center"
+# CONTROL_CENTER_PAYLOAD may be:
+#   - L1 tar.gz (preferred full fork tree)
+#   - bare ELF binary (agentos-control-center) — do NOT tar -xzf (bake crash 2026-07-27)
+#   - directory prefix containing bin/agentos-control-center
+if [ -n "${CONTROL_CENTER_PAYLOAD:-}" ]; then
+  if [ -d "$CONTROL_CENTER_PAYLOAD" ]; then
+    if [ -x "$CONTROL_CENTER_PAYLOAD/bin/agentos-control-center" ]; then
+      AGENTOS_CC_PREFIX="$CONTROL_CENTER_PAYLOAD"
+      AGENTOS_CC_BIN="$CONTROL_CENTER_PAYLOAD/bin/agentos-control-center"
+      echo "  CONTROL_CENTER_PAYLOAD=dir prefix $AGENTOS_CC_PREFIX"
+    elif [ -x "$CONTROL_CENTER_PAYLOAD/opt/agentos-control-center/bin/agentos-control-center" ]; then
+      AGENTOS_CC_PREFIX="$CONTROL_CENTER_PAYLOAD/opt/agentos-control-center"
+      AGENTOS_CC_BIN="$AGENTOS_CC_PREFIX/bin/agentos-control-center"
+      echo "  CONTROL_CENTER_PAYLOAD=dir staged $AGENTOS_CC_PREFIX"
+    else
+      echo "ERR: CONTROL_CENTER_PAYLOAD dir has no bin/agentos-control-center: $CONTROL_CENTER_PAYLOAD" >&2
+      exit 1
+    fi
+  elif [ -f "$CONTROL_CENTER_PAYLOAD" ]; then
+    _cc_ft=$(file -b "$CONTROL_CENTER_PAYLOAD" 2>/dev/null || true)
+    if printf '%s' "$_cc_ft" | grep -qiE 'ELF|executable'; then
+      AGENTOS_CC_BIN="$CONTROL_CENTER_PAYLOAD"
+      echo "  CONTROL_CENTER_PAYLOAD=ELF binary → AGENTOS_CC_BIN=$AGENTOS_CC_BIN (stock panels via package-set)"
+    elif tar -tzf "$CONTROL_CENTER_PAYLOAD" >/dev/null 2>&1; then
+      _cc_stage=$(mktemp -d)
+      tar -xzf "$CONTROL_CENTER_PAYLOAD" -C "$_cc_stage"
+      if [ -x "$_cc_stage/control-center/opt/agentos-control-center/bin/agentos-control-center" ]; then
+        AGENTOS_CC_PREFIX="$_cc_stage/control-center/opt/agentos-control-center"
+        AGENTOS_CC_BIN="$AGENTOS_CC_PREFIX/bin/agentos-control-center"
+      elif [ -x "$_cc_stage/opt/agentos-control-center/bin/agentos-control-center" ]; then
+        AGENTOS_CC_PREFIX="$_cc_stage/opt/agentos-control-center"
+        AGENTOS_CC_BIN="$AGENTOS_CC_PREFIX/bin/agentos-control-center"
+      else
+        echo "ERR: CONTROL_CENTER_PAYLOAD tar has no agentos-control-center binary" >&2
+        exit 1
+      fi
+      echo "  CONTROL_CENTER_PAYLOAD tar unpacked → $AGENTOS_CC_BIN"
+    else
+      echo "ERR: CONTROL_CENTER_PAYLOAD is neither ELF nor gzip tar: $CONTROL_CENTER_PAYLOAD ($_cc_ft)" >&2
+      exit 1
+    fi
+  else
+    echo "ERR: CONTROL_CENTER_PAYLOAD not found: $CONTROL_CENTER_PAYLOAD" >&2
+    exit 1
   fi
-  echo "  CONTROL_CENTER_PAYLOAD unpacked"
 fi
 if [ -z "${AGENTOS_CC_BIN}" ]; then
   for cand in \
+    "/srv/agentnet-data/dev/target/full/agentos-control-center" \
     "/srv/agentnet-data/ws/agentos-cc-build/stage-l1/opt/agentos-control-center/bin/agentos-control-center" \
     "/srv/agentnet-data/ws/agentos-cc-build/control-center/opt/agentos-control-center/bin/agentos-control-center" \
     "${AGENTOS_CC_PREFIX}/bin/agentos-control-center" \
@@ -887,7 +921,9 @@ if [ -z "${AGENTOS_CC_BIN}" ]; then
   do
     if [ -x "$cand" ]; then
       AGENTOS_CC_BIN="$cand"
-      AGENTOS_CC_PREFIX="$(cd "$(dirname "$cand")/.." && pwd)"
+      if [ -d "$(dirname "$cand")/../share" ] || [ -d "$(dirname "$cand")/../lib" ]; then
+        AGENTOS_CC_PREFIX="$(cd "$(dirname "$cand")/.." && pwd)"
+      fi
       break
     fi
   done
