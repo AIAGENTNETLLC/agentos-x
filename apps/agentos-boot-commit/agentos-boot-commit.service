@@ -12,16 +12,16 @@ Wants=agentos-updated.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/agentos-boot-commit
+# 前缀 -：首启无 trial 标记 / 沙箱路径不全时不得 FAILED 刷屏
+ExecStart=-/usr/local/bin/agentos-boot-commit
 RemainAfterExit=yes
-TimeoutStartSec=300
+TimeoutStartSec=120
 User=root
 Restart=no
-# Soft sandbox: missing ReadWritePaths must not refuse start
-ProtectSystem=full
-ProtectHome=read-only
-ReadWritePaths=/var/lib/agentos-update /var/lib/agentx /var/cache/agentos-update /var/lib/agentos-state /etc/agentx /etc/agentos-x /boot/efi /var/lib/agentos
-# If ESP not mounted yet, still allow start (script no-ops without trial marker)
+SuccessExitStatus=0 1
+# Soft sandbox: 首启 ESP/state 路径可能未齐 — 勿 ProtectSystem=full 误杀
+ProtectSystem=false
+ProtectHome=false
 PrivateTmp=yes
 
 [Install]

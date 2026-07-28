@@ -255,6 +255,36 @@ mount -t btrfs -o subvol=@rootfs,compress=zstd:1 "$P3" "$TARGET"
 mkdir -p "$TARGET/boot/efi"
 mount "$P2" "$TARGET/boot/efi"
 
+# ── live 源根：必须是完整产品根（含 agentx/sshd 用户）────────────────────
+# 事故 2026-07-28：autoinstall 过早 → rsync `/` 时 passwd 仍是 debootstrap 23 行
+# （无 agentx/sshd）→ 装后 gdm/ssh 全滅。优先完整 `/`，否则找 squashfs 挂载点。
+resolve_live_root_src() {
+  if grep -q '^agentx:' /etc/passwd 2>/dev/null \
+    && grep -q '^sshd:' /etc/passwd 2>/dev/null \
+    && [ -x /usr/bin/gnome-shell ]; then
+    echo /
+    return 0
+  fi
+  local cand
+  for cand in \
+    /run/live/rootfs/filesystem.squashfs \
+    /lib/live/mount/rootfs/filesystem.squashfs \
+    /run/live/rootfs/* \
+    /lib/live/mount/rootfs/*
+  do
+    if [ -f "${cand}/etc/passwd" ] \
+      && grep -q '^agentx:' "${cand}/etc/passwd" 2>/dev/null \
+      && grep -q '^sshd:' "${cand}/etc/passwd" 2>/dev/null; then
+      echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+LIVE_SRC="$(resolve_live_root_src)" \
+  || die "live 源根不完整：/etc/passwd 无 agentx+sshd（live 未就绪或非产品 ISO）。拒绝装盘以免写出无桌面毒盘。"
+log "live root source: $LIVE_SRC (passwd lines=$(wc -l <"$LIVE_SRC/etc/passwd" 2>/dev/null || echo 0))"
+
 log "rsync live rootfs → $TARGET（@rootfs · 排除虚拟 fs + live 残留）..."
 # 注意：squashfs 烤盘时 -e boot，live /boot 往往没有 vmlinuz；内核在 ISO 介质侧。
 rsync -aHAXx --numeric-ids \
@@ -269,7 +299,7 @@ rsync -aHAXx --numeric-ids \
   --exclude='/etc/agentos-local/' \
   --exclude='/home/agentx/data/agpk/' \
   --exclude='/var/log/agentos/' \
-  / "$TARGET/"
+  "$LIVE_SRC/" "$TARGET/"
 mkdir -p "$TARGET"/{proc,sys,dev,run,tmp,mnt,media,boot}
 mkdir -p "$TARGET/home/agentx/data/secrets" \
          "$TARGET/var/lib/postgresql" \
@@ -281,6 +311,18 @@ chmod 1777 "$TARGET/tmp"
 # 顶层所有权质量（镜像/落盘均要求 root:root 755）
 chown root:root "$TARGET" "$TARGET/etc" 2>/dev/null || true
 chmod 755 "$TARGET" "$TARGET/etc" 2>/dev/null || true
+
+# rsync 后硬断言：毒 passwd 不得继续写盘
+if ! grep -q '^agentx:' "$TARGET/etc/passwd" 2>/dev/null; then
+  die "rsync 后目标无 agentx 用户 — live 源错误，拒绝继续"
+fi
+if ! grep -q '^sshd:' "$TARGET/etc/passwd" 2>/dev/null; then
+  die "rsync 后目标无 sshd 用户 — openssh 特权分离必炸，拒绝继续"
+fi
+if [[ ! -x "$TARGET/usr/sbin/gdm3" && ! -x "$TARGET/usr/sbin/gdm" ]]; then
+  die "rsync 后目标无 gdm3 — 拒绝继续"
+fi
+log "rsync rootfs OK: agentx+sshd+gdm present"
 
 # ── 5b. 内核/initrd → 目标 /boot（强制 · 禁止靠「碰巧 rsync 到」）────────────
 # 烤盘 mksquashfs -e boot：内核不在 squashfs 内。来源优先级（装盘铁律）：
@@ -787,12 +829,36 @@ if grep -E 'errors=remount-ro' /etc/fstab 2>/dev/null | grep -v '^#' | grep -q b
   echo "[install-to-disk][ERR] fstab btrfs 行含 errors=remount-ro（非法）" >&2
   exit 1
 fi
-# host keys（无 key 时 ssh.service 循环 FAILED）
-if command -v ssh-keygen >/dev/null 2>&1; then
-  ssh-keygen -A 2>/dev/null || true
+# SSH 铁律：sshd 用户 + host keys + 可 -t；无 socket 激活打架
+if ! grep -q '^sshd:' /etc/passwd 2>/dev/null; then
+  echo "[install-to-disk][ERR] chroot 内无 sshd 用户" >&2
+  exit 1
+fi
+if ! grep -q '^agentx:' /etc/passwd 2>/dev/null; then
+  echo "[install-to-disk][ERR] chroot 内无 agentx 用户" >&2
+  exit 1
+fi
+# 每机唯一 host key（勿沿用 live/烤盘共用 key）
+rm -f /etc/ssh/ssh_host_* 2>/dev/null || true
+ssh-keygen -A || { echo "[install-to-disk][ERR] ssh-keygen -A 失败" >&2; exit 1; }
+mkdir -p /run/sshd
+chmod 755 /run/sshd
+# 禁 socket 激活优先（Ubuntu 偶发 ssh.socket 与 ssh.service 竞态）
+systemctl disable ssh.socket 2>/dev/null || true
+systemctl disable sshd.socket 2>/dev/null || true
+rm -f /etc/systemd/system/sockets.target.wants/ssh.socket \
+      /etc/systemd/system/sockets.target.wants/sshd.socket 2>/dev/null || true
+if ! /usr/sbin/sshd -t 2>/dev/null; then
+  echo "[install-to-disk][ERR] sshd -t 配置/主机钥校验失败" >&2
+  /usr/sbin/sshd -t || true
+  exit 1
 fi
 systemctl enable ssh.service 2>/dev/null || systemctl enable sshd.service 2>/dev/null || true
 systemctl enable gdm.service 2>/dev/null || systemctl enable gdm3.service 2>/dev/null || true
+# home 属主（@home 种子后）
+if id agentx >/dev/null 2>&1; then
+  chown -R agentx:agentx /home/agentx 2>/dev/null || true
+fi
 # 产品路径不走 snap 商店；mask 避免 snapd/seeded 循环 FAILED 刷屏
 for _u in snapd.service snapd.socket snapd.seeded.service snapd.failure.service; do
   systemctl disable "$_u" 2>/dev/null || true

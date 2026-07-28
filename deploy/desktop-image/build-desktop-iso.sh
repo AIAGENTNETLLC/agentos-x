@@ -350,10 +350,33 @@ done
 [[ -z "$DISK" ]] && exit 0
 echo "[autoinstall] 触发无人值守装盘 → ${DISK}"
 
+# 事故 2026-07-28：unit After=local-fs 过早 → rsync 时 /etc/passwd 仍是 minbase
+# （无 agentx/sshd）→ 装后 gdm/ssh 全滅。必须等 live 根完整。
+wait_live_root_ready() {
+  local i
+  for i in $(seq 1 180); do
+    if grep -q '^agentx:' /etc/passwd 2>/dev/null \
+      && grep -q '^sshd:' /etc/passwd 2>/dev/null \
+      && { [ -x /usr/sbin/gdm3 ] || [ -x /usr/sbin/gdm ]; } \
+      && [ -x /usr/bin/gnome-shell ] \
+      && [ -x /usr/local/lib/agentx/install-to-disk.sh ]; then
+      echo "[autoinstall] live root ready (agentx+sshd+gdm+shell) t=${i}s"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "[autoinstall][ERR] live root 180s 内未就绪（passwd 缺 agentx/sshd 或无 gdm）" >&2
+  echo "[autoinstall][ERR] passwd users=$(wc -l </etc/passwd) agentx=$(grep -c '^agentx:' /etc/passwd || true)" >&2
+  return 1
+}
+
 # 探测 ISO 介质挂载路径（live-boot 标准）
 ISO_MEDIUM=""
-for cand in /run/live/medium /live /cdrom /run/initramfs/live; do
-  if [ -d "$cand" ]; then ISO_MEDIUM="$cand"; break; fi
+for cand in /run/live/medium /lib/live/mount/medium /live /cdrom /run/initramfs/live; do
+  if [ -d "$cand" ] && { [ -f "$cand/live/filesystem.squashfs" ] || [ -f "$cand/live/recovery.squashfs" ]; }; then
+    ISO_MEDIUM="$cand"
+    break
+  fi
 done
 
 fail_stay_live() {
@@ -368,6 +391,7 @@ fail_stay_live() {
 }
 
 run_single_slot() {
+  wait_live_root_ready || fail_stay_live
   echo "[autoinstall] 单槽主路径：install-to-disk.sh (v2.2 single-slot + recovery)"
   echo "[autoinstall] 目标参数：$DISK （auto=安全选盘，优先唯一 NVMe，排除 ISO 所在盘）"
   if /usr/local/lib/agentx/install-to-disk.sh "$DISK"; then
@@ -423,8 +447,9 @@ sudo chmod 755 "$WORK_DIR/rootfs/usr/local/lib/agentx/autoinstall-guard.sh"
 sudo tee "$WORK_DIR/rootfs/etc/systemd/system/agentx-autoinstall.service" >/dev/null <<'AISVC'
 [Unit]
 Description=AgentOS X Desktop 无人值守装盘（cmdline agentx.autoinstall 触发·否则 no-op）
-DefaultDependencies=no
-After=systemd-udev-settle.service local-fs.target
+# 必须等 multi-user：live-boot 挂好 squashfs 且用户库完整（禁 local-fs 过早 rsync）
+DefaultDependencies=yes
+After=multi-user.target systemd-udev-settle.service
 Wants=systemd-udev-settle.service
 Before=agentx-daemon.service agentx-api.service office-suite-api.service
 ConditionKernelCommandLine=agentx.autoinstall
