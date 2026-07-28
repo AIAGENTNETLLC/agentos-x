@@ -1005,83 +1005,14 @@ fi
 # 标记给 wrapper / 自检
 echo "$_CC_PANELS_OK" | sudo tee "$WORK_DIR/rootfs/etc/agentos-x/cc-fork-panels.ok" >/dev/null
 
-# agentos-settings：fork 完整 panels 才优先 fork；否则 stock（XDG 仍注入 fork share 供 OTA 面板/desktop）
-sudo tee "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" >/dev/null <<'CCWRAP'
-#!/bin/bash
-# AgentOS Settings launcher
-# - Prefer full agentos-control-center fork (panels/*.so present)
-# - Else stock /usr/libexec/agentos/gnome-control-center-stock (Ubuntu panels: display/power/…)
-# - XDG_DATA_DIRS always prefers fork share for AgentOS OTA panel desktops / branding
-set -euo pipefail
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-
-_fork_has_panels() {
-  local d
-  for d in \
-    /opt/agentos-control-center/lib \
-    /opt/agentos-control-center/lib64 \
-    /opt/agentos-control-center/lib/x86_64-linux-gnu
-  do
-    [ -d "$d" ] || continue
-    find "$d" -type f \( -name '*display*.so' -o -name 'libdisplay.so' -o -path '*/panels/*.so' \) 2>/dev/null | grep -q .
-    return $?
-  done
-  return 1
-}
-
-# AgentOS-only panels (system update) always try fork first when requested
-_arg1="${1:-}"
-if [ "$_arg1" = "agentos" ] || [ "$_arg1" = "system" ]; then
-  if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
-    exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-  fi
+# agentos-settings：canonical launcher（禁 set -e 探 panel；缺 GNOME 桌面名时强补）
+# 真源：deploy/desktop-image/settings-launcher/ — 禁止再在此处 heredoc 复制一份
+_SETTINGS_LAUNCHER_DIR="$SELF_DIR/settings-launcher"
+if [ ! -x "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" ]; then
+  echo "ERR: missing $_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" >&2
+  exit 1
 fi
-
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ] && _fork_has_panels; then
-  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-fi
-
-# Stock full panels (display / power / sound / …)
-if [ -x /usr/libexec/agentos/gnome-control-center-stock ]; then
-  exec /usr/libexec/agentos/gnome-control-center-stock "$@"
-fi
-# Rare: package still on /usr/bin and not our wrapper path
-if [ -x /usr/bin/gnome-control-center ] && [ ! -L /usr/bin/gnome-control-center ]; then
-  if file -b /usr/bin/gnome-control-center 2>/dev/null | grep -qi ELF; then
-    exec /usr/bin/gnome-control-center "$@"
-  fi
-fi
-# Last resort: fork shell even without panels (better than nothing)
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
-  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-fi
-
-_msg="AgentOS 设置无法启动：无完整 control-center（fork 缺 panels 且 stock 未安装）。请 OTA/重装设置栈。"
-command -v zenity >/dev/null 2>&1 && zenity --error --title="系统设置" --text="$_msg" 2>/dev/null || true
-echo "$_msg" >&2
-exit 127
-CCWRAP
-sudo tee "$WORK_DIR/rootfs/usr/local/bin/agentos-control-center" >/dev/null <<'CCWRAP'
-#!/bin/bash
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec /usr/local/bin/agentos-settings "$@"
-CCWRAP
-sudo tee "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center" >/dev/null <<'CCWRAP'
-#!/bin/bash
-# Product: all Settings entry points go through agentos-settings resolution
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec /usr/local/bin/agentos-settings "$@"
-CCWRAP
-sudo chmod 755 "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" \
-  "$WORK_DIR/rootfs/usr/local/bin/agentos-control-center" \
-  "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center"
-# Replace /usr/bin/gnome-control-center with wrapper (stock already preserved)
-sudo ln -sfn /usr/local/bin/agentos-settings "$WORK_DIR/rootfs/usr/bin/agentos-settings" || true
-if sudo test -e "$WORK_DIR/rootfs/usr/bin/gnome-control-center" \
-  || sudo test -L "$WORK_DIR/rootfs/usr/bin/gnome-control-center"; then
-  sudo rm -f "$WORK_DIR/rootfs/usr/bin/gnome-control-center"
-fi
-sudo ln -sfn /usr/local/bin/gnome-control-center "$WORK_DIR/rootfs/usr/bin/gnome-control-center"
+sudo bash "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" "$WORK_DIR/rootfs"
 
 # fail-closed: wrapper + (fork binary OR stock)
 if [ ! -x "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" ]; then
@@ -1093,7 +1024,16 @@ if [ ! -x "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-cente
   echo "ERR: neither agentos-control-center fork nor stock after [3cc]" >&2
   exit 1
 fi
-echo "  [3cc] settings entry OK (fork_panels=${_CC_PANELS_OK} stock=$(sudo test -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock" && echo yes || echo no))"
+# fail-closed: must not reintroduce set -e death path
+if sudo grep -qE '^set -e' "$WORK_DIR/rootfs/usr/local/bin/agentos-settings"; then
+  echo "ERR: agentos-settings uses set -e — panel probe can abort before stock" >&2
+  exit 1
+fi
+if ! sudo grep -q 'gnome-control-center-stock' "$WORK_DIR/rootfs/usr/local/bin/agentos-settings"; then
+  echo "ERR: agentos-settings missing stock fallback" >&2
+  exit 1
+fi
+echo "  [3cc] settings entry OK (fork_panels=${_CC_PANELS_OK} stock=$(sudo test -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock" && echo yes || echo no) launcher=canonical)"
 sudo mkdir -p "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications" \
   "$WORK_DIR/rootfs/usr/share/applications"
 sudo tee "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications/gnome-agentos-panel.desktop" >/dev/null <<'DESK'
@@ -1547,52 +1487,17 @@ else
   exit 1
 fi
 
-# settings-shell 会重写 agentos-settings；再钉一次 stock 回退（防分辨率等灰掉）
+# settings-shell 会重写 agentos-settings；再钉一次 canonical launcher（禁 set -e / 强补 GNOME）
 if sudo test -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock" \
   || sudo test -x "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center"; then
-  sudo tee "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" >/dev/null <<'CCWRAP'
-#!/bin/bash
-set -euo pipefail
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-_fork_has_panels() {
-  local d
-  for d in /opt/agentos-control-center/lib /opt/agentos-control-center/lib64 /opt/agentos-control-center/lib/x86_64-linux-gnu; do
-    [ -d "$d" ] || continue
-    find "$d" -type f \( -name '*display*.so' -o -path '*/panels/*.so' \) 2>/dev/null | grep -q .
-    return $?
-  done
-  return 1
-}
-_arg1="${1:-}"
-if [ "$_arg1" = "agentos" ] || [ "$_arg1" = "system" ]; then
-  [ -x /opt/agentos-control-center/bin/agentos-control-center ] && exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-fi
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ] && _fork_has_panels; then
-  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-fi
-if [ -x /usr/libexec/agentos/gnome-control-center-stock ]; then
-  exec /usr/libexec/agentos/gnome-control-center-stock "$@"
-fi
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
-  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-fi
-echo "AgentOS 设置无法启动" >&2
-exit 127
-CCWRAP
-  sudo tee "$WORK_DIR/rootfs/usr/local/bin/agentos-control-center" >/dev/null <<'CCWRAP'
-#!/bin/bash
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec /usr/local/bin/agentos-settings "$@"
-CCWRAP
-  sudo tee "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center" >/dev/null <<'CCWRAP'
-#!/bin/bash
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec /usr/local/bin/agentos-settings "$@"
-CCWRAP
-  sudo chmod 755 "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" \
-    "$WORK_DIR/rootfs/usr/local/bin/agentos-control-center" \
-    "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center"
-  echo "  re-pinned agentos-settings stock fallback after install-all-ui"
+  _SETTINGS_LAUNCHER_DIR="${_SETTINGS_LAUNCHER_DIR:-$SELF_DIR/settings-launcher}"
+  if [ -x "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" ]; then
+    sudo bash "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" "$WORK_DIR/rootfs"
+    echo "  re-pinned agentos-settings canonical launcher after install-all-ui"
+  else
+    echo "ERR: settings-launcher missing for re-pin after UI install" >&2
+    exit 1
+  fi
 fi
 
 # meta apply + autostart (session gsettings)

@@ -1,0 +1,4 @@
+#!/bin/bash
+# Product: all Settings entry points go through agentos-settings resolution
+export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+exec /usr/local/bin/agentos-settings "$@"

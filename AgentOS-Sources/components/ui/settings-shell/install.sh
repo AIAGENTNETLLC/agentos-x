@@ -135,80 +135,35 @@ merge_zh_desktop() {
 
 # Product entry: 「设置」→ agentos-settings
 # x.0.1 事故：仅当 CC 已存在才写 wrapper → app-entry Exec=agentos-settings 无命令 → 设置打不开
-# 修复：始终落地 wrapper（多路径解析 CC）；无二进制时可读报错，不静默 127
+# 2026-07-28 事故：set -e + find|grep -q 无 panel 时脚本在 stock 前回退前自杀
+# 修复：始终落地 canonical launcher（launcher/ 与 deploy/settings-launcher 同源）
 force_agentos_settings_entry() {
   [ "$(id -u)" -eq 0 ] || return 0
-  mkdir -p /usr/local/bin /usr/local/share/applications
+  mkdir -p /usr/local/bin /usr/local/share/applications /usr/bin
 
-  # Shared launcher: full fork panels first; else stock ELF (display/power…);
-  # preserved path = /usr/libexec/agentos/gnome-control-center-stock (bake [3cc])
-  cat >/usr/local/bin/agentos-settings <<'W'
-#!/bin/bash
-# AgentOS Settings launcher (settings-shell)
-# Prefer full agentos-control-center fork (panels/*.so); else stock for display/power/…
-set -euo pipefail
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-
-_fork_has_panels() {
-  local d
-  for d in \
-    /opt/agentos-control-center/lib \
-    /opt/agentos-control-center/lib64 \
-    /opt/agentos-control-center/lib/x86_64-linux-gnu
-  do
-    [ -d "$d" ] || continue
-    find "$d" -type f \( -name '*display*.so' -o -name 'libdisplay.so' -o -path '*/panels/*.so' \) 2>/dev/null | grep -q .
-    return $?
-  done
-  return 1
-}
-
-_arg1="${1:-}"
-if [ "$_arg1" = "agentos" ] || [ "$_arg1" = "system" ]; then
-  if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
-    exec /opt/agentos-control-center/bin/agentos-control-center "$@"
+  _LAUNCHER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/launcher"
+  if [ -x "$_LAUNCHER_DIR/agentos-settings" ]; then
+    install -m 755 "$_LAUNCHER_DIR/agentos-settings" /usr/local/bin/agentos-settings
+    install -m 755 "$_LAUNCHER_DIR/agentos-control-center" /usr/local/bin/agentos-control-center
+    install -m 755 "$_LAUNCHER_DIR/gnome-control-center" /usr/local/bin/gnome-control-center
+  else
+    echo "ERR: settings-shell missing launcher/agentos-settings (canonical)" >&2
+    return 1
   fi
-fi
-
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ] && _fork_has_panels; then
-  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-fi
-
-# Stock full panels (bake preserves ELF here when fork is thin)
-if [ -x /usr/libexec/agentos/gnome-control-center-stock ]; then
-  exec /usr/libexec/agentos/gnome-control-center-stock "$@"
-fi
-
-if [ -x /usr/bin/gnome-control-center ] && [ ! -L /usr/bin/gnome-control-center ]; then
-  if file -b /usr/bin/gnome-control-center 2>/dev/null | grep -qi ELF; then
-    exec /usr/bin/gnome-control-center "$@"
+  ln -sfn /usr/local/bin/agentos-settings /usr/bin/agentos-settings 2>/dev/null || true
+  if [ -e /usr/bin/gnome-control-center ] || [ -L /usr/bin/gnome-control-center ]; then
+    rm -f /usr/bin/gnome-control-center
   fi
-fi
-
-if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
-  exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-fi
-
-_msg="AgentOS 设置无法启动：无完整 control-center（fork 缺 panels 且 stock 未安装）。"
-command -v zenity >/dev/null 2>&1 && zenity --error --title="系统设置" --text="$_msg" 2>/dev/null || true
-echo "$_msg" >&2
-exit 127
-W
-
-  cat >/usr/local/bin/agentos-control-center <<'W'
-#!/bin/bash
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec /usr/local/bin/agentos-settings "$@"
-W
-
-  cat >/usr/local/bin/gnome-control-center <<'W'
-#!/bin/bash
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec /usr/local/bin/agentos-settings "$@"
-W
-
-  chmod 755 /usr/local/bin/agentos-control-center /usr/local/bin/agentos-settings \
-    /usr/local/bin/gnome-control-center
+  ln -sfn /usr/local/bin/gnome-control-center /usr/bin/gnome-control-center
+  # fail-closed
+  if grep -qE '^set -e' /usr/local/bin/agentos-settings; then
+    echo "ERR: agentos-settings must not use set -e" >&2
+    return 1
+  fi
+  if ! grep -q 'gnome-control-center-stock' /usr/local/bin/agentos-settings; then
+    echo "ERR: agentos-settings missing stock fallback" >&2
+    return 1
+  fi
 
   cat >/usr/local/share/applications/org.gnome.Settings.desktop <<'DESK'
 [Desktop Entry]
