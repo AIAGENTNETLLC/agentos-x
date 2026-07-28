@@ -717,7 +717,13 @@ impl AgpkService {
         }
 
         match driver_kind.as_str() {
-            "process" | "script" | "cli_scripts" | "package_declared" => {
+            // process-like + IoT/edge bridges (2026-07-28): same spawn path, edge injects AGPK_EDGE_*
+            "process"
+            | "script"
+            | "cli_scripts"
+            | "package_declared"
+            | "agentx_edge_transport"
+            | "edge_device" => {
                 if entry.is_empty() {
                     return Err(AgpkError::new(
                         AgpkErrorCode::CommandFailed,
@@ -757,6 +763,20 @@ impl AgpkService {
                     cmd_proc.arg(path);
                 }
                 cmd_proc.current_dir(&install_root);
+                cmd_proc.env("AGPK_PACKAGE_ID", &cmd.package_id);
+                cmd_proc.env("AGPK_INSTALL_ROOT", install_root.as_os_str());
+                cmd_proc.env("AGPK_COMMAND_ID", command_id);
+                let edge_op = normalize_edge_op(command_id);
+                if matches!(
+                    driver_kind.as_str(),
+                    "agentx_edge_transport" | "edge_device"
+                ) {
+                    cmd_proc.env("AGPK_EDGE_OP", &edge_op);
+                    cmd_proc.env(
+                        "AGPK_INVOKE_ARGS_JSON",
+                        args.to_string().chars().take(64 * 1024).collect::<String>(),
+                    );
+                }
                 // optional env from args.env object
                 if let Some(env_map) = args.get("env").and_then(|e| e.as_object()) {
                     for (k, v) in env_map {
@@ -783,7 +803,7 @@ impl AgpkService {
                         ),
                     ));
                 }
-                Ok(serde_json::json!({
+                let mut result = serde_json::json!({
                     "ok": true,
                     "command_id": command_id,
                     "package_id": cmd.package_id,
@@ -792,7 +812,14 @@ impl AgpkService {
                     "stdout": stdout,
                     "stderr": stderr,
                     "presentation": "projection.* for human view if needed",
-                }))
+                });
+                if matches!(
+                    driver_kind.as_str(),
+                    "agentx_edge_transport" | "edge_device"
+                ) {
+                    result["edge_op"] = serde_json::json!(edge_op);
+                }
+                Ok(result)
             }
             "agentx_chrome_tools" | "agentx_builtin_family" => {
                 let engine = resolve_browser_engine(&self.store, &cmd.package_id, &install_root)
@@ -919,6 +946,26 @@ fn uuid_like() -> String {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!("{t:x}")
+}
+
+/// Map command id → edge operation token for AGPK_EDGE_OP (IoT/edge packages).
+fn normalize_edge_op(command_id: &str) -> String {
+    let id = command_id.to_ascii_lowercase();
+    if id.contains("acl.set") || id.ends_with(".acl_set") || id.contains("acl_set") {
+        "acl_set".into()
+    } else if id.contains("acl.get") || id.ends_with(".acl_get") || id.contains("acl_get") {
+        "acl_get".into()
+    } else if id.contains("subscribe") || id.contains("stream") {
+        "subscribe".into()
+    } else if id.contains("device.list") || id.ends_with(".list") || id.contains(".list") {
+        "list".into()
+    } else if id.contains("device.write") || id.contains("actuate") || id.contains(".write") {
+        "write".into()
+    } else if id.contains("device.read") || id.contains("telemetry") || id.contains(".read") {
+        "read".into()
+    } else {
+        "other".into()
+    }
 }
 
 /// Resolve headless Chromium binary from env, env.d, or install tree.

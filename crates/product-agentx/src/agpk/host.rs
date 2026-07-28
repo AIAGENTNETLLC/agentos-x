@@ -435,6 +435,10 @@ pub mod sdk {
             depends: vec![],
             conflicts: vec![],
             description: Some("AGPK package".into()),
+            package_kind: Some("core".into()),
+            capability_domain: Some("software".into()),
+            locale: Some(serde_json::json!({ "mode": "follow_system" })),
+            edge: None,
         }
     }
 }

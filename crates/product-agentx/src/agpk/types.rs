@@ -177,13 +177,19 @@ pub struct CliSpec {
     pub provides: Vec<String>,
 }
 
-/// Root `agpk.json` manifest (Spec §7.3).
+/// Root `agpk.json` manifest (Spec §7.3 + 2026-07-28 protocol: kind/locale/edge).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgpkManifest {
     pub agpk_version: String,
     pub id: String,
     pub name: String,
     pub version: String,
+    /// `core` | `ui` | `adapter` — omitted ⇒ core semantics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_kind: Option<String>,
+    /// `software` | `engine` | `desktop_control` | `iot_edge` | `security` | `packaging`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_domain: Option<String>,
     #[serde(default)]
     pub os: Vec<String>,
     #[serde(default)]
@@ -198,12 +204,19 @@ pub struct AgpkManifest {
     pub lifecycle: LifecycleSpec,
     #[serde(default)]
     pub cli: CliSpec,
+    /// String ids or `{package_id, version}` objects (ui packages).
     #[serde(default)]
-    pub depends: Vec<String>,
+    pub depends: Vec<serde_json::Value>,
     #[serde(default)]
     pub conflicts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Language contract: prefer `follow_system`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<serde_json::Value>,
+    /// IoT/edge package metadata (transports, gateway_required, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<serde_json::Value>,
 }
 
 fn default_source_class() -> String {
@@ -227,6 +240,14 @@ impl AgpkManifest {
             "preinstall" => AgpkSource::Preinstall,
             _ => AgpkSource::AgentPackage,
         }
+    }
+
+    pub fn package_kind_or_core(&self) -> &str {
+        self.package_kind.as_deref().unwrap_or("core")
+    }
+
+    pub fn is_iot_edge(&self) -> bool {
+        self.capability_domain.as_deref() == Some("iot_edge") || self.edge.is_some()
     }
 }
 

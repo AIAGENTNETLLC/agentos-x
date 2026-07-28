@@ -86,7 +86,47 @@ pub fn validate_package_dir(dir: &Path) -> Result<ValidateReport, AgpkError> {
         }
     }
 
-    // A0 C1: agent command face + usage guidance required for agent_package
+    // package_kind / locale (2026-07-28 protocol)
+    if let Some(ref m) = manifest {
+        let kind = m.package_kind_or_core();
+        match kind {
+            "core" | "ui" | "adapter" => {}
+            other => errors.push(format!(
+                "package_kind {other:?} not in {{core, ui, adapter}}"
+            )),
+        }
+        if kind == "ui" && m.depends.is_empty() {
+            errors.push(
+                "package_kind=ui requires non-empty depends (must depend on a core package)".into(),
+            );
+        }
+        if let Some(loc) = &m.locale {
+            let mode = loc.get("mode").and_then(|x| x.as_str()).unwrap_or("");
+            match mode {
+                "follow_system" | "package_fixed" | "agent_selectable" => {}
+                "" => warnings.push("locale.mode missing".into()),
+                other => errors.push(format!(
+                    "locale.mode {other:?} not in {{follow_system, package_fixed, agent_selectable}}"
+                )),
+            }
+            if mode == "package_fixed"
+                && loc
+                    .get("default")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.is_empty())
+                    .unwrap_or(true)
+            {
+                errors.push("locale.mode=package_fixed requires locale.default".into());
+            }
+        } else if m.source_class == "agent_package" {
+            warnings.push(
+                "locale missing — recommend locale.mode=follow_system (do not force OS LANG)"
+                    .into(),
+            );
+        }
+    }
+
+    // A0 C1 + IoT device_face: agent command face + usage guidance for agent_package
     if manifest
         .as_ref()
         .map(|m| m.source_class == "agent_package")
@@ -99,25 +139,130 @@ pub fn validate_package_dir(dir: &Path) -> Result<ValidateReport, AgpkError> {
             match fs::read_to_string(&ac) {
                 Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
                     Ok(v) => {
+                        const ALLOWED: &[&str] = &[
+                            "process",
+                            "script",
+                            "cli_scripts",
+                            "package_declared",
+                            "agentx_chrome_tools",
+                            "agentx_builtin_family",
+                            "agentx_edge_transport",
+                            "edge_device",
+                        ];
+                        const PROCESS_LIKE: &[&str] = &[
+                            "process",
+                            "script",
+                            "cli_scripts",
+                            "package_declared",
+                            "agentx_edge_transport",
+                            "edge_device",
+                        ];
+                        const EDGE: &[&str] = &["agentx_edge_transport", "edge_device"];
+                        let driver_kind = v
+                            .get("driver")
+                            .and_then(|d| d.get("kind"))
+                            .and_then(|k| k.as_str())
+                            .unwrap_or("process")
+                            .to_ascii_lowercase();
+                        if !ALLOWED.contains(&driver_kind.as_str()) {
+                            errors.push(format!(
+                                "driver.kind={driver_kind:?} not in allowed set"
+                            ));
+                        }
+                        let process_like = PROCESS_LIKE.contains(&driver_kind.as_str());
                         let cmds = v
                             .get("commands")
                             .and_then(|c| c.as_array())
                             .cloned()
                             .unwrap_or_default();
-                        let n = cmds
-                            .iter()
-                            .filter(|c| {
-                                c.get("id")
-                                    .and_then(|x| x.as_str())
-                                    .map(|s| !s.is_empty())
-                                    .unwrap_or(false)
-                                    || c.as_str().map(|s| !s.is_empty()).unwrap_or(false)
-                            })
-                            .count();
-                        if n == 0 {
+                        let mut ids = Vec::new();
+                        let mut missing_entry = Vec::new();
+                        for c in &cmds {
+                            if let Some(id) = c
+                                .get("id")
+                                .and_then(|x| x.as_str())
+                                .filter(|s| !s.is_empty())
+                            {
+                                ids.push(id.to_string());
+                                if process_like {
+                                    let entry_ok = c
+                                        .get("entry")
+                                        .and_then(|e| e.as_array())
+                                        .map(|a| {
+                                            !a.is_empty()
+                                                && a.iter().all(|x| {
+                                                    x.as_str()
+                                                        .map(|s| !s.is_empty())
+                                                        .unwrap_or(false)
+                                                })
+                                        })
+                                        .unwrap_or(false);
+                                    if !entry_ok {
+                                        missing_entry.push(id.to_string());
+                                    }
+                                }
+                            } else if let Some(id) = c.as_str().filter(|s| !s.is_empty()) {
+                                ids.push(id.to_string());
+                                if process_like {
+                                    missing_entry.push(id.to_string());
+                                }
+                            }
+                        }
+                        if ids.is_empty() {
                             errors.push(
                                 "agent-commands.json has no commands with non-empty id".into(),
                             );
+                        }
+                        if !missing_entry.is_empty() {
+                            errors.push(format!(
+                                "process/edge driver requires non-empty entry argv for: {}",
+                                missing_entry.join(", ")
+                            ));
+                        }
+                        let need_device = EDGE.contains(&driver_kind.as_str())
+                            || manifest.as_ref().map(|m| m.is_iot_edge()).unwrap_or(false)
+                            || v.get("device_face").is_some();
+                        if need_device {
+                            if v.get("device_face").is_none() {
+                                errors.push(
+                                    "iot/edge package requires device_face in agent-commands.json"
+                                        .into(),
+                                );
+                            } else {
+                                let access = v
+                                    .pointer("/device_face/access")
+                                    .cloned()
+                                    .unwrap_or(serde_json::json!({}));
+                                let read =
+                                    access.get("read").and_then(|x| x.as_bool()).unwrap_or(false);
+                                let write =
+                                    access.get("write").and_then(|x| x.as_bool()).unwrap_or(false);
+                                let acl =
+                                    access.get("acl").and_then(|x| x.as_bool()).unwrap_or(false);
+                                if !read && !write && !acl {
+                                    errors.push(
+                                        "device_face.access must enable read and/or write and/or acl"
+                                            .into(),
+                                    );
+                                }
+                                let joined = ids.join(" ").to_ascii_lowercase();
+                                if write
+                                    && !(joined.contains("write")
+                                        || joined.contains("actuate")
+                                        || joined.contains("set"))
+                                {
+                                    errors.push(
+                                        "device_face.access.write=true but no write-like command id"
+                                            .into(),
+                                    );
+                                }
+                                if acl && !joined.contains("acl") {
+                                    errors.push(
+                                        "device_face.access.acl=true but no acl-like command id"
+                                            .into(),
+                                    );
+                                }
+                            }
                         }
                     }
                     Err(e) => errors.push(format!("agent-commands.json invalid JSON: {e}")),
@@ -204,7 +349,14 @@ pub fn write_digests(dir: &Path) -> Result<(), AgpkError> {
     if agpk.is_file() {
         lines.push(format!("{}  agpk.json", sha256_file(&agpk)?));
     }
-    for name in ["INSTALL", "UNINSTALL", "surface.json"] {
+    for name in [
+        "INSTALL",
+        "UNINSTALL",
+        "surface.json",
+        "agent-commands.json",
+        "AGENT_CAPABILITIES.md",
+        "USAGE.md",
+    ] {
         let p = dir.join(name);
         if p.is_file() {
             lines.push(format!("{}  {name}", sha256_file(&p)?));
@@ -399,6 +551,26 @@ pub fn scaffold_sample(dir: &Path, id: &str, name: &str, version: &str, signed: 
         format!(
             "# Agent capabilities — {name}\n\nAfter install:\n1. `agpk.list_commands` / tool `agpk.list_commands`\n2. `agpk.invoke` with `{id}.run` or `{id}.status`\n\nHuman review via projection.* if needed.\n"
         ),
+    )
+    .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+    // locale default for new scaffolds
+    let mut manifest_val: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("agpk.json")).map_err(|e| {
+            AgpkError::new(AgpkErrorCode::Io, e.to_string())
+        })?)
+        .map_err(|e| AgpkError::new(AgpkErrorCode::InvalidPackage, e.to_string()))?;
+    if manifest_val.get("locale").is_none() {
+        manifest_val["locale"] = serde_json::json!({ "mode": "follow_system" });
+    }
+    if manifest_val.get("package_kind").is_none() {
+        manifest_val["package_kind"] = serde_json::json!("core");
+    }
+    if manifest_val.get("capability_domain").is_none() {
+        manifest_val["capability_domain"] = serde_json::json!("software");
+    }
+    fs::write(
+        dir.join("agpk.json"),
+        serde_json::to_string_pretty(&manifest_val).unwrap(),
     )
     .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
     if signed {

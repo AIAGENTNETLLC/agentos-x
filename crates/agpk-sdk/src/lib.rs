@@ -3,11 +3,11 @@
 //! Public build-time SDK for **AGPK** (Agent Package) and AHCP surface scaffolds.
 //!
 //! - Runtime install/uninstall lives in AgentOS X (`product-agentx::agpk`).
-//! - This crate is for **vendors and first-party packagers**: create packages that
-//!   the runtime can validate and install.
+//! - This crate enforces **C1–C4 packaging gates**: command face, usage guidance,
+//!   optional **IoT/edge `device_face`**, `package_kind`, `locale`.
 //!
-//! Spec: monorepo `delivery/AGPK_MATURE_OS_LIFECYCLE_PRODUCT_SPEC_2026-07-12.md`
-//! RFC: `delivery/RFC_AGPK_MATURE_OS_SOFTWARE_SYSTEM_2026-07-12.md`
+//! Spec: monorepo `delivery/SPEC_AGPK_协议完善_C1C4与IoT边缘接入_2026-07-28.md`
+//! Product: monorepo `delivery/AGPK_AGENT优先与官方包标准_2026-07-13.md`
 //!
 //! ## Quick start
 //!
@@ -22,6 +22,8 @@
 //!     version: "1.0.0".into(),
 //!     signed: false,
 //!     vendor_name: "Vendor".into(),
+//!     capability_domain: "software".into(),
+//!     package_kind: "core".into(),
 //! }).unwrap();
 //! pack_package(dir).unwrap();
 //! let report = validate_package(dir).unwrap();
@@ -35,11 +37,13 @@ mod surface;
 mod types;
 
 pub use error::{AgpkSdkError, Result};
-pub use pack::{pack_package, validate_package, write_digests, ValidateReport};
+pub use pack::{pack_package, validate_package, write_digests, ValidateReport, REQUIRED_FILES};
 pub use scaffold::{scaffold_package, ScaffoldOpts};
 pub use surface::{surface_skeleton, write_surface_scaffold};
 pub use types::{
-    AgpkManifest, AgpkVendor, AhcpMeta, CliSpec, LifecycleEntry, LifecycleSpec, AGPK_FORMAT_VERSION,
+    AgpkManifest, AgpkVendor, AhcpMeta, CliSpec, DependEntry, EdgePackageMeta, LifecycleEntry,
+    LifecycleSpec, LocaleSpec, ALLOWED_DRIVER_KINDS, EDGE_DRIVERS, PROCESS_LIKE_DRIVERS,
+    AGPK_FORMAT_VERSION,
 };
 
 /// SDK library version (semver of this crate).
