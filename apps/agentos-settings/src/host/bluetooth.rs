@@ -72,8 +72,8 @@ pub fn parse_bluetoothctl_connected(stdout: &str) -> Option<bool> {
 }
 
 /// Parse `rfkill list bluetooth` Soft blocked (shipped).
+/// Soft blocked: no  => adapter not soft-blocked (treat as powered/on path open).
 pub fn parse_rfkill_bluetooth_unblocked(stdout: &str) -> Option<bool> {
-    // Soft blocked: no  => powered path open
     let mut soft = None;
     for line in stdout.lines() {
         let t = line.trim().to_ascii_lowercase();
@@ -94,50 +94,159 @@ pub fn bluetooth_summary(powered: Option<bool>, devices: &[BtDevice]) -> String 
     format!("{p} · 已配对 {} · 已连接 {conn}", devices.len())
 }
 
+/// Pure: turn bluetoothctl show output into a probe result (shipped).
+/// Requires a known Powered: yes/no — empty/failed show must not become Ok(powered=None).
+pub fn interpret_bluetoothctl_probe(
+    show_stdout: &str,
+    show_stderr: &str,
+    show_exit: i32,
+    devices_stdout: &str,
+) -> Result<BluetoothState, HostError> {
+    let combined = if show_stdout.trim().is_empty() {
+        show_stderr
+    } else {
+        show_stdout
+    };
+    // Hard failure: non-zero and no usable controller text
+    let (powered, discoverable) = parse_bluetoothctl_show(combined);
+    if powered.is_none() {
+        let hint = if !show_stderr.trim().is_empty() {
+            show_stderr.trim()
+        } else if !show_stdout.trim().is_empty() {
+            show_stdout.trim()
+        } else if show_exit != 0 {
+            return Err(HostError::new(format!(
+                "bluetoothctl show 失败（退出码 {show_exit}）— 无可用蓝牙控制器"
+            )));
+        } else {
+            return Err(HostError::new(
+                "bluetoothctl show 未返回 Powered 状态 — 无可用蓝牙控制器（非占位）",
+            ));
+        };
+        return Err(HostError::new(format!(
+            "无法读取蓝牙电源状态：{hint}"
+        )));
+    }
+    let devices = parse_bluetoothctl_devices(devices_stdout);
+    let summary = bluetooth_summary(powered, &devices);
+    Ok(BluetoothState {
+        backend: "BlueZ/bluetoothctl".into(),
+        powered,
+        discoverable,
+        devices,
+        summary,
+    })
+}
+
+/// Pure: rfkill list → state; empty / no Soft blocked = error (shipped).
+pub fn interpret_rfkill_probe(stdout: &str) -> Result<BluetoothState, HostError> {
+    if stdout.trim().is_empty() {
+        return Err(HostError::new(
+            "未检测到蓝牙适配器（rfkill 无 bluetooth 设备）",
+        ));
+    }
+    let powered = parse_rfkill_bluetooth_unblocked(stdout);
+    if powered.is_none() {
+        return Err(HostError::new(
+            "rfkill 输出无法解析 Soft blocked — 无法确定蓝牙电源状态",
+        ));
+    }
+    Ok(BluetoothState {
+        backend: "rfkill".into(),
+        powered,
+        discoverable: None,
+        devices: vec![],
+        summary: bluetooth_summary(powered, &[]),
+    })
+}
+
+/// Pure post-command verify for bluetoothctl power (shipped).
+/// Does **not** accept Ok when Powered does not match `want_on`.
+pub fn verify_bluetoothctl_power_result(
+    want_on: bool,
+    power_exit: i32,
+    power_stdout: &str,
+    power_stderr: &str,
+    show_after: &str,
+) -> Result<(), HostError> {
+    let (powered, _) = parse_bluetoothctl_show(show_after);
+    match powered {
+        Some(actual) if actual == want_on => Ok(()),
+        Some(actual) => {
+            let detail = first_nonempty(&[power_stderr, power_stdout, show_after]);
+            Err(HostError::new(format!(
+                "蓝牙电源未变为 {}（当前 {}，power 退出码 {power_exit}）{}",
+                if want_on { "开" } else { "关" },
+                if actual { "开" } else { "关" },
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!("：{detail}")
+                }
+            )))
+        }
+        None => {
+            // No Powered line after command — never fake success
+            let detail = first_nonempty(&[power_stderr, power_stdout, show_after]);
+            Err(HostError::new(format!(
+                "切换蓝牙后无法确认 Powered 状态（power 退出码 {power_exit}）{}",
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!("：{detail}")
+                }
+            )))
+        }
+    }
+}
+
+/// Pure post-command verify for rfkill block/unblock (shipped).
+pub fn verify_rfkill_power_result(want_on: bool, rfkill_list_after: &str) -> Result<(), HostError> {
+    let powered = parse_rfkill_bluetooth_unblocked(rfkill_list_after);
+    match powered {
+        Some(actual) if actual == want_on => Ok(()),
+        Some(actual) => Err(HostError::new(format!(
+            "rfkill 后蓝牙状态不符：期望 {}，实际 {}",
+            if want_on { "开" } else { "关" },
+            if actual { "开" } else { "关" }
+        ))),
+        None => Err(HostError::new(
+            "rfkill 后无法解析 Soft blocked — 拒绝报告成功",
+        )),
+    }
+}
+
+fn first_nonempty(parts: &[&str]) -> String {
+    for p in parts {
+        let t = p.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    String::new()
+}
+
 pub fn probe_bluetooth() -> Result<BluetoothState, HostError> {
     if which("bluetoothctl").is_some() {
-        let show = run_cmd_loose("bluetoothctl", &["show"])
-            .map(|(_, o, e)| if o.trim().is_empty() { e } else { o })
-            .unwrap_or_default();
-        let (powered, discoverable) = parse_bluetoothctl_show(&show);
+        let (code, out, err) = run_cmd_loose("bluetoothctl", &["show"])?;
         let dev_out = run_cmd_loose("bluetoothctl", &["devices"])
             .map(|(_, o, _)| o)
             .unwrap_or_default();
-        let mut devices = parse_bluetoothctl_devices(&dev_out);
-        // mark connected for first few (avoid long hangs)
-        for d in devices.iter_mut().take(8) {
+        let mut st = interpret_bluetoothctl_probe(&out, &err, code, &dev_out)?;
+        // enrich connected flags (best-effort; does not invent powered)
+        for d in st.devices.iter_mut().take(8) {
             if let Ok((_, info, _)) = run_cmd_loose("bluetoothctl", &["info", &d.address]) {
                 if let Some(c) = parse_bluetoothctl_connected(&info) {
                     d.connected = c;
                 }
             }
         }
-        let summary = bluetooth_summary(powered, &devices);
-        return Ok(BluetoothState {
-            backend: "BlueZ/bluetoothctl".into(),
-            powered,
-            discoverable,
-            devices,
-            summary,
-        });
+        st.summary = bluetooth_summary(st.powered, &st.devices);
+        return Ok(st);
     }
     if which("rfkill").is_some() {
-        let out = run_cmd_loose("rfkill", &["list", "bluetooth"])
-            .map(|(_, o, _)| o)
-            .unwrap_or_default();
-        if out.trim().is_empty() {
-            return Err(HostError::new(
-                "未检测到蓝牙适配器（rfkill 无 bluetooth 设备）",
-            ));
-        }
-        let powered = parse_rfkill_bluetooth_unblocked(&out);
-        return Ok(BluetoothState {
-            backend: "rfkill".into(),
-            powered,
-            discoverable: None,
-            devices: vec![],
-            summary: bluetooth_summary(powered, &[]),
-        });
+        let (_, out, _) = run_cmd_loose("rfkill", &["list", "bluetooth"])?;
+        return interpret_rfkill_probe(&out);
     }
     Err(HostError::new(
         "蓝牙后端不可用（无 bluetoothctl/rfkill）— 非占位：主机无 BlueZ 工具",
@@ -147,14 +256,18 @@ pub fn probe_bluetooth() -> Result<BluetoothState, HostError> {
 pub fn set_bluetooth_powered(on: bool) -> Result<(), HostError> {
     if which("bluetoothctl").is_some() {
         let arg = if on { "on" } else { "off" };
-        // bluetoothctl power on/off often returns non-zero if already set — use loose then verify
-        let _ = run_cmd_loose("bluetoothctl", &["power", arg])?;
-        return Ok(());
+        let (code, pout, perr) = run_cmd_loose("bluetoothctl", &["power", arg])?;
+        // Always re-probe show; success only if Powered matches
+        let (_, show, show_err) = run_cmd_loose("bluetoothctl", &["show"])?;
+        let show_combined = if show.trim().is_empty() { show_err } else { show };
+        return verify_bluetoothctl_power_result(on, code, &pout, &perr, &show_combined);
     }
     if which("rfkill").is_some() {
         let sub = if on { "unblock" } else { "block" };
+        // rfkill block/unblock must succeed (strict)
         let _ = run_cmd("rfkill", &[sub, "bluetooth"])?;
-        return Ok(());
+        let (_, list, _) = run_cmd_loose("rfkill", &["list", "bluetooth"])?;
+        return verify_rfkill_power_result(on, &list);
     }
     Err(HostError::new("无法切换蓝牙电源：缺少 bluetoothctl/rfkill"))
 }
@@ -192,5 +305,86 @@ Controller AA:BB:CC:DD:EE:FF (public)
         assert_eq!(parse_rfkill_bluetooth_unblocked(raw), Some(true));
         let blocked = "Soft blocked: yes\nHard blocked: no\n";
         assert_eq!(parse_rfkill_bluetooth_unblocked(blocked), Some(false));
+    }
+
+    #[test]
+    fn probe_empty_show_is_error_not_ok_none() {
+        // shipped interpret path — would have been Ok(powered=None) before fix
+        let err = interpret_bluetoothctl_probe("", "", 0, "").unwrap_err();
+        assert!(
+            err.message.contains("Powered") || err.message.contains("控制器"),
+            "msg={}",
+            err.message
+        );
+        let err2 = interpret_bluetoothctl_probe("", "No default controller available", 1, "")
+            .unwrap_err();
+        assert!(
+            err2.message.contains("No default") || err2.message.contains("无法读取"),
+            "msg={}",
+            err2.message
+        );
+        // show without Powered line
+        let err3 = interpret_bluetoothctl_probe("Controller AA:BB\nName: x\n", "", 0, "")
+            .unwrap_err();
+        assert!(!err3.message.is_empty());
+    }
+
+    #[test]
+    fn probe_show_with_powered_ok() {
+        let show = "Controller AA:BB\nPowered: no\nDiscoverable: no\n";
+        let st = interpret_bluetoothctl_probe(show, "", 0, "Device 11:22:33:44:55:66 Buds\n")
+            .expect("ok");
+        assert_eq!(st.powered, Some(false));
+        assert_eq!(st.devices.len(), 1);
+        assert!(st.summary.contains("蓝牙 关"));
+    }
+
+    #[test]
+    fn set_power_verify_rejects_mismatch_and_unknown() {
+        // want on, still off after command → Err (would have been Ok before)
+        let e = verify_bluetoothctl_power_result(
+            true,
+            0,
+            "",
+            "",
+            "Controller X\nPowered: no\n",
+        )
+        .unwrap_err();
+        assert!(e.message.contains("未变为") || e.message.contains("开"), "msg={}", e.message);
+
+        // non-zero exit + still off
+        let e2 = verify_bluetoothctl_power_result(
+            true,
+            1,
+            "",
+            "Failed to set power on: org.bluez.Error.Failed",
+            "Powered: no\n",
+        )
+        .unwrap_err();
+        assert!(e2.message.contains("Failed") || e2.message.contains("未变为"));
+
+        // no Powered line after — never Ok
+        let e3 = verify_bluetoothctl_power_result(true, 1, "", "org.bluez.Error.Failed", "")
+            .unwrap_err();
+        assert!(
+            e3.message.contains("无法确认") || e3.message.contains("Powered"),
+            "msg={}",
+            e3.message
+        );
+
+        // success only when matches
+        verify_bluetoothctl_power_result(true, 0, "", "", "Powered: yes\n").expect("ok on");
+        verify_bluetoothctl_power_result(false, 0, "", "", "Powered: no\n").expect("ok off");
+    }
+
+    #[test]
+    fn rfkill_verify_and_probe_honesty() {
+        assert!(interpret_rfkill_probe("").is_err());
+        assert!(interpret_rfkill_probe("0: hci0: Bluetooth\n").is_err()); // no soft blocked
+        let st = interpret_rfkill_probe("0: hci0: Bluetooth\n\tSoft blocked: no\n").unwrap();
+        assert_eq!(st.powered, Some(true));
+        verify_rfkill_power_result(true, "Soft blocked: no\n").unwrap();
+        assert!(verify_rfkill_power_result(true, "Soft blocked: yes\n").is_err());
+        assert!(verify_rfkill_power_result(false, "Soft blocked: no\n").is_err());
     }
 }

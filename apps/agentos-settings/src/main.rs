@@ -584,16 +584,25 @@ impl SettingsApp {
                 ui.label(egui::RichText::new(&st.summary).strong());
                 ui.label(format!("后端：{}", st.backend));
                 ui.add_space(8.0);
-                if let Some(p) = st.powered {
-                    let label = if p { "关闭蓝牙" } else { "打开蓝牙" };
-                    if ui.button(label).clicked() {
-                        match set_bluetooth_powered(!p) {
-                            Ok(()) => {
-                                self.panels.action_msg = format!("蓝牙电源 → {}", !p);
-                                self.refresh_page();
+                match st.powered {
+                    Some(p) => {
+                        let label = if p { "关闭蓝牙" } else { "打开蓝牙" };
+                        if ui.button(label).clicked() {
+                            match set_bluetooth_powered(!p) {
+                                Ok(()) => {
+                                    self.panels.action_msg = format!("蓝牙电源 → {}", !p);
+                                    self.refresh_page();
+                                }
+                                Err(e) => self.panels.action_msg = e.message,
                             }
-                            Err(e) => self.panels.action_msg = e.message,
                         }
+                    }
+                    None => {
+                        // Should not happen after probe honesty fix; still refuse fake controls
+                        self.show_err(
+                            ui,
+                            "蓝牙电源状态未知，无法提供开关（后端未返回 Powered）",
+                        );
                     }
                 }
                 ui.add_space(8.0);
