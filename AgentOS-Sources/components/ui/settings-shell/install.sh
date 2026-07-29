@@ -36,8 +36,10 @@ normalize_panel_categories_file() {
   fi
   case "$panel" in
     agentos)
-      # 系统更新：System hub（与电源/显示同组；Personalization 易被用户当「没了」）
-      cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;'
+      # 系统更新：必须 PersonalizationSettings。
+      # GNOME 46 把 SystemSettings 面板重映射进 System hub（last-panel=system），
+      # 侧栏「系统更新」消失且 agentos UI 打不开。Personalization = 独立侧栏项 + OTA 面板。
+      cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;'
       ;;
     background|applications|notifications|search|multitasking|ubuntu|color)
       cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;'
