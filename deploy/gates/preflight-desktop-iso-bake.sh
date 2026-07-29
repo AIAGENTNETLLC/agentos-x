@@ -491,29 +491,37 @@ else
   fi
 fi
 
-# ── P6 · IM Linux ELF ─────────────────────────────────────────────────────
-echo "--- P6 IM desktop binary ---"
+# ── P6 · IM 产品二进制同源（ELF + 非毒包 + operator-bearer 指纹 · fail-closed）──
+# 事故 2026-07-20→30：仅查「有 Linux ELF」→ 7/20 旧 preinstall 假绿 · 登录卡墙
+echo "--- P6 IM desktop binary (provenance) ---"
 _IM="${IM_DESKTOP_APP_BINARY:-}"
 if [ -z "$_IM" ]; then
   for cand in \
+    "/srv/agentnet-data/src/project/产品线/IM产品/代码/clients/linux-desktop/target/release/agentnet-im-app" \
+    "${MONOREPO_IM_APP:-}" \
+    "/srv/agentnet-data/ws/agent-build/im-linux-desktop-target/release/agentnet-im-app" \
     "/srv/agentnet-data/ws/agentos-x/target/release/agentnet-im-app" \
     "$BUILD_DIR/target/release/agentnet-im-app" \
     "$SELF_DIR/../desktop-preinstall/usr/bin/agentnet-im-app"
   do
-    [ -x "$cand" ] && _IM="$cand" && break
+    [ -n "$cand" ] && [ -x "$cand" ] && _IM="$cand" && break
   done
 fi
-if [ -x "$_IM" ]; then
-  if command -v file >/dev/null 2>&1 && file -b "$_IM" 2>/dev/null | grep -qi 'Mach-O'; then
-    bad "IM binary is Mach-O (macOS): $_IM — rebuild Linux x86_64"
-  elif command -v file >/dev/null 2>&1 && file -b "$_IM" 2>/dev/null | grep -qi 'ELF'; then
-    ok "IM Linux ELF: $_IM"
-  else
-    warn "IM binary present but file(1) unclear: $_IM"
-    ok "IM path exists: $_IM"
-  fi
+_IM_ASSERT="$GATES_DIR/assert-im-desktop-binary.sh"
+if [ ! -x "$_IM_ASSERT" ] && [ -f "$_IM_ASSERT" ]; then
+  chmod +x "$_IM_ASSERT" 2>/dev/null || true
+fi
+if [ ! -f "$_IM_ASSERT" ]; then
+  bad "assert-im-desktop-binary.sh missing: $_IM_ASSERT"
+elif [ -z "$_IM" ] || [ ! -x "$_IM" ]; then
+  bad "agentnet-im-app missing (Desktop hard requirement) — build monorepo tip on Yu and export IM_DESKTOP_APP_BINARY"
 else
-  bad "agentnet-im-app missing (Desktop hard requirement)"
+  if bash "$_IM_ASSERT" "$_IM"; then
+    ok "IM provenance PASS: $_IM"
+    export IM_DESKTOP_APP_BINARY="$_IM"
+  else
+    bad "IM provenance FAIL: $_IM — rebuild monorepo ≥32827014f (operator_session Bearer); ban stale preinstall md5 36a8a37c…"
+  fi
 fi
 
 # ── P7 · control-center ───────────────────────────────────────────────────

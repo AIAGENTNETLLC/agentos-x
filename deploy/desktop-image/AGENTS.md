@@ -52,7 +52,7 @@ Grok 必须先明确列出并核验：
 
 1. kent 对本次 `ISO_VER` 的明确批准，以及 Desktop/Server variant。
 2. agentos-x 绝对路径、HEAD SHA、branch、`status --porcelain`、remote URL（**含 in-tree Sources**；无独立 Sources SHA）。
-3. FULL `agentx` / `agentx-api` 二进制，以及 UI、IM、控制中心输入；禁 lite、mock、占位产物。
+3. FULL `agentx` / `agentx-api` 二进制，以及 UI、**IM（`assert-im-desktop-binary` 同源 PASS · 禁旧 preinstall md5 `36a8a37c…`）**、控制中心输入；禁 lite、mock、占位产物。
 4. 宇已加载 `/etc/profile.d/agentnet-dev.sh`，构建位于 `/srv/agentnet-data/dev` 与 `/srv/agentnet-data/src`，宿主依赖和 PGvector 已通过。
 5. `WORK_DIR=/srv/agentnet-data/iso-bake/work/desktop`、`ISO_OUT=/srv/agentnet-data/iso-bake/out/...iso`、日志 `…/logs/`；足够磁盘、无冲突 `.partial`，并由 flock 串行化。
 6. 共享 A+C apt 池 `/srv/agentnet-data/dev/caches/apt/{archives,offline-pool}` 已 seed，记录两池 deb 数量；默认 `AGENTOS_APT_CLEAN_ARCHIVES=0`。`WORK_DIR/rootfs` 会被清理，不得冒充缓存。

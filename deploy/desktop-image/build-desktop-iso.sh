@@ -77,16 +77,20 @@ fi
 AGENTX_BINARY="${AGENTX_BINARY:-$BUILD_DIR/target/release/agentx}"
 AGENTX_API_BINARY="${AGENTX_API_BINARY:-$BUILD_DIR/target/release/agentx-api}"
 OFFICE_SUITE_API_BINARY="${OFFICE_SUITE_API_BINARY:-$BUILD_DIR/target/release/office-suite-api}"
-# IM full client: prefer monorepo linux-desktop release (Yu x86_64), then BUILD_DIR, then preinstall stage
+# IM full client: prefer monorepo tip release (Yu x86_64 data disk), then BUILD_DIR, then preinstall+SOURCE
+# Provenance gate: deploy/gates/assert-im-desktop-binary.sh (ban stale preinstall 36a8a37c…)
 IM_DESKTOP_APP_BINARY="${IM_DESKTOP_APP_BINARY:-}"
 if [ -z "$IM_DESKTOP_APP_BINARY" ]; then
   for cand in \
+    "/srv/agentnet-data/src/project/产品线/IM产品/代码/clients/linux-desktop/target/release/agentnet-im-app" \
+    "${MONOREPO_IM_APP:-}" \
+    "/srv/agentnet-data/ws/agent-build/im-linux-desktop-target/release/agentnet-im-app" \
     "$BUILD_DIR/target/release/agentnet-im-app" \
-    "${MONOREPO_IM_APP:-/home/agentnet/project/产品线/IM产品/代码/clients/linux-desktop/target/release/agentnet-im-app}" \
+    "/home/agentnet/project/产品线/IM产品/代码/clients/linux-desktop/target/release/agentnet-im-app" \
     "/Users/kentlee/project/产品线/IM产品/代码/clients/linux-desktop/target/release/agentnet-im-app" \
     "$SELF_DIR/../desktop-preinstall/usr/bin/agentnet-im-app"
   do
-    if [ -x "$cand" ]; then IM_DESKTOP_APP_BINARY="$cand"; break; fi
+    if [ -n "$cand" ] && [ -x "$cand" ]; then IM_DESKTOP_APP_BINARY="$cand"; break; fi
   done
 fi
 DESKTOP_PREINSTALL_DIR="${DESKTOP_PREINSTALL_DIR:-$SELF_DIR/../desktop-preinstall}"
@@ -772,18 +776,36 @@ sudo ln -sf ../agentos-data-mount.service \
 
 echo "  [3data] agentos-data-mount.service 已烤入（auto-detect / fstab no-op）"
 
-echo "=== [3im] IM Desktop（硬需求 · 无 stub）==="
+echo "=== [3im] IM Desktop（硬需求 · 无 stub · 同源 provenance）==="
 if [ ! -x "$IM_DESKTOP_APP_BINARY" ] && [ -x "$DESKTOP_PREINSTALL_DIR/usr/bin/agentnet-im-app" ]; then
   IM_DESKTOP_APP_BINARY="$DESKTOP_PREINSTALL_DIR/usr/bin/agentnet-im-app"
 fi
-# Reject Mach-O (macOS) staged into Linux ISO
-if [ -x "$IM_DESKTOP_APP_BINARY" ] && command -v file >/dev/null 2>&1; then
-  if file -b "$IM_DESKTOP_APP_BINARY" 2>/dev/null | grep -qi 'Mach-O'; then
-    echo "ERR: IM binary is Mach-O (macOS) — rebuild on Yu linux x86_64: $IM_DESKTOP_APP_BINARY" >&2
-    IM_DESKTOP_APP_BINARY=""
-  fi
+_IM_ASSERT="${SELF_DIR}/../gates/assert-im-desktop-binary.sh"
+if [ ! -f "$_IM_ASSERT" ]; then
+  echo "ERR: missing $_IM_ASSERT" >&2
+  exit 1
 fi
-if [ -x "$IM_DESKTOP_APP_BINARY" ] && [ -x "$DESKTOP_PREINSTALL_DIR/install-im-desktop.sh" ]; then
+if [ ! -x "$IM_DESKTOP_APP_BINARY" ]; then
+  echo "ERR: agentnet-im-app missing — build monorepo tip on Yu data disk:" >&2
+  echo "  source /etc/profile.d/agentnet-dev.sh" >&2
+  echo "  cd /srv/agentnet-data/src/project/产品线/IM产品/代码/clients/linux-desktop" >&2
+  echo "  cargo build --release -p im-desktop-app" >&2
+  echo "  export IM_DESKTOP_APP_BINARY=\$PWD/target/release/agentnet-im-app" >&2
+  exit 1
+fi
+# fail-closed: ELF + ban known-stale md5 36a8a37c… + has_bearer (operator_session Bearer)
+if ! bash "$_IM_ASSERT" --print-meta "$IM_DESKTOP_APP_BINARY" | tee /tmp/agentos-im-assert-meta.$$; then
+  echo "ERR: [3im] IM provenance FAIL — refuse bake (stale preinstall or pre-operator-bearer binary)" >&2
+  rm -f /tmp/agentos-im-assert-meta.$$
+  exit 1
+fi
+# shellcheck disable=SC1090
+IM_APP_SHA256=$(grep -E '^IM_APP_SHA256=' /tmp/agentos-im-assert-meta.$$ | head -1 | cut -d= -f2- || true)
+IM_APP_MD5=$(grep -E '^IM_APP_MD5=' /tmp/agentos-im-assert-meta.$$ | head -1 | cut -d= -f2- || true)
+IM_APP_MONOREPO_SHA=$(grep -E '^IM_APP_MONOREPO_SHA=' /tmp/agentos-im-assert-meta.$$ | head -1 | cut -d= -f2- || true)
+rm -f /tmp/agentos-im-assert-meta.$$
+export IM_DESKTOP_APP_BINARY IM_APP_SHA256 IM_APP_MD5 IM_APP_MONOREPO_SHA
+if [ -x "$DESKTOP_PREINSTALL_DIR/install-im-desktop.sh" ]; then
   sudo bash "$DESKTOP_PREINSTALL_DIR/install-im-desktop.sh" "$WORK_DIR/rootfs" "$IM_DESKTOP_APP_BINARY"
   # Ensure launcher wrapper is latest (raise on re-click)
   if [ -f "$DESKTOP_PREINSTALL_DIR/usr/bin/agentnet-im" ]; then
@@ -791,9 +813,12 @@ if [ -x "$IM_DESKTOP_APP_BINARY" ] && [ -x "$DESKTOP_PREINSTALL_DIR/install-im-d
       "$WORK_DIR/rootfs/usr/bin/agentnet-im"
   fi
 else
-  echo "ERR: agentnet-im-app missing — build on Yu:" >&2
-  echo "  cd 产品线/IM产品/代码/clients/linux-desktop && cargo build --release -p im-desktop-app" >&2
-  echo "  export IM_DESKTOP_APP_BINARY=.../target/release/agentnet-im-app" >&2
+  echo "ERR: install-im-desktop.sh missing under desktop-preinstall" >&2
+  exit 1
+fi
+# Re-assert on installed rootfs binary (no swap after gate)
+if ! bash "$_IM_ASSERT" "$WORK_DIR/rootfs/usr/bin/agentnet-im-app"; then
+  echo "ERR: [3im] rootfs agentnet-im-app failed provenance after install" >&2
   exit 1
 fi
 # wmctrl for raise-on-dock-click (IM + others)
@@ -2706,13 +2731,31 @@ else
   printf '  [MISS] browser binary (firefox/chromium/epiphany)\n'
   CHECK_OK=0
 fi
-# IM must be ELF not shell stub
+# IM: ELF + provenance (operator-bearer · ban stale preinstall)
 if sudo test -x "$ROOTFS/usr/bin/agentnet-im-app"; then
   if sudo file -b "$ROOTFS/usr/bin/agentnet-im-app" 2>/dev/null | grep -qiE 'ELF|executable'; then
     printf '  [OK]   agentnet-im-app is binary\n'
   else
     printf '  [MISS] agentnet-im-app not a real binary\n'
     CHECK_OK=0
+  fi
+  _im_assert_sc="${SELF_DIR}/../gates/assert-im-desktop-binary.sh"
+  if [ -f "$_im_assert_sc" ]; then
+    # copy out of rootfs for host assert (rootfs may be unreadable tools)
+    _im_tmp=$(mktemp)
+    if sudo cat "$ROOTFS/usr/bin/agentnet-im-app" >"$_im_tmp" 2>/dev/null; then
+      chmod +x "$_im_tmp" 2>/dev/null || true
+      if bash "$_im_assert_sc" "$_im_tmp"; then
+        printf '  [OK]   agentnet-im-app provenance (has_bearer · not known-stale)\n'
+      else
+        printf '  [MISS] agentnet-im-app provenance FAIL (stale or pre-operator-bearer)\n'
+        CHECK_OK=0
+      fi
+    else
+      printf '  [MISS] cannot read rootfs agentnet-im-app for provenance\n'
+      CHECK_OK=0
+    fi
+    rm -f "$_im_tmp"
   fi
 fi
 if sudo grep -q 'ota-2026-06' "$ROOTFS/etc/agentx/ota/pubkeys.ed25519" 2>/dev/null \
@@ -2824,6 +2867,14 @@ _shafile="${ISO_OUT}.sha256"
   echo "ota_package_not_reapplied=1"
   echo "git_pin=$(cd "${BUILD_DIR:-$SELF_DIR/../..}" 2>/dev/null && git rev-parse HEAD 2>/dev/null || echo unknown)"
   echo "self_check=PASS"
+  # IM product binary provenance (P6 / [3im] · ban anonymous stale preinstall)
+  echo "im_app_path=${IM_DESKTOP_APP_BINARY:-}"
+  echo "im_app_sha256=${IM_APP_SHA256:-}"
+  echo "im_app_md5=${IM_APP_MD5:-}"
+  echo "im_app_monorepo_sha=${IM_APP_MONOREPO_SHA:-}"
+  if [ -x "${WORK_DIR:-}/rootfs/usr/bin/agentnet-im-app" ] && command -v sha256sum >/dev/null 2>&1; then
+    echo "im_rootfs_sha256=$(sha256sum "$WORK_DIR/rootfs/usr/bin/agentnet-im-app" | awk '{print $1}')"
+  fi
 } | tee "$_receipt"
 printf '%s  %s\n' "$_h1" "$(basename "$ISO_OUT")" | tee "$_shafile"
 if ! (cd "$(dirname "$ISO_OUT")" && sha256sum -c "$(basename "$_shafile")"); then

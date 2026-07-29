@@ -316,11 +316,14 @@ if [ -f "$SU_PANEL" ]; then
   install -m 644 "$SU_PANEL" "$STAGE/tip-vertical/share/applications/gnome-agentos-panel.desktop"
 fi
 echo "OK: tip-vertical system-update-entry staged"
-# IM binary (required for tip full vertical)
+# IM binary (required for tip full vertical) — provenance fail-closed (operator Bearer)
 IM_INCLUDED=0
-IM_BIN="${AGENTNET_IM_APP_BIN:-}"
+IM_BIN="${AGENTNET_IM_APP_BIN:-${IM_DESKTOP_APP_BINARY:-}}"
 if [ -z "$IM_BIN" ] || [ ! -x "$IM_BIN" ]; then
   for _im in \
+    "/srv/agentnet-data/src/project/产品线/IM产品/代码/clients/linux-desktop/target/release/agentnet-im-app" \
+    "/srv/agentnet-data/dev/caches/cargo-target/im-linux-desktop/release/agentnet-im-app" \
+    "/srv/agentnet-data/dev/target/full/agentnet-im-app" \
     "/srv/agentnet-data/ws/agentos-x/target/release/agentnet-im-app" \
     "/srv/agentnet-data/ws/agent-build/im-linux-desktop-target/release/agentnet-im-app" \
     "$AX_ROOT/../desktop-preinstall/usr/bin/agentnet-im-app" \
@@ -329,11 +332,21 @@ if [ -z "$IM_BIN" ] || [ ! -x "$IM_BIN" ]; then
     if [ -x "$_im" ]; then IM_BIN="$_im"; break; fi
   done
 fi
+_IM_ASSERT="$SELF/../gates/assert-im-desktop-binary.sh"
 if [ -n "${IM_BIN:-}" ] && [ -x "$IM_BIN" ]; then
+  if [ -f "$_IM_ASSERT" ]; then
+    if ! bash "$_IM_ASSERT" "$IM_BIN"; then
+      echo "ERR: IM binary provenance FAIL (stale preinstall or pre-operator-bearer) — rebuild monorepo tip IM" >&2
+      exit 1
+    fi
+  else
+    echo "ERR: missing $_IM_ASSERT" >&2
+    exit 1
+  fi
   install -m 755 "$IM_BIN" "$STAGE/tip-vertical/usr/bin/agentnet-im-app"
   install -m 755 "$IM_BIN" "$STAGE/tip-vertical/bin/agentnet-im-app"
   IM_INCLUDED=1
-  echo "OK: tip-vertical IM binary staged ($(stat -c%s "$IM_BIN" 2>/dev/null || echo ?))"
+  echo "OK: tip-vertical IM binary staged ($(stat -c%s "$IM_BIN" 2>/dev/null || echo ?)) path=$IM_BIN"
 else
   echo "ERR: tip full vertical requires agentnet-im-app (set AGENTNET_IM_APP_BIN=)" >&2
   exit 1
