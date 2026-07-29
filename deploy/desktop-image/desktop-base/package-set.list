@@ -46,7 +46,7 @@ gnome-session
 # 产品默认会话 = agentos-x（AccountsService Session=agentos-x · 见 src/accountsservice/）
 ubuntu-session
 gnome-settings-daemon
-# stock settings panels + data（产品入口 agentos-settings；fork 不完整时回退 stock）
+# stock settings libs remain for base OS; product Settings entry = native agentos-settings only (no CC remodel path)
 gnome-control-center
 gnome-control-center-data
 dbus-user-session

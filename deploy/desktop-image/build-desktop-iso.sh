@@ -1023,55 +1023,77 @@ fi
 # 标记给 wrapper / 自检
 echo "$_CC_PANELS_OK" | sudo tee "$WORK_DIR/rootfs/etc/agentos-x/cc-fork-panels.ok" >/dev/null
 
-# agentos-settings：canonical launcher（禁 set -e 探 panel；缺 GNOME 桌面名时强补）
-# 真源：deploy/desktop-image/settings-launcher/ — 禁止再在此处 heredoc 复制一份
+# agentos-settings：原生设置入口（2026-07-30 · 非 Ubuntu CC 产品路径）
+# 真源：deploy/desktop-image/settings-launcher/ + apps/agentos-settings
 _SETTINGS_LAUNCHER_DIR="$SELF_DIR/settings-launcher"
 if [ ! -x "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" ]; then
   echo "ERR: missing $_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" >&2
   exit 1
 fi
+# Resolve native settings ELF (required for product path)
+_SETTINGS_ELF="${AGENTOS_SETTINGS_BIN:-}"
+if [ -z "$_SETTINGS_ELF" ] || [ ! -x "$_SETTINGS_ELF" ]; then
+  for _cand in \
+    "$BUILD_DIR/target/release/agentos-settings" \
+    "/srv/agentnet-data/dev/target/full/agentos-settings" \
+    "/srv/agentnet-data/dev/caches/cargo-target/agentos-settings/release/agentos-settings" \
+    "${CARGO_TARGET_DIR:-}/release/agentos-settings"
+  do
+    [ -n "$_cand" ] && [ -x "$_cand" ] || continue
+    _SETTINGS_ELF="$_cand"
+    break
+  done
+fi
+if [ -z "$_SETTINGS_ELF" ] || [ ! -x "$_SETTINGS_ELF" ]; then
+  echo "ERR: native agentos-settings ELF missing — build on Yu:" >&2
+  echo "  cargo build --release -p agentos-settings" >&2
+  echo "  export AGENTOS_SETTINGS_BIN=…/target/release/agentos-settings" >&2
+  exit 1
+fi
+export AGENTOS_SETTINGS_BIN="$_SETTINGS_ELF"
 sudo bash "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" "$WORK_DIR/rootfs"
 
-# fail-closed: wrapper + (fork binary OR stock)
+# fail-closed: product launcher + native binary
 if [ ! -x "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" ]; then
-  echo "ERR: rootfs missing agentos-settings wrapper after [3cc]" >&2
+  echo "ERR: rootfs missing agentos-settings launcher after [3cc]" >&2
   exit 1
 fi
-if [ ! -x "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center" ] \
-  && [ ! -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock" ]; then
-  echo "ERR: neither agentos-control-center fork nor stock after [3cc]" >&2
+if [ ! -x "$WORK_DIR/rootfs/usr/local/lib/agentos-x/agentos-settings" ]; then
+  echo "ERR: rootfs missing native agentos-settings ELF at /usr/local/lib/agentos-x/agentos-settings" >&2
   exit 1
 fi
-# fail-closed: must not reintroduce set -e death path
 if sudo grep -qE '^set -e' "$WORK_DIR/rootfs/usr/local/bin/agentos-settings"; then
-  echo "ERR: agentos-settings uses set -e — panel probe can abort before stock" >&2
+  echo "ERR: agentos-settings uses set -e" >&2
   exit 1
 fi
-if ! sudo grep -q 'gnome-control-center-stock' "$WORK_DIR/rootfs/usr/local/bin/agentos-settings"; then
-  echo "ERR: agentos-settings missing stock fallback" >&2
+if sudo grep -q 'gnome-control-center-stock' "$WORK_DIR/rootfs/usr/local/bin/agentos-settings"; then
+  echo "ERR: agentos-settings must not use stock GNOME CC product path" >&2
   exit 1
 fi
-echo "  [3cc] settings entry OK (fork_panels=${_CC_PANELS_OK} stock=$(sudo test -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock" && echo yes || echo no) launcher=canonical)"
-sudo mkdir -p "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications" \
-  "$WORK_DIR/rootfs/usr/share/applications"
-sudo tee "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications/gnome-agentos-panel.desktop" >/dev/null <<'DESK'
+if sudo grep -qE '_run_stock|_run_fork' "$WORK_DIR/rootfs/usr/local/bin/agentos-settings"; then
+  echo "ERR: agentos-settings still launches fork/stock CC" >&2
+  exit 1
+fi
+# CC fork optional for legacy diagnostics only — not required for settings product entry
+echo "  [3cc] settings entry OK (native ELF=yes launcher=native-only cc_fork=$(sudo test -x "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center" && echo yes || echo no))"
+# Desktop entry for 系统更新 → native settings (not agentos-control-center agentos)
+sudo mkdir -p "$WORK_DIR/rootfs/usr/share/applications" \
+  "$WORK_DIR/rootfs/usr/local/share/applications"
+sudo tee "$WORK_DIR/rootfs/usr/share/applications/agentos-system-update.desktop" >/dev/null <<'DESK'
 [Desktop Entry]
 Name=系统更新
 Name[zh_CN]=系统更新
 Comment=AgentOS signed system OTA (not Ubuntu apt)
-Exec=agentos-control-center agentos
+Exec=agentos-settings
 Icon=agentos-settings
 Terminal=false
 Type=Application
-NoDisplay=true
 StartupNotify=true
-Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
-OnlyShowIn=GNOME;
+Categories=GNOME;GTK;Settings;
 Keywords=OTA;Upgrade;AgentOS;System;Update;系统更新;升级;
-X-GNOME-Settings-Panel=agentos
 DESK
-sudo cp -f "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications/gnome-agentos-panel.desktop" \
-  "$WORK_DIR/rootfs/usr/share/applications/gnome-agentos-panel.desktop"
+sudo cp -f "$WORK_DIR/rootfs/usr/share/applications/agentos-system-update.desktop" \
+  "$WORK_DIR/rootfs/usr/local/share/applications/agentos-system-update.desktop" 2>/dev/null || true
 # talk.html REMOVED — no web pages in desktop (禁止 web 套壳)
 # Default tracks public OTA 1.x line (kent 2026-07-30: natural 1.x growth; not 0.0.x)
 AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.22}"

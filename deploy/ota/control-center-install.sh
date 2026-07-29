@@ -71,32 +71,63 @@ fi
 BIN="$(T /opt/agentos-control-center/bin/agentos-control-center)"
 if [ -x "$BIN" ]; then
   mkdir -p "$(T /usr/local/bin)"
+  # Diagnostics alias only — product Settings is native agentos-settings (not CC).
   cat >"$(T /usr/local/bin/agentos-control-center)" <<'W'
 #!/bin/bash
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-W
-  cat >"$(T /usr/local/bin/agentos-settings)" <<'W'
-#!/bin/bash
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec /opt/agentos-control-center/bin/agentos-control-center "$@"
-W
-  cat >"$(T /usr/local/bin/gnome-control-center)" <<'W'
-#!/bin/bash
-# AgentOS product: never launch Ubuntu stock settings when fork exists.
-export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# Legacy/diagnostic entry. Product path = agentos-settings (native).
+if [ -x /usr/local/lib/agentos-x/agentos-settings ] || [ -x /usr/local/bin/agentos-settings-bin ]; then
+  exec /usr/local/bin/agentos-settings "$@"
+fi
 if [ -x /opt/agentos-control-center/bin/agentos-control-center ]; then
+  export XDG_DATA_DIRS="/opt/agentos-control-center/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
   exec /opt/agentos-control-center/bin/agentos-control-center "$@"
 fi
-if [ -x /usr/bin/gnome-control-center ]; then
-  exec /usr/bin/gnome-control-center "$@"
-fi
-echo "gnome-control-center: AgentOS fork and stock binary both missing" >&2
+echo "agentos-control-center: native settings and CC fork both missing" >&2
 exit 127
 W
+  # NEVER overwrite product agentos-settings with CC. Install native launcher if absent.
+  if [ ! -x "$(T /usr/local/bin/agentos-settings)" ] \
+    || grep -q 'agentos-control-center/bin/agentos-control-center' "$(T /usr/local/bin/agentos-settings)" 2>/dev/null; then
+    _sl=""
+    for _cand in \
+      "$ROOT/../tip-vertical/../desktop-image/settings-launcher" \
+      "$ROOT/../../desktop-image/settings-launcher" \
+      "/srv/agentnet-data/src/agentos-x/deploy/desktop-image/settings-launcher"
+    do
+      if [ -x "$_cand/install-settings-launcher.sh" ]; then _sl="$_cand"; break; fi
+    done
+    if [ -n "$_sl" ]; then
+      bash "$_sl/install-settings-launcher.sh" "${DESTDIR:-/}" || true
+    fi
+  fi
+  # If still a CC redirect, replace with minimal native launcher
+  if [ ! -x "$(T /usr/local/bin/agentos-settings)" ] \
+    || grep -q 'opt/agentos-control-center/bin/agentos-control-center' "$(T /usr/local/bin/agentos-settings)" 2>/dev/null; then
+    cat >"$(T /usr/local/bin/agentos-settings)" <<'W'
+#!/bin/bash
+# AgentOS Settings — native only (OTA safety net)
+set -u
+for cand in \
+  "${AGENTOS_SETTINGS_BIN:-}" \
+  /usr/local/lib/agentos-x/agentos-settings \
+  /usr/local/bin/agentos-settings-bin
+do
+  [ -n "$cand" ] && [ -x "$cand" ] || continue
+  exec "$cand" "$@"
+done
+echo "agentos-settings: native binary missing (not falling back to GNOME Control Center)" >&2
+exit 1
+W
+    chmod 755 "$(T /usr/local/bin/agentos-settings)"
+  fi
+  cat >"$(T /usr/local/bin/gnome-control-center)" <<'W'
+#!/bin/bash
+# Product Settings → native agentos-settings (not Ubuntu stock).
+exec /usr/local/bin/agentos-settings "$@"
+W
   chmod 755 "$(T /usr/local/bin/agentos-control-center)" \
-    "$(T /usr/local/bin/agentos-settings)" \
     "$(T /usr/local/bin/gnome-control-center)"
+  [ -x "$(T /usr/local/bin/agentos-settings)" ] || chmod 755 "$(T /usr/local/bin/agentos-settings)"
 
   if [ -z "$DESTDIR" ] && command -v glib-compile-schemas >/dev/null 2>&1 \
     && [ -d /opt/agentos-control-center/share/glib-2.0/schemas ]; then

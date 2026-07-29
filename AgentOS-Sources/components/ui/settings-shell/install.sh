@@ -179,18 +179,26 @@ force_agentos_settings_entry() {
     rm -f /usr/bin/gnome-control-center
   fi
   ln -sfn /usr/local/bin/gnome-control-center /usr/bin/gnome-control-center
-  # fail-closed
+  # fail-closed: native product path (2026-07-30 · no Ubuntu CC remodel)
   if grep -qE '^set -e' /usr/local/bin/agentos-settings; then
     echo "ERR: agentos-settings must not use set -e" >&2
     return 1
   fi
-  if ! grep -q 'gnome-control-center-stock' /usr/local/bin/agentos-settings; then
-    echo "ERR: agentos-settings missing stock fallback" >&2
+  if grep -q 'gnome-control-center-stock' /usr/local/bin/agentos-settings; then
+    echo "ERR: agentos-settings must not use stock GNOME CC product path" >&2
     return 1
   fi
-  if ! grep -qE '_run_stock|_xdg_without_fork_share' /usr/local/bin/agentos-settings; then
-    echo "ERR: agentos-settings missing stock-without-fork-share guard" >&2
+  if grep -qE '_run_stock|_run_fork' /usr/local/bin/agentos-settings; then
+    echo "ERR: agentos-settings still launches fork/stock CC" >&2
     return 1
+  fi
+  if ! grep -q 'not falling back to GNOME Control Center' /usr/local/bin/agentos-settings; then
+    echo "ERR: agentos-settings missing native-only no-fallback message" >&2
+    return 1
+  fi
+  # Place native ELF when available
+  if [ -n "${AGENTOS_SETTINGS_BIN:-}" ] && [ -x "${AGENTOS_SETTINGS_BIN}" ]; then
+    install -D -m 755 "$AGENTOS_SETTINGS_BIN" /usr/local/lib/agentos-x/agentos-settings
   fi
 
   cat >/usr/local/share/applications/org.gnome.Settings.desktop <<'DESK'
