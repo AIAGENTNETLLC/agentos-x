@@ -1,8 +1,8 @@
 [package]
 name = "agentx-edge"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "AgentOS X edge transport stack — MQTT + CoAP client, device face ops for AGPK IoT packages"
+description = "AgentOS X industrial edge tag bus — MQTT/CoAP, envelopes, write-ack, production fail-closed"
 license = "MIT OR Apache-2.0"
 
 [[bin]]

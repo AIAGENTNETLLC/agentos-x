@@ -92,6 +92,13 @@ pub struct DeviceProfile {
     pub coap: CoapMap,
     #[serde(default)]
     pub acl: AclPolicy,
+    /// lab | sim | production — package may declare intended posture
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub industrial_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_write_ack: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_stale_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +131,11 @@ impl DeviceProfile {
         )
     }
 
+    /// Write acknowledgement topic for industrial confirm path.
+    pub fn mqtt_tag_ack_topic(&self, tag_id: &str) -> String {
+        format!("{}/ack", self.mqtt_tag_topic(tag_id))
+    }
+
     pub fn mqtt_status_topic(&self) -> String {
         format!(
             "{}/status",
@@ -148,8 +160,11 @@ impl DeviceProfile {
             transports: vec!["mqtt".into(), "coap".into()],
             vendor: Some("Siemens".into()),
             note: Some(
-                "Agent-facing facade over MQTT/CoAP gateway. Real plant may use Industrial Edge / OPC-UA bridge; tags map to DB/I/Q addresses.".into(),
+                "Industrial tag face via MQTT/CoAP gateway. Production: EDGE_MODE=production + broker + gateway write-ack. Not TIA Portal.".into(),
             ),
+            industrial_mode: Some("lab".into()),
+            require_write_ack: Some(false),
+            max_stale_ms: Some(30_000),
             mqtt: MqttMap {
                 topic_prefix: "agentos/edge/s7-1500/s1500-demo-01".into(),
                 qos: 1,
@@ -222,6 +237,9 @@ impl DeviceProfile {
             transports: vec!["mqtt".into(), "coap".into()],
             vendor: Some("AgentNet sample".into()),
             note: Some("Joint telemetry + gait command surface over MQTT/CoAP.".into()),
+            industrial_mode: Some("lab".into()),
+            require_write_ack: Some(false),
+            max_stale_ms: Some(10_000),
             mqtt: MqttMap {
                 topic_prefix: "agentos/edge/humanoid/mcu-01".into(),
                 qos: 1,

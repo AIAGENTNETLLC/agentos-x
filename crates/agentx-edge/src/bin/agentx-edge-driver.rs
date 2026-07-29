@@ -10,7 +10,9 @@
 //! - `EDGE_MQTT_URL`, `EDGE_COAP_HOST`, `EDGE_PROFILE`, `EDGE_ACTOR_GROUP`
 
 use agentx_edge::{
-    config::EdgeConfig, device::DeviceOp, DeviceService, EDGE_VERSION,
+    config::{EdgeConfig, IndustrialMode},
+    device::DeviceOp,
+    DeviceService, EDGE_VERSION,
 };
 use clap::Parser;
 use serde_json::json;
@@ -34,6 +36,10 @@ struct Cli {
     /// Extra JSON args (merged under AGPK_INVOKE_ARGS_JSON).
     #[arg(long)]
     args: Option<String>,
+
+    /// industrial mode: lab|sim|production
+    #[arg(long, env = "EDGE_MODE")]
+    mode: Option<String>,
 }
 
 #[tokio::main]
@@ -47,6 +53,10 @@ async fn main() {
     };
     if let Some(p) = cli.profile {
         cfg.profile_path = Some(p);
+    }
+    if let Some(m) = cli.mode.as_deref() {
+        cfg.industrial_mode = IndustrialMode::parse(m);
+        cfg.apply_mode_defaults();
     }
     // Prefer package-local profile next to install root
     if cfg.profile_path.is_none() {

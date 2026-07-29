@@ -1,36 +1,34 @@
 //! # agentx-edge
 //!
-//! AgentOS X **edge transport** library for AGPK IoT packages.
+//! Industrial **tag bus** stack for AGPK IoT packages (production-oriented).
 //!
-//! - **MQTT** (`rumqttc`) and **CoAP** (`coap-lite` + UDP) clients
-//! - Unified **device face** ops: `list` / `read` / `write` / `acl_get` / `acl_set` / `subscribe`
-//! - Aligns with monorepo
-//!   `delivery/SPEC_AGPK_协议完善_C1C4与IoT边缘接入_2026-07-28.md`
-//!   and invoke env `AGPK_EDGE_OP` / `AGPK_INVOKE_ARGS_JSON`.
+//! - MQTT (primary) + CoAP + offline sim
+//! - Tag value envelope `agpk.edge.tag-value.v1`
+//! - Write confirmation `agpk.edge.write-ack.v1`
+//! - Health / production fail-closed mode
 //!
-//! Official sample profile: **Siemens S7-1500** tag map over MQTT/CoAP gateway
-//! (`profile=siemens_s7_1500`). Humanoid MCU reuses the same stack with a
-//! different profile JSON.
+//! Spec: monorepo `delivery/SPEC_AGPK_Edge_工业生产就绪_标签总线_2026-07-29.md`
 
 pub mod acl;
+pub mod audit;
 pub mod coap_client;
 pub mod config;
 pub mod device;
+pub mod envelope;
 pub mod error;
 pub mod mqtt_client;
 pub mod profiles;
 pub mod sim;
 
 pub use acl::AclPolicy;
-pub use config::{EdgeConfig, TransportMode};
+pub use config::{EdgeConfig, IndustrialMode, TransportMode};
 pub use device::{DeviceOp, DeviceService, EdgeResult};
+pub use envelope::{TagQuality, TagValue, WriteAck};
 pub use error::{EdgeError, Result};
 pub use profiles::DeviceProfile;
 
-/// Library version.
 pub const EDGE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Normalize AGPK command id or raw op string → [`DeviceOp`].
 pub fn normalize_edge_op(command_or_op: &str) -> DeviceOp {
     DeviceOp::parse(command_or_op)
 }

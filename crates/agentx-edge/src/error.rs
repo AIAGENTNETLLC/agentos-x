@@ -20,6 +20,10 @@ pub enum EdgeError {
     Timeout(String),
     #[error("unsupported: {0}")]
     Unsupported(String),
+    #[error("not_ready: {0}")]
+    NotReady(String),
+    #[error("quality: {0}")]
+    Quality(String),
 }
 
 impl EdgeError {
@@ -31,8 +35,13 @@ impl EdgeError {
             Self::AclDenied(_) => "acl_denied",
             Self::InvalidArgs(_) => "invalid_args",
             Self::Io(_) => "io",
-            Self::Timeout(_) => "timeout",
+            Self::Timeout(_) => {
+                // distinguish write ack in message
+                "timeout"
+            }
             Self::Unsupported(_) => "unsupported",
+            Self::NotReady(_) => "not_ready",
+            Self::Quality(_) => "quality",
         }
     }
 }
