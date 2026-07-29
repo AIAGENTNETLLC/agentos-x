@@ -83,6 +83,20 @@ impl UpdateStateMachine {
         self.status.clone()
     }
 
+    /// Current phase.
+    pub fn current(&self) -> UpdateState {
+        self.state
+    }
+
+    /// Force Idle (product re-check after terminal / available). Bypasses graph.
+    pub fn force_idle(&mut self) {
+        self.state = UpdateState::Idle;
+        self.status.phase = UpdateState::Idle;
+        self.status.progress = None;
+        self.status.last_error_code = None;
+        // keep last_error_message for UI until next check overwrites
+    }
+
     /// Atomically persist the (state, status) snapshot to `path`.
     ///
     /// Atomicity recipe: write to `<path>.tmp` → `fsync` → `rename` over the

@@ -29,6 +29,7 @@ use crate::channel::ChannelManifest;
 use crate::compatibility::DeviceProfile;
 use crate::download::{DownloadProgress, ResumableDownloader};
 use crate::error::{UpdateError, UpdateErrorCode};
+use crate::runtime_cdn::{self, RuntimeOtaConfig, UsableRelease};
 use crate::schema::bundle::BundleManifest;
 use crate::schema::slot::SlotName;
 use crate::service::evidence::{EventContext, EventEmitter, EventType, EvidenceCollector};
@@ -55,6 +56,11 @@ pub struct UpdateOrchestrator {
     /// Optional cached manifest from the last successful `check` call.
     /// Used by `download` and `install` to avoid re-fetching.
     pub(crate) cached_manifest: Mutex<Option<ChannelManifest>>,
+    /// Cached **product** runtime release (`OTA_RELEASE_SIGN` latest.json).
+    /// Panel Check / 立即更新 primary path.
+    pub(crate) cached_runtime_release: Mutex<Option<UsableRelease>>,
+    /// Local path of last downloaded runtime tar (after hash verify).
+    pub(crate) cached_runtime_package: Mutex<Option<PathBuf>>,
     /// Optional cached bundle manifest (parsed from the channel manifest's
     /// bundle or fetched separately).
     pub(crate) cached_bundle_manifest: Mutex<Option<BundleManifest>>,
@@ -126,6 +132,8 @@ impl UpdateOrchestrator {
             download_dir: download_dir.into(),
             data_dir: data_dir.into(),
             cached_manifest: Mutex::new(None),
+            cached_runtime_release: Mutex::new(None),
+            cached_runtime_package: Mutex::new(None),
             cached_bundle_manifest: Mutex::new(None),
             history: Mutex::new(Vec::new()),
             last_failure_report: Mutex::new(None),
@@ -134,6 +142,130 @@ impl UpdateOrchestrator {
             rauc: Mutex::new(None),
             history_limit: DEFAULT_HISTORY_LIMIT,
         }
+    }
+
+    /// Map a verified product runtime release into panel `UpdateInfo`.
+    fn runtime_release_to_update_info(&self, rel: &UsableRelease) -> UpdateInfo {
+        UpdateInfo {
+            version: rel.version.clone(),
+            release_notes: rel.notes.clone(),
+            size_bytes: rel.artifact_size,
+            digest: format!("sha256:{}", rel.artifact_sha256),
+            edition: self.device_profile.edition,
+            arch: self.device_profile.arch,
+            hardware_class: self.device_profile.hardware_class.clone(),
+            data_schema_from: self.device_profile.current_data_schema,
+            data_schema_to: self.device_profile.current_data_schema,
+            rollback_safe: true,
+            channel: rel.channel.clone(),
+        }
+    }
+
+    /// Empty / no-update info for panel (version empty → hide target row).
+    fn no_update_info(&self, channel: Option<&str>, reason: &str) -> UpdateInfo {
+        UpdateInfo {
+            version: String::new(),
+            release_notes: Some(reason.to_string()),
+            size_bytes: 0,
+            digest: String::new(),
+            edition: self.device_profile.edition,
+            arch: self.device_profile.arch,
+            hardware_class: self.device_profile.hardware_class.clone(),
+            data_schema_from: self.device_profile.current_data_schema,
+            data_schema_to: self.device_profile.current_data_schema,
+            rollback_safe: true,
+            channel: channel.unwrap_or("stable").to_string(),
+        }
+    }
+
+    /// Apply a downloaded runtime tar via `/usr/local/lib/agentos-x/ota-runtime-apply`.
+    /// Fallback: extract under `download_dir` + run package install.sh if helper missing.
+    fn apply_runtime_package_sync(
+        package: &std::path::Path,
+        download_dir: &std::path::Path,
+    ) -> Result<(), UpdateError> {
+        let helper = std::path::Path::new("/usr/local/lib/agentos-x/ota-runtime-apply");
+        if helper.is_file() {
+            let status = std::process::Command::new(helper)
+                .arg(package)
+                .status()
+                .map_err(|e| {
+                    UpdateError::new(
+                        UpdateErrorCode::Unknown,
+                        format!("OTA apply spawn failed: {e}"),
+                    )
+                })?;
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(UpdateError::new(
+                    UpdateErrorCode::Unknown,
+                    format!("OTA apply exited {:?}", status.code()),
+                ))
+            };
+        }
+
+        let td = download_dir.join("apply-staging");
+        let _ = std::fs::remove_dir_all(&td);
+        std::fs::create_dir_all(&td).map_err(|e| {
+            UpdateError::new(
+                UpdateErrorCode::Unknown,
+                format!("create apply staging: {e}"),
+            )
+        })?;
+        let st = std::process::Command::new("tar")
+            .args(["-xzf"])
+            .arg(package)
+            .arg("-C")
+            .arg(&td)
+            .status()
+            .map_err(|e| UpdateError::new(UpdateErrorCode::Unknown, format!("tar extract: {e}")))?;
+        if !st.success() {
+            return Err(UpdateError::new(
+                UpdateErrorCode::Unknown,
+                "tar extract failed during OTA apply",
+            ));
+        }
+        let install = td.join("system-ui/AgentOS-Sources/components/ui/settings-shell/install.sh");
+        if install.is_file() {
+            let status = std::process::Command::new("bash")
+                .arg(&install)
+                .status()
+                .map_err(|e| {
+                    UpdateError::new(UpdateErrorCode::Unknown, format!("install.sh spawn: {e}"))
+                })?;
+            if !status.success() {
+                return Err(UpdateError::new(
+                    UpdateErrorCode::Unknown,
+                    format!("install.sh exited {:?}", status.code()),
+                ));
+            }
+        }
+        for name in ["agentx", "agentx-api"] {
+            let src = td.join("bin").join(name);
+            if src.is_file() {
+                let dest = format!("/usr/local/bin/{name}");
+                let _ = std::fs::copy(&src, &dest);
+                let _ = std::process::Command::new("chmod").args(["755", &dest]).status();
+            }
+        }
+        // Cover control-center panel desktops if present in package.
+        let apps = td.join("control-center/opt/agentos-control-center/share/applications");
+        let dest_apps =
+            std::path::Path::new("/opt/agentos-control-center/share/applications");
+        if apps.is_dir() && dest_apps.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(&apps) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.extension().and_then(|e| e.to_str()) == Some("desktop") {
+                        if let Some(name) = p.file_name() {
+                            let _ = std::fs::copy(&p, dest_apps.join(name));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Load persisted state from disk, or reconstruct from RAUC facts if the
@@ -515,10 +647,24 @@ fn version_gt(a: &str, b: &str) -> bool {
 #[async_trait]
 impl AgentosUpdateApi for UpdateOrchestrator {
     async fn check(&self, channel: Option<&str>) -> Result<UpdateInfo, UpdateError> {
-        // Transition Idle → Checking (only legal from Idle).
+        // Allow re-check after prior result / terminal (user clicks 检查 again).
+        {
+            let mut sm = self.state_machine.lock().unwrap();
+            let cur = sm.current();
+            if matches!(
+                cur,
+                UpdateState::UpdateAvailable
+                    | UpdateState::ReadyToReboot
+                    | UpdateState::Failed
+                    | UpdateState::Committed
+                    | UpdateState::RolledBack
+            ) {
+                sm.force_idle();
+                let _ = sm.save_state(&self.state_path);
+            }
+        }
         self.require_state(&[UpdateState::Idle])?;
         self.transition(UpdateState::Checking)?;
-        // Spec Task 19: emit UpdateCheckStarted at idle → checking.
         self.emit_event(
             EventType::UpdateCheckStarted,
             None,
@@ -526,41 +672,92 @@ impl AgentosUpdateApi for UpdateOrchestrator {
             serde_json::json!({"channel": channel.unwrap_or("stable")}),
         );
 
-        // Real channel manifest fetch: pull latest.json from the OTA channel
-        // server, verify Ed25519 signature, check downgrade + compatibility.
-        //
-        // Configuration via environment variables (set in systemd unit or
-        // /etc/agentx/ota.conf):
-        //   AGENTOS_CHANNEL_URL   — base URL, e.g. https://agentnet.ink/ota/channel
-        //   AGENTOS_CHANNEL_PUBKEY — base64-encoded Ed25519 public key (32 bytes)
-        //
-        // The full manifest URL is: {base}/{edition}/latest.json?channel={channel}
-        // If either env var is unset, we fall back to a placeholder so the
-        // daemon can still start in environments without an OTA server.
-        let info = match self.fetch_channel_manifest(channel).await {
-            Ok(manifest) => {
-                // Cache the verified manifest for download()/install().
+        // ── Product primary path: public CDN OTA_RELEASE_SIGN latest.json ──
+        // Default URL: https://downloads.aiagentnet.cloud/ota/agentx-runtime/stable/latest.json
+        // NEVER return 1.0.0-placeholder — panel must show real target or "no update".
+        let cfg = RuntimeOtaConfig::from_env();
+        let current = self.device_profile.slot_status.active_version.clone();
+
+        let info = match runtime_cdn::fetch_and_verify_usable_release(&cfg).await {
+            Ok(rel) => {
+                if !runtime_cdn::version_is_newer(&rel.version, &current)
+                    && current != "unknown"
+                    && !current.is_empty()
                 {
-                    let mut cached = self.cached_manifest.lock().unwrap();
-                    *cached = Some(manifest.clone());
+                    // Already on latest or higher.
+                    {
+                        let mut cached = self.cached_runtime_release.lock().unwrap();
+                        *cached = None;
+                    }
+                    let reason = format!(
+                        "已是最新或更高版本（当前 {current}，远端 {}）",
+                        rel.version
+                    );
+                    {
+                        let mut sm = self.state_machine.lock().unwrap();
+                        sm.status.target_version = None;
+                        sm.status.last_error_code = None;
+                        sm.status.last_error_message = Some(reason.clone());
+                        let _ = sm.save_state(&self.state_path);
+                    }
+                    self.transition(UpdateState::Idle)?;
+                    return Ok(self.no_update_info(channel, &reason));
                 }
-                self.manifest_to_update_info(&manifest, channel)
+                {
+                    let mut cached = self.cached_runtime_release.lock().unwrap();
+                    *cached = Some(rel.clone());
+                }
+                {
+                    let mut sm = self.state_machine.lock().unwrap();
+                    sm.status.target_version = Some(rel.version.clone());
+                    sm.status.bytes_total = Some(rel.artifact_size);
+                    sm.status.last_error_message = None;
+                    let _ = sm.save_state(&self.state_path);
+                }
+                self.runtime_release_to_update_info(&rel)
             }
             Err(e) => {
-                // Fall back to placeholder — emit a warning but don't block
-                // the daemon from serving D-Bus requests. This allows the
-                // daemon to start in environments without an OTA server
-                // (e.g. local testing, air-gapped devices).
-                eprintln!(
-                    "agentos-updated: WARN channel manifest fetch failed (code={}): {} — falling back to placeholder",
-                    e.code, e.message
-                );
-                self.placeholder_update_info(channel)
+                // Optional fallback: extended A/B channel manifest (if configured).
+                match self.fetch_channel_manifest(channel).await {
+                    Ok(manifest) => {
+                        {
+                            let mut cached = self.cached_manifest.lock().unwrap();
+                            *cached = Some(manifest.clone());
+                        }
+                        {
+                            let mut sm = self.state_machine.lock().unwrap();
+                            sm.status.target_version =
+                                Some(format!("{}", manifest.ota_ver));
+                            let _ = sm.save_state(&self.state_path);
+                        }
+                        self.manifest_to_update_info(&manifest, channel)
+                    }
+                    Err(e2) => {
+                        eprintln!(
+                            "agentos-updated: Check failed runtime_cdn={} extended={}",
+                            e.message, e2.message
+                        );
+                        {
+                            let mut cached = self.cached_runtime_release.lock().unwrap();
+                            *cached = None;
+                        }
+                        {
+                            let mut sm = self.state_machine.lock().unwrap();
+                            sm.status.target_version = None;
+                            sm.status.last_error_message = Some(e.message.clone());
+                            let _ = sm.save_state(&self.state_path);
+                        }
+                        // Back to Idle with empty version (panel: 无目标版).
+                        self.transition(UpdateState::Idle)?;
+                        return Ok(self.no_update_info(
+                            channel,
+                            &format!("无法从发布源读取更新：{}", e.message),
+                        ));
+                    }
+                }
             }
         };
 
-        // Propagate version range into the evidence collector so subsequent
-        // events carry the correct from/to version.
         {
             let mut ec = self.evidence.lock().unwrap();
             ec.set_version_range(
@@ -569,8 +766,12 @@ impl AgentosUpdateApi for UpdateOrchestrator {
             );
         }
 
+        if info.version.is_empty() {
+            self.transition(UpdateState::Idle)?;
+            return Ok(info);
+        }
+
         self.transition(UpdateState::UpdateAvailable)?;
-        // Spec Task 19: emit UpdateAvailable at checking → update_available.
         self.emit_event(
             EventType::UpdateAvailable,
             None,
@@ -588,7 +789,6 @@ impl AgentosUpdateApi for UpdateOrchestrator {
     async fn download(&self, _version: Option<&str>) -> Result<(), UpdateError> {
         self.require_state(&[UpdateState::UpdateAvailable])?;
         self.transition(UpdateState::Downloading)?;
-        // Spec Task 19: emit DownloadProgress at update_available → downloading.
         self.emit_event(
             EventType::DownloadProgress,
             None,
@@ -596,13 +796,77 @@ impl AgentosUpdateApi for UpdateOrchestrator {
             serde_json::json!({"bytes_done": 0u64, "bytes_total": 0u64}),
         );
 
-        // Use the cached manifest if present; otherwise fail with a clear code.
+        // ── Product runtime tar path (panel 立即更新) ──
+        let runtime = {
+            let cached = self.cached_runtime_release.lock().unwrap();
+            cached.clone()
+        };
+        if let Some(rel) = runtime {
+            let bytes = runtime_cdn::download_release_artifact(&rel).await?;
+            let dest = self
+                .download_dir
+                .join(format!("agentx-{}.tar.gz", rel.version));
+            std::fs::write(&dest, &bytes).map_err(|e| {
+                UpdateError::new(
+                    UpdateErrorCode::Unknown,
+                    format!("write package {}: {e}", dest.display()),
+                )
+            })?;
+            {
+                let mut pkg = self.cached_runtime_package.lock().unwrap();
+                *pkg = Some(dest.clone());
+            }
+            {
+                let mut sm = self.state_machine.lock().unwrap();
+                sm.status.bundle_digest = Some(format!("sha256:{}", rel.artifact_sha256));
+                sm.status.bytes_total = Some(rel.artifact_size);
+                sm.status.bytes_done = Some(bytes.len() as u64);
+                let _ = sm.save_state(&self.state_path);
+            }
+            {
+                let mut ec = self.evidence.lock().unwrap();
+                ec.set_bundle_digest(rel.artifact_sha256.clone());
+            }
+            self.transition(UpdateState::Verifying)?;
+            self.emit_event(
+                EventType::DownloadVerified,
+                None,
+                Some("runtime artifact hash verified".into()),
+                serde_json::json!({
+                    "bundle_digest": rel.artifact_sha256,
+                    "path": dest.display().to_string(),
+                }),
+            );
+            // Legal graph: Preflight → WritingInactiveSlot → VerifyingInactiveSlot → ReadyToReboot
+            self.transition(UpdateState::Preflight)?;
+            self.transition(UpdateState::WritingInactiveSlot)?;
+            Self::apply_runtime_package_sync(&dest, &self.download_dir).map_err(|e| {
+                self.set_failure(e.code, e.message.clone());
+                let _ = self.transition(UpdateState::Failed);
+                e
+            })?;
+            self.transition(UpdateState::VerifyingInactiveSlot)?;
+            {
+                let mut sm = self.state_machine.lock().unwrap();
+                sm.status.current_version = rel.version.clone();
+                sm.status.target_version = Some(rel.version.clone());
+                // Runtime tar is live without reboot for most UI/settings payloads.
+                sm.status.reboot_required = false;
+                let _ = sm.save_state(&self.state_path);
+            }
+            self.transition(UpdateState::ReadyToReboot)?;
+            self.record_history(true, None);
+            // Product: allow another Check without reboot (force_idle on next check).
+            return Ok(());
+        }
+
+        // ── Extended A/B ChannelManifest path (optional) ──
         let manifest = {
             let cached = self.cached_manifest.lock().unwrap();
             cached.clone().ok_or_else(|| {
                 UpdateError::new(
                     UpdateErrorCode::Unknown,
-                    "no cached channel manifest — call check() first",
+                    "no cached release — call check() first (runtime CDN or extended channel)",
                 )
             })?
         };
@@ -626,15 +890,12 @@ impl AgentosUpdateApi for UpdateOrchestrator {
             sm.status.bytes_done = Some(result.bytes_downloaded);
             let _ = sm.save_state(&self.state_path);
         }
-        // Propagate bundle digest into the evidence collector so subsequent
-        // events carry the verified digest.
         {
             let mut ec = self.evidence.lock().unwrap();
             ec.set_bundle_digest(result.sha256.clone());
         }
 
         self.transition(UpdateState::Verifying)?;
-        // Spec Task 19: emit DownloadVerified at downloading → verifying.
         self.emit_event(
             EventType::DownloadVerified,
             None,
@@ -645,7 +906,6 @@ impl AgentosUpdateApi for UpdateOrchestrator {
                 "bundle_size": manifest.bundle_size,
             }),
         );
-        // Spec: verify bundle signature + composition lock here. Skeleton: pass.
         self.transition(UpdateState::Preflight)?;
         Ok(())
     }

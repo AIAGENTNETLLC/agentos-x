@@ -20,6 +20,7 @@ pub mod error;
 pub mod channel;
 pub mod compatibility;
 pub mod download;
+pub mod runtime_cdn;
 pub mod service;
 pub mod config_registry;
 pub mod migration;

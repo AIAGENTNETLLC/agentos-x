@@ -1,8 +1,10 @@
 [Unit]
 Description=AgentOS X OTA Update Daemon
 Documentation=https://aiagentnet.cloud
-# v2.2: no RAUC dependency — single-slot + snapshot OTA via this daemon + agentx upgrade
-After=systemd-udevd.service dbus.service local-fs.target
+# v2.3: product Check/Download uses public CDN latest.json (OTA_RELEASE_SIGN)
+# + single-slot runtime tar apply; RAUC A/B remains optional extended path.
+After=systemd-udevd.service dbus.service local-fs.target network-online.target
+Wants=network-online.target
 
 [Service]
 Type=dbus
@@ -12,16 +14,22 @@ Restart=on-failure
 RestartSec=5
 User=root
 
+# Product CDN defaults (panel Check / 立即更新)
+Environment=AGENTOS_OTA_BASE_URL=https://downloads.aiagentnet.cloud/ota
+Environment=AGENTOS_OTA_PRODUCT=agentx-runtime
+Environment=AGENTOS_OTA_CHANNEL=stable
+Environment=AGENTOS_OTA_PUBKEYS=/etc/agentx/ota/pubkeys.ed25519
+
 # State and cache directories are created by the daemon itself.
 StateDirectory=agentos-update
-CacheDirectory=agentos-update/downloads
+CacheDirectory=agentos-update
 
-# Security hardening.
+# Security: allow write for runtime OTA apply destinations.
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/agentos-update /var/cache/agentos-update
+ReadWritePaths=/var/lib/agentos-update /var/cache/agentos-update /opt/agentx /usr/local /etc/agentx /etc/agentos-version /opt/agentos-control-center /usr/share/agentos-x /usr/share/applications /usr/local/share/applications /tmp
+PrivateTmp=no
 NoNewPrivileges=true
-PrivateTmp=yes
 
 [Install]
 WantedBy=multi-user.target

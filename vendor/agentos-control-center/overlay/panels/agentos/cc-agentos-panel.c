@@ -987,31 +987,41 @@ on_check_done (GObject      *source,
 
   json_str = g_variant_dup_string (child, NULL);
 
-  /* UpdateInfo JSON. Show target version, size, release notes, hardware_class. */
+  /* UpdateInfo JSON. Show target version, size, release notes, hardware_class.
+   * Empty version / legacy "1.0.0-placeholder" = no usable target (channel empty/withdrawn). */
   if (self->agentos_ota_target_version_row)
     {
       g_autofree char *ver = json_extract_string (json_str, "version");
       g_autofree char *hw = json_extract_string (json_str, "hardware_class");
+      g_autofree char *notes = json_extract_string (json_str, "release_notes");
       gint64 size = json_extract_int64 (json_str, "size_bytes", 0);
       g_autofree char *sub = NULL;
-      gboolean has_target = (ver != NULL && *ver != '\0');
+      gboolean has_target = (ver != NULL && *ver != '\0'
+                             && g_strcmp0 (ver, "1.0.0-placeholder") != 0
+                             && size > 0);
       gtk_widget_set_visible (GTK_WIDGET (self->agentos_ota_target_version_row),
                               has_target);
       if (has_target)
         {
-          if (size > 0 && hw != NULL && *hw != '\0')
+          if (hw != NULL && *hw != '\0')
             {
               g_autofree char *size_str = format_size ((guint64) size);
               sub = g_strdup_printf ("%s · %s · %s", ver, size_str, hw);
             }
-          else if (size > 0)
+          else
             {
               g_autofree char *size_str = format_size ((guint64) size);
               sub = g_strdup_printf ("%s · %s", ver, size_str);
             }
-          else
-            sub = g_strdup (ver);
           adw_action_row_set_subtitle (self->agentos_ota_target_version_row, sub);
+          agentos_ota_set_status (self, _("发现可用更新"));
+        }
+      else
+        {
+          if (notes != NULL && *notes != '\0')
+            agentos_ota_set_status (self, notes);
+          else
+            agentos_ota_set_status (self, _("当前无可用更新"));
         }
     }
 

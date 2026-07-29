@@ -574,35 +574,24 @@ else
   exit 1
 fi
 
-# agentos-updated systemd unit
+# agentos-updated systemd unit (CDN env + write paths for runtime tar apply)
 _UPDATED_SVC_SRC="$SELF_DIR/../../apps/agentos-updated/agentos-updated.service"
 if [ -f "$_UPDATED_SVC_SRC" ]; then
   sudo install -D -m 644 "$_UPDATED_SVC_SRC" \
     "$WORK_DIR/rootfs/etc/systemd/system/agentos-updated.service"
 else
-  sudo tee "$WORK_DIR/rootfs/etc/systemd/system/agentos-updated.service" >/dev/null <<'EOF'
-[Unit]
-Description=AgentOS X OTA Update Daemon
-After=systemd-udevd.service dbus.service local-fs.target
-
-[Service]
-Type=dbus
-BusName=cloud.aiagentnet.UpdateManager
-ExecStart=/usr/local/bin/agentos-updated
-Restart=on-failure
-RestartSec=5
-User=root
-StateDirectory=agentos-update
-CacheDirectory=agentos-update/downloads
-ProtectSystem=strict
-ProtectHome=yes
-ReadWritePaths=/var/lib/agentos-update /var/cache/agentos-update
-NoNewPrivileges=true
-PrivateTmp=yes
-
-[Install]
-WantedBy=multi-user.target
-EOF
+  echo "ERR: missing agentos-updated.service at $_UPDATED_SVC_SRC" >&2
+  exit 1
+fi
+# Runtime tar apply helper (panel 立即更新 → agentos-updated Download)
+_OTA_APPLY_SRC="$SELF_DIR/../ota/ota-runtime-apply.sh"
+if [ -f "$_OTA_APPLY_SRC" ]; then
+  sudo install -D -m 755 "$_OTA_APPLY_SRC" \
+    "$WORK_DIR/rootfs/usr/local/lib/agentos-x/ota-runtime-apply"
+  echo "  ota-runtime-apply helper installed"
+else
+  echo "ERR: missing ota-runtime-apply.sh at $_OTA_APPLY_SRC" >&2
+  exit 1
 fi
 # Strip legacy RAUC Wants= if unit file still carries it (v2.2 single-slot)
 if [ -f "$WORK_DIR/rootfs/etc/systemd/system/agentos-updated.service" ]; then
