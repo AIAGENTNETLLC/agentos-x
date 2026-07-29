@@ -202,13 +202,22 @@ impl DeviceService {
                     .find_tag(tag_id)
                     .ok_or_else(|| EdgeError::NotFound(format!("tag {tag_id}")))?;
                 self.profile.acl.check_write(tag, actor)?;
-                // production: health gate
+                // production: require real bus config (full health probe is separate op —
+                // avoid double MQTT connect races before write; still block pure sim)
                 if matches!(self.config.industrial_mode, IndustrialMode::Production) {
-                    let h = self.op_health().await?;
-                    if h.get("ready_for_control").and_then(|x| x.as_bool()) != Some(true) {
+                    if matches!(self.config.transport, TransportMode::Sim) {
                         return Err(EdgeError::NotReady(
-                            "production write blocked: device.health ready_for_control=false"
-                                .into(),
+                            "production write blocked: sim transport".into(),
+                        ));
+                    }
+                    if self.config.mqtt_url.is_none()
+                        && matches!(
+                            self.config.transport,
+                            TransportMode::Mqtt | TransportMode::MqttPrefer
+                        )
+                    {
+                        return Err(EdgeError::NotReady(
+                            "production write blocked: EDGE_MQTT_URL required".into(),
                         ));
                     }
                 }

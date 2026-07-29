@@ -63,9 +63,15 @@ async fn connect(
             "mqtts:// TLS: set EDGE_MQTT_URL to mqtt:// behind local stunnel/proxy for now, or use plain LAN broker; native mqtts landing next".into(),
         ));
     }
-    let mut opts = MqttOptions::new(auth.client_id, &ep.host, ep.port);
+    // One-shot CLI/invoke: unique client id + clean session to avoid broker kicking concurrent ops.
+    let cid = format!(
+        "{}-{}",
+        auth.client_id,
+        &uuid::Uuid::new_v4().to_string()[..8]
+    );
+    let mut opts = MqttOptions::new(cid, &ep.host, ep.port);
     opts.set_keep_alive(keep_alive);
-    opts.set_clean_session(false); // industrial: prefer durable session id
+    opts.set_clean_session(true);
     if let (Some(u), Some(p)) = (auth.username, auth.password) {
         opts.set_credentials(u, p);
     }
@@ -238,7 +244,7 @@ pub async fn mqtt_read_tag(
         })?
 }
 
-/// Broker probe + optional status retained publish.
+/// Broker probe: ConnAck = healthy. Best-effort status retain publish.
 pub async fn mqtt_health(
     url: &str,
     auth: &MqttAuth<'_>,
@@ -256,31 +262,47 @@ pub async fn mqtt_health(
     });
     let payload = serde_json::to_vec(&body).unwrap();
     let (client, mut eventloop) = connect(url, auth, Duration::from_secs(30)).await?;
+    let tag_topics: Vec<String> = profile
+        .tags
+        .iter()
+        .map(|t| profile.mqtt_tag_topic(&t.id))
+        .collect();
+    let ack_topics: Vec<String> = profile
+        .tags
+        .iter()
+        .map(|t| profile.mqtt_tag_ack_topic(&t.id))
+        .collect();
     let fut = async {
+        // Drain until ConnAck; then try status publish but do not require puback drain.
         loop {
             match eventloop.poll().await {
-                Ok(Event::Incoming(Incoming::ConnAck(_))) => {
-                    client
+                Ok(Event::Incoming(Incoming::ConnAck(ack))) => {
+                    let _ = ack;
+                    let published = client
                         .publish(&status, QoS::AtLeastOnce, true, payload.clone())
                         .await
-                        .map_err(|e| EdgeError::Transport(format!("status: {e}")))?;
-                    for _ in 0..4 {
-                        let _ = eventloop.poll().await;
+                        .is_ok();
+                    // brief flush
+                    for _ in 0..3 {
+                        let _ = tokio::time::timeout(Duration::from_millis(50), eventloop.poll()).await;
                     }
                     return Ok(serde_json::json!({
                         "broker_ok": true,
                         "status_topic": status,
-                        "status_published": true,
-                        "tag_topics": profile.tags.iter().map(|t| profile.mqtt_tag_topic(&t.id)).collect::<Vec<_>>(),
-                        "ack_topics": profile.tags.iter().map(|t| profile.mqtt_tag_ack_topic(&t.id)).collect::<Vec<_>>(),
+                        "status_published": published,
+                        "tag_topics": tag_topics,
+                        "ack_topics": ack_topics,
                     }));
+                }
+                Ok(Event::Incoming(Incoming::Disconnect)) => {
+                    return Err(EdgeError::Transport("mqtt health disconnect".into()));
                 }
                 Ok(_) => continue,
                 Err(e) => return Err(EdgeError::Transport(format!("mqtt health: {e}"))),
             }
         }
     };
-    timeout(Duration::from_millis(timeout_ms), fut)
+    timeout(Duration::from_millis(timeout_ms.max(3_000)), fut)
         .await
         .map_err(|_| EdgeError::Timeout("mqtt health".into()))?
 }
