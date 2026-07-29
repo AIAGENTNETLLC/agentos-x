@@ -30,15 +30,23 @@ normalize_panel_categories_file() {
     *) return 0 ;;
   esac
   panel=$(grep -E '^X-GNOME-Settings-Panel=' "$f" 2>/dev/null | head -1 | cut -d= -f2- || true)
+  # agentos: always force Personalization (even if already SystemSettings — GNOME46 remap bug)
+  if [ "$panel" = "agentos" ]; then
+    cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;'
+    if grep -q '^Categories=' "$f" 2>/dev/null; then
+      sed -i "s|^Categories=.*|${cat_line}|" "$f" 2>/dev/null || true
+    else
+      echo "$cat_line" >> "$f"
+    fi
+    return 0
+  fi
   # already valid subcategory?
   if grep -qE 'X-GNOME-(System|Personalization|Account|Details|Connectivity|Hardware)Settings' "$f" 2>/dev/null; then
     return 0
   fi
   case "$panel" in
     agentos)
-      # 系统更新：必须 PersonalizationSettings。
-      # GNOME 46 把 SystemSettings 面板重映射进 System hub（last-panel=system），
-      # 侧栏「系统更新」消失且 agentos UI 打不开。Personalization = 独立侧栏项 + OTA 面板。
+      # unreachable (handled above); keep for readability
       cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;'
       ;;
     background|applications|notifications|search|multitasking|ubuntu|color)
@@ -234,11 +242,12 @@ DESK
   for d in ${CC_PREFIX}/share/applications /usr/local/share/applications /usr/share/applications; do
     f="$d/gnome-agentos-panel.desktop"
     [ -f "$f" ] || continue
-    # 系统更新 = System hub；禁止再改成 Personalization（用户在「系统」里找不到）
+    # GNOME 46: SystemSettings 会把 agentos 重映射进 System hub（last-panel=system），
+    # 侧栏「系统更新」消失。必须 PersonalizationSettings。
     sed -i \
       -e 's|^Exec=.*|Exec=agentos-control-center agentos|' \
-      -e 's|X-GNOME-PersonalizationSettings|X-GNOME-SystemSettings|g' \
-      -e 's|^Categories=.*|Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;|' \
+      -e 's|X-GNOME-SystemSettings|X-GNOME-PersonalizationSettings|g' \
+      -e 's|^Categories=.*|Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;|' \
       "$f" 2>/dev/null || true
   done
   if command -v glib-compile-schemas >/dev/null 2>&1 \
@@ -322,13 +331,13 @@ if [ "$(id -u)" -eq 0 ]; then
               install -m 644 "$f" "$tgt"
             fi
           fi
-          # 系统更新 = System hub（与电源/显示同组）。禁止再强制改成 Personalization
-          # （旧逻辑会让用户在「系统」里找不到项，误判「没了」）。
+          # GNOME 46: 禁止 SystemSettings（重映射 System hub → 侧栏丢「系统更新」）。
+          # 强制 PersonalizationSettings（guest VNC 已证 last-panel=agentos + OTA UI）。
           if [ "$base" = "gnome-agentos-panel.desktop" ] \
             || grep -q 'X-GNOME-Settings-Panel=agentos' "$tgt" 2>/dev/null; then
             sed -i \
-              -e 's|X-GNOME-PersonalizationSettings|X-GNOME-SystemSettings|g' \
-              -e 's|^Categories=.*|Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;|' \
+              -e 's|X-GNOME-SystemSettings|X-GNOME-PersonalizationSettings|g' \
+              -e 's|^Categories=.*|Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;|' \
               "$tgt" || true
           fi
           if ! grep -q '^X-GNOME-Settings-Panel=' "$tgt"; then
