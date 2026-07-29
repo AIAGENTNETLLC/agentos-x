@@ -1004,23 +1004,20 @@ fi
 sudo install -D -m 755 "$AGENTOS_CC_BIN" \
   "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center"
 
-# fork 是否带 display 等 panel 插件（缺则分辨率等不可用）
+# CC fork panels / stock ELF = diagnostics only (product Settings = native agentos-settings)
 _CC_PANELS_OK=0
 if sudo find "$WORK_DIR/rootfs/opt/agentos-control-center" \
   \( -path '*/gnome-control-center*/panels/*' -o -path '*/panels/*display*' \) \
   \( -name '*.so' -o -name 'libdisplay*' -o -name '*display*.so' \) 2>/dev/null | grep -q .; then
   _CC_PANELS_OK=1
-  echo "  [OK] agentos-control-center fork has panel plugins (display)"
+  echo "  [OK] agentos-control-center fork has panel plugins (diagnostic only)"
 else
-  echo "  [WARN] agentos-control-center fork missing panel .so — settings will use stock for panels" >&2
+  echo "  [WARN] CC fork panels absent — OK: product path is native agentos-settings" >&2
 fi
-if [ "$_CC_PANELS_OK" != "1" ] \
-  && ! sudo test -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock"; then
-  echo "ERR: [3cc] fork has no panels AND stock gnome-control-center not preserved — refuse bake" >&2
-  echo "  Fix: install gnome-control-center in package-set AND/OR rebuild full L1 CC with panels" >&2
-  exit 1
+if ! sudo test -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock"; then
+  echo "  [WARN] stock gnome-control-center not preserved — OK for native settings product path" >&2
 fi
-# 标记给 wrapper / 自检
+# 标记给兼容层 / 自检（非产品门禁）
 echo "$_CC_PANELS_OK" | sudo tee "$WORK_DIR/rootfs/etc/agentos-x/cc-fork-panels.ok" >/dev/null
 
 # agentos-settings：原生设置入口（2026-07-30 · 非 Ubuntu CC 产品路径）
@@ -1528,17 +1525,28 @@ else
   exit 1
 fi
 
-# settings-shell 会重写 agentos-settings；再钉一次 canonical launcher（禁 set -e / 强补 GNOME）
-if sudo test -x "$WORK_DIR/rootfs/usr/libexec/agentos/gnome-control-center-stock" \
-  || sudo test -x "$WORK_DIR/rootfs/opt/agentos-control-center/bin/agentos-control-center"; then
-  _SETTINGS_LAUNCHER_DIR="${_SETTINGS_LAUNCHER_DIR:-$SELF_DIR/settings-launcher}"
-  if [ -x "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" ]; then
-    sudo bash "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" "$WORK_DIR/rootfs"
-    echo "  re-pinned agentos-settings canonical launcher after install-all-ui"
-  else
-    echo "ERR: settings-launcher missing for re-pin after UI install" >&2
+# settings-shell / install-all-ui 可能改写入口；再钉一次 native-only launcher + ELF
+_SETTINGS_LAUNCHER_DIR="${_SETTINGS_LAUNCHER_DIR:-$SELF_DIR/settings-launcher}"
+if [ -x "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" ]; then
+  # Prefer already-resolved bake ELF if still set
+  if [ -n "${AGENTOS_SETTINGS_BIN:-}" ] && [ -x "${AGENTOS_SETTINGS_BIN}" ]; then
+    export AGENTOS_SETTINGS_BIN
+  fi
+  sudo --preserve-env=AGENTOS_SETTINGS_BIN,AGENTOS_SETTINGS_ELF,CARGO_TARGET_DIR \
+    bash "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" "$WORK_DIR/rootfs"
+  if [ ! -x "$WORK_DIR/rootfs/usr/local/lib/agentos-x/agentos-settings" ]; then
+    echo "ERR: re-pin left rootfs without native agentos-settings ELF" >&2
     exit 1
   fi
+  if sudo grep -qE 'gnome-control-center-stock|_run_stock|_run_fork' \
+    "$WORK_DIR/rootfs/usr/local/bin/agentos-settings" 2>/dev/null; then
+    echo "ERR: re-pin left stock/fork CC product path in agentos-settings" >&2
+    exit 1
+  fi
+  echo "  re-pinned agentos-settings native launcher + ELF after install-all-ui"
+else
+  echo "ERR: settings-launcher missing for re-pin after UI install" >&2
+  exit 1
 fi
 
 # meta apply + autostart (session gsettings)
@@ -2555,24 +2563,24 @@ else
   printf '  [MISS] nft missing in rootfs\n'
   CHECK_OK=0
 fi
-# 设置面板：stock 或 fork panels 至少其一
-if sudo test -x "$ROOTFS/usr/libexec/agentos/gnome-control-center-stock"; then
-  printf '  [OK]   settings stock ELF preserved (display/power fallback)\n'
-elif sudo find "$ROOTFS/opt/agentos-control-center" -type f -name '*.so' 2>/dev/null \
-  | grep -E 'panels|display' | grep -q .; then
-  printf '  [OK]   settings fork has panel plugins\n'
+# 设置面板产品路径：原生 agentos-settings（2026-07-30 · 非 Ubuntu CC stock/fork）
+if sudo test -x "$ROOTFS/usr/local/lib/agentos-x/agentos-settings"; then
+  printf '  [OK]   native agentos-settings ELF at /usr/local/lib/agentos-x/\n'
 else
-  printf '  [MISS] settings: no stock ELF and no fork panels — display will be broken\n'
+  printf '  [MISS] native agentos-settings ELF missing (product Settings path)\n'
   CHECK_OK=0
 fi
 if sudo test -x "$ROOTFS/usr/local/bin/agentos-settings" \
-  && sudo grep -q 'gnome-control-center-stock\|_fork_has_panels' \
+  && sudo grep -q 'not falling back to GNOME Control Center' \
+    "$ROOTFS/usr/local/bin/agentos-settings" 2>/dev/null \
+  && ! sudo grep -qE 'gnome-control-center-stock|_run_stock|_run_fork|_fork_has_panels' \
     "$ROOTFS/usr/local/bin/agentos-settings" 2>/dev/null; then
-  printf '  [OK]   agentos-settings wrapper has stock fallback\n'
+  printf '  [OK]   agentos-settings launcher is native-only (no stock/fork product path)\n'
 else
-  printf '  [MISS] agentos-settings wrapper missing stock fallback logic\n'
+  printf '  [MISS] agentos-settings not native-only product launcher\n'
   CHECK_OK=0
 fi
+# CC fork/stock optional diagnostics only — do not fail bake if absent
 check "autoinstall-guard" "$ROOTFS/usr/local/lib/agentx/autoinstall-guard.sh"
 check "autoinstall unit" "$ROOTFS/etc/systemd/system/agentx-autoinstall.service"
 check "autoinstall enabled" "$ROOTFS/etc/systemd/system/multi-user.target.wants/agentx-autoinstall.service"

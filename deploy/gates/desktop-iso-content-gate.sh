@@ -49,18 +49,23 @@ if [ -f "$LAUNCH" ]; then
   else
     pass "A1-settings-no-set-e"
   fi
-  grep -q gnome-control-center-stock "$LAUNCH" && pass "A1-stock-fallback" || fail "A1-stock-fallback" "missing"
-  grep -q _ensure_gnome_desktop "$LAUNCH" && pass "A1-gnome-force" || fail "A1-gnome-force" "missing"
-  # stock must not inherit fork share (2026-07-28 assert abort)
-  if grep -qE '_run_stock|_xdg_without_fork_share' "$LAUNCH"; then
-    pass "A1-stock-no-fork-share-poison"
+  # 2026-07-30: product path = native agentos-settings only (no Ubuntu CC remodel)
+  if grep -q 'gnome-control-center-stock' "$LAUNCH" \
+    || grep -qE '_run_stock|_run_fork|_FORK_BIN|_STOCK_BIN' "$LAUNCH"; then
+    fail "A1-native-only" "launcher still has stock/fork CC product path"
   else
-    fail "A1-stock-no-fork-share-poison" "launcher must strip fork share on stock path"
+    pass "A1-native-only"
+  fi
+  if grep -q 'not falling back to GNOME Control Center' "$LAUNCH" \
+    && grep -q '/usr/local/lib/agentos-x/agentos-settings' "$LAUNCH"; then
+    pass "A1-native-libexec-path"
+  else
+    fail "A1-native-libexec-path" "missing native binary path or honest no-CC message"
   fi
   if awk '
     /^[[:space:]]*#/ {next}
     /^[[:space:]]*$/ {next}
-    /^_run_fork|^_run_stock|^_ensure|^_fork|^_xdg/ {in_fn=1}
+    /^[a-zA-Z_][a-zA-Z0-9_]*\(\)/ {in_fn=1}
     /^}/ {in_fn=0}
     !in_fn && /^export XDG_DATA_DIRS=.*agentos-control-center/ { bad=1 }
     END { exit bad ? 0 : 1 }
@@ -149,12 +154,23 @@ if [ -x "$FULL_DIR/agentnet-im-app" ] \
 else
   fail "B-im-operator-session-token" "binary lacks operator_session_token string"
 fi
-need_elf "$FULL_DIR/agentos-control-center" 1000000 cc
+# CC fork binary optional (diagnostics only); native settings is product path
+if [ -x "$FULL_DIR/agentos-control-center" ]; then
+  need_elf "$FULL_DIR/agentos-control-center" 1000000 cc
+else
+  warn "B-cc" "agentos-control-center FULL optional (native settings is product path)"
+fi
 need_elf "$FULL_DIR/office-suite-api" 1000000 office-api
+# Native settings ELF required for ship product path
+if [ -x "$FULL_DIR/agentos-settings" ]; then
+  need_elf "$FULL_DIR/agentos-settings" 500000 agentos-settings
+else
+  fail "B-agentos-settings-elf" "FULL_DIR missing agentos-settings — cargo build -p agentos-settings --release"
+fi
 if find /opt/agentos-control-center "$FULL_DIR" -name '*display*.so' 2>/dev/null | head -1 | grep -q .; then
   pass "B-cc-panels-present"
 else
-  warn "B-cc-panels" "no panel .so on host — stock fallback required (tip A1)"
+  warn "B-cc-panels" "no CC panel .so — OK when product Settings is native agentos-settings"
 fi
 
 # ── C ISO squash (truth of last ship) ─────────────────────────────────────
@@ -185,16 +201,25 @@ if [ -n "$SQ" ] && [ -f "$SQ" ]; then
     [ -x "$MNT/usr/local/bin/agentx-api" ] && pass "C-squash-agentx-api-bin" || fail "C-squash-agentx-api-bin" "missing"
     if [ -x "$MNT/usr/local/bin/agentos-settings" ]; then
       pass "C-squash-settings"
-      # 2026-07-28: stock path must strip fork share (baked content, not tip-only)
-      if grep -qE '_run_stock|_xdg_without_fork_share' "$MNT/usr/local/bin/agentos-settings"; then
-        pass "C-squash-settings-stock-no-fork-xdg"
+      # 2026-07-30: baked product path = native-only (not stock/fork CC)
+      if grep -qE 'gnome-control-center-stock|_run_stock|_run_fork' \
+        "$MNT/usr/local/bin/agentos-settings"; then
+        fail "C-squash-settings-native-only" "baked launcher still has stock/fork CC path"
+      elif grep -q 'not falling back to GNOME Control Center' \
+        "$MNT/usr/local/bin/agentos-settings"; then
+        pass "C-squash-settings-native-only"
       else
-        fail "C-squash-settings-stock-no-fork-xdg" "baked launcher missing stock XDG strip"
+        fail "C-squash-settings-native-only" "baked launcher missing native-only marker"
+      fi
+      if [ -x "$MNT/usr/local/lib/agentos-x/agentos-settings" ]; then
+        pass "C-squash-settings-native-elf"
+      else
+        fail "C-squash-settings-native-elf" "missing /usr/local/lib/agentos-x/agentos-settings"
       fi
       if awk '
         /^[[:space:]]*#/ {next}
         /^[[:space:]]*$/ {next}
-        /^_run_fork|^_run_stock|^_ensure|^_fork|^_xdg/ {in_fn=1}
+        /^[a-zA-Z_][a-zA-Z0-9_]*\(\)/ {in_fn=1}
         /^}/ {in_fn=0}
         !in_fn && /^export XDG_DATA_DIRS=.*agentos-control-center/ { bad=1 }
         END { exit bad ? 0 : 1 }
@@ -230,10 +255,20 @@ if [ -d "$ROOTFS" ]; then
     else
       pass "D-rootfs-settings-no-set-e"
     fi
-    if grep -q _ensure_gnome_desktop "$ROOTFS/usr/local/bin/agentos-settings"; then
-      pass "D-rootfs-settings-gnome"
+    # 2026-07-30: residual must be native-only (stale stock launcher = FAIL until rebake)
+    if grep -qE 'gnome-control-center-stock|_run_stock|_run_fork|_ensure_gnome_desktop' \
+      "$ROOTFS/usr/local/bin/agentos-settings"; then
+      fail "D-rootfs-settings-native-only" "stale rootfs still has CC stock/fork/GNOME force path"
+    elif grep -q 'not falling back to GNOME Control Center' \
+      "$ROOTFS/usr/local/bin/agentos-settings"; then
+      pass "D-rootfs-settings-native-only"
     else
-      fail "D-rootfs-settings-gnome" "stale launcher missing GNOME force"
+      fail "D-rootfs-settings-native-only" "stale launcher not native product path"
+    fi
+    if [ -x "$ROOTFS/usr/local/lib/agentos-x/agentos-settings" ]; then
+      pass "D-rootfs-settings-native-elf"
+    else
+      fail "D-rootfs-settings-native-elf" "stale rootfs missing native settings ELF"
     fi
   fi
   im_r=$(stat -c%s "$ROOTFS/usr/bin/agentnet-im-app" 2>/dev/null || echo 0)
