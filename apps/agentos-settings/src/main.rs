@@ -6,7 +6,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ota_logic;
+
 use eframe::egui;
+use ota_logic::{
+    extract_gdbus_string, interpret_check_json, interpret_status_json, pick_version_from_stamps,
+};
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
@@ -143,42 +148,18 @@ impl SettingsApp {
         self.ota.last_error.clear();
         match dbus_check() {
             Ok(info) => {
-                let ver = info
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let size = info.get("size_bytes").and_then(|v| v.as_u64()).unwrap_or(0);
-                let notes = info
-                    .get("release_notes")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let placeholder = ver.is_empty() || ver == "1.0.0-placeholder";
-                if !placeholder && size > 0 {
-                    self.ota.target_version = ver.clone();
-                    self.ota.notes = notes;
-                    self.ota.size_label = format_size(size);
-                    self.ota.update_available = true;
-                    self.ota.status_line = format!("发现可用更新 {ver}");
-                } else {
-                    self.ota.target_version.clear();
-                    self.ota.update_available = false;
-                    self.ota.size_label.clear();
-                    self.ota.notes = notes.clone();
-                    self.ota.status_line = if notes.is_empty() {
-                        "当前无可用更新".into()
-                    } else {
-                        notes
-                    };
-                }
+                let view = interpret_check_json(&info);
+                self.ota.update_available = view.update_available;
+                self.ota.target_version = view.target_version;
+                self.ota.size_label = view.size_label;
+                self.ota.notes = view.notes;
+                self.ota.status_line = view.status_line;
                 // refresh current from status if possible
                 if let Ok(st) = dbus_get_status() {
-                    if let Some(c) = st.get("current_version").and_then(|v| v.as_str()) {
-                        if !c.is_empty() {
-                            self.ota.current_version = c.to_string();
-                            self.host_version = c.to_string();
-                        }
+                    let sv = interpret_status_json(&st);
+                    if let Some(c) = sv.current_version {
+                        self.ota.current_version = c.clone();
+                        self.host_version = c;
                     }
                 }
             }
@@ -215,52 +196,21 @@ impl SettingsApp {
     fn poll_ota_status(&mut self) {
         match dbus_get_status() {
             Ok(st) => {
-                if let Some(c) = st.get("current_version").and_then(|v| v.as_str()) {
-                    if !c.is_empty() {
-                        self.ota.current_version = c.to_string();
-                    }
+                let sv = interpret_status_json(&st);
+                if let Some(c) = sv.current_version {
+                    self.ota.current_version = c;
                 }
-                if let Some(t) = st.get("target_version").and_then(|v| v.as_str()) {
-                    if !t.is_empty() {
-                        self.ota.target_version = t.to_string();
-                        self.ota.update_available = true;
-                    }
+                if let Some(t) = sv.target_version {
+                    self.ota.target_version = t;
                 }
-                if let Some(p) = st.get("progress").and_then(|v| v.as_f64()) {
-                    self.ota.progress = p.clamp(0.0, 1.0) as f32;
+                self.ota.progress = sv.progress;
+                // Keep prior human line on idle without error if we already have one
+                if !(sv.status_line == "就绪" && !self.ota.status_line.is_empty()) {
+                    self.ota.status_line = sv.status_line;
                 }
-                let phase = st
-                    .get("phase")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("idle");
-                let err = st
-                    .get("last_error_message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                self.ota.status_line = match phase {
-                    "downloading" => "正在下载…".into(),
-                    "verifying" => "正在校验…".into(),
-                    "writing_inactive_slot" | "preflight" => "正在安装…".into(),
-                    "ready_to_reboot" | "committed" => "更新完成".into(),
-                    "failed" => {
-                        if err.is_empty() {
-                            "更新未完成".into()
-                        } else {
-                            err.to_string()
-                        }
-                    }
-                    "update_available" => {
-                        format!("发现可用更新 {}", self.ota.target_version)
-                    }
-                    "idle" => {
-                        if err.is_empty() {
-                            self.ota.status_line.clone()
-                        } else {
-                            err.to_string()
-                        }
-                    }
-                    other => format!("状态：{other}"),
-                };
+                if sv.update_available {
+                    self.ota.update_available = true;
+                }
             }
             Err(e) => {
                 self.ota.last_error = e;
@@ -413,19 +363,22 @@ impl SettingsApp {
 }
 
 fn read_host_version() -> String {
-    for p in [
+    let paths = [
         "/etc/agentos-version",
         "/opt/agentx/runtime.version",
         "/opt/agentx/version",
-    ] {
+    ];
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for p in paths {
         if let Ok(s) = std::fs::read_to_string(p) {
-            let t = s.trim();
-            if !t.is_empty() {
-                return t.to_string();
-            }
+            pairs.push((p.to_string(), s));
         }
     }
-    "unknown".into()
+    let refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    pick_version_from_stamps(&refs)
 }
 
 fn read_hostname() -> String {
@@ -434,22 +387,6 @@ fn read_hostname() -> String {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "localhost".into())
-}
-
-fn format_size(n: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-    let x = n as f64;
-    if x >= GB {
-        format!("{:.1} GB", x / GB)
-    } else if x >= MB {
-        format!("{:.1} MB", x / MB)
-    } else if x >= KB {
-        format!("{:.0} KB", x / KB)
-    } else {
-        format!("{n} B")
-    }
 }
 
 /// Call UpdateManager.Check via gdbus (no extra Rust dbus dep in M1).
@@ -527,40 +464,6 @@ fn dbus_call_raw(method: &str, type_and_args: &[&str]) -> Result<String, String>
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
-}
-
-fn extract_gdbus_string(s: &str) -> Option<String> {
-    // Formats: ('{...}',)  or ("{...}",)
-    let s = s.trim();
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && bytes[i] != b'\'' && bytes[i] != b'"' {
-        i += 1;
-    }
-    if i >= bytes.len() {
-        return None;
-    }
-    let q = bytes[i];
-    i += 1;
-    let mut out = String::new();
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c == b'\\' && i + 1 < bytes.len() {
-            out.push(bytes[i + 1] as char);
-            i += 2;
-            continue;
-        }
-        if c == q {
-            break;
-        }
-        out.push(c as char);
-        i += 1;
-    }
-    if out.starts_with('{') {
-        Some(out)
-    } else {
-        None
-    }
 }
 
 fn which(bin: &str) -> Option<std::path::PathBuf> {

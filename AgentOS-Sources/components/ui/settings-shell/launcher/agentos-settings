@@ -31,10 +31,12 @@ for cand in "${_NATIVE_CANDIDATES[@]}"; do
   exec "$cand" "$@"
 done
 
-# Dev: cargo-built next to workspace
-_dev="$(cd "$(dirname "$_self")/../../.." 2>/dev/null && pwd)/target/release/agentos-settings"
-if [ -x "$_dev" ]; then
-  exec "$_dev" "$@"
+# Dev only: cargo-built next to workspace (opt-in; never surprise-launch from random cwd trees)
+if [ "${AGENTOS_SETTINGS_DEV:-0}" = "1" ]; then
+  _dev="$(cd "$(dirname "$_self")/../../.." 2>/dev/null && pwd)/target/release/agentos-settings"
+  if [ -x "$_dev" ]; then
+    exec "$_dev" "$@"
+  fi
 fi
 
 # Honest failure — never open Ubuntu settings as product path
