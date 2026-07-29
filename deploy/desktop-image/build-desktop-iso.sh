@@ -1073,7 +1073,8 @@ DESK
 sudo cp -f "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications/gnome-agentos-panel.desktop" \
   "$WORK_DIR/rootfs/usr/share/applications/gnome-agentos-panel.desktop"
 # talk.html REMOVED — no web pages in desktop (禁止 web 套壳)
-AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.21}"
+# Default tracks public OTA 1.x line (kent 2026-07-30: natural 1.x growth; not 0.0.x)
+AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.22}"
 # /opt/agentx must exist even when talk.html/web overlay skipped (mkdir was only in that branch)
 sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx/bin" "$WORK_DIR/rootfs/opt/agentx/web"
 echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/runtime.version" >/dev/null
