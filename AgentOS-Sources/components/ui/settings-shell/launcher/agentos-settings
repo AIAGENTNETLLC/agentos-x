@@ -1,161 +1,47 @@
 #!/bin/bash
-# AgentOS Settings launcher (canonical · bake [3cc] + settings-shell install)
+# AgentOS Settings — product entry (native only).
 #
-# Rules:
-# - Prefer full agentos-control-center fork only when panel .so exist
-# - Else stock ELF at /usr/libexec/agentos/gnome-control-center-stock
-# - NEVER use `set -e` with `find | grep -q` panel probes (grep no-match aborts
-#   the whole script before stock fallback — 2026-07-28 "设置打不开" root cause)
-# - Force GNOME into XDG_CURRENT_DESKTOP: stock gcc refuses non-GNOME desktops;
-#   AgentOS session is DesktopNames=AgentOS;GNOME but some launch paths lose it
-# - 2026-07-28: NEVER globally prepend fork share into XDG_DATA_DIRS for stock.
-#   Incomplete fork panel .desktop (missing Categories subcategory) makes stock
-#   gcc hit cc_shell_model_set_panel_visibility assert → abort. Inject fork
-#   share only when actually launching the fork binary.
+# 2026-07-30 kent: 弃用 Ubuntu/GNOME control-center 改造主路径。
+# 本启动器只启动自研 agentos-settings，不再 fork/stock gcc 回退冒充「设置」。
+#
+# Decision: delivery/DECISION_AgentOS_X_原生设置面板_弃用UbuntuCC改造_2026-07-30.md
 
 set -u
 
-_FORK_SHARE="/opt/agentos-control-center/share"
-_FORK_BIN="/opt/agentos-control-center/bin/agentos-control-center"
-_STOCK_BIN="/usr/libexec/agentos/gnome-control-center-stock"
+_NATIVE_CANDIDATES=(
+  "${AGENTOS_SETTINGS_BIN:-}"
+  "/usr/local/lib/agentos-x/agentos-settings"
+  "/usr/local/bin/agentos-settings-bin"
+  "/opt/agentos-settings/bin/agentos-settings"
+  "/usr/bin/agentos-settings-bin"
+)
 
-_ensure_gnome_desktop() {
-  case ":${XDG_CURRENT_DESKTOP:-}:" in
-    *:GNOME:*|*:gnome:*) ;;
-    *)
-      if [ -n "${XDG_CURRENT_DESKTOP:-}" ]; then
-        export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP}:GNOME"
-      else
-        export XDG_CURRENT_DESKTOP="AgentOS:GNOME"
-      fi
-      ;;
-  esac
-}
+# If this script is named agentos-settings and is a wrapper, avoid exec loop:
+# prefer libexec/binary name agentos-settings-bin when wrapper shadows.
+_self="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 
-# Drop any agentos-control-center share entries from XDG_DATA_DIRS (stock path).
-_xdg_without_fork_share() {
-  local in="${1:-${XDG_DATA_DIRS:-/usr/local/share:/usr/share}}"
-  local out="" part
-  IFS=':'
-  # shellcheck disable=SC2086
-  set -- $in
-  unset IFS
-  for part in "$@"; do
-    [ -n "$part" ] || continue
-    case "$part" in
-      */agentos-control-center/share|*/agentos-control-center/share/*) continue ;;
-      *agentos-control-center/share*) continue ;;
-    esac
-    if [ -z "$out" ]; then
-      out="$part"
-    else
-      out="${out}:${part}"
-    fi
-  done
-  if [ -z "$out" ]; then
-    out="/usr/local/share:/usr/share"
+for cand in "${_NATIVE_CANDIDATES[@]}"; do
+  [ -n "$cand" ] || continue
+  [ -x "$cand" ] || continue
+  # don't re-exec this wrapper
+  cand_r="$(readlink -f "$cand" 2>/dev/null || echo "$cand")"
+  if [ "$cand_r" = "$_self" ]; then
+    continue
   fi
-  printf '%s' "$out"
-}
+  exec "$cand" "$@"
+done
 
-# True if fork ELF contains any of the given fixed strings (panel symbols).
-_fork_elf_has() {
-  local needle
-  [ -x "$_FORK_BIN" ] && [ -r "$_FORK_BIN" ] || return 1
-  if command -v grep >/dev/null 2>&1; then
-    for needle in "$@"; do
-      grep -aF "$needle" "$_FORK_BIN" >/dev/null 2>&1 && return 0
-    done
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 -c '
-import sys
-d=open(sys.argv[1],"rb").read()
-sys.exit(0 if any(n.encode() in d for n in sys.argv[2:]) else 1)
-' "$_FORK_BIN" "$@" 2>/dev/null && return 0
-  fi
-  return 1
-}
-
-# Return 0 when fork is a *full* control-center (panels usable), not a thin shell.
-# GNOME 46 embeds panels in the main ELF (no standalone panel .so). Detect either:
-#   - panel .so plugins under lib/, OR
-#   - embedded panel symbols (display / agentos system-update).
-# 「系统更新」= cc-agentos-panel，仅 fork 有；走 stock 则侧栏永远没有系统更新。
-_fork_has_panels() {
-  local d found
-  for d in \
-    /opt/agentos-control-center/lib \
-    /opt/agentos-control-center/lib64 \
-    /opt/agentos-control-center/lib/x86_64-linux-gnu
-  do
-    [ -d "$d" ] || continue
-    # head -1: avoid grep -q under pipelines; empty → found empty string
-    found=$(find "$d" -type f \( \
-      -name '*display*.so' -o -name 'libdisplay.so' -o -path '*/panels/*.so' \
-      -o -name '*agentos*.so' \
-      \) 2>/dev/null | head -1 || true)
-    [ -n "$found" ] && return 0
-  done
-  # Embedded: hardware panels and/or AgentOS system-update panel.
-  if _fork_elf_has "CcDisplayPanel" "cc_display_panel" "CcAgentosPanel" "cc_agentos_panel"; then
-    return 0
-  fi
-  return 1
-}
-
-_run_fork() {
-  local bin="$1"
-  shift
-  _ensure_gnome_desktop
-  export XDG_DATA_DIRS="${_FORK_SHARE}:$(_xdg_without_fork_share)"
-  exec "$bin" "$@"
-}
-
-_run_stock() {
-  local bin="$1"
-  shift
-  _ensure_gnome_desktop
-  # Stock must not see incomplete fork panel desktops.
-  export XDG_DATA_DIRS="$(_xdg_without_fork_share)"
-  exec "$bin" "$@"
-}
-
-_arg1="${1:-}"
-# AgentOS-only panels (system update) always try fork first when requested
-if [ "$_arg1" = "agentos" ] || [ "$_arg1" = "system" ]; then
-  if [ -x "$_FORK_BIN" ]; then
-    _run_fork "$_FORK_BIN" "$@"
-  fi
+# Dev: cargo-built next to workspace
+_dev="$(cd "$(dirname "$_self")/../../.." 2>/dev/null && pwd)/target/release/agentos-settings"
+if [ -x "$_dev" ]; then
+  exec "$_dev" "$@"
 fi
 
-if [ -x "$_FORK_BIN" ] && _fork_has_panels; then
-  _run_fork "$_FORK_BIN" "$@"
-fi
-
-# Stock full panels (display / power / sound / …) — bake preserves ELF here
-if [ -x "$_STOCK_BIN" ]; then
-  _run_stock "$_STOCK_BIN" "$@"
-fi
-
-# Rare: package still on /usr/bin and not our wrapper symlink
-if [ -x /usr/bin/gnome-control-center ] && [ ! -L /usr/bin/gnome-control-center ]; then
-  if command -v file >/dev/null 2>&1; then
-    if file -b /usr/bin/gnome-control-center 2>/dev/null | grep -qi ELF; then
-      _run_stock /usr/bin/gnome-control-center "$@"
-    fi
-  else
-    _run_stock /usr/bin/gnome-control-center "$@"
-  fi
-fi
-
-# Last resort: thin fork shell (agentos-only panels may still open)
-if [ -x "$_FORK_BIN" ]; then
-  _run_fork "$_FORK_BIN" "$@"
-fi
-
-_msg="AgentOS 设置无法启动：无完整 control-center（fork 缺 panels 且 stock 未安装）。请 OTA/重装设置栈。"
+# Honest failure — never open Ubuntu settings as product path
 if command -v zenity >/dev/null 2>&1; then
-  zenity --error --title="系统设置" --text="$_msg" 2>/dev/null || true
+  zenity --error --title="AgentOS 设置" --width=420 --text="未找到原生设置应用 agentos-settings。\n请安装 AgentOS 设置（tip/OTA），或联系支持。\n\n不会打开 Ubuntu 设置。" 2>/dev/null || true
+elif command -v notify-send >/dev/null 2>&1; then
+  notify-send "AgentOS 设置" "未找到原生 agentos-settings 二进制" 2>/dev/null || true
 fi
-echo "$_msg" >&2
-exit 127
+echo "agentos-settings: native binary missing (not falling back to GNOME Control Center)" >&2
+exit 1
