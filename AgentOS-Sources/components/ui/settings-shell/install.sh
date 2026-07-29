@@ -232,10 +232,11 @@ DESK
   for d in ${CC_PREFIX}/share/applications /usr/local/share/applications /usr/share/applications; do
     f="$d/gnome-agentos-panel.desktop"
     [ -f "$f" ] || continue
+    # 系统更新 = System hub；禁止再改成 Personalization（用户在「系统」里找不到）
     sed -i \
       -e 's|^Exec=.*|Exec=agentos-control-center agentos|' \
-      -e 's|X-GNOME-SystemSettings|X-GNOME-PersonalizationSettings|g' \
-      -e 's|^Categories=.*|Categories=GNOME;GTK;Settings;DesktopSettings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;|' \
+      -e 's|X-GNOME-PersonalizationSettings|X-GNOME-SystemSettings|g' \
+      -e 's|^Categories=.*|Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;|' \
       "$f" 2>/dev/null || true
   done
   if command -v glib-compile-schemas >/dev/null 2>&1 \
@@ -319,15 +320,14 @@ if [ "$(id -u)" -eq 0 ]; then
               install -m 644 "$f" "$tgt"
             fi
           fi
-          # agentos panel must stay TOP-LEVEL (Personalization), never System hub remap
+          # 系统更新 = System hub（与电源/显示同组）。禁止再强制改成 Personalization
+          # （旧逻辑会让用户在「系统」里找不到项，误判「没了」）。
           if [ "$base" = "gnome-agentos-panel.desktop" ] \
             || grep -q 'X-GNOME-Settings-Panel=agentos' "$tgt" 2>/dev/null; then
             sed -i \
-              -e 's|X-GNOME-SystemSettings|X-GNOME-PersonalizationSettings|g' \
-              -e 's|^Categories=.*|Categories=GNOME;GTK;Settings;DesktopSettings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;|' \
+              -e 's|X-GNOME-PersonalizationSettings|X-GNOME-SystemSettings|g' \
+              -e 's|^Categories=.*|Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;|' \
               "$tgt" || true
-          elif ! grep -q 'X-GNOME-SystemSettings\|X-GNOME-PersonalizationSettings\|X-GNOME-DetailsSettings' "$tgt"; then
-            sed -i 's|^Categories=.*|Categories=GNOME;GTK;Settings;DesktopSettings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;|' "$tgt" || true
           fi
           if ! grep -q '^X-GNOME-Settings-Panel=' "$tgt"; then
             echo "X-GNOME-Settings-Panel=agentos" >> "$tgt"
