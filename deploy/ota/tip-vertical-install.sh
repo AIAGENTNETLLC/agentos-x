@@ -169,14 +169,118 @@ if [ -n "$SU_PANEL" ]; then
 fi
 echo "tip-vertical: system-update-entry aligned /opt + /usr/share"
 
+# ── 3b) native AgentOS Settings product entry (fail-closed · 2026-07-30) ──
+_SETTINGS_ELF=""
+_SETTINGS_INSTALL=""
+for c in \
+  "$TV/settings/agentos-settings" \
+  "$TV/bin/agentos-settings-bin" \
+  "$PKG_ROOT/bin/agentos-settings" \
+  "$PKG_ROOT/settings-launcher/agentos-settings-bin"
+do
+  if [ -x "$c" ]; then _SETTINGS_ELF="$c"; break; fi
+done
+for c in \
+  "$TV/settings/install-settings-launcher.sh" \
+  "$PKG_ROOT/settings-launcher/install-settings-launcher.sh"
+do
+  if [ -x "$c" ]; then _SETTINGS_INSTALL="$c"; break; fi
+done
+if [ -z "$_SETTINGS_ELF" ] || [ ! -x "$_SETTINGS_ELF" ]; then
+  echo "tip-vertical: ERR native agentos-settings ELF missing in package" >&2
+  exit 1
+fi
+export AGENTOS_SETTINGS_BIN="$_SETTINGS_ELF"
+if [ -n "$_SETTINGS_INSTALL" ]; then
+  # Prefer package launcher tree next to install script
+  _sl_dir="$(cd "$(dirname "$_SETTINGS_INSTALL")" && pwd)"
+  if [ -f "$_sl_dir/agentos-settings" ]; then
+    bash "$_SETTINGS_INSTALL" /
+  else
+    # tip-vertical/settings layout: copy launcher from package settings-launcher if present
+    if [ -d "$PKG_ROOT/settings-launcher" ]; then
+      bash "$PKG_ROOT/settings-launcher/install-settings-launcher.sh" /
+    else
+      install -D -m 755 "$_SETTINGS_ELF" /usr/local/lib/agentos-x/agentos-settings
+      install -D -m 755 "$_SETTINGS_ELF" /usr/local/bin/agentos-settings-bin
+      if [ -f "$TV/settings/agentos-settings-launcher" ]; then
+        install -m 755 "$TV/settings/agentos-settings-launcher" /usr/local/bin/agentos-settings
+      else
+        cat >/usr/local/bin/agentos-settings <<'W'
+#!/bin/bash
+set -u
+for cand in "${AGENTOS_SETTINGS_BIN:-}" /usr/local/lib/agentos-x/agentos-settings /usr/local/bin/agentos-settings-bin; do
+  [ -n "$cand" ] && [ -x "$cand" ] || continue
+  exec "$cand" "$@"
+done
+echo "agentos-settings: native binary missing (not falling back to GNOME Control Center)" >&2
+exit 1
+W
+        chmod 755 /usr/local/bin/agentos-settings
+      fi
+    fi
+  fi
+else
+  install -D -m 755 "$_SETTINGS_ELF" /usr/local/lib/agentos-x/agentos-settings
+  install -D -m 755 "$_SETTINGS_ELF" /usr/local/bin/agentos-settings-bin
+fi
+if [ ! -x /usr/local/lib/agentos-x/agentos-settings ]; then
+  echo "tip-vertical: ERR failed to install native agentos-settings ELF" >&2
+  exit 1
+fi
+if [ ! -x /usr/local/bin/agentos-settings ]; then
+  echo "tip-vertical: ERR failed to install agentos-settings launcher" >&2
+  exit 1
+fi
+if grep -qE 'gnome-control-center-stock|_run_stock|opt/agentos-control-center/bin/agentos-control-center' \
+  /usr/local/bin/agentos-settings 2>/dev/null; then
+  echo "tip-vertical: ERR agentos-settings still points at CC/stock product path" >&2
+  exit 1
+fi
+# desktop entry
+mkdir -p /usr/share/applications /usr/local/share/applications
+cat >/usr/share/applications/agentos-settings.desktop <<'DESK'
+[Desktop Entry]
+Name=设置
+Name[zh_CN]=设置
+Comment=AgentOS Settings (native)
+Exec=agentos-settings
+Icon=agentos-settings
+Terminal=false
+Type=Application
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;
+StartupNotify=true
+DESK
+cp -f /usr/share/applications/agentos-settings.desktop \
+  /usr/local/share/applications/agentos-settings.desktop 2>/dev/null || true
+# 系统更新 → native settings
+for d in \
+  /usr/share/applications/agentos-system-update.desktop \
+  /usr/local/share/applications/agentos-system-update.desktop \
+  /opt/agentos-control-center/share/applications/agentos-system-update.desktop
+do
+  [ -f "$d" ] || continue
+  sed -i 's|^Exec=.*|Exec=agentos-settings|' "$d" 2>/dev/null || true
+done
+echo "tip-vertical: native agentos-settings installed (product Settings path)"
+
 # ── 4) settings-shell 再叠层（必须在 CC rsync 之后）────────────────
 if [ -n "$UI_ROOT" ] && [ -f "$UI_ROOT/components/ui/settings-shell/install.sh" ]; then
   echo "tip-vertical: re-run settings-shell on live /opt (post-CC)"
   export AGENTOS_CONTROL_CENTER_PREFIX=/opt/agentos-control-center
+  export AGENTOS_SETTINGS_BIN="${AGENTOS_SETTINGS_BIN:-/usr/local/lib/agentos-x/agentos-settings}"
   sh "$UI_ROOT/components/ui/settings-shell/install.sh" || {
     echo "tip-vertical: ERR settings-shell re-install failed" >&2
     exit 1
   }
+  # settings-shell must not reintroduce CC product path — re-pin native
+  if [ -x "${AGENTOS_SETTINGS_BIN}" ]; then
+    install -D -m 755 "$AGENTOS_SETTINGS_BIN" /usr/local/lib/agentos-x/agentos-settings
+  fi
+  if [ -d "$PKG_ROOT/settings-launcher" ] && [ -x "$PKG_ROOT/settings-launcher/install-settings-launcher.sh" ]; then
+    AGENTOS_SETTINGS_BIN="${AGENTOS_SETTINGS_BIN}" \
+      bash "$PKG_ROOT/settings-launcher/install-settings-launcher.sh" / || true
+  fi
 fi
 
 # ── 5) app-entry / talk 入口 ─────────────────────────────────────
@@ -200,6 +304,18 @@ need /usr/bin/agentnet-im-app
 need /usr/share/applications/agentos-system-update.desktop
 need /opt/agentos-control-center/share/applications/agentos-system-update.desktop
 need /opt/agentos-control-center/bin/agentos-control-center
+need /usr/local/bin/agentos-settings
+need /usr/local/lib/agentos-x/agentos-settings
+# product launcher must be native-only
+if [ -x /usr/local/bin/agentos-settings ]; then
+  if grep -qE 'gnome-control-center-stock|_run_stock|opt/agentos-control-center/bin/agentos-control-center' \
+    /usr/local/bin/agentos-settings 2>/dev/null; then
+    echo "  [FAIL] agentos-settings still CC/stock product path" >&2
+    fail=1
+  else
+    echo "  [OK] agentos-settings native-only product path"
+  fi
+fi
 # power panel desktop under /opt
 if [ -f /opt/agentos-control-center/share/applications/gnome-power-panel.desktop ]; then
   echo "  [OK] gnome-power-panel.desktop under /opt"

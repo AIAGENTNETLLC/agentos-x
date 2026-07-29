@@ -403,6 +403,49 @@ if [ "$CC_INCLUDED" = "1" ] && [ -x "$STAGE/control-center/opt/agentos-control-c
   fi
 fi
 
+# ── native AgentOS Settings (2026-07-30 · product path, not Ubuntu CC) ──
+SETTINGS_LAUNCHER_DIR="$DESK_IMG/settings-launcher"
+SETTINGS_ELF="${AGENTOS_SETTINGS_BIN:-}"
+if [ -z "$SETTINGS_ELF" ] || [ ! -x "$SETTINGS_ELF" ]; then
+  for _cand in \
+    "/srv/agentnet-data/dev/target/full/agentos-settings" \
+    "/srv/agentnet-data/dev/caches/cargo-target/agentos-settings/release/agentos-settings" \
+    "$AX_ROOT/target/release/agentos-settings" \
+    "${CARGO_TARGET_DIR:-}/release/agentos-settings"
+  do
+    [ -n "$_cand" ] && [ -x "$_cand" ] || continue
+    SETTINGS_ELF="$_cand"
+    break
+  done
+fi
+if [ -z "$SETTINGS_ELF" ] || [ ! -x "$SETTINGS_ELF" ]; then
+  echo "ERR: native agentos-settings ELF missing — build on Yu:" >&2
+  echo "  cargo build --release -p agentos-settings" >&2
+  echo "  export AGENTOS_SETTINGS_BIN=…/agentos-settings" >&2
+  exit 1
+fi
+if [ ! -x "$SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" ] \
+  || [ ! -f "$SETTINGS_LAUNCHER_DIR/agentos-settings" ]; then
+  echo "ERR: settings-launcher missing under $SETTINGS_LAUNCHER_DIR" >&2
+  exit 1
+fi
+mkdir -p "$STAGE/settings-launcher" "$STAGE/tip-vertical/settings" \
+  "$STAGE/tip-vertical/usr/local/lib/agentos-x"
+# launcher tree for DESTDIR install on apply
+rsync -a "$SETTINGS_LAUNCHER_DIR/" "$STAGE/settings-launcher/"
+install -m 755 "$SETTINGS_ELF" "$STAGE/settings-launcher/agentos-settings-bin"
+install -m 755 "$SETTINGS_ELF" "$STAGE/tip-vertical/settings/agentos-settings"
+install -m 755 "$SETTINGS_ELF" "$STAGE/bin/agentos-settings"
+install -m 755 "$SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" \
+  "$STAGE/tip-vertical/settings/install-settings-launcher.sh"
+install -m 755 "$SETTINGS_LAUNCHER_DIR/agentos-settings" \
+  "$STAGE/tip-vertical/settings/agentos-settings-launcher"
+# also under tip-vertical for install script discovery
+mkdir -p "$STAGE/tip-vertical/bin"
+install -m 755 "$SETTINGS_ELF" "$STAGE/tip-vertical/bin/agentos-settings-bin"
+SETTINGS_INCLUDED=1
+echo "OK: native agentos-settings staged ($(stat -c%s "$SETTINGS_ELF" 2>/dev/null || echo ?)) path=$SETTINGS_ELF"
+
 # pack-time gate: required tip-vertical materials
 for req in \
   "$STAGE/tip-vertical/install.sh" \
@@ -410,14 +453,17 @@ for req in \
   "$STAGE/tip-vertical/bin/agentos-sync-user-locale" \
   "$STAGE/tip-vertical/usr/bin/agentnet-im-app" \
   "$STAGE/tip-vertical/bin/agentos-system-update" \
-  "$STAGE/tip-vertical/share/applications/agentos-system-update.desktop"
+  "$STAGE/tip-vertical/share/applications/agentos-system-update.desktop" \
+  "$STAGE/settings-launcher/install-settings-launcher.sh" \
+  "$STAGE/bin/agentos-settings" \
+  "$STAGE/tip-vertical/settings/agentos-settings"
 do
   if [ ! -e "$req" ]; then
     echo "ERR: tip-vertical pack gate missing $req" >&2
     exit 1
   fi
 done
-echo "OK: tip-vertical pack gate PASS (productize+locale+IM+system-update-entry)"
+echo "OK: tip-vertical pack gate PASS (productize+locale+IM+system-update-entry+native-settings)"
 
 SOURCES_TIP_SHORT="$(cat "$STAGE/system-ui/SOURCES_REV.txt" 2>/dev/null || echo unknown)"
 SOURCES_TIP_FULL="$(cat "$STAGE/system-ui/SOURCES_REV_FULL.txt" 2>/dev/null || echo unknown)"
@@ -438,9 +484,10 @@ cat >"$STAGE/META.json" <<EOF
   "control_center_sha256": "${CC_SHA}",
   "agentx_api_included": ${API_INCLUDED},
   "im_binary_included": ${IM_INCLUDED},
-  "tip_vertical": ["productize", "sync-locale", "im-preinstall", "system-update-dual-path", "settings-shell-post-cc"],
-  "includes": ["bin/agentx", "bin/agentx-api", "system-ui", "control-center", "tip-vertical", "base", "web", "browser-launch"],
-  "notes": "OTA tip full vertical: base+shell+UI+CC+productize+locale+IM; not selective layers"
+  "agentos_settings_included": ${SETTINGS_INCLUDED:-0},
+  "tip_vertical": ["productize", "sync-locale", "im-preinstall", "system-update-dual-path", "settings-shell-post-cc", "native-agentos-settings"],
+  "includes": ["bin/agentx", "bin/agentx-api", "bin/agentos-settings", "settings-launcher", "system-ui", "control-center", "tip-vertical", "base", "web", "browser-launch"],
+  "notes": "OTA tip full vertical + native AgentOS Settings (not Ubuntu CC product path)"
 }
 EOF
 
