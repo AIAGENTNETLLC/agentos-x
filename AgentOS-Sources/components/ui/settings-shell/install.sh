@@ -1,5 +1,5 @@
 #!/bin/sh
-# settings-shell 0.3.8 — panel Categories 硬修 + overlay 落地 + product entry
+# settings-shell 0.3.9 — panel Categories 硬修 + overlay 落地 + product entry
 # Does NOT apt-install gnome-control-center (would clobber AgentOS fork).
 # CRITICAL: user-facing 「设置」 must open AgentOS fork, not Ubuntu stock.
 # 0.3.6: always land agentos-settings wrapper (x.0.1 open-fail fix)
@@ -7,6 +7,10 @@
 #   X-GNOME-Settings-Panel + (SystemSettings|PersonalizationSettings|AccountSettings|…)
 #   Missing subcategory → Invalid categories → cc_shell_model assert → 设置闪退（宇 x.1.0 复现）
 # 0.3.8: 无 stock 目标时 install i18n overlay 面板 .desktop（电源与睡眠等侧栏可见）
+# 0.3.9: GNOME46 把 X-GNOME-SystemSettings 面板 remap 进 System hub（last-panel=system），
+#   侧栏「显示器/声音/电源/网络」点进去只见系统总览、无面板内容。
+#   硬件/外设面板强制 PersonalizationSettings（与 agentos/color 同口径），
+#   真 System hub 项（about/region/datetime/…）仍 SystemSettings。
 # 禁止宇热修；只走 tip / OTA / bake。
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -18,7 +22,7 @@ ${CC_PREFIX}/share/applications
 /usr/share/applications
 "
 
-echo "settings-shell 0.3.8 (Categories + overlay panel land · settings open · zh_CN)"
+echo "settings-shell 0.3.9 (Categories anti-remap · overlay panel land · settings open · zh_CN)"
 
 # Fix GNOME46 control-center panel desktop Categories (in-place).
 # Valid: X-GNOME-Settings-Panel + one of System/Personalization/Account/Details/…
@@ -30,33 +34,29 @@ normalize_panel_categories_file() {
     *) return 0 ;;
   esac
   panel=$(grep -E '^X-GNOME-Settings-Panel=' "$f" 2>/dev/null | head -1 | cut -d= -f2- || true)
-  # agentos: always force Personalization (even if already SystemSettings — GNOME46 remap bug)
-  if [ "$panel" = "agentos" ]; then
-    cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;'
-    if grep -q '^Categories=' "$f" 2>/dev/null; then
-      sed -i "s|^Categories=.*|${cat_line}|" "$f" 2>/dev/null || true
-    else
-      echo "$cat_line" >> "$f"
-    fi
-    return 0
-  fi
+  # Always force Personalization (even if already SystemSettings — GNOME46 remap bug):
+  # agentos OTA + hardware panels that must open with real content, not System hub overview.
+  case "$panel" in
+    agentos|display|sound|power|network|wifi|wwan|bluetooth|keyboard|mouse|wacom|printers|color|background|applications|notifications|search|multitasking|ubuntu)
+      cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;'
+      if grep -q '^Categories=' "$f" 2>/dev/null; then
+        sed -i "s|^Categories=.*|${cat_line}|" "$f" 2>/dev/null || true
+      else
+        echo "$cat_line" >> "$f"
+      fi
+      return 0
+      ;;
+  esac
   # already valid subcategory?
   if grep -qE 'X-GNOME-(System|Personalization|Account|Details|Connectivity|Hardware)Settings' "$f" 2>/dev/null; then
     return 0
   fi
   case "$panel" in
-    agentos)
-      # unreachable (handled above); keep for readability
-      cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;'
-      ;;
-    background|applications|notifications|search|multitasking|ubuntu|color)
-      cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;'
-      ;;
     users|online-accounts)
       cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-AccountSettings;'
       ;;
-    # power/network/… → System hub (GNOME46 assert · 侧栏可见门禁)
-    power|network|wifi|wwan|bluetooth|display|sound|keyboard|mouse|wacom|printers|removable-media|sharing|datetime|region|universal-access|privacy|location|camera|microphone|thunderbolt|diagnostics)
+    # True System hub pages (overview children)
+    about|datetime|region|universal-access|privacy|location|camera|microphone|thunderbolt|diagnostics|sharing|removable-media)
       cat_line='Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;'
       ;;
     *)

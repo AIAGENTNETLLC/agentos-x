@@ -11,7 +11,7 @@ Terminal=false
 # 面板桌面文件：侧栏通过 X-GNOME-Settings-Panel 发现；NoDisplay 避免应用网格重复图标
 NoDisplay=true
 StartupNotify=true
-Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-SystemSettings;
+Categories=GNOME;GTK;Settings;X-GNOME-Settings-Panel;X-GNOME-PersonalizationSettings;
 OnlyShowIn=GNOME;
 X-GNOME-Settings-Panel=power
 Keywords=suspend;sleep;battery;电源;睡眠;挂起;
