@@ -316,6 +316,18 @@ if [ -f "$SU_PANEL" ]; then
   install -m 644 "$SU_PANEL" "$STAGE/tip-vertical/share/applications/gnome-agentos-panel.desktop"
 fi
 echo "OK: tip-vertical system-update-entry staged"
+# Legacy L1 panel bridge (agentos-ota-check/apply/status → agentos-updated D-Bus)
+BRIDGE_SRC="$SELF/legacy-panel-bridge"
+if [ -d "$BRIDGE_SRC" ] && [ -f "$BRIDGE_SRC/agentos_ota_bridge.py" ]; then
+  mkdir -p "$STAGE/tip-vertical/legacy-panel-bridge"
+  cp -a "$BRIDGE_SRC/." "$STAGE/tip-vertical/legacy-panel-bridge/"
+  chmod +x "$STAGE/tip-vertical/legacy-panel-bridge/"*.sh \
+    "$STAGE/tip-vertical/legacy-panel-bridge/"*.py 2>/dev/null || true
+  echo "OK: tip-vertical legacy-panel-bridge staged"
+else
+  echo "ERR: missing $BRIDGE_SRC (required — L1 CC needs agentos-ota-* helpers)" >&2
+  exit 1
+fi
 # IM binary (required for tip full vertical) — provenance fail-closed (operator Bearer)
 IM_INCLUDED=0
 IM_BIN="${AGENTNET_IM_APP_BIN:-${IM_DESKTOP_APP_BINARY:-}}"

@@ -41,6 +41,21 @@ done
 
 echo "tip-vertical-install: PKG_ROOT=$PKG_ROOT TV=${TV:-none} UI_ROOT=${UI_ROOT:-none}"
 
+# ── 0) legacy panel bridge（L1 CC 仍 spawn agentos-ota-*；禁删 helper 否则「暂时无法更新」）──
+BRIDGE_INSTALL=""
+for cand in \
+  "$TV/legacy-panel-bridge/install-legacy-panel-bridge.sh" \
+  "$PKG_ROOT/legacy-panel-bridge/install-legacy-panel-bridge.sh" \
+  "$HERE/legacy-panel-bridge/install-legacy-panel-bridge.sh"
+do
+  if [ -f "$cand" ]; then BRIDGE_INSTALL="$cand"; break; fi
+done
+if [ -n "$BRIDGE_INSTALL" ]; then
+  bash "$BRIDGE_INSTALL" || echo "WARN: legacy panel bridge install failed" >&2
+else
+  echo "WARN: legacy-panel-bridge install script not in package" >&2
+fi
+
 # ── 1) productize + sync-locale（与 ISO bake 同路径）────────────────
 if [ -f "$TV/bin/agentos-desktop-productize" ]; then
   install -D -m 755 "$TV/bin/agentos-desktop-productize" /usr/local/bin/agentos-desktop-productize
