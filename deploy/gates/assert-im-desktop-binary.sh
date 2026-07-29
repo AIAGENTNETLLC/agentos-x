@@ -84,18 +84,19 @@ if [ -n "$_md5" ] && [ "$_md5" = "$KNOWN_STALE_MD5" ]; then
   exit 1
 fi
 
-# Capability fingerprint: public_view has_bearer (32827014f+) must appear in binary
-if ! grep -aFq 'has_bearer' "$BIN" 2>/dev/null; then
-  echo "ERR: IM binary lacks operator-bearer capability fingerprint (has_bearer)" >&2
-  echo "  path: $BIN" >&2
-  echo "  expected monorepo fix 32827014f+ (can_use_im via operator_session_token)." >&2
-  exit 1
-fi
-
-# Stronger optional marker from 295c1df98 (warn only if missing — has_bearer is enough)
+# Capability fingerprint (release LTO may strip serde key has_bearer — do NOT require it).
+# monorepo ≥295c1df98 embeds these Chinese error strings on the empty-bearer login path.
 if ! grep -aFq '登录响应无可用凭证' "$BIN" 2>/dev/null \
   && ! grep -aFq '登录成功但服务端未下发可用凭证' "$BIN" 2>/dev/null; then
-  echo "WARN: IM binary missing post-295c1df98 error strings (still has has_bearer)" >&2
+  echo "ERR: IM binary lacks operator-bearer login fix fingerprint" >&2
+  echo "  path: $BIN" >&2
+  echo "  expected monorepo ≥295c1df98 (empty access_token + operator_session_token path)." >&2
+  echo "  markers: 登录响应无可用凭证 / 登录成功但服务端未下发可用凭证" >&2
+  exit 1
+fi
+# Secondary: merge_preserving_secrets (32827014f+) survives in many builds
+if ! grep -aFq 'merge_preserving' "$BIN" 2>/dev/null; then
+  echo "WARN: IM binary missing merge_preserving (refresh may drop operator token)" >&2
 fi
 
 # preinstall stage requires SOURCE sidecar (no anonymous frozen blobs)
