@@ -687,15 +687,14 @@ impl eframe::App for SettingsApp {
                         // related deep-links
                         self.ui_related(ui);
 
-                        if !self.panels.action_msg.is_empty() {
+                        // 真联动 = 控件/列表/chrome 状态本身；禁止成功时写「已联动」冒充。
+                        // 仅失败或需诚实说明（如需重新登录）时展示横幅。
+                        if !self.panels.action_msg.is_empty() && !self.panels.action_ok {
                             ui.add_space(14.0);
-                            theme::card_elevated().show(ui, |ui| {
+                            theme::danger_frame().show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    if self.panels.action_ok {
-                                        theme::status_pill(ui, "已联动", true);
-                                    } else {
-                                        theme::status_pill(ui, "失败", false);
-                                    }
+                                    theme::status_pill(ui, "未生效", false);
                                     ui.label(
                                         egui::RichText::new(&self.panels.action_msg)
                                             .color(TEXT)
