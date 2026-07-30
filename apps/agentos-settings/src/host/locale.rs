@@ -364,10 +364,74 @@ pub fn accounts_service_language_patch(existing: &str, locale: &str) -> String {
 }
 
 /// Write AccountsService Language so GDM/session top-bar language follows switch.
+///
+/// Prefer **Accounts D-Bus** (works as the logged-in user without root file
+/// write). Direct `/var/lib/AccountsService/users/*` write is root-only and
+/// was the reason language switch looked OK in Settings but re-login stayed zh.
 pub fn write_accounts_service_language(locale: &str) -> Result<(), HostError> {
     let user = desktop_username().ok_or_else(|| {
         HostError::new("无法确定桌面用户，AccountsService 语言未写入")
     })?;
+    // 1) D-Bus path (product path for non-root Settings)
+    if which("busctl").is_some() {
+        if let Ok(path_out) = run_cmd(
+            "busctl",
+            &[
+                "--system",
+                "call",
+                "org.freedesktop.Accounts",
+                "/org/freedesktop/Accounts",
+                "org.freedesktop.Accounts",
+                "FindUserByName",
+                "s",
+                &user,
+            ],
+        ) {
+            // e.g. o "/org/freedesktop/Accounts/User1000"
+            let obj = path_out
+                .split_whitespace()
+                .find(|t| t.starts_with("/org/freedesktop/Accounts/User"))
+                .or_else(|| {
+                    path_out
+                        .split('"')
+                        .find(|t| t.starts_with("/org/freedesktop/Accounts/User"))
+                })
+                .map(|s| s.trim_matches('"').to_string());
+            if let Some(obj) = obj {
+                let lang_ok = run_cmd(
+                    "busctl",
+                    &[
+                        "--system",
+                        "call",
+                        "org.freedesktop.Accounts",
+                        &obj,
+                        "org.freedesktop.Accounts.User",
+                        "SetLanguage",
+                        "s",
+                        locale,
+                    ],
+                )
+                .is_ok();
+                let _ = run_cmd(
+                    "busctl",
+                    &[
+                        "--system",
+                        "call",
+                        "org.freedesktop.Accounts",
+                        &obj,
+                        "org.freedesktop.Accounts.User",
+                        "SetFormatsLocale",
+                        "s",
+                        locale,
+                    ],
+                );
+                if lang_ok {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    // 2) File path (root/hot-deploy path)
     let path = std::path::PathBuf::from(format!("/var/lib/AccountsService/users/{user}"));
     let existing = if path.is_file() {
         std::fs::read_to_string(&path).unwrap_or_else(|_| "[User]\n".into())
@@ -378,9 +442,12 @@ pub fn write_accounts_service_language(locale: &str) -> Result<(), HostError> {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    std::fs::write(&path, body)
-        .map_err(|e| HostError::new(format!("无法写入 AccountsService 语言：{e}")))?;
-    Ok(())
+    match std::fs::write(&path, body) {
+        Ok(()) => Ok(()),
+        Err(e) => Err(HostError::new(format!(
+            "无法写入 AccountsService 语言（D-Bus 与文件均失败）：{e}"
+        ))),
+    }
 }
 
 /// Set system + user locale so language actually follows the switch (store match).

@@ -188,15 +188,22 @@ else
   exit 1
 fi
 
-# ── 3c) polkit: seat users may control NetworkManager / Wi‑Fi ──────────
+# ── 3c) polkit: seat users may control NetworkManager / Wi‑Fi + locale ─
 _POLKIT_SRC="$SRC/polkit"
+mkdir -p "$(R /etc/polkit-1/rules.d)"
 if [ -f "$_POLKIT_SRC/50-agentos-network.rules" ]; then
-  mkdir -p "$(R /etc/polkit-1/rules.d)"
   install -m 644 "$_POLKIT_SRC/50-agentos-network.rules" \
     "$(R /etc/polkit-1/rules.d/50-agentos-network.rules)"
   echo "  OK polkit 50-agentos-network (NM/Wi‑Fi for netdev/sudo seat)"
 else
   echo "  WARN missing polkit/50-agentos-network.rules" >&2
+fi
+if [ -f "$_POLKIT_SRC/50-agentos-locale.rules" ]; then
+  install -m 644 "$_POLKIT_SRC/50-agentos-locale.rules" \
+    "$(R /etc/polkit-1/rules.d/50-agentos-locale.rules)"
+  echo "  OK polkit 50-agentos-locale (language switch for sudo/netdev)"
+else
+  echo "  WARN missing polkit/50-agentos-locale.rules" >&2
 fi
 
 # ── 4) gschema overrides (source) ─────────────────────────────────────

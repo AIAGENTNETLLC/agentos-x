@@ -1,0 +1,12 @@
+// AgentOS Desktop — local sudo/netdev/adm users may set system locale.
+// Without this, Settings language switch fails: localectl/locale1 needs polkit
+// and agentx gets "Interactive authentication required" → re-login stays Chinese.
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.locale1.") !== 0) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (subject.isInGroup("sudo") || subject.isInGroup("netdev") || subject.isInGroup("adm")) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});
