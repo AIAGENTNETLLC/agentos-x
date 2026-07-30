@@ -44,3 +44,14 @@
   border-radius: 10px;
   caret-color: #3DF59A;
 }
+
+/* Brand logo: no drop-shadow / no charcoal plate — transparent mint mark only */
+.login-dialog-logo,
+#loginDialogLogo,
+.logo {
+  box-shadow: none !important;
+  text-shadow: none !important;
+  background-color: transparent !important;
+  border: none !important;
+  filter: none !important;
+}

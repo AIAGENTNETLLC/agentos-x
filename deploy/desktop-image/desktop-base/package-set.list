@@ -108,6 +108,11 @@ xdotool
 fonts-noto-core
 fonts-noto-cjk
 locales
+# Shell/top-bar translations (Wired → 有线 等)；缺包则顶栏中英混杂
+language-pack-zh-hans
+language-pack-gnome-zh-hans
+language-pack-en
+language-pack-gnome-en
 fcitx5
 fcitx5-chinese-addons
 

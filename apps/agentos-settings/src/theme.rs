@@ -341,7 +341,7 @@ pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool) -> egui::R
     resp
 }
 
-pub fn brand_mark(ui: &mut Ui) {
+pub fn brand_mark(ui: &mut Ui, subtitle: &str) {
     let tok = t();
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
@@ -363,7 +363,7 @@ pub fn brand_mark(ui: &mut Ui) {
                     .size(15.0)
                     .strong(),
             );
-            ui.label(RichText::new("系统设置").color(tok.text_muted).size(12.0));
+            ui.label(RichText::new(subtitle).color(tok.text_muted).size(12.0));
         });
     });
 }

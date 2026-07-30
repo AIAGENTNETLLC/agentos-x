@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod host;
+mod i18n;
 mod linkage;
 mod ota_logic;
 mod search_index;
@@ -32,6 +33,7 @@ use host::{
 use ota_logic::{
     extract_gdbus_string, interpret_check_json, interpret_status_json, pick_version_from_stamps,
 };
+use i18n::{t, t_nav_group, t_page_subtitle, t_page_title, ui_lang_from_session, UiLang};
 use linkage::{linkage_status_line, ApplyOutcome};
 use search_index::{related_pages, search_settings, SettingsPageId};
 use theme::{ChromeMode, SIDEBAR_W, ACCENT};
@@ -39,16 +41,27 @@ use serde_json::Value;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+fn detect_ui_lang() -> UiLang {
+    let (sys, env_lang) = match probe_locale() {
+        Ok(st) => (st.system_locale, st.lang_env),
+        Err(_) => (String::new(), std::env::var("LANG").unwrap_or_default()),
+    };
+    let language = std::env::var("LANGUAGE").unwrap_or_default();
+    ui_lang_from_session(&sys, &env_lang, &language)
+}
+
 fn main() -> eframe::Result<()> {
+    let initial_lang = detect_ui_lang();
+    let window_title = t(initial_lang, "app_title");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1080.0, 720.0])
             .with_min_inner_size([860.0, 560.0])
-            .with_title("AgentOS 设置"),
+            .with_title(window_title),
         ..Default::default()
     };
     eframe::run_native(
-        "AgentOS 设置",
+        window_title,
         options,
         Box::new(|cc| {
             let mut fonts = egui::FontDefinitions::default();
@@ -106,24 +119,6 @@ enum Page {
 }
 
 impl Page {
-    fn title(self) -> &'static str {
-        match self {
-            Page::SystemUpdate => "系统更新",
-            Page::Network => "网络",
-            Page::Bluetooth => "蓝牙",
-            Page::Display => "显示",
-            Page::Sound => "声音",
-            Page::Power => "电源",
-            Page::Appearance => "外观",
-            Page::DateTime => "日期与时间",
-            Page::Region => "语言与区域",
-            Page::InputMethod => "输入法",
-            Page::KeyboardMouse => "键盘与鼠标",
-            Page::Users => "用户",
-            Page::About => "关于",
-        }
-    }
-
     fn id(self) -> &'static str {
         match self {
             Page::SystemUpdate => "system_update",
@@ -140,6 +135,10 @@ impl Page {
             Page::Users => "users",
             Page::About => "about",
         }
+    }
+
+    fn title(self, lang: UiLang) -> &'static str {
+        t_page_title(lang, self.id())
     }
 
     fn all() -> &'static [Page] {
@@ -178,32 +177,22 @@ impl Page {
         }
     }
 
-    fn subtitle(self) -> &'static str {
+    fn subtitle(self, lang: UiLang) -> &'static str {
+        t_page_subtitle(lang, self.id())
+    }
+
+    fn nav_group_key(self) -> &'static str {
         match self {
-            Page::SystemUpdate => "签名系统更新 · AgentOS OTA",
-            Page::Network => "NetworkManager 连接与无线",
-            Page::Bluetooth => "BlueZ 适配器与设备",
-            Page::Display => "分辨率与输出",
-            Page::Sound => "输出音量与静音",
-            Page::Power => "电池与休眠",
-            Page::Appearance => "浅色 / 深色外观",
-            Page::DateTime => "时区与网络时间",
-            Page::Region => "系统语言 · 键盘布局 · 区域格式",
-            Page::InputMethod => "输入源与输入法引擎",
-            Page::KeyboardMouse => "按键重复 · 指针 · 触控板",
-            Page::Users => "本机账户",
-            Page::About => "系统标识与版本",
+            Page::SystemUpdate | Page::About => "system",
+            Page::Network | Page::Bluetooth | Page::Display | Page::Sound | Page::Power => "devices",
+            Page::Appearance | Page::DateTime => "personal",
+            Page::Region | Page::InputMethod | Page::KeyboardMouse => "lang_input",
+            Page::Users => "account",
         }
     }
 
-    fn nav_group(self) -> &'static str {
-        match self {
-            Page::SystemUpdate | Page::About => "系统",
-            Page::Network | Page::Bluetooth | Page::Display | Page::Sound | Page::Power => "设备",
-            Page::Appearance | Page::DateTime => "个人",
-            Page::Region | Page::InputMethod | Page::KeyboardMouse => "语言与输入",
-            Page::Users => "账户",
-        }
+    fn nav_group(self, lang: UiLang) -> &'static str {
+        t_nav_group(lang, self.nav_group_key())
     }
 
     fn to_id(self) -> SettingsPageId {
@@ -334,6 +323,8 @@ struct SettingsApp {
     chrome_mode: ChromeMode,
     /// pending chrome apply on next frame (true linkage of appearance)
     pending_chrome: Option<ChromeMode>,
+    /// Product UI language — follows system locale (zh/en).
+    ui_lang: UiLang,
 }
 
 impl SettingsApp {
@@ -354,6 +345,14 @@ impl SettingsApp {
             search_query: String::new(),
             chrome_mode,
             pending_chrome: None,
+            ui_lang: detect_ui_lang(),
+        }
+    }
+
+    fn sync_ui_lang_from_locale(&mut self) {
+        if let Some(Ok(st)) = &self.panels.locale {
+            let language = std::env::var("LANGUAGE").unwrap_or_default();
+            self.ui_lang = ui_lang_from_session(&st.system_locale, &st.lang_env, &language);
         }
     }
 
@@ -662,11 +661,11 @@ impl SettingsApp {
         ui.add_space(16.0);
         theme::card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(theme::section_title("相关设置"));
+            ui.label(theme::section_title(t(self.ui_lang, "related")));
             ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 for id in rel {
-                    let label = id.title_zh();
+                    let label = t_page_title(self.ui_lang, id.as_str());
                     if theme::related_chip(ui, label).clicked() {
                         self.jump_to(id);
                     }
@@ -705,13 +704,14 @@ impl eframe::App for SettingsApp {
                     .inner_margin(egui::Margin::symmetric(14.0, 16.0)),
             )
             .show(ctx, |ui| {
-                theme::brand_mark(ui);
+                let lang = self.ui_lang;
+                theme::brand_mark(ui, t(lang, "brand_sub"));
                 ui.add_space(12.0);
                 // P1: persistent search (Win11 / macOS / GNOME)
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search_query)
                         .desired_width(ui.available_width())
-                        .hint_text("搜索设置…")
+                        .hint_text(t(lang, "search_hint"))
                         .frame(true),
                 );
                 if !self.search_query.trim().is_empty() {
@@ -721,13 +721,18 @@ impl eframe::App for SettingsApp {
                         .max_height(160.0)
                         .show(ui, |ui| {
                             if hits.is_empty() {
-                                ui.label(theme::dim("无匹配项"));
+                                ui.label(theme::dim(if lang == UiLang::En {
+                                    "No matches"
+                                } else {
+                                    "无匹配项"
+                                }));
                             } else {
                                 for h in hits.iter().take(8) {
+                                    let page_title = t_page_title(lang, h.page.as_str());
                                     let label = if h.control_id.is_empty() {
-                                        h.title_zh.to_string()
+                                        page_title.to_string()
                                     } else {
-                                        format!("{} · {}", h.page.title_zh(), h.title_zh)
+                                        format!("{} · {}", page_title, h.title_zh)
                                     };
                                     if theme::nav_item(ui, "⌕", &label, false).clicked() {
                                         self.jump_to(h.page);
@@ -742,13 +747,13 @@ impl eframe::App for SettingsApp {
 
                 let mut last_group = "";
                 for p in Page::all() {
-                    let g = p.nav_group();
+                    let g = p.nav_group(lang);
                     if g != last_group {
                         theme::group_label(ui, g);
                         last_group = g;
                     }
                     let selected = self.page == *p;
-                    if theme::nav_item(ui, p.icon(), p.title(), selected).clicked() {
+                    if theme::nav_item(ui, p.icon(), p.title(lang), selected).clicked() {
                         self.page = *p;
                         self.panels.action_msg.clear();
                         self.panels.action_ok = false;
@@ -758,7 +763,7 @@ impl eframe::App for SettingsApp {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(6.0);
-                    ui.label(theme::dim("原生设置 · 签名 OTA"));
+                    ui.label(theme::dim(t(lang, "footer")));
                     ui.label(theme::muted("AgentNet"));
                 });
             });
@@ -771,16 +776,18 @@ impl eframe::App for SettingsApp {
                     .inner_margin(egui::Margin::symmetric(28.0, 22.0)),
             )
             .show(ctx, |ui| {
+                let lang = self.ui_lang;
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(theme::title_text(self.page.title()));
-                        ui.label(theme::muted(self.page.subtitle()));
+                        ui.label(theme::title_text(self.page.title(lang)));
+                        ui.label(theme::muted(self.page.subtitle(lang)));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::secondary_button(ui, "刷新").clicked() {
+                        if theme::secondary_button(ui, t(lang, "refresh")).clicked() {
                             self.panels.action_msg.clear();
                             self.panels.action_ok = false;
                             self.refresh_page();
+                            self.sync_ui_lang_from_locale();
                         }
                     });
                 });
@@ -858,25 +865,26 @@ impl SettingsApp {
     }
 
     fn ui_system_update(&mut self, ui: &mut egui::Ui) {
+        let lang = self.ui_lang;
         theme::card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(theme::section_title("系统版本"));
+                ui.label(theme::section_title(t(lang, "sys_version")));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.ota.update_available {
-                        theme::status_pill(ui, "有可用更新", true);
+                        theme::status_pill(ui, t(lang, "update_available"), true);
                     } else {
-                        theme::status_pill(ui, "已就绪", true);
+                        theme::status_pill(ui, t(lang, "up_to_date"), true);
                     }
                 });
             });
             ui.add_space(12.0);
-            theme::kv_row(ui, "当前版本", &self.ota.current_version);
+            theme::kv_row(ui, t(lang, "current_ver"), &self.ota.current_version);
             if !self.ota.target_version.is_empty() {
                 ui.add_space(6.0);
                 theme::kv_row(
                     ui,
-                    "目标版本",
+                    t(lang, "target_ver"),
                     if self.ota.size_label.is_empty() {
                         self.ota.target_version.clone()
                     } else {
@@ -886,7 +894,11 @@ impl SettingsApp {
             }
             if !self.ota.notes.is_empty() {
                 ui.add_space(12.0);
-                ui.label(theme::section_title("发行说明"));
+                ui.label(theme::section_title(if lang == UiLang::En {
+                    "Release notes"
+                } else {
+                    "发行说明"
+                }));
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(&self.ota.notes).color(theme::text_muted()).size(13.5));
             }
@@ -895,15 +907,19 @@ impl SettingsApp {
         ui.add_space(14.0);
         theme::card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(theme::section_title("操作"));
+            ui.label(theme::section_title(t(lang, "actions")));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if theme::secondary_button(ui, "检查更新").clicked() && !self.ota.busy {
+                if theme::secondary_button(ui, t(lang, "check_update")).clicked() && !self.ota.busy {
                     self.ota_check();
                 }
                 ui.add_space(8.0);
-                if theme::primary_button(ui, "立即更新", !self.ota.busy && self.ota.update_available)
-                    .clicked()
+                if theme::primary_button(
+                    ui,
+                    t(lang, "apply_update"),
+                    !self.ota.busy && self.ota.update_available,
+                )
+                .clicked()
                 {
                     self.ota_apply();
                 }
@@ -924,9 +940,11 @@ impl SettingsApp {
                 );
             }
             ui.add_space(12.0);
-            ui.label(theme::dim(
-                "由 agentos-updated 执行签名 OTA · 不走 apt / Ubuntu 软件更新",
-            ));
+            ui.label(theme::dim(if lang == UiLang::En {
+                "Signed OTA via agentos-updated · not apt / Ubuntu Software Updater"
+            } else {
+                "由 agentos-updated 执行签名 OTA · 不走 apt / Ubuntu 软件更新"
+            }));
         });
     }
 
@@ -1729,13 +1747,18 @@ impl SettingsApp {
                             };
                             if resp.clicked() && !selected {
                                 self.panels.locale_input = loc.clone();
-                                self.apply_msg(
-                                    set_system_locale(&loc)
-                                        .map(|_| {
-                                            format!("系统语言已设为{}", locale_display_name(&loc))
-                                        })
-                                        .map_err(|e| e.message),
-                                );
+                                match set_system_locale(&loc) {
+                                    Ok(()) => {
+                                        // Settings chrome follows immediately; shell needs re-login.
+                                        self.ui_lang = ui_lang_from_session(&loc, &loc, "");
+                                        self.apply_msg(Ok(t(
+                                            self.ui_lang,
+                                            "lang_applied_reopen",
+                                        )
+                                        .to_string()));
+                                    }
+                                    Err(e) => self.apply_msg(Err(e.message)),
+                                }
                             }
                             ui.add_space(4.0);
                         }
@@ -1781,15 +1804,16 @@ impl SettingsApp {
                                 .hint_text("zh_CN.UTF-8"),
                         );
                         ui.add_space(8.0);
-                        if theme::secondary_button(ui, "应用").clicked() {
+                        if theme::secondary_button(ui, t(self.ui_lang, "apply")).clicked() {
                             let loc = self.panels.locale_input.trim().to_string();
-                            self.apply_msg(
-                                set_system_locale(&loc)
-                                    .map(|_| {
-                                        format!("系统语言已设为{}", locale_display_name(&loc))
-                                    })
-                                    .map_err(|e| e.message),
-                            );
+                            match set_system_locale(&loc) {
+                                Ok(()) => {
+                                    self.ui_lang = ui_lang_from_session(&loc, &loc, "");
+                                    self.apply_msg(Ok(t(self.ui_lang, "lang_applied_reopen")
+                                        .to_string()));
+                                }
+                                Err(e) => self.apply_msg(Err(e.message)),
+                            }
                         }
                     });
                     ui.add_space(6.0);
@@ -2228,7 +2252,7 @@ fn truncate(s: &str, n: usize) -> String {
 
 #[cfg(test)]
 mod include_now_tests {
-    use super::Page;
+    use super::{Page, UiLang};
 
     #[test]
     fn include_now_sidebar_ids_match_ia() {
@@ -2255,15 +2279,17 @@ mod include_now_tests {
     }
 
     #[test]
-    fn titles_are_chinese_product_labels() {
-        assert_eq!(Page::Bluetooth.title(), "蓝牙");
-        assert_eq!(Page::Appearance.title(), "外观");
-        assert_eq!(Page::DateTime.title(), "日期与时间");
-        assert_eq!(Page::Region.title(), "语言与区域");
-        assert_eq!(Page::InputMethod.title(), "输入法");
-        assert_eq!(Page::KeyboardMouse.title(), "键盘与鼠标");
-        assert_eq!(Page::Users.title(), "用户");
-        assert_eq!(Page::InputMethod.nav_group(), "语言与输入");
-        assert_eq!(Page::KeyboardMouse.nav_group(), "语言与输入");
+    fn titles_follow_ui_lang_zh_and_en() {
+        assert_eq!(Page::Bluetooth.title(UiLang::Zh), "蓝牙");
+        assert_eq!(Page::Bluetooth.title(UiLang::En), "Bluetooth");
+        assert_eq!(Page::Appearance.title(UiLang::Zh), "外观");
+        assert_eq!(Page::Appearance.title(UiLang::En), "Appearance");
+        assert_eq!(Page::DateTime.title(UiLang::Zh), "日期与时间");
+        assert_eq!(Page::DateTime.title(UiLang::En), "Date & Time");
+        assert_eq!(Page::Region.title(UiLang::Zh), "语言与区域");
+        assert_eq!(Page::Region.title(UiLang::En), "Language & Region");
+        assert_eq!(Page::InputMethod.nav_group(UiLang::Zh), "语言与输入");
+        assert_eq!(Page::InputMethod.nav_group(UiLang::En), "Language & input");
+        assert_eq!(Page::KeyboardMouse.nav_group(UiLang::En), "Language & input");
     }
 }

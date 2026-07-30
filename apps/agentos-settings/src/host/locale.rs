@@ -183,6 +183,15 @@ pub fn language_env_for_locale(locale: &str) -> String {
     }
 }
 
+/// Pure body for user `environment.d` locale conf (testable).
+/// Never emits bare `LC_CTYPE=UTF-8`.
+pub fn user_locale_env_body(locale: &str) -> String {
+    let language = language_env_for_locale(locale);
+    format!(
+        "LANG={locale}\nLANGUAGE={language}\nLC_MESSAGES={locale}\nLC_CTYPE={locale}\nLC_TIME={locale}\nLC_NUMERIC={locale}\nLC_MONETARY={locale}\n"
+    )
+}
+
 /// Write user session locale so GNOME shell / next login follow the switch.
 /// Fixes hybrid mess: system en_US + environment.d zh + invalid LC_CTYPE=UTF-8.
 pub fn write_user_locale_env(locale: &str) -> Result<(), HostError> {
@@ -190,10 +199,7 @@ pub fn write_user_locale_env(locale: &str) -> Result<(), HostError> {
     let dir = std::path::Path::new(&home).join(".config/environment.d");
     std::fs::create_dir_all(&dir)
         .map_err(|e| HostError::new(format!("无法创建 environment.d：{e}")))?;
-    let language = language_env_for_locale(locale);
-    let body = format!(
-        "LANG={locale}\nLANGUAGE={language}\nLC_MESSAGES={locale}\nLC_CTYPE={locale}\nLC_TIME={locale}\nLC_NUMERIC={locale}\nLC_MONETARY={locale}\n"
-    );
+    let body = user_locale_env_body(locale);
     let path = dir.join("00-agentos-locale.conf");
     std::fs::write(&path, body)
         .map_err(|e| HostError::new(format!("无法写入用户语言配置：{e}")))?;
@@ -382,6 +388,13 @@ mod tests {
         assert_eq!(layout_display_name("(unset)"), "未设置");
         assert_eq!(language_env_for_locale("zh_CN.UTF-8"), "zh_CN:zh:en");
         assert_eq!(language_env_for_locale("en_US.UTF-8"), "en");
+        let body = user_locale_env_body("en_US.UTF-8");
+        assert!(body.contains("LC_CTYPE=en_US.UTF-8"));
+        assert!(!body.contains("LC_CTYPE=UTF-8\n") && !body.contains("LC_CTYPE=UTF-8"));
+        assert!(body.contains("LANG=en_US.UTF-8"));
+        let body_zh = user_locale_env_body("zh_CN.UTF-8");
+        assert!(body_zh.contains("LC_CTYPE=zh_CN.UTF-8"));
+        assert!(body_zh.contains("LANGUAGE=zh_CN:zh:en"));
     }
 
     #[test]
