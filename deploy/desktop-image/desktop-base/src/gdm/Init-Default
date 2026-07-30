@@ -1,0 +1,27 @@
+#!/bin/sh
+# AgentOS X · GDM X11 greeter Init hook (SOURCE)
+# Installed as /etc/gdm3/Init/Default (and sourced for :0 when present).
+# Runs as root before the greeter paints — force KMS outputs on so logout/cold
+# greeter is not a black panel with DP connected but disabled.
+#
+# Must stay hang-safe: no unbounded DRM sysfs reads of modes.
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Seed greeter monitors.xml (gdm home) before first paint when possible.
+if [ -x /usr/lib/agentos-x/gdm-greeter-display-seed ]; then
+  /usr/lib/agentos-x/gdm-greeter-display-seed --greeter-only 2>/dev/null || true
+fi
+
+# Light up every connected output (Xorg greeter path).
+if command -v xrandr >/dev/null 2>&1; then
+  # Prefer --auto; fall back to enabling first connected output name from xrandr.
+  xrandr --auto 2>/dev/null || true
+  # If still no active mode, try enabling each connected output with preferred.
+  xrandr 2>/dev/null | awk '/ connected/{print $1}' | while read -r out; do
+    [ -n "$out" ] || continue
+    xrandr --output "$out" --auto 2>/dev/null || true
+  done
+fi
+
+exit 0

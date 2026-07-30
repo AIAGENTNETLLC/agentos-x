@@ -12,7 +12,8 @@
 |----------|----------|----------|------|
 | gnome-shell 默认主题 CSS | `src/gnome-shell/theme/AgentOS/gnome-shell.css` | `/usr/share/gnome-shell/theme/AgentOS/` | **自写主题源码**安装 |
 | gdm greeter 配色/横幅 | `src/gdm/greeter.dconf-defaults` + `agentos-gdm.css` | `/etc/dconf/db/gdm.d/90-agentos-greeter` 等 | **自写 greeter 源** |
-| gdm custom.conf | `src/gdm/custom.conf` | `/etc/gdm3/custom.conf` | **divert + 替换** |
+| gdm custom.conf | `src/gdm/custom.conf` | `/etc/gdm3/custom.conf` | **divert + 替换**（`WaylandEnable=false` greeter 亮屏） |
+| greeter 亮屏种子 | `src/scripts/gdm-greeter-display-seed.sh` + `monitors-greeter.xml` + `Init-Default` + `systemd/gdm-10-agentos-display-seed.conf` | `/usr/lib/agentos-x/gdm-greeter-display-seed` · `/etc/gdm3/Init/Default` · gdm drop-in | **注销/冷 greeter 点亮已连接 DP** |
 | gnome/ubuntu.session | `src/session/agentos-x.session` + `.desktop` | `gnome-session` / wayland-sessions | **自写会话源码** |
 | 默认 gsettings | `src/schemas/90_agentos-desktop.gschema.override` | `/usr/share/glib-2.0/schemas/` | **自写 override 源码** + compile |
 

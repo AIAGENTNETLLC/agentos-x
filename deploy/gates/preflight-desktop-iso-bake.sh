@@ -683,12 +683,20 @@ for f in custom.conf greeter.dconf-defaults agentos-gdm.css; do
     bad "missing gdm config source: desktop-base/src/gdm/$f"
   fi
 done
-# GDM custom.conf 产品默认：autologin agentx + Wayland
+# GDM custom.conf 产品默认：autologin agentx + greeter light-up policy
 if [ -f "$_GDM_SRC/custom.conf" ]; then
-  if grep -Eiq 'WaylandEnable=true' "$_GDM_SRC/custom.conf"; then
-    ok "gdm custom.conf: WaylandEnable=true"
+  # 2026-07-30: WaylandEnable=false (Xorg greeter) for logout/cold DP light-up;
+  # still accept true if greeter display seed is shipped (future driver stacks).
+  if grep -Eiq '^WaylandEnable=false' "$_GDM_SRC/custom.conf"; then
+    ok "gdm custom.conf: WaylandEnable=false (Xorg greeter light-up)"
+  elif grep -Eiq '^WaylandEnable=true' "$_GDM_SRC/custom.conf"; then
+    if [ -f "$SELF_DIR/desktop-base/src/scripts/gdm-greeter-display-seed.sh" ]; then
+      ok "gdm custom.conf: WaylandEnable=true + greeter display seed present"
+    else
+      bad "gdm custom.conf: WaylandEnable=true requires gdm-greeter-display-seed.sh"
+    fi
   else
-    bad "gdm custom.conf: missing WaylandEnable=true"
+    bad "gdm custom.conf: must set WaylandEnable=true|false explicitly"
   fi
   if grep -Eq '^AutomaticLoginEnable=true' "$_GDM_SRC/custom.conf" \
     && grep -Eq '^AutomaticLogin=agentx' "$_GDM_SRC/custom.conf"; then
@@ -696,6 +704,26 @@ if [ -f "$_GDM_SRC/custom.conf" ]; then
   else
     bad "gdm custom.conf: must set AutomaticLoginEnable=true + AutomaticLogin=agentx"
   fi
+fi
+# Greeter display seed (logout/cold black screen fix)
+_SEED="$SELF_DIR/desktop-base/src/scripts/gdm-greeter-display-seed.sh"
+if [ -f "$_SEED" ] && [ -f "$_GDM_SRC/Init-Default" ] \
+  && [ -f "$_GDM_SRC/monitors-greeter.xml" ] \
+  && [ -f "$SELF_DIR/desktop-base/src/systemd/gdm-10-agentos-display-seed.conf" ]; then
+  ok "gdm greeter display seed: script + Init/Default + monitors template + gdm drop-in"
+else
+  bad "gdm greeter display seed incomplete (script/Init/monitors/systemd drop-in)"
+fi
+if [ -f "$_SEED" ] && bash "$_SEED" --self-test >/dev/null 2>&1; then
+  ok "gdm-greeter-display-seed --self-test"
+else
+  bad "gdm-greeter-display-seed --self-test failed or missing"
+fi
+if grep -q 'gdm-greeter-display-seed' "$SELF_DIR/desktop-base/src/scripts/apply-source-overlays.sh" \
+  && grep -q 'Init/Default' "$SELF_DIR/desktop-base/src/scripts/apply-source-overlays.sh"; then
+  ok "apply-source-overlays wires greeter display seed + Init"
+else
+  bad "apply-source-overlays missing greeter display seed install"
 fi
 # AccountsService 钉死 agentos-x session
 _AS="$SELF_DIR/desktop-base/src/accountsservice/agentx"

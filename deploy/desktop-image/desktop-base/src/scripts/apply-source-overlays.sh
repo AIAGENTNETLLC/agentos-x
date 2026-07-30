@@ -67,7 +67,11 @@ cp -a "$SRC/gnome-shell/theme/AgentOS/." "$(R /usr/share/agentos-x/desktop-base/
 echo "  OK gnome-shell theme AgentOS CSS source"
 
 # ── 2) GDM source ────────────────────────────────────────────────────
-mkdir -p "$(R /etc/gdm3)" "$(R /etc/dconf/db/gdm.d)" "$(R /usr/share/agentos-x/desktop-base/gdm)"
+mkdir -p "$(R /etc/gdm3)" "$(R /etc/gdm3/Init)" \
+  "$(R /etc/dconf/db/gdm.d)" \
+  "$(R /usr/share/agentos-x/desktop-base/gdm)" \
+  "$(R /usr/lib/agentos-x)" \
+  "$(R /etc/systemd/system/gdm.service.d)"
 if [ -f "$SRC/gdm/custom.conf" ]; then
   divert_and_install /etc/gdm3/custom.conf "$SRC/gdm/custom.conf"
 fi
@@ -75,8 +79,33 @@ install -m 644 "$SRC/gdm/greeter.dconf-defaults" \
   "$(R /etc/dconf/db/gdm.d/90-agentos-greeter)"
 install -m 644 "$SRC/gdm/agentos-gdm.css" \
   "$(R /usr/share/agentos-x/desktop-base/gdm/agentos-gdm.css)"
+# Greeter display seed: multi-mode monitors template + hang-safe seed script
+if [ -f "$SRC/gdm/monitors-greeter.xml" ]; then
+  install -m 644 "$SRC/gdm/monitors-greeter.xml" \
+    "$(R /usr/share/agentos-x/desktop-base/gdm/monitors-greeter.xml)"
+  echo "  OK gdm monitors-greeter.xml template"
+fi
+if [ -f "$SRC/scripts/gdm-greeter-display-seed.sh" ]; then
+  install -m 755 "$SRC/scripts/gdm-greeter-display-seed.sh" \
+    "$(R /usr/lib/agentos-x/gdm-greeter-display-seed)"
+  echo "  OK /usr/lib/agentos-x/gdm-greeter-display-seed"
+else
+  echo "  ERR missing gdm-greeter-display-seed.sh" >&2
+  exit 1
+fi
+# X11 greeter Init: xrandr --auto before paint (logout/cold greeter light-up)
+if [ -f "$SRC/gdm/Init-Default" ]; then
+  install -m 755 "$SRC/gdm/Init-Default" "$(R /etc/gdm3/Init/Default)"
+  echo "  OK /etc/gdm3/Init/Default (xrandr --auto + seed)"
+fi
+# gdm.service drop-in: seed greeter monitors before every greeter start
+if [ -f "$SRC/systemd/gdm-10-agentos-display-seed.conf" ]; then
+  install -m 644 "$SRC/systemd/gdm-10-agentos-display-seed.conf" \
+    "$(R /etc/systemd/system/gdm.service.d/10-agentos-display-seed.conf)"
+  echo "  OK gdm.service.d/10-agentos-display-seed.conf"
+fi
 # Note: full greeter CSS in gresource requires gdm rebuild; dconf greeter + CSS archive are source truth for next gresource step
-echo "  OK gdm source overlays"
+echo "  OK gdm source overlays (greeter display seed + Xorg greeter policy)"
 
 # ── 3) Session source ────────────────────────────────────────────────
 mkdir -p "$(R /usr/share/gnome-session/sessions)" \
@@ -207,6 +236,8 @@ mkdir -p "$(R /etc/agentx)" "$(R /usr/share/agentos-x/desktop-base)"
   echo "gnome_shell_theme=AgentOS"
   echo "session=agentos-x"
   echo "gdm_overlay=1"
+  echo "gdm_greeter_display_seed=1"
+  echo "gdm_wayland_enable=false"
   echo "gschema_override=90_agentos-desktop"
   echo "logind_power=10-agentos-power"
   echo "sleep_inactive_default=nothing"

@@ -1,5 +1,9 @@
-# Patch notes: gdm custom.conf
+# Patch notes: gdm custom.conf + greeter display seed
 # Upstream: /etc/gdm3/custom.conf (Ubuntu gdm3 package)
 # Ours:     src/gdm/custom.conf
-# Change:   document AgentOS product session; WaylandEnable=true explicit
-# Apply:    dpkg-divert + install our file (see apply-source-overlays.sh)
+# Change (2026-07-30):
+#   - AutomaticLoginEnable=true + AutomaticLogin=agentx (unchanged product)
+#   - WaylandEnable=false — Xorg greeter so Init/xrandr can light DP after logout
+#     (diagnosis: greeter left DP-2 connected/enabled=disabled under Wayland greeter)
+#   - Companion: gdm-greeter-display-seed + Init/Default + gdm.service.d drop-in
+# Apply:    dpkg-divert + install (see apply-source-overlays.sh)
