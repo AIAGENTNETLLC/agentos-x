@@ -8,7 +8,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod host;
+mod linkage;
 mod ota_logic;
+mod search_index;
 mod theme;
 
 use eframe::egui;
@@ -23,6 +25,8 @@ use host::{
 use ota_logic::{
     extract_gdbus_string, interpret_check_json, interpret_status_json, pick_version_from_stamps,
 };
+use linkage::{linkage_status_line, ApplyOutcome};
+use search_index::{related_pages, search_settings, SettingsPageId};
 use theme::{ACCENT, CANVAS, SIDEBAR_W, TEXT, TEXT_MUTED};
 use serde_json::Value;
 use std::process::Command;
@@ -175,6 +179,38 @@ impl Page {
             Page::Appearance | Page::DateTime | Page::Region | Page::Users => "个人",
         }
     }
+
+    fn to_id(self) -> SettingsPageId {
+        match self {
+            Page::SystemUpdate => SettingsPageId::SystemUpdate,
+            Page::Network => SettingsPageId::Network,
+            Page::Bluetooth => SettingsPageId::Bluetooth,
+            Page::Display => SettingsPageId::Display,
+            Page::Sound => SettingsPageId::Sound,
+            Page::Power => SettingsPageId::Power,
+            Page::Appearance => SettingsPageId::Appearance,
+            Page::DateTime => SettingsPageId::DateTime,
+            Page::Region => SettingsPageId::Region,
+            Page::Users => SettingsPageId::Users,
+            Page::About => SettingsPageId::About,
+        }
+    }
+
+    fn from_id(id: SettingsPageId) -> Self {
+        match id {
+            SettingsPageId::SystemUpdate => Page::SystemUpdate,
+            SettingsPageId::Network => Page::Network,
+            SettingsPageId::Bluetooth => Page::Bluetooth,
+            SettingsPageId::Display => Page::Display,
+            SettingsPageId::Sound => Page::Sound,
+            SettingsPageId::Power => Page::Power,
+            SettingsPageId::Appearance => Page::Appearance,
+            SettingsPageId::DateTime => Page::DateTime,
+            SettingsPageId::Region => Page::Region,
+            SettingsPageId::Users => Page::Users,
+            SettingsPageId::About => Page::About,
+        }
+    }
 }
 
 struct OtaUi {
@@ -218,6 +254,7 @@ struct PanelCache {
     locale: Option<Result<LocaleState, String>>,
     users: Option<Result<UsersState, String>>,
     action_msg: String,
+    action_ok: bool,
     timezone_input: String,
     locale_input: String,
     volume_slider: f32,
@@ -236,6 +273,7 @@ impl Default for PanelCache {
             locale: None,
             users: None,
             action_msg: String::new(),
+            action_ok: false,
             timezone_input: String::new(),
             locale_input: String::new(),
             volume_slider: 50.0,
@@ -250,6 +288,7 @@ struct SettingsApp {
     hostname: String,
     kernel: String,
     panels: PanelCache,
+    search_query: String,
 }
 
 impl SettingsApp {
@@ -261,11 +300,12 @@ impl SettingsApp {
             hostname: read_hostname(),
             kernel: read_kernel(),
             panels: PanelCache::default(),
+            search_query: String::new(),
         }
     }
 
     fn refresh_page(&mut self) {
-        self.panels.action_msg.clear();
+        // keep action_msg for linkage feedback; clear only explicit nav
         match self.page {
             Page::Network => {
                 self.panels.network = Some(probe_network().map_err(|e| e.message));
@@ -413,9 +453,113 @@ impl SettingsApp {
         }
         self.ota.last_poll = Instant::now();
     }
+
+    /// Host control → typed outcome → re-probe on success (mature OS linkage).
+    fn apply_outcome(&mut self, outcome: ApplyOutcome) {
+        let summary = if outcome.should_refresh() {
+            self.refresh_page();
+            self.page_summary()
+        } else {
+            None
+        };
+        self.panels.action_ok = outcome.is_success();
+        self.panels.action_msg = linkage_status_line(&outcome, summary.as_deref());
+    }
+
+    fn apply_msg(&mut self, r: Result<String, String>) {
+        self.apply_outcome(ApplyOutcome::from_result(r));
+    }
+
+    fn page_summary(&self) -> Option<String> {
+        match self.page {
+            Page::Network => self
+                .panels
+                .network
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|s| s.summary.clone()),
+            Page::Bluetooth => self
+                .panels
+                .bluetooth
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|s| s.summary.clone()),
+            Page::Display => self
+                .panels
+                .display
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|s| s.summary.clone()),
+            Page::Sound => self
+                .panels
+                .sound
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|s| s.summary.clone()),
+            Page::Power => self
+                .panels
+                .power
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|s| s.summary.clone()),
+            Page::Appearance => self
+                .panels
+                .appearance
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|s| s.summary.clone()),
+            Page::DateTime => self
+                .panels
+                .datetime
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|s| s.summary.clone()),
+            Page::Region => self
+                .panels
+                .locale
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|s| s.summary.clone()),
+            Page::Users => self
+                .panels
+                .users
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|s| s.summary.clone()),
+            Page::About => Some(format!("{} · {}", self.hostname, self.host_version)),
+            Page::SystemUpdate => Some(self.ota.status_line.clone()),
+        }
+    }
+
+    fn jump_to(&mut self, id: SettingsPageId) {
+        self.page = Page::from_id(id);
+        self.panels.action_msg.clear();
+        self.panels.action_ok = false;
+        self.search_query.clear();
+    }
+
+    fn ui_related(&mut self, ui: &mut egui::Ui) {
+        let rel: Vec<_> = related_pages(self.page.to_id()).to_vec();
+        if rel.is_empty() {
+            return;
+        }
+        ui.add_space(16.0);
+        theme::card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(theme::section_title("相关设置"));
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                for id in rel {
+                    let label = id.title_zh();
+                    if theme::related_chip(ui, label).clicked() {
+                        self.jump_to(id);
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        });
+    }
 }
-
-
 
 impl eframe::App for SettingsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -435,7 +579,37 @@ impl eframe::App for SettingsApp {
             )
             .show(ctx, |ui| {
                 theme::brand_mark(ui);
-                ui.add_space(14.0);
+                ui.add_space(12.0);
+                // P1: persistent search (Win11 / macOS / GNOME)
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search_query)
+                        .desired_width(ui.available_width())
+                        .hint_text("搜索设置…")
+                        .frame(true),
+                );
+                if !self.search_query.trim().is_empty() {
+                    ui.add_space(6.0);
+                    let hits = search_settings(&self.search_query);
+                    egui::ScrollArea::vertical()
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            if hits.is_empty() {
+                                ui.label(theme::dim("无匹配项"));
+                            } else {
+                                for h in hits.iter().take(8) {
+                                    let label = if h.control_id.is_empty() {
+                                        h.title_zh.to_string()
+                                    } else {
+                                        format!("{} · {}", h.page.title_zh(), h.title_zh)
+                                    };
+                                    if theme::nav_item(ui, "⌕", &label, false).clicked() {
+                                        self.jump_to(h.page);
+                                    }
+                                }
+                            }
+                        });
+                    ui.add_space(6.0);
+                }
                 ui.separator();
                 ui.add_space(8.0);
 
@@ -450,6 +624,8 @@ impl eframe::App for SettingsApp {
                     if theme::nav_item(ui, p.icon(), p.title(), selected).clicked() {
                         self.page = *p;
                         self.panels.action_msg.clear();
+                        self.panels.action_ok = false;
+                        self.search_query.clear();
                     }
                 }
 
@@ -483,6 +659,8 @@ impl eframe::App for SettingsApp {
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::secondary_button(ui, "刷新").clicked() {
+                            self.panels.action_msg.clear();
+                            self.panels.action_ok = false;
                             self.refresh_page();
                         }
                     });
@@ -506,11 +684,18 @@ impl eframe::App for SettingsApp {
                             Page::About => self.ui_about(ui),
                         }
 
+                        // related deep-links
+                        self.ui_related(ui);
+
                         if !self.panels.action_msg.is_empty() {
                             ui.add_space(14.0);
                             theme::card_elevated().show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    theme::status_pill(ui, "完成", true);
+                                    if self.panels.action_ok {
+                                        theme::status_pill(ui, "已联动", true);
+                                    } else {
+                                        theme::status_pill(ui, "失败", false);
+                                    }
                                     ui.label(
                                         egui::RichText::new(&self.panels.action_msg)
                                             .color(TEXT)
@@ -641,33 +826,33 @@ impl SettingsApp {
                     ui.add_space(8.0);
                     theme::kv_row(ui, "后端", &st.backend);
                     ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if let Some(w) = st.wifi_enabled {
-                            let label = if w { "关闭 Wi‑Fi" } else { "打开 Wi‑Fi" };
+                    if let Some(w) = st.wifi_enabled {
+                        let label = if w { "关闭" } else { "打开" };
+                        theme::setting_row(ui, "Wi‑Fi", "无线局域网电源（NetworkManager）", |ui| {
                             if theme::primary_button(ui, label, true).clicked() {
-                                match set_wifi_enabled(!w) {
-                                    Ok(()) => {
-                                        self.panels.action_msg = format!("Wi‑Fi → {}", !w);
-                                        self.refresh_page();
-                                    }
-                                    Err(e) => self.panels.action_msg = e.message,
-                                }
+                                let want = !w;
+                                self.apply_msg(
+                                    set_wifi_enabled(want)
+                                        .map(|_| format!("Wi‑Fi → {want}"))
+                                        .map_err(|e| e.message),
+                                );
                             }
-                            ui.add_space(8.0);
-                        }
-                        if let Some(n) = st.networking_enabled {
-                            let label = if n { "关闭网络" } else { "打开网络" };
+                        });
+                        ui.add_space(8.0);
+                    }
+                    if let Some(n) = st.networking_enabled {
+                        let label = if n { "关闭" } else { "打开" };
+                        theme::setting_row(ui, "网络总开关", "启用或禁用全部网络连接", |ui| {
                             if theme::secondary_button(ui, label).clicked() {
-                                match set_networking_enabled(!n) {
-                                    Ok(()) => {
-                                        self.panels.action_msg = format!("网络总开关 → {}", !n);
-                                        self.refresh_page();
-                                    }
-                                    Err(e) => self.panels.action_msg = e.message,
-                                }
+                                let want = !n;
+                                self.apply_msg(
+                                    set_networking_enabled(want)
+                                        .map(|_| format!("网络总开关 → {want}"))
+                                        .map_err(|e| e.message),
+                                );
                             }
-                        }
-                    });
+                        });
+                    }
                 });
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
@@ -723,16 +908,17 @@ impl SettingsApp {
                     ui.add_space(12.0);
                     match st.powered {
                         Some(p) => {
-                            let label = if p { "关闭蓝牙" } else { "打开蓝牙" };
-                            if theme::primary_button(ui, label, true).clicked() {
-                                match set_bluetooth_powered(!p) {
-                                    Ok(()) => {
-                                        self.panels.action_msg = format!("蓝牙电源 → {}", !p);
-                                        self.refresh_page();
-                                    }
-                                    Err(e) => self.panels.action_msg = e.message,
+                            let label = if p { "关闭" } else { "打开" };
+                            theme::setting_row(ui, "蓝牙电源", "BlueZ / rfkill 适配器开关", |ui| {
+                                if theme::primary_button(ui, label, true).clicked() {
+                                    let want = !p;
+                                    self.apply_msg(
+                                        set_bluetooth_powered(want)
+                                            .map(|_| format!("蓝牙电源 → {want}"))
+                                            .map_err(|e| e.message),
+                                    );
                                 }
-                            }
+                            });
                         }
                         None => self.show_err(
                             ui,
@@ -794,13 +980,9 @@ impl SettingsApp {
                     theme::kv_row(ui, "后端", &st.backend);
                     ui.add_space(12.0);
                     if theme::primary_button(ui, "切换下一分辨率", true).clicked() {
-                        match cycle_next_mode(&st) {
-                            Ok(msg) => {
-                                self.panels.action_msg = msg;
-                                self.refresh_page();
-                            }
-                            Err(e) => self.panels.action_msg = e.message,
-                        }
+                        self.apply_msg(
+                            cycle_next_mode(&st).map_err(|e| e.message),
+                        );
                     }
                     ui.add_space(6.0);
                     ui.label(theme::dim("作用于主显示器 · 在可用模式列表中循环"));
@@ -873,24 +1055,21 @@ impl SettingsApp {
                         || (resp.changed() && !ui.input(|i| i.pointer.any_down()))
                     {
                         let v = self.panels.volume_slider.round() as u32;
-                        match set_volume_pct(v) {
-                            Ok(()) => {
-                                self.panels.action_msg = format!("音量 → {v}%");
-                                self.refresh_page();
-                            }
-                            Err(e) => self.panels.action_msg = e.message,
-                        }
+                        self.apply_msg(
+                            set_volume_pct(v)
+                                .map(|_| format!("音量 → {v}%"))
+                                .map_err(|e| e.message),
+                        );
                     }
                     ui.add_space(12.0);
                     let mute_label = if st.muted { "取消静音" } else { "静音" };
                     if theme::secondary_button(ui, mute_label).clicked() {
-                        match set_muted(!st.muted) {
-                            Ok(()) => {
-                                self.panels.action_msg = format!("静音 → {}", !st.muted);
-                                self.refresh_page();
-                            }
-                            Err(e) => self.panels.action_msg = e.message,
-                        }
+                        let want = !st.muted;
+                        self.apply_msg(
+                            set_muted(want)
+                                .map(|_| format!("静音 → {want}"))
+                                .map_err(|e| e.message),
+                        );
                     }
                 });
             }
@@ -926,10 +1105,11 @@ impl SettingsApp {
                     ui.label(theme::muted("休眠将使系统进入 suspend（可能需要授权）"));
                     ui.add_space(10.0);
                     if theme::secondary_button(ui, "立即休眠").clicked() {
-                        match suspend_system() {
-                            Ok(()) => self.panels.action_msg = "已请求 suspend".into(),
-                            Err(e) => self.panels.action_msg = e.message,
-                        }
+                        self.apply_msg(
+                            suspend_system()
+                                .map(|_| "已请求 suspend".into())
+                                .map_err(|e| e.message),
+                        );
                     }
                 });
             }
@@ -967,14 +1147,12 @@ impl SettingsApp {
                                 theme::secondary_button(ui, label)
                             };
                             if resp.clicked() {
-                                match set_color_scheme(scheme) {
-                                    Ok(()) => {
-                                        self.panels.action_msg =
-                                            format!("配色 → {}", scheme.as_gsettings());
-                                        self.refresh_page();
-                                    }
-                                    Err(e) => self.panels.action_msg = e.message,
-                                }
+                                let name = scheme.as_gsettings().to_string();
+                                self.apply_msg(
+                                    set_color_scheme(scheme)
+                                        .map(|_| format!("配色 → {name}"))
+                                        .map_err(|e| e.message),
+                                );
                             }
                             ui.add_space(6.0);
                         }
@@ -1003,16 +1181,17 @@ impl SettingsApp {
                     theme::kv_row(ui, "后端", &st.backend);
                     ui.add_space(12.0);
                     if let Some(n) = st.ntp {
-                        let label = if n { "关闭 NTP" } else { "打开 NTP" };
-                        if theme::primary_button(ui, label, true).clicked() {
-                            match set_ntp(!n) {
-                                Ok(()) => {
-                                    self.panels.action_msg = format!("NTP → {}", !n);
-                                    self.refresh_page();
-                                }
-                                Err(e) => self.panels.action_msg = e.message,
+                        let label = if n { "关闭" } else { "打开" };
+                        theme::setting_row(ui, "网络时间 (NTP)", "与网络时钟同步", |ui| {
+                            if theme::primary_button(ui, label, true).clicked() {
+                                let want = !n;
+                                self.apply_msg(
+                                    set_ntp(want)
+                                        .map(|_| format!("NTP → {want}"))
+                                        .map_err(|e| e.message),
+                                );
                             }
-                        }
+                        });
                     }
                 });
                 ui.add_space(14.0);
@@ -1029,13 +1208,11 @@ impl SettingsApp {
                         ui.add_space(8.0);
                         if theme::secondary_button(ui, "应用").clicked() {
                             let tz = self.panels.timezone_input.trim().to_string();
-                            match set_timezone(&tz) {
-                                Ok(()) => {
-                                    self.panels.action_msg = format!("时区 → {tz}");
-                                    self.refresh_page();
-                                }
-                                Err(e) => self.panels.action_msg = e.message,
-                            }
+                            self.apply_msg(
+                                set_timezone(&tz)
+                                    .map(|_| format!("时区 → {tz}"))
+                                    .map_err(|e| e.message),
+                            );
                         }
                     });
                     ui.add_space(6.0);
@@ -1082,13 +1259,11 @@ impl SettingsApp {
                         ui.add_space(8.0);
                         if theme::secondary_button(ui, "应用").clicked() {
                             let loc = self.panels.locale_input.trim().to_string();
-                            match set_system_locale(&loc) {
-                                Ok(()) => {
-                                    self.panels.action_msg = format!("locale → {loc}");
-                                    self.refresh_page();
-                                }
-                                Err(e) => self.panels.action_msg = e.message,
-                            }
+                            self.apply_msg(
+                                set_system_locale(&loc)
+                                    .map(|_| format!("locale → {loc}"))
+                                    .map_err(|e| e.message),
+                            );
                         }
                     });
                     ui.add_space(6.0);
@@ -1124,10 +1299,9 @@ impl SettingsApp {
                     );
                     ui.add_space(12.0);
                     if theme::secondary_button(ui, "修改密码 (passwd)").clicked() {
-                        match request_password_change() {
-                            Ok(m) => self.panels.action_msg = m,
-                            Err(e) => self.panels.action_msg = e.message,
-                        }
+                        self.apply_msg(
+                            request_password_change().map_err(|e| e.message),
+                        );
                     }
                 });
                 ui.add_space(14.0);

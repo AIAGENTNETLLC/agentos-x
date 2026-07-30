@@ -343,6 +343,40 @@ pub fn group_label(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
 }
 
+/// macOS/GNOME/Win style setting row: title + helper left, trailing control right.
+pub fn setting_row(
+    ui: &mut Ui,
+    title: &str,
+    helper: &str,
+    trailing: impl FnOnce(&mut Ui),
+) {
+    Frame::none()
+        .fill(PANEL_ELEVATED)
+        .stroke(Stroke::new(1.0, BORDER_SOFT))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(Margin::symmetric(14.0, 12.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() - 140.0).max(160.0));
+                    ui.label(RichText::new(title).color(TEXT).size(14.0).strong());
+                    if !helper.is_empty() {
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(helper).color(TEXT_MUTED).size(12.0));
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    trailing(ui);
+                });
+            });
+        });
+}
+
+/// Related-settings chip (deep link).
+pub fn related_chip(ui: &mut Ui, label: &str) -> egui::Response {
+    secondary_button(ui, label)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
