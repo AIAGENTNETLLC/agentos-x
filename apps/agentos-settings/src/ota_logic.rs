@@ -47,7 +47,12 @@ pub fn is_usable_target(version: &str, size_bytes: u64) -> bool {
 }
 
 /// Interpret UpdateInfo JSON from UpdateManager.Check (shipped path).
+/// `english`: product UI language (true = en_US, false = zh_CN).
 pub fn interpret_check_json(info: &Value) -> CheckView {
+    interpret_check_json_lang(info, false)
+}
+
+pub fn interpret_check_json_lang(info: &Value, english: bool) -> CheckView {
     let ver = info
         .get("version")
         .and_then(|v| v.as_str())
@@ -66,7 +71,11 @@ pub fn interpret_check_json(info: &Value) -> CheckView {
             target_version: ver.clone(),
             size_label: format_size(size),
             notes,
-            status_line: format!("发现可用更新 {ver}"),
+            status_line: if english {
+                format!("Update available {ver}")
+            } else {
+                format!("发现可用更新 {ver}")
+            },
         }
     } else {
         CheckView {
@@ -75,7 +84,11 @@ pub fn interpret_check_json(info: &Value) -> CheckView {
             size_label: String::new(),
             notes: notes.clone(),
             status_line: if notes.is_empty() {
-                "当前无可用更新".into()
+                if english {
+                    "No updates available".into()
+                } else {
+                    "当前无可用更新".into()
+                }
             } else {
                 notes
             },
@@ -85,6 +98,10 @@ pub fn interpret_check_json(info: &Value) -> CheckView {
 
 /// Map GetStatus phase to human status line + progress.
 pub fn interpret_status_json(st: &Value) -> StatusView {
+    interpret_status_json_lang(st, false)
+}
+
+pub fn interpret_status_json_lang(st: &Value, english: bool) -> StatusView {
     let current = st
         .get("current_version")
         .and_then(|v| v.as_str())
@@ -115,38 +132,99 @@ pub fn interpret_status_json(st: &Value) -> StatusView {
         .unwrap_or("");
 
     let (status_line, update_available) = match phase {
-        "downloading" => ("正在下载…".into(), target.is_some()),
-        "verifying" => ("正在校验…".into(), target.is_some()),
-        "writing_inactive_slot" | "preflight" => ("正在安装…".into(), target.is_some()),
-        "ready_to_reboot" | "committed" => ("更新完成".into(), false),
+        "downloading" => (
+            if english {
+                "Downloading…".into()
+            } else {
+                "正在下载…".into()
+            },
+            target.is_some(),
+        ),
+        "verifying" => (
+            if english {
+                "Verifying…".into()
+            } else {
+                "正在校验…".into()
+            },
+            target.is_some(),
+        ),
+        "writing_inactive_slot" | "preflight" => (
+            if english {
+                "Installing…".into()
+            } else {
+                "正在安装…".into()
+            },
+            target.is_some(),
+        ),
+        "ready_to_reboot" | "committed" => (
+            if english {
+                "Update complete".into()
+            } else {
+                "更新完成".into()
+            },
+            false,
+        ),
         "failed" => (
             if err.is_empty() {
-                "更新未完成".into()
+                if english {
+                    "Update failed".into()
+                } else {
+                    "更新未完成".into()
+                }
             } else {
                 err.to_string()
             },
             true,
         ),
         "update_available" => (
-            format!(
-                "发现可用更新 {}",
-                target.as_deref().unwrap_or("")
-            )
+            if english {
+                format!("Update available {}", target.as_deref().unwrap_or(""))
+            } else {
+                format!("发现可用更新 {}", target.as_deref().unwrap_or(""))
+            }
             .trim()
             .to_string(),
             true,
         ),
-        "checking" => ("正在检查更新…".into(), false),
+        "checking" => (
+            if english {
+                "Checking for updates…".into()
+            } else {
+                "正在检查更新…".into()
+            },
+            false,
+        ),
         "idle" => {
             if !err.is_empty() && target.is_none() {
                 (err.to_string(), false)
             } else if let Some(ref t) = target {
-                (format!("发现可用更新 {t}"), true)
+                (
+                    if english {
+                        format!("Update available {t}")
+                    } else {
+                        format!("发现可用更新 {t}")
+                    },
+                    true,
+                )
             } else {
-                ("就绪".into(), false)
+                (
+                    if english {
+                        "Ready".into()
+                    } else {
+                        "就绪".into()
+                    },
+                    false,
+                )
             }
         }
-        other => (format!("状态：{other}"), target.is_some()),
+        other => (
+            if english {
+                format!("Status: {other}")
+            } else {
+                format!("状态：{other}")
+            },
+            target.is_some(),
+        ),
     };
 
     StatusView {
@@ -230,6 +308,9 @@ mod tests {
         assert!(v.size_label.contains("MB") || v.size_label.contains("GB"));
         assert!(v.status_line.contains("1.3.23"));
         assert!(v.status_line.contains("发现可用更新"));
+        let en = interpret_check_json_lang(&info, true);
+        assert!(en.status_line.contains("Update available"));
+        assert!(en.status_line.contains("1.3.23"));
     }
 
     #[test]

@@ -31,7 +31,8 @@ use host::{
     WifiAccessPoint,
 };
 use ota_logic::{
-    extract_gdbus_string, interpret_check_json, interpret_status_json, pick_version_from_stamps,
+    extract_gdbus_string, interpret_check_json_lang, interpret_status_json_lang,
+    pick_version_from_stamps,
 };
 use i18n::{t, t_nav_group, t_page_subtitle, t_page_title, ui_lang_from_session, UiLang};
 use linkage::{linkage_status_line, ApplyOutcome};
@@ -249,7 +250,7 @@ impl Default for OtaUi {
     fn default() -> Self {
         Self {
             busy: false,
-            status_line: "就绪".into(),
+            status_line: String::new(),
             current_version: read_host_version(),
             target_version: String::new(),
             notes: String::new(),
@@ -468,20 +469,29 @@ impl SettingsApp {
         }
     }
 
+    fn ota_en(&self) -> bool {
+        self.ui_lang == UiLang::En
+    }
+
     fn ota_check(&mut self) {
         self.ota.busy = true;
-        self.ota.status_line = "正在检查更新…".into();
+        let en = self.ota_en();
+        self.ota.status_line = if en {
+            "Checking for updates…".into()
+        } else {
+            "正在检查更新…".into()
+        };
         self.ota.last_error.clear();
         match dbus_check() {
             Ok(info) => {
-                let view = interpret_check_json(&info);
+                let view = interpret_check_json_lang(&info, en);
                 self.ota.update_available = view.update_available;
                 self.ota.target_version = view.target_version;
                 self.ota.size_label = view.size_label;
                 self.ota.notes = view.notes;
                 self.ota.status_line = view.status_line;
                 if let Ok(st) = dbus_get_status() {
-                    let sv = interpret_status_json(&st);
+                    let sv = interpret_status_json_lang(&st, en);
                     if let Some(c) = sv.current_version {
                         self.ota.current_version = c.clone();
                         self.host_version = c;
@@ -491,37 +501,59 @@ impl SettingsApp {
             Err(e) => {
                 self.ota.update_available = false;
                 self.ota.last_error = e.clone();
-                self.ota.status_line = format!("检查失败：{e}");
+                self.ota.status_line = if en {
+                    format!("Check failed: {e}")
+                } else {
+                    format!("检查失败：{e}")
+                };
             }
         }
         self.ota.busy = false;
     }
 
     fn ota_apply(&mut self) {
+        let en = self.ota_en();
         if !self.ota.update_available {
-            self.ota.status_line = "没有可安装的更新".into();
+            self.ota.status_line = if en {
+                "No installable update".into()
+            } else {
+                "没有可安装的更新".into()
+            };
             return;
         }
         self.ota.busy = true;
-        self.ota.status_line = "正在下载并安装更新…".into();
+        self.ota.status_line = if en {
+            "Downloading and installing…".into()
+        } else {
+            "正在下载并安装更新…".into()
+        };
         self.ota.last_error.clear();
         match dbus_download() {
             Ok(()) => {
-                self.ota.status_line = "更新已提交，正在刷新状态…".into();
+                self.ota.status_line = if en {
+                    "Update submitted; refreshing status…".into()
+                } else {
+                    "更新已提交，正在刷新状态…".into()
+                };
                 self.poll_ota_status();
             }
             Err(e) => {
                 self.ota.last_error = e.clone();
-                self.ota.status_line = format!("更新失败：{e}");
+                self.ota.status_line = if en {
+                    format!("Update failed: {e}")
+                } else {
+                    format!("更新失败：{e}")
+                };
             }
         }
         self.ota.busy = false;
     }
 
     fn poll_ota_status(&mut self) {
+        let en = self.ota_en();
         match dbus_get_status() {
             Ok(st) => {
-                let sv = interpret_status_json(&st);
+                let sv = interpret_status_json_lang(&st, en);
                 if let Some(c) = sv.current_version {
                     self.ota.current_version = c;
                 }
@@ -529,7 +561,8 @@ impl SettingsApp {
                     self.ota.target_version = t;
                 }
                 self.ota.progress = sv.progress;
-                if !(sv.status_line == "就绪" && !self.ota.status_line.is_empty()) {
+                let idle_ready = sv.status_line == "就绪" || sv.status_line == "Ready";
+                if !(idle_ready && !self.ota.status_line.is_empty()) {
                     self.ota.status_line = sv.status_line;
                 }
                 if sv.update_available {
