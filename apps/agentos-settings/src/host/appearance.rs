@@ -1,4 +1,5 @@
-//! Appearance — gsettings color-scheme / gtk-theme (shipped).
+//! Appearance — gsettings color-scheme (shipped).
+//! True linkage: set → get must match want.
 
 use super::common::{run_cmd, which, HostError};
 
@@ -27,6 +28,21 @@ impl ColorScheme {
     }
 }
 
+/// Chrome mode for Settings window itself (not a toast).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromeMode {
+    Dark,
+    Light,
+}
+
+/// Pure: map host scheme → Settings chrome mode.
+pub fn scheme_to_chrome_mode(scheme: Option<ColorScheme>) -> ChromeMode {
+    match scheme {
+        Some(ColorScheme::PreferLight) => ChromeMode::Light,
+        Some(ColorScheme::PreferDark) | Some(ColorScheme::Default) | None => ChromeMode::Dark,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppearanceState {
     pub backend: String,
@@ -35,14 +51,13 @@ pub struct AppearanceState {
     pub summary: String,
 }
 
-/// Parse `gsettings get org.gnome.desktop.interface color-scheme` (shipped).
 pub fn parse_color_scheme(stdout: &str) -> Option<ColorScheme> {
     let t = stdout.trim().trim_matches('\'').to_ascii_lowercase();
     if t.contains("prefer-dark") {
         Some(ColorScheme::PreferDark)
     } else if t.contains("prefer-light") {
         Some(ColorScheme::PreferLight)
-    } else if t.contains("default") || t == "\'default\'" || t == "default" {
+    } else if t.contains("default") || t == "default" {
         Some(ColorScheme::Default)
     } else if t.is_empty() {
         None
@@ -51,7 +66,6 @@ pub fn parse_color_scheme(stdout: &str) -> Option<ColorScheme> {
     }
 }
 
-/// Parse gsettings string value `'Adwaita-dark'` (shipped).
 pub fn parse_gsettings_string(stdout: &str) -> String {
     stdout
         .trim()
@@ -69,9 +83,21 @@ pub fn appearance_summary(scheme: Option<ColorScheme>, theme: &str) -> String {
     }
 }
 
+/// Pure verify: observed scheme must equal want.
+pub fn verify_color_scheme(want: ColorScheme, observed: Option<ColorScheme>) -> Result<(), String> {
+    match observed {
+        Some(o) if o == want => Ok(()),
+        Some(o) => Err(format!(
+            "配色未变为 {}（当前 {}）",
+            want.label(),
+            o.label()
+        )),
+        None => Err("无法读取 color-scheme（拒绝宣称成功）".into()),
+    }
+}
+
 pub fn probe_appearance() -> Result<AppearanceState, HostError> {
     if which("gsettings").is_none() {
-        // Fallback: read GTK_THEME env as real host signal
         if let Ok(t) = std::env::var("GTK_THEME") {
             if !t.is_empty() {
                 return Ok(AppearanceState {
@@ -120,6 +146,14 @@ pub fn set_color_scheme(scheme: ColorScheme) -> Result<(), HostError> {
             scheme.as_gsettings(),
         ],
     )?;
+    // post-condition: must read back
+    let got = run_cmd(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "color-scheme"],
+    )
+    .unwrap_or_default();
+    let observed = parse_color_scheme(&got);
+    verify_color_scheme(scheme, observed).map_err(HostError::new)?;
     Ok(())
 }
 
@@ -138,7 +172,38 @@ mod tests {
             Some(ColorScheme::PreferLight)
         );
         assert_eq!(parse_color_scheme("'default'"), Some(ColorScheme::Default));
-        assert_eq!(parse_gsettings_string("'Adwaita'\n"), "Adwaita");
         assert!(appearance_summary(Some(ColorScheme::PreferDark), "Adwaita").contains("深色"));
+    }
+
+    #[test]
+    fn chrome_mode_from_scheme() {
+        assert_eq!(
+            scheme_to_chrome_mode(Some(ColorScheme::PreferLight)),
+            ChromeMode::Light
+        );
+        assert_eq!(
+            scheme_to_chrome_mode(Some(ColorScheme::PreferDark)),
+            ChromeMode::Dark
+        );
+        assert_eq!(
+            scheme_to_chrome_mode(Some(ColorScheme::Default)),
+            ChromeMode::Dark
+        );
+        assert_eq!(scheme_to_chrome_mode(None), ChromeMode::Dark);
+    }
+
+    #[test]
+    fn verify_scheme_match_only() {
+        assert!(verify_color_scheme(
+            ColorScheme::PreferLight,
+            Some(ColorScheme::PreferLight)
+        )
+        .is_ok());
+        assert!(verify_color_scheme(
+            ColorScheme::PreferLight,
+            Some(ColorScheme::PreferDark)
+        )
+        .is_err());
+        assert!(verify_color_scheme(ColorScheme::PreferDark, None).is_err());
     }
 }

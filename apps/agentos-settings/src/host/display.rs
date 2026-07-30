@@ -155,7 +155,23 @@ pub fn probe_display() -> Result<DisplayState, HostError> {
     ))
 }
 
-/// Set mode on connected output (real control). Prefer primary or first connected.
+/// Pure: after set, primary/named output current_mode should match want.
+pub fn verify_output_mode(outputs: &[DisplayOutput], name: &str, want_mode: &str) -> Result<(), String> {
+    let o = outputs
+        .iter()
+        .find(|o| o.name == name)
+        .ok_or_else(|| format!("未找到输出 {name}"))?;
+    if o.current_mode == want_mode {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name} 模式未变为 {want_mode}（当前 {}）",
+            o.current_mode
+        ))
+    }
+}
+
+/// Set mode on connected output (real control) with post-verify.
 pub fn set_display_mode(output: &str, mode: &str) -> Result<(), HostError> {
     if which("xrandr").is_none() {
         return Err(HostError::new("xrandr 不可用，无法设置分辨率"));
@@ -164,6 +180,9 @@ pub fn set_display_mode(output: &str, mode: &str) -> Result<(), HostError> {
         return Err(HostError::new("输出或模式为空"));
     }
     let _ = run_cmd("xrandr", &["--output", output, "--mode", mode])?;
+    let out = run_cmd("xrandr", &["--query"])?;
+    let outputs = parse_xrandr_query(&out);
+    verify_output_mode(&outputs, output, mode).map_err(HostError::new)?;
     Ok(())
 }
 
@@ -212,5 +231,7 @@ HDMI-1 disconnected (normal left inverted right x axis y axis)
         let s = display_summary(&outs);
         assert!(s.contains("eDP-1"));
         assert!(s.contains("1920x1080"));
+        assert!(verify_output_mode(&outs, "eDP-1", "1920x1080").is_ok());
+        assert!(verify_output_mode(&outs, "eDP-1", "1280x720").is_err());
     }
 }

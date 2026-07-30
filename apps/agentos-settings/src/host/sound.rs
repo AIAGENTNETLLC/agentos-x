@@ -1,6 +1,7 @@
 //! Sound panel — PulseAudio pactl / WirePlumber wpctl (shipped).
 
 use super::common::{run_cmd, run_cmd_loose, which, HostError};
+// run_cmd_loose used by set_muted verify path
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SoundState {
@@ -101,16 +102,38 @@ pub fn probe_sound() -> Result<SoundState, HostError> {
     ))
 }
 
+/// Pure: volume within tolerance of want.
+pub fn volume_matches(want: u32, observed: u32, tol: u32) -> bool {
+    let a = want as i32;
+    let b = observed as i32;
+    (a - b).unsigned_abs() <= tol
+}
+
 pub fn set_volume_pct(pct: u32) -> Result<(), HostError> {
     let pct = pct.min(150);
     if which("pactl").is_some() {
         let arg = format!("{pct}%");
         let _ = run_cmd("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &arg])?;
+        let vol_out = run_cmd("pactl", &["get-sink-volume", "@DEFAULT_SINK@"])?;
+        let got = parse_pactl_volume(&vol_out).unwrap_or(0);
+        if !volume_matches(pct, got, 3) {
+            return Err(HostError::new(format!(
+                "音量未变为 {pct}%（读回 {got}%）"
+            )));
+        }
         return Ok(());
     }
     if which("wpctl").is_some() {
         let f = format!("{:.2}", (pct as f32) / 100.0);
         let _ = run_cmd("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &f])?;
+        let out = run_cmd("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])?;
+        let (got, _) = parse_wpctl_volume(&out);
+        let got = got.unwrap_or(0);
+        if !volume_matches(pct, got, 3) {
+            return Err(HostError::new(format!(
+                "音量未变为 {pct}%（读回 {got}%）"
+            )));
+        }
         return Ok(());
     }
     Err(HostError::new("无法设置音量：缺少 pactl/wpctl"))
@@ -120,11 +143,22 @@ pub fn set_muted(muted: bool) -> Result<(), HostError> {
     if which("pactl").is_some() {
         let arg = if muted { "1" } else { "0" };
         let _ = run_cmd("pactl", &["set-sink-mute", "@DEFAULT_SINK@", arg])?;
+        let out = run_cmd_loose("pactl", &["get-sink-mute", "@DEFAULT_SINK@"])
+            .map(|(_, o, _)| o)
+            .unwrap_or_default();
+        if parse_pactl_mute(&out) != Some(muted) {
+            return Err(HostError::new("静音状态未按预期更新"));
+        }
         return Ok(());
     }
     if which("wpctl").is_some() {
         let arg = if muted { "1" } else { "0" };
         let _ = run_cmd("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", arg])?;
+        let out = run_cmd("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])?;
+        let (_, m) = parse_wpctl_volume(&out);
+        if m != muted {
+            return Err(HostError::new("静音状态未按预期更新"));
+        }
         return Ok(());
     }
     Err(HostError::new("无法设置静音：缺少 pactl/wpctl"))
@@ -146,5 +180,12 @@ mod tests {
         let (p2, m2) = parse_wpctl_volume("Volume: 0.80\n");
         assert_eq!(p2, Some(80));
         assert!(!m2);
+    }
+
+    #[test]
+    fn volume_match_tolerance() {
+        assert!(volume_matches(70, 70, 3));
+        assert!(volume_matches(70, 72, 3));
+        assert!(!volume_matches(70, 80, 3));
     }
 }

@@ -15,19 +15,20 @@ mod theme;
 
 use eframe::egui;
 use host::{
-    cycle_next_mode, probe_appearance, probe_bluetooth, probe_datetime, probe_display,
-    probe_locale, probe_network, probe_power, probe_sound, probe_users, request_password_change,
-    set_bluetooth_powered, set_color_scheme, set_muted, set_networking_enabled, set_ntp,
-    set_system_locale, set_timezone, set_volume_pct, set_wifi_enabled, suspend_system,
-    AppearanceState, BluetoothState, ColorScheme, DateTimeState, DisplayState, LocaleState,
-    NetworkState, PowerState, SoundState, UsersState,
+    connection_down, connection_up, cycle_next_mode, device_display_state, probe_appearance,
+    probe_bluetooth, probe_datetime, probe_display, probe_locale, probe_network, probe_power,
+    probe_sound, probe_users, request_password_change, scheme_to_chrome_mode, set_bluetooth_powered,
+    set_color_scheme, set_display_mode, set_muted, set_networking_enabled, set_ntp,
+    set_system_locale, set_timezone, set_volume_pct, set_wifi_enabled, suspend_system, wifi_rescan,
+    AppearanceState, BluetoothState, ChromeMode as HostChromeMode, ColorScheme, DateTimeState,
+    DisplayState, LocaleState, NetworkState, PowerState, SoundState, UsersState,
 };
 use ota_logic::{
     extract_gdbus_string, interpret_check_json, interpret_status_json, pick_version_from_stamps,
 };
 use linkage::{linkage_status_line, ApplyOutcome};
 use search_index::{related_pages, search_settings, SettingsPageId};
-use theme::{ACCENT, CANVAS, SIDEBAR_W, TEXT, TEXT_MUTED};
+use theme::{ChromeMode, SIDEBAR_W, TEXT, TEXT_MUTED, ACCENT};
 use serde_json::Value;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -69,8 +70,13 @@ fn main() -> eframe::Result<()> {
                 }
             }
             cc.egui_ctx.set_fonts(fonts);
-            theme::apply_agentos_visuals(&cc.egui_ctx);
-            Ok(Box::new(SettingsApp::new()))
+            let app = SettingsApp::new();
+            let mode = match app.chrome_mode {
+                ChromeMode::Light => ChromeMode::Light,
+                ChromeMode::Dark => ChromeMode::Dark,
+            };
+            theme::apply_agentos_visuals(&cc.egui_ctx, mode);
+            Ok(Box::new(app))
         }),
     )
 }
@@ -289,10 +295,19 @@ struct SettingsApp {
     kernel: String,
     panels: PanelCache,
     search_query: String,
+    chrome_mode: ChromeMode,
+    /// pending chrome apply on next frame (true linkage of appearance)
+    pending_chrome: Option<ChromeMode>,
 }
 
 impl SettingsApp {
     fn new() -> Self {
+        let scheme = probe_appearance().ok().and_then(|a| a.color_scheme);
+        let host_mode = scheme_to_chrome_mode(scheme);
+        let chrome_mode = match host_mode {
+            HostChromeMode::Light => ChromeMode::Light,
+            HostChromeMode::Dark => ChromeMode::Dark,
+        };
         Self {
             page: Page::SystemUpdate,
             ota: OtaUi::default(),
@@ -301,8 +316,28 @@ impl SettingsApp {
             kernel: read_kernel(),
             panels: PanelCache::default(),
             search_query: String::new(),
+            chrome_mode,
+            pending_chrome: None,
         }
     }
+
+    fn apply_chrome(&mut self, ctx: &egui::Context, mode: ChromeMode) {
+        self.chrome_mode = mode;
+        theme::apply_agentos_visuals(ctx, mode);
+    }
+
+    fn sync_chrome_from_appearance(&mut self, ctx: &egui::Context) {
+        if let Some(Ok(st)) = &self.panels.appearance {
+            let mode = match scheme_to_chrome_mode(st.color_scheme) {
+                HostChromeMode::Light => ChromeMode::Light,
+                HostChromeMode::Dark => ChromeMode::Dark,
+            };
+            if mode != self.chrome_mode {
+                self.apply_chrome(ctx, mode);
+            }
+        }
+    }
+
 
     fn refresh_page(&mut self) {
         // keep action_msg for linkage feedback; clear only explicit nav
@@ -456,14 +491,17 @@ impl SettingsApp {
 
     /// Host control → typed outcome → re-probe on success (mature OS linkage).
     fn apply_outcome(&mut self, outcome: ApplyOutcome) {
-        let summary = if outcome.should_refresh() {
-            self.refresh_page();
-            self.page_summary()
-        } else {
-            None
-        };
+        // Always re-probe after attempt so widgets snap to host truth (esp. failed volume).
+        self.refresh_page();
+        let summary = self.page_summary();
         self.panels.action_ok = outcome.is_success();
-        self.panels.action_msg = linkage_status_line(&outcome, summary.as_deref());
+        // Success: no banner (state is the proof). Failure: show honest error only.
+        if outcome.is_success() {
+            self.panels.action_msg.clear();
+        } else {
+            self.panels.action_msg = linkage_status_line(&outcome, None);
+        }
+        let _ = summary;
     }
 
     fn apply_msg(&mut self, r: Result<String, String>) {
@@ -563,18 +601,29 @@ impl SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(mode) = self.pending_chrome.take() {
+            self.apply_chrome(ctx, mode);
+        }
         if self.page == Page::SystemUpdate && self.ota.last_poll.elapsed() > Duration::from_secs(2) {
             self.poll_ota_status();
         }
         self.ensure_loaded();
+        // external/host appearance may have changed after probe
+        if self.page == Page::Appearance {
+            self.sync_chrome_from_appearance(ctx);
+        }
+
+        let tok_shell = theme::shell();
+        let tok_border = theme::tokens_for(self.chrome_mode).border_soft;
+        let tok_canvas = theme::canvas();
 
         // Sidebar
         egui::SidePanel::left("nav")
             .exact_width(SIDEBAR_W)
             .frame(
                 egui::Frame::none()
-                    .fill(theme::SHELL)
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER_SOFT))
+                    .fill(tok_shell)
+                    .stroke(egui::Stroke::new(1.0, tok_border))
                     .inner_margin(egui::Margin::symmetric(14.0, 16.0)),
             )
             .show(ctx, |ui| {
@@ -631,16 +680,8 @@ impl eframe::App for SettingsApp {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new("原生设置 · 签名 OTA")
-                            .color(theme::TEXT_DIM)
-                            .size(11.0),
-                    );
-                    ui.label(
-                        egui::RichText::new("AgentNet")
-                            .color(theme::TEXT_MUTED)
-                            .size(11.0),
-                    );
+                    ui.label(theme::dim("原生设置 · 签名 OTA"));
+                    ui.label(theme::muted("AgentNet"));
                 });
             });
 
@@ -648,7 +689,7 @@ impl eframe::App for SettingsApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
-                    .fill(CANVAS)
+                    .fill(tok_canvas)
                     .inner_margin(egui::Margin::symmetric(28.0, 22.0)),
             )
             .show(ctx, |ui| {
@@ -856,14 +897,26 @@ impl SettingsApp {
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("网络设备"));
+                    ui.horizontal(|ui| {
+                        ui.label(theme::section_title("网络设备"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::secondary_button(ui, "扫描 Wi‑Fi").clicked() {
+                                self.apply_msg(
+                                    wifi_rescan()
+                                        .map(|_| "已请求扫描".into())
+                                        .map_err(|e| e.message),
+                                );
+                            }
+                        });
+                    });
                     ui.add_space(10.0);
                     for d in &st.devices {
+                        let shown = device_display_state(st.wifi_enabled, d);
                         theme::card_elevated().show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     egui::RichText::new(&d.name)
-                                        .color(ACCENT)
+                                        .color(theme::ACCENT)
                                         .size(14.0)
                                         .family(egui::FontFamily::Monospace),
                                 );
@@ -871,9 +924,10 @@ impl SettingsApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        let ok = d.state.contains("connected")
-                                            && !d.state.contains("disconnected");
-                                        theme::status_pill(ui, &d.state, ok);
+                                        let ok = shown.contains("connected")
+                                            && !shown.contains("disconnected")
+                                            && shown != "无线已关闭";
+                                        theme::status_pill(ui, &shown, ok);
                                     },
                                 );
                             });
@@ -883,6 +937,43 @@ impl SettingsApp {
                             }
                         });
                         ui.add_space(8.0);
+                    }
+                });
+                ui.add_space(14.0);
+                theme::card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(theme::section_title("已保存连接"));
+                    ui.add_space(8.0);
+                    if st.connections.is_empty() {
+                        ui.label(theme::muted("无已保存的 NetworkManager 连接配置"));
+                    } else {
+                        for c in st.connections.iter().take(12) {
+                            let name = c.name.clone();
+                            let active = !c.device.is_empty() && c.device != "--";
+                            theme::setting_row(
+                                ui,
+                                &name,
+                                &format!("{} · {}", c.ctype, if active { &c.device } else { "未激活" }),
+                                |ui| {
+                                    if active {
+                                        if theme::secondary_button(ui, "断开").clicked() {
+                                            self.apply_msg(
+                                                connection_down(&name)
+                                                    .map(|_| format!("已断开 {name}"))
+                                                    .map_err(|e| e.message),
+                                            );
+                                        }
+                                    } else if theme::primary_button(ui, "连接", true).clicked() {
+                                        self.apply_msg(
+                                            connection_up(&name)
+                                                .map(|_| format!("已连接 {name}"))
+                                                .map_err(|e| e.message),
+                                        );
+                                    }
+                                },
+                            );
+                            ui.add_space(6.0);
+                        }
                     }
                 });
             }
@@ -985,6 +1076,32 @@ impl SettingsApp {
                     }
                     ui.add_space(6.0);
                     ui.label(theme::dim("作用于主显示器 · 在可用模式列表中循环"));
+                    if let Some(o) = st.outputs.iter().find(|o| o.connected && o.primary).or_else(|| st.outputs.iter().find(|o| o.connected)) {
+                        ui.add_space(10.0);
+                        ui.label(theme::muted(format!("快速选择 · {}", o.name)));
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for m in o.modes.iter().take(6) {
+                                let selected = *m == o.current_mode;
+                                let lab = m.as_str();
+                                let resp = if selected {
+                                    theme::primary_button(ui, lab, true)
+                                } else {
+                                    theme::secondary_button(ui, lab)
+                                };
+                                if resp.clicked() && !selected {
+                                    let out_name = o.name.clone();
+                                    let mode = m.clone();
+                                    self.apply_msg(
+                                        set_display_mode(&out_name, &mode)
+                                            .map(|_| format!("{out_name} → {mode}"))
+                                            .map_err(|e| e.message),
+                                    );
+                                }
+                                ui.add_space(4.0);
+                            }
+                        });
+                    }
                 });
                 ui.add_space(14.0);
                 for o in &st.outputs {
@@ -1147,11 +1264,18 @@ impl SettingsApp {
                             };
                             if resp.clicked() {
                                 let name = scheme.as_gsettings().to_string();
-                                self.apply_msg(
-                                    set_color_scheme(scheme)
-                                        .map(|_| format!("配色 → {name}"))
-                                        .map_err(|e| e.message),
-                                );
+                                let mode = match scheme_to_chrome_mode(Some(scheme)) {
+                                    HostChromeMode::Light => ChromeMode::Light,
+                                    HostChromeMode::Dark => ChromeMode::Dark,
+                                };
+                                match set_color_scheme(scheme) {
+                                    Ok(()) => {
+                                        // true linkage: host matched + whole-window chrome follows
+                                        self.pending_chrome = Some(mode);
+                                        self.apply_msg(Ok(format!("配色 → {name}")));
+                                    }
+                                    Err(e) => self.apply_msg(Err(e.message)),
+                                }
                             }
                             ui.add_space(6.0);
                         }
@@ -1340,11 +1464,11 @@ impl SettingsApp {
                 // large brand block
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
                 ui.painter()
-                    .rect_filled(rect, egui::Rounding::same(14.0), theme::FIELD);
+                    .rect_filled(rect, egui::Rounding::same(14.0), theme::tokens_for(self.chrome_mode).field);
                 ui.painter().rect_stroke(
                     rect,
                     egui::Rounding::same(14.0),
-                    egui::Stroke::new(1.0, theme::BORDER),
+                    egui::Stroke::new(1.0, theme::tokens_for(self.chrome_mode).border),
                 );
                 let c = rect.center();
                 ui.painter()

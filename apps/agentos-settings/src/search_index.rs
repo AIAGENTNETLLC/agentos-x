@@ -105,6 +105,12 @@ pub fn search_corpus() -> &'static [SearchEntry] {
             keywords: &["wifi", "无线局域网", "关掉网络"],
         },
         SearchEntry {
+            page: SettingsPageId::Network,
+            control_id: "connections",
+            title_zh: "已保存连接",
+            keywords: &["连接", "SSID", "断开", "扫描", "rescan"],
+        },
+        SearchEntry {
             page: SettingsPageId::Bluetooth,
             control_id: "",
             title_zh: "蓝牙",
@@ -115,6 +121,12 @@ pub fn search_corpus() -> &'static [SearchEntry] {
             control_id: "",
             title_zh: "显示",
             keywords: &["显示", "分辨率", "屏幕", "显示器", "xrandr"],
+        },
+        SearchEntry {
+            page: SettingsPageId::Display,
+            control_id: "mode",
+            title_zh: "分辨率模式",
+            keywords: &["1920", "1080", "模式", "mode"],
         },
         SearchEntry {
             page: SettingsPageId::Sound,
