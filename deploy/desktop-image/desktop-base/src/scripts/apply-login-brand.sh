@@ -32,18 +32,18 @@ do
   MARK512="$cand"
   break
 done
-# Greeter on #141416 / #0C0B0A: use **brand mint** full-color knot (not gray/missing blocks,
-# not soft white blob with dirty fringe). Prefer mint transparent mark.
+# Greeter on #141416 / #0C0B0A: **brand mint** full-color knot only.
+# Prefer brand pack mint (proper AA). Do NOT prefer a stale hard-threshold
+# mark-greeter-256 that looks like missing color blocks / dirty fringe.
 for cand in \
-  "$SRC/brand/mark-greeter-256.png" \
   "$SRC/brand/mark-clear-mint-256.png" \
   "/Users/kentlee/project/brand/derived/transparent/mark-clear-mint-256.png" \
   "/srv/agentnet-data/src/project/brand/derived/transparent/mark-clear-mint-256.png" \
+  "$SRC/brand/mark-greeter-256.png" \
   "$SRC/brand/mark-clear-white-256.png" \
   "/Users/kentlee/project/brand/derived/transparent/mark-clear-white-256.png" \
   "/Users/kentlee/project/brand/derived/transparent/mark-clear-white-512.png" \
   "/srv/agentnet-data/src/project/brand/derived/transparent/mark-clear-white-256.png" \
-  "$SRC/brand/mark-flat-256.png" \
   "$SRC/brand/mark-clear-512.png" \
   "$MARK512"
 do

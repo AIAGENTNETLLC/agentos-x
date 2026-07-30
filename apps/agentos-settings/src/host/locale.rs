@@ -410,34 +410,21 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     }
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let _ = run_cmd("localectl", &arg_refs)?;
-    // User session projection (GNOME top bar / apps pick this up on next login)
-    let _ = write_user_locale_env(locale);
-    // GDM / AccountsService — empty Languages= was leaving top bar stuck after re-login
-    let _ = write_accounts_service_language(locale);
-    // GNOME region schema (formats / calendar). Prefer seat user DBUS when elevated.
-    if which("gsettings").is_some() {
-        let _ = run_cmd(
-            "gsettings",
-            &["set", "org.gnome.system.locale", "region", locale],
-        );
-        if let Some(user) = desktop_username() {
-            if which("sudo").is_some() {
-                let _ = run_cmd(
-                    "sudo",
-                    &[
-                        "-u",
-                        &user,
-                        "dbus-run-session",
-                        "--",
-                        "gsettings",
-                        "set",
-                        "org.gnome.system.locale",
-                        "region",
-                        locale,
-                    ],
-                );
-            }
-        }
+    // User session projection — hard fail if cannot write (was silently dropped).
+    write_user_locale_env(locale)?;
+    // GDM / AccountsService — empty Languages= left top bar / greeter language stuck.
+    write_accounts_service_language(locale)?;
+    // Drop legacy pam_environment locale overrides that fight environment.d.
+    clear_pam_environment_locale_overrides();
+    // GNOME region (formats / calendar) on live user session bus when possible.
+    apply_gsettings_region(locale);
+    // Align this process so Settings chrome matches without waiting for re-login.
+    std::env::set_var("LANG", locale);
+    if !language.is_empty() {
+        std::env::set_var("LANGUAGE", &language);
+    }
+    for key in ["LC_MESSAGES", "LC_TIME", "LC_CTYPE", "LC_NUMERIC", "LC_MONETARY"] {
+        std::env::set_var(key, locale);
     }
     let mut last = String::new();
     for _ in 0..10 {
@@ -445,6 +432,19 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
             Ok(st) => {
                 last = st.system_locale.clone();
                 if verify_system_locale(locale, &st.system_locale).is_ok() {
+                    // Also verify user env file was written correctly.
+                    if let Some(home) = desktop_user_home() {
+                        let conf = home.join(".config/environment.d/00-agentos-locale.conf");
+                        if conf.is_file() {
+                            if let Ok(body) = std::fs::read_to_string(&conf) {
+                                if !body.contains(&format!("LANG={locale}")) {
+                                    return Err(HostError::new(
+                                        "用户 environment.d 语言文件未写入正确 LANG",
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     return Ok(());
                 }
             }
@@ -455,6 +455,87 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     Err(HostError::new(format!(
         "系统语言未变为 {locale}（读回 {last}）— 拒绝宣称成功"
     )))
+}
+
+/// Remove conflicting LANG/LC_* from ~/.pam_environment (legacy force-zh).
+fn clear_pam_environment_locale_overrides() {
+    let Some(home) = desktop_user_home() else {
+        return;
+    };
+    let path = home.join(".pam_environment");
+    if !path.is_file() {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let mut kept = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        let upper = t.to_ascii_uppercase();
+        if upper.starts_with("LANG")
+            || upper.starts_with("LANGUAGE")
+            || upper.starts_with("LC_")
+        {
+            continue;
+        }
+        if !t.is_empty() {
+            kept.push(line.to_string());
+        }
+    }
+    let _ = std::fs::write(&path, kept.join("\n") + if kept.is_empty() { "" } else { "\n" });
+}
+
+fn apply_gsettings_region(locale: &str) {
+    if which("gsettings").is_none() {
+        return;
+    }
+    let _ = run_cmd(
+        "gsettings",
+        &["set", "org.gnome.system.locale", "region", locale],
+    );
+    let Some(user) = desktop_username() else {
+        return;
+    };
+    // Prefer live session bus (not a throwaway dbus-run-session) so dconf sticks.
+    if let Ok(uid) = run_cmd("id", &["-u", &user]) {
+        let uid = uid.trim();
+        let bus = format!("unix:path=/run/user/{uid}/bus");
+        if std::path::Path::new(&format!("/run/user/{uid}/bus")).exists() && which("sudo").is_some()
+        {
+            let _ = run_cmd(
+                "sudo",
+                &[
+                    "-u",
+                    &user,
+                    "env",
+                    &format!("DBUS_SESSION_BUS_ADDRESS={bus}"),
+                    "gsettings",
+                    "set",
+                    "org.gnome.system.locale",
+                    "region",
+                    locale,
+                ],
+            );
+            return;
+        }
+    }
+    if which("sudo").is_some() {
+        let _ = run_cmd(
+            "sudo",
+            &[
+                "-u",
+                &user,
+                "dbus-run-session",
+                "--",
+                "gsettings",
+                "set",
+                "org.gnome.system.locale",
+                "region",
+                locale,
+            ],
+        );
+    }
 }
 
 /// Pure: X11 layout string match (first token).

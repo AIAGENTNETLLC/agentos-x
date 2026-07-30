@@ -45,13 +45,24 @@
   caret-color: #3DF59A;
 }
 
-/* Brand logo: no drop-shadow / no charcoal plate — transparent mint mark only */
+/* Brand logo: full-opacity mint knot, no drop-shadow / no charcoal plate / no AA fringe plate */
 .login-dialog-logo,
 #loginDialogLogo,
-.logo {
+.logo,
+.login-dialog .logo,
+StWidget.logo {
   box-shadow: none !important;
   text-shadow: none !important;
+  -st-shadow: none !important;
   background-color: transparent !important;
+  background-image: none !important;
   border: none !important;
+  border-image: none !important;
   filter: none !important;
+  opacity: 1 !important;
+  padding: 0 !important;
+  margin: 8px auto 12px auto !important;
+  width: 96px !important;
+  height: 96px !important;
+  icon-shadow: none !important;
 }

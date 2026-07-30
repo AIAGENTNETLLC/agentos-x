@@ -41,9 +41,13 @@ pub fn ui_lang_from_locale_tags(tags: &[&str]) -> UiLang {
     UiLang::Zh
 }
 
-/// Session-facing resolver: system locale preferred, then env LANG/LANGUAGE.
+/// Session-facing resolver for Settings chrome.
+///
+/// Precedence: **session** LANGUAGE → LANG first (what the user logged into),
+/// then system locale. System-first caused: user switched to English, re-logged,
+/// shell LANG=en but Settings still Chinese because localectl lagged or hybrid.
 pub fn ui_lang_from_session(system_locale: &str, lang_env: &str, language_env: &str) -> UiLang {
-    ui_lang_from_locale_tags(&[system_locale, language_env, lang_env])
+    ui_lang_from_locale_tags(&[language_env, lang_env, system_locale])
 }
 
 pub fn t_nav_group(lang: UiLang, group_key: &str) -> &'static str {
@@ -203,12 +207,19 @@ mod tests {
         assert_eq!(ui_lang_from_locale_tags(&["en_US.UTF-8"]), UiLang::En);
         assert_eq!(ui_lang_from_locale_tags(&["zh_CN:zh:en"]), UiLang::Zh);
         assert_eq!(ui_lang_from_locale_tags(&["en"]), UiLang::En);
+        // LANGUAGE first → En even if process LANG is zh hybrid
         assert_eq!(
             ui_lang_from_session("en_US.UTF-8", "zh_CN.UTF-8", "en"),
             UiLang::En
         );
+        // Session LANG preferred over system (user re-login with en env, system still zh)
         assert_eq!(
             ui_lang_from_session("zh_CN.UTF-8", "en_US.UTF-8", ""),
+            UiLang::En
+        );
+        // System only when session empty
+        assert_eq!(
+            ui_lang_from_session("zh_CN.UTF-8", "", ""),
             UiLang::Zh
         );
     }
