@@ -303,14 +303,16 @@ fn poll_wifi_devices_consistent(on: bool, attempts: u32, delay_ms: u64) -> Resul
 
 /// Toggle Wi‑Fi radio with settle + verify (true linkage).
 /// Success only if radio matches intent **and** wifi device rows match radio rules.
+/// iwlwifi can sit in `unavailable` ~0.3–2s after radio-on; poll long enough.
 pub fn set_wifi_enabled(on: bool) -> Result<(), HostError> {
     if which("nmcli").is_none() {
         return Err(HostError::new("nmcli 不可用，无法切换 Wi‑Fi"));
     }
     let arg = if on { "on" } else { "off" };
     let _ = run_cmd("nmcli", &["radio", "wifi", arg])?;
-    let _ = poll_wifi_radio(on, 8, 150)?;
-    poll_wifi_devices_consistent(on, 10, 150)?;
+    let _ = poll_wifi_radio(on, 12, 200)?;
+    // Radio on: wait for iface to leave soft-kill `unavailable` (scan prerequisite).
+    poll_wifi_devices_consistent(on, 25, 200)?;
     Ok(())
 }
 
@@ -420,41 +422,52 @@ pub fn connection_down(name: &str) -> Result<(), HostError> {
 }
 
 /// Trigger wifi rescan with preflight (device must be scannable) + settle.
+///
+/// Product path: if radio is soft-off or iface is still `unavailable`, turn radio
+/// on and wait for scannable state — do not leave the user with "Scanning not
+/// allowed while unavailable" as a dead end after they hit 扫描.
 pub fn wifi_rescan() -> Result<(), HostError> {
     if which("nmcli").is_none() {
         return Err(HostError::new("nmcli 不可用"));
     }
     let st = probe_network()?;
-    if st.wifi_enabled == Some(false) {
-        return Err(HostError::new("Wi‑Fi 已关闭，请先打开再扫描"));
-    }
+    let radio_off = st.wifi_enabled == Some(false);
     let wifi_stuck = st.devices.iter().any(|d| {
         is_wifi_type(&d.dtype) && is_wifi_radio_unusable_state(&d.state)
     });
-    if wifi_stuck {
-        return Err(HostError::new(
-            "无线接口未就绪，无法扫描（常见原因：wpa_supplicant 未拉起或权限不足）",
-        ));
+    if radio_off || wifi_stuck {
+        // Soft-kill recovery: open radio and wait for iface to leave unavailable.
+        set_wifi_enabled(true).map_err(|e| {
+            HostError::new(format!(
+                "扫描前无法打开 Wi‑Fi：{}（请确认 wpa_supplicant / 射频权限）",
+                e.message
+            ))
+        })?;
     }
     match run_cmd("nmcli", &["device", "wifi", "rescan"]) {
         Ok(_) => {}
         Err(e) => {
             let m = e.message.to_ascii_lowercase();
             if m.contains("unavailable") || m.contains("not allowed") {
-                return Err(HostError::new(
-                    "扫描被拒绝：无线接口不可用。请检查 wpa_supplicant / 权限后重试",
-                ));
-            }
-            if m.contains("not authorized") || m.contains("authorization") {
+                // One more recovery pass: radio may have flapped.
+                let _ = set_wifi_enabled(true);
+                if let Err(e2) = run_cmd("nmcli", &["device", "wifi", "rescan"]) {
+                    return Err(HostError::new(format!(
+                        "扫描被拒绝：无线接口仍不可用（{}）。已尝试打开射频仍失败",
+                        e2.message
+                    )));
+                }
+            } else if m.contains("not authorized") || m.contains("authorization") {
                 return Err(HostError::new(
                     "无权限扫描 Wi‑Fi（polkit / netdev）。请确认当前用户可管理网络",
                 ));
+            } else {
+                return Err(e);
             }
-            return Err(e);
         }
     }
-    // Brief settle so list refresh sees new BSS
-    thread::sleep(Duration::from_millis(400));
+    // Settle so list refresh sees new BSS
+    thread::sleep(Duration::from_millis(600));
     Ok(())
 }
 

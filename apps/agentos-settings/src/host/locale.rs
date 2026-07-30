@@ -192,11 +192,114 @@ pub fn user_locale_env_body(locale: &str) -> String {
     )
 }
 
+/// Resolve desktop user's home for locale projection.
+/// Prefer SUDO_USER / PKEXEC_UID user when Settings is elevated so we never
+/// write language only into /root while agentx keeps an empty Languages=.
+pub fn desktop_user_home() -> Option<std::path::PathBuf> {
+    for key in ["SUDO_USER", "PKEXEC_UID"] {
+        if key == "PKEXEC_UID" {
+            if let Ok(uid) = std::env::var(key) {
+                if let Ok(u) = uid.parse::<u32>() {
+                    if let Some(home) = home_for_uid(u) {
+                        return Some(home);
+                    }
+                }
+            }
+            continue;
+        }
+        if let Ok(user) = std::env::var(key) {
+            if !user.is_empty() && user != "root" {
+                if let Some(home) = home_for_user(&user) {
+                    return Some(home);
+                }
+            }
+        }
+    }
+    if let Ok(user) = std::env::var("USER") {
+        if user != "root" {
+            if let Some(home) = home_for_user(&user) {
+                return Some(home);
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() && home != "/root" {
+            return Some(std::path::PathBuf::from(home));
+        }
+    }
+    // last resort: seat0 active user via loginctl
+    if which("loginctl").is_some() {
+        if let Ok(out) = run_cmd("loginctl", &["list-sessions", "--no-legend"]) {
+            for line in out.lines() {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                // SESSION UID USER SEAT TTY ...
+                if cols.len() >= 4 && cols[3] == "seat0" {
+                    let user = cols[2];
+                    if user != "gdm" && user != "root" {
+                        if let Some(home) = home_for_user(user) {
+                            return Some(home);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn home_for_user(user: &str) -> Option<std::path::PathBuf> {
+    if which("getent").is_some() {
+        if let Ok(out) = run_cmd("getent", &["passwd", user]) {
+            let fields: Vec<&str> = out.trim().split(':').collect();
+            if fields.len() >= 6 && !fields[5].is_empty() {
+                return Some(std::path::PathBuf::from(fields[5]));
+            }
+        }
+    }
+    let p = std::path::PathBuf::from(format!("/home/{user}"));
+    if p.is_dir() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn home_for_uid(uid: u32) -> Option<std::path::PathBuf> {
+    if which("getent").is_some() {
+        if let Ok(out) = run_cmd("getent", &["passwd", &uid.to_string()]) {
+            let fields: Vec<&str> = out.trim().split(':').collect();
+            if fields.len() >= 6 && !fields[5].is_empty() {
+                return Some(std::path::PathBuf::from(fields[5]));
+            }
+        }
+    }
+    None
+}
+
+fn desktop_username() -> Option<String> {
+    for key in ["SUDO_USER", "USER"] {
+        if let Ok(user) = std::env::var(key) {
+            if !user.is_empty() && user != "root" {
+                return Some(user);
+            }
+        }
+    }
+    if let Some(home) = desktop_user_home() {
+        return home
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string());
+    }
+    None
+}
+
 /// Write user session locale so GNOME shell / next login follow the switch.
 /// Fixes hybrid mess: system en_US + environment.d zh + invalid LC_CTYPE=UTF-8.
 pub fn write_user_locale_env(locale: &str) -> Result<(), HostError> {
-    let home = std::env::var("HOME").map_err(|_| HostError::new("无 HOME，无法写入用户语言"))?;
-    let dir = std::path::Path::new(&home).join(".config/environment.d");
+    let home = desktop_user_home()
+        .or_else(|| std::env::var("HOME").ok().map(std::path::PathBuf::from))
+        .ok_or_else(|| HostError::new("无 HOME，无法写入用户语言"))?;
+    let dir = home.join(".config/environment.d");
     std::fs::create_dir_all(&dir)
         .map_err(|e| HostError::new(format!("无法创建 environment.d：{e}")))?;
     let body = user_locale_env_body(locale);
@@ -206,8 +309,84 @@ pub fn write_user_locale_env(locale: &str) -> Result<(), HostError> {
     Ok(())
 }
 
+/// Pure AccountsService Language= / Languages= body patch (testable).
+pub fn accounts_service_language_patch(existing: &str, locale: &str) -> String {
+    let mut out = String::new();
+    let mut saw_lang = false;
+    let mut saw_langs = false;
+    let mut in_user = false;
+    for line in existing.lines() {
+        let t = line.trim();
+        if t == "[User]" {
+            in_user = true;
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if t.starts_with('[') && t != "[User]" {
+            if in_user {
+                if !saw_lang {
+                    out.push_str(&format!("Language={locale}\n"));
+                    saw_lang = true;
+                }
+                if !saw_langs {
+                    out.push_str(&format!("Languages={locale};\n"));
+                    saw_langs = true;
+                }
+            }
+            in_user = false;
+        }
+        if in_user && t.starts_with("Language=") {
+            out.push_str(&format!("Language={locale}\n"));
+            saw_lang = true;
+            continue;
+        }
+        if in_user && t.starts_with("Languages=") {
+            out.push_str(&format!("Languages={locale};\n"));
+            saw_langs = true;
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if in_user {
+        if !saw_lang {
+            out.push_str(&format!("Language={locale}\n"));
+        }
+        if !saw_langs {
+            out.push_str(&format!("Languages={locale};\n"));
+        }
+    }
+    if !saw_lang && !existing.contains("[User]") {
+        out.push_str(&format!("[User]\nLanguage={locale}\nLanguages={locale};\n"));
+    }
+    out
+}
+
+/// Write AccountsService Language so GDM/session top-bar language follows switch.
+pub fn write_accounts_service_language(locale: &str) -> Result<(), HostError> {
+    let user = desktop_username().ok_or_else(|| {
+        HostError::new("无法确定桌面用户，AccountsService 语言未写入")
+    })?;
+    let path = std::path::PathBuf::from(format!("/var/lib/AccountsService/users/{user}"));
+    let existing = if path.is_file() {
+        std::fs::read_to_string(&path).unwrap_or_else(|_| "[User]\n".into())
+    } else {
+        "[User]\n".into()
+    };
+    let body = accounts_service_language_patch(&existing, locale);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&path, body)
+        .map_err(|e| HostError::new(format!("无法写入 AccountsService 语言：{e}")))?;
+    Ok(())
+}
+
 /// Set system + user locale so language actually follows the switch (store match).
-/// Does not claim this process's UI chrome flipped without re-login.
+/// Projects into: localectl LC_*, user environment.d, AccountsService Language,
+/// and gsettings region — so next login top bar / Settings follow the choice.
+/// Does not claim the *running* gnome-shell top bar flipped without re-login.
 pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     if which("localectl").is_none() {
         return Err(HostError::new("localectl 不可用，无法设置系统区域"));
@@ -223,6 +402,8 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
         format!("LC_MESSAGES={locale}"),
         format!("LC_TIME={locale}"),
         format!("LC_CTYPE={locale}"),
+        format!("LC_NUMERIC={locale}"),
+        format!("LC_MONETARY={locale}"),
     ];
     if !language.is_empty() {
         args.push(format!("LANGUAGE={language}"));
@@ -231,12 +412,32 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     let _ = run_cmd("localectl", &arg_refs)?;
     // User session projection (GNOME top bar / apps pick this up on next login)
     let _ = write_user_locale_env(locale);
-    // GNOME region schema
+    // GDM / AccountsService — empty Languages= was leaving top bar stuck after re-login
+    let _ = write_accounts_service_language(locale);
+    // GNOME region schema (formats / calendar). Prefer seat user DBUS when elevated.
     if which("gsettings").is_some() {
         let _ = run_cmd(
             "gsettings",
             &["set", "org.gnome.system.locale", "region", locale],
         );
+        if let Some(user) = desktop_username() {
+            if which("sudo").is_some() {
+                let _ = run_cmd(
+                    "sudo",
+                    &[
+                        "-u",
+                        &user,
+                        "dbus-run-session",
+                        "--",
+                        "gsettings",
+                        "set",
+                        "org.gnome.system.locale",
+                        "region",
+                        locale,
+                    ],
+                );
+            }
+        }
     }
     let mut last = String::new();
     for _ in 0..10 {
@@ -406,5 +607,18 @@ mod tests {
         assert!(verify_x11_layout("cn", "cn,us").is_ok());
         assert!(verify_x11_layout("us", "cn").is_err());
         assert!(!curated_locales().is_empty());
+    }
+
+    #[test]
+    fn accounts_service_language_fills_empty_languages() {
+        // Live bug: Languages=; left top-bar language unpinned after re-login.
+        let existing = "[User]\nLanguages=;\nSession=agentos-x\n";
+        let patched = accounts_service_language_patch(existing, "en_US.UTF-8");
+        assert!(patched.contains("Language=en_US.UTF-8"));
+        assert!(patched.contains("Languages=en_US.UTF-8;"));
+        assert!(!patched.contains("Languages=;\n"));
+        let zh = accounts_service_language_patch(&patched, "zh_CN.UTF-8");
+        assert!(zh.contains("Language=zh_CN.UTF-8"));
+        assert!(zh.contains("Languages=zh_CN.UTF-8;"));
     }
 }
