@@ -943,33 +943,55 @@ impl SettingsApp {
                             theme::status_pill(ui, &st.summary, true);
                         });
                     });
-                    ui.add_space(8.0);
-                    theme::kv_row(ui, "后端", &st.backend);
                     ui.add_space(12.0);
                     if let Some(w) = st.wifi_enabled {
-                        let label = if w { "关闭" } else { "打开" };
-                        theme::setting_row(ui, "Wi‑Fi", "无线局域网电源（NetworkManager）", |ui| {
-                            if theme::primary_button(ui, label, true).clicked() {
-                                let want = !w;
-                                self.apply_msg(
-                                    set_wifi_enabled(want)
-                                        .map(|_| format!("Wi‑Fi → {want}"))
-                                        .map_err(|e| e.message),
-                                );
+                        theme::setting_row(ui, "Wi‑Fi", "打开后可扫描并连接无线网络", |ui| {
+                            if w {
+                                theme::status_pill(ui, "已开启", true);
+                                ui.add_space(6.0);
+                                if theme::secondary_button(ui, "关闭").clicked() {
+                                    self.apply_msg(
+                                        set_wifi_enabled(false)
+                                            .map(|_| "已关闭 Wi‑Fi".into())
+                                            .map_err(|e| e.message),
+                                    );
+                                }
+                            } else {
+                                theme::status_pill(ui, "已关闭", false);
+                                ui.add_space(6.0);
+                                if theme::primary_button(ui, "打开", true).clicked() {
+                                    self.apply_msg(
+                                        set_wifi_enabled(true)
+                                            .map(|_| "已打开 Wi‑Fi".into())
+                                            .map_err(|e| e.message),
+                                    );
+                                }
                             }
                         });
                         ui.add_space(8.0);
                     }
                     if let Some(n) = st.networking_enabled {
-                        let label = if n { "关闭" } else { "打开" };
-                        theme::setting_row(ui, "网络总开关", "启用或禁用全部网络连接", |ui| {
-                            if theme::secondary_button(ui, label).clicked() {
-                                let want = !n;
-                                self.apply_msg(
-                                    set_networking_enabled(want)
-                                        .map(|_| format!("网络总开关 → {want}"))
-                                        .map_err(|e| e.message),
-                                );
+                        theme::setting_row(ui, "网络总开关", "关闭后将断开全部网络连接", |ui| {
+                            if n {
+                                theme::status_pill(ui, "已开启", true);
+                                ui.add_space(6.0);
+                                if theme::secondary_button(ui, "关闭").clicked() {
+                                    self.apply_msg(
+                                        set_networking_enabled(false)
+                                            .map(|_| "已关闭全部网络".into())
+                                            .map_err(|e| e.message),
+                                    );
+                                }
+                            } else {
+                                theme::status_pill(ui, "已关闭", false);
+                                ui.add_space(6.0);
+                                if theme::primary_button(ui, "打开", true).clicked() {
+                                    self.apply_msg(
+                                        set_networking_enabled(true)
+                                            .map(|_| "已打开网络".into())
+                                            .map_err(|e| e.message),
+                                    );
+                                }
                             }
                         });
                     }
@@ -981,17 +1003,35 @@ impl SettingsApp {
                         ui.label(theme::section_title("网络设备"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if theme::secondary_button(ui, "扫描 Wi‑Fi").clicked() {
-                                self.apply_msg(
-                                    wifi_rescan()
-                                        .map(|_| "已请求扫描".into())
-                                        .map_err(|e| e.message),
-                                );
+                                match wifi_rescan() {
+                                    Ok(()) => {
+                                        self.panels.wifi_list =
+                                            Some(probe_wifi_list().map_err(|e| e.message));
+                                        self.apply_msg(Ok("已扫描附近无线网络".into()));
+                                    }
+                                    Err(e) => {
+                                        self.panels.wifi_list =
+                                            Some(probe_wifi_list().map_err(|err| err.message));
+                                        self.apply_msg(Err(e.message));
+                                    }
+                                }
                             }
                         });
                     });
                     ui.add_space(10.0);
                     for d in &st.devices {
                         let shown = device_display_state(st.wifi_enabled, d);
+                        let dtype_label = if d.dtype.eq_ignore_ascii_case("wifi")
+                            || d.dtype == "802-11-wireless"
+                        {
+                            "无线"
+                        } else if d.dtype.eq_ignore_ascii_case("ethernet") {
+                            "有线"
+                        } else if d.dtype.eq_ignore_ascii_case("loopback") {
+                            "回环"
+                        } else {
+                            d.dtype.as_str()
+                        };
                         theme::card_elevated().show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -1000,13 +1040,11 @@ impl SettingsApp {
                                         .size(14.0)
                                         .family(egui::FontFamily::Monospace),
                                 );
-                                ui.label(theme::muted(&d.dtype));
+                                ui.label(theme::muted(dtype_label));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        let ok = shown.contains("connected")
-                                            && !shown.contains("disconnected")
-                                            && shown != "无线已关闭";
+                                        let ok = shown == "已连接";
                                         theme::status_pill(ui, &shown, ok);
                                     },
                                 );
@@ -1025,15 +1063,27 @@ impl SettingsApp {
                     ui.label(theme::section_title("已保存连接"));
                     ui.add_space(8.0);
                     if st.connections.is_empty() {
-                        ui.label(theme::muted("无已保存的 NetworkManager 连接配置"));
+                        ui.label(theme::muted("暂无已保存的网络连接"));
                     } else {
                         for c in st.connections.iter().take(12) {
                             let name = c.name.clone();
                             let active = !c.device.is_empty() && c.device != "--";
+                            let kind = if c.ctype.contains("wireless") || c.ctype == "802-11-wireless"
+                            {
+                                "无线"
+                            } else if c.ctype.contains("ethernet") {
+                                "有线"
+                            } else {
+                                c.ctype.as_str()
+                            };
                             theme::setting_row(
                                 ui,
                                 &name,
-                                &format!("{} · {}", c.ctype, if active { &c.device } else { "未激活" }),
+                                &format!(
+                                    "{} · {}",
+                                    kind,
+                                    if active { &c.device } else { "未激活" }
+                                ),
                                 |ui| {
                                     if active {
                                         if theme::secondary_button(ui, "断开").clicked() {
@@ -1063,13 +1113,18 @@ impl SettingsApp {
                         ui.label(theme::section_title("附近 Wi‑Fi"));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if theme::secondary_button(ui, "重新扫描").clicked() {
-                                self.apply_msg(
-                                    wifi_rescan()
-                                        .map(|_| "已请求扫描".into())
-                                        .map_err(|e| e.message),
-                                );
-                                self.panels.wifi_list =
-                                    Some(probe_wifi_list().map_err(|e| e.message));
+                                match wifi_rescan() {
+                                    Ok(()) => {
+                                        self.panels.wifi_list =
+                                            Some(probe_wifi_list().map_err(|e| e.message));
+                                        self.apply_msg(Ok("已扫描附近无线网络".into()));
+                                    }
+                                    Err(e) => {
+                                        self.panels.wifi_list =
+                                            Some(probe_wifi_list().map_err(|err| err.message));
+                                        self.apply_msg(Err(e.message));
+                                    }
+                                }
                             }
                         });
                     });
@@ -1082,7 +1137,9 @@ impl SettingsApp {
                             ui.label(theme::dim(format!("无线列表不可用 · {e}")));
                         }
                         Some(Ok(aps)) if aps.is_empty() => {
-                            ui.label(theme::muted("未发现接入点 · 打开 Wi‑Fi 后扫描"));
+                            ui.label(theme::muted(
+                                "未发现接入点。若接口显示「未就绪」，请稍后重试扫描。",
+                            ));
                         }
                         Some(Ok(aps)) => {
                             for ap in aps.iter().take(10) {

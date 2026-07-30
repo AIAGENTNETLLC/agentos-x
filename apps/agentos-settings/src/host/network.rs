@@ -170,10 +170,29 @@ pub fn wifi_devices_consistent_with_radio(radio_on: bool, devices: &[NetDevice])
     }
 }
 
-/// UI presentation state for a device row given radio (shipped pure).
+/// UI presentation state for a device row given radio (shipped pure · product Chinese).
 pub fn device_display_state(radio_on: Option<bool>, d: &NetDevice) -> String {
     if is_wifi_type(&d.dtype) && radio_on == Some(false) {
         return "无线已关闭".into();
+    }
+    let st = d.state.to_ascii_lowercase();
+    if is_wifi_type(&d.dtype) && is_wifi_radio_unusable_state(&d.state) {
+        return "接口未就绪（无法扫描）".into();
+    }
+    if st.contains("connected") && !st.contains("disconnected") {
+        return "已连接".into();
+    }
+    if st.contains("connecting") {
+        return "连接中".into();
+    }
+    if st.contains("disconnected") {
+        return "未连接".into();
+    }
+    if st.contains("unmanaged") {
+        return "未托管".into();
+    }
+    if st.contains("unavailable") {
+        return "不可用".into();
     }
     d.state.clone()
 }
@@ -400,12 +419,42 @@ pub fn connection_down(name: &str) -> Result<(), HostError> {
     Ok(())
 }
 
-/// Trigger wifi rescan (extra control).
+/// Trigger wifi rescan with preflight (device must be scannable) + settle.
 pub fn wifi_rescan() -> Result<(), HostError> {
     if which("nmcli").is_none() {
         return Err(HostError::new("nmcli 不可用"));
     }
-    let _ = run_cmd("nmcli", &["device", "wifi", "rescan"])?;
+    let st = probe_network()?;
+    if st.wifi_enabled == Some(false) {
+        return Err(HostError::new("Wi‑Fi 已关闭，请先打开再扫描"));
+    }
+    let wifi_stuck = st.devices.iter().any(|d| {
+        is_wifi_type(&d.dtype) && is_wifi_radio_unusable_state(&d.state)
+    });
+    if wifi_stuck {
+        return Err(HostError::new(
+            "无线接口未就绪，无法扫描（常见原因：wpa_supplicant 未拉起或权限不足）",
+        ));
+    }
+    match run_cmd("nmcli", &["device", "wifi", "rescan"]) {
+        Ok(_) => {}
+        Err(e) => {
+            let m = e.message.to_ascii_lowercase();
+            if m.contains("unavailable") || m.contains("not allowed") {
+                return Err(HostError::new(
+                    "扫描被拒绝：无线接口不可用。请检查 wpa_supplicant / 权限后重试",
+                ));
+            }
+            if m.contains("not authorized") || m.contains("authorization") {
+                return Err(HostError::new(
+                    "无权限扫描 Wi‑Fi（polkit / netdev）。请确认当前用户可管理网络",
+                ));
+            }
+            return Err(e);
+        }
+    }
+    // Brief settle so list refresh sees new BSS
+    thread::sleep(Duration::from_millis(400));
     Ok(())
 }
 
@@ -530,8 +579,8 @@ p2p-dev-wlan0:wifi-p2p:disconnected:
             connection: String::new(),
         };
         assert_eq!(device_display_state(Some(false), &d), "无线已关闭");
-        // radio on but still unavailable is host truth for UI; apply must Err before claim success
-        assert_eq!(device_display_state(Some(true), &d), "unavailable");
+        // radio on + unavailable → product Chinese, not raw NM English
+        assert!(device_display_state(Some(true), &d).contains("未就绪"));
     }
 
     #[test]

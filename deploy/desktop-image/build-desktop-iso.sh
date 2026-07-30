@@ -1753,9 +1753,11 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
     systemctl disable "$_snapu" 2>/dev/null || true
     systemctl mask "$_snapu" 2>/dev/null || true
   done
-  # NM 管 Wi‑Fi；独立 wpa_supplicant.service 在 Desktop 上常 FAILED（截图）
+  # wpa_supplicant：禁止 mask。NM 经 D-Bus 激活它；mask 会导致
+  # 「Couldn't initialize supplicant interface」→ Wi‑Fi 卡在 unavailable、无法扫描。
+  # 不 enable 独立 multi-user wants 即可；保持 unit 可被 D-Bus 拉起。
+  systemctl unmask wpa_supplicant.service 2>/dev/null || true
   systemctl disable wpa_supplicant.service 2>/dev/null || true
-  systemctl mask wpa_supplicant.service 2>/dev/null || true
   # notify：只 enable timer，禁止 enable service@multi-user
   systemctl disable agentx-notify-poll.service 2>/dev/null || true
   rm -f /etc/systemd/system/multi-user.target.wants/agentx-notify-poll.service 2>/dev/null || true

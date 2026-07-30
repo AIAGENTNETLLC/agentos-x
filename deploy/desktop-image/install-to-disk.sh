@@ -868,8 +868,9 @@ for _u in snapd.service snapd.socket snapd.seeded.service snapd.failure.service;
   systemctl disable "$_u" 2>/dev/null || true
   systemctl mask "$_u" 2>/dev/null || true
 done
+# wpa_supplicant 必须可被 NM D-Bus 激活（禁止 mask，否则 Wi‑Fi unavailable/扫不到）
+systemctl unmask wpa_supplicant.service 2>/dev/null || true
 systemctl disable wpa_supplicant.service 2>/dev/null || true
-systemctl mask wpa_supplicant.service 2>/dev/null || true
 systemctl disable agentx-notify-poll.service 2>/dev/null || true
 rm -f /etc/systemd/system/multi-user.target.wants/agentx-notify-poll.service 2>/dev/null || true
 # boot-commit / state / ESP 路径（ProtectSystem + ConditionPathExists=/etc/agentos-x/installed）
@@ -877,7 +878,7 @@ mkdir -p /var/lib/agentos-state /etc/agentx /etc/agentos-x /boot/efi/EFI/agentos
 touch /etc/agentos-x/installed 2>/dev/null || true
 # 默认图形目标
 systemctl set-default graphical.target 2>/dev/null || true
-echo "[install-to-disk] post-install: not-live · brand/time · gdm/ssh · snapd/wpa masked ✓"
+echo "[install-to-disk] post-install: not-live · brand/time · gdm/ssh · snapd masked · wpa unmasked ✓"
 
 # 8h) 产品服务 re-enable + 硬断言（烤盘 wants 若丢 rsync / 静默失败 → 装盘收口）
 _sys_assert=/usr/local/lib/agentos-x/assert-desktop-systemd-enable.sh

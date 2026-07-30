@@ -1,0 +1,15 @@
+// AgentOS Desktop — local active seat users in netdev/sudo may manage NetworkManager / Wi‑Fi.
+// Without this, nmcli radio / scan from Settings fails with "Not authorized".
+polkit.addRule(function(action, subject) {
+    if (!subject.local || !subject.active) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (!(subject.isInGroup("netdev") || subject.isInGroup("sudo"))) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var id = action.id;
+    if (id.indexOf("org.freedesktop.NetworkManager.") === 0) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

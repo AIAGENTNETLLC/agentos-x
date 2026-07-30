@@ -168,8 +168,40 @@ pub fn layout_display_name(layout: &str) -> String {
     }
 }
 
-/// Set system locale LANG=... with post-verify (requires privileges on real systems).
-/// Does not claim this process's UI language flipped — only system store match.
+/// LANGUAGE / LC_* companion tags for a locale id (product pure).
+pub fn language_env_for_locale(locale: &str) -> String {
+    let base = locale.split('.').next().unwrap_or(locale).trim();
+    match base {
+        "zh_CN" | "zh_SG" => "zh_CN:zh:en".into(),
+        "zh_TW" | "zh_HK" => "zh_TW:zh:en".into(),
+        "en_US" | "en_GB" | "en_AU" | "en_CA" => "en".into(),
+        "ja_JP" => "ja:en".into(),
+        "ko_KR" => "ko:en".into(),
+        "C" | "POSIX" => "C".into(),
+        other if !other.is_empty() => other.split('_').next().unwrap_or(other).to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Write user session locale so GNOME shell / next login follow the switch.
+/// Fixes hybrid mess: system en_US + environment.d zh + invalid LC_CTYPE=UTF-8.
+pub fn write_user_locale_env(locale: &str) -> Result<(), HostError> {
+    let home = std::env::var("HOME").map_err(|_| HostError::new("无 HOME，无法写入用户语言"))?;
+    let dir = std::path::Path::new(&home).join(".config/environment.d");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| HostError::new(format!("无法创建 environment.d：{e}")))?;
+    let language = language_env_for_locale(locale);
+    let body = format!(
+        "LANG={locale}\nLANGUAGE={language}\nLC_MESSAGES={locale}\nLC_CTYPE={locale}\nLC_TIME={locale}\nLC_NUMERIC={locale}\nLC_MONETARY={locale}\n"
+    );
+    let path = dir.join("00-agentos-locale.conf");
+    std::fs::write(&path, body)
+        .map_err(|e| HostError::new(format!("无法写入用户语言配置：{e}")))?;
+    Ok(())
+}
+
+/// Set system + user locale so language actually follows the switch (store match).
+/// Does not claim this process's UI chrome flipped without re-login.
 pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     if which("localectl").is_none() {
         return Err(HostError::new("localectl 不可用，无法设置系统区域"));
@@ -177,8 +209,29 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     if locale.is_empty() || locale.contains(' ') {
         return Err(HostError::new("非法 locale"));
     }
-    let arg = format!("LANG={locale}");
-    let _ = run_cmd("localectl", &["set-locale", &arg])?;
+    let language = language_env_for_locale(locale);
+    // Full LC_* so clock / shell get valid categories (never bare LC_CTYPE=UTF-8).
+    let mut args: Vec<String> = vec![
+        "set-locale".into(),
+        format!("LANG={locale}"),
+        format!("LC_MESSAGES={locale}"),
+        format!("LC_TIME={locale}"),
+        format!("LC_CTYPE={locale}"),
+    ];
+    if !language.is_empty() {
+        args.push(format!("LANGUAGE={language}"));
+    }
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let _ = run_cmd("localectl", &arg_refs)?;
+    // User session projection (GNOME top bar / apps pick this up on next login)
+    let _ = write_user_locale_env(locale);
+    // GNOME region schema
+    if which("gsettings").is_some() {
+        let _ = run_cmd(
+            "gsettings",
+            &["set", "org.gnome.system.locale", "region", locale],
+        );
+    }
     let mut last = String::new();
     for _ in 0..10 {
         match probe_locale() {
@@ -193,7 +246,7 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
         thread::sleep(Duration::from_millis(150));
     }
     Err(HostError::new(format!(
-        "系统 locale 未变为 {locale}（读回 {last}）— 拒绝宣称成功"
+        "系统语言未变为 {locale}（读回 {last}）— 拒绝宣称成功"
     )))
 }
 
@@ -327,6 +380,8 @@ mod tests {
         assert_eq!(locale_display_name("zh_CN.UTF-8"), "简体中文");
         assert_eq!(layout_display_name("cn"), "中文");
         assert_eq!(layout_display_name("(unset)"), "未设置");
+        assert_eq!(language_env_for_locale("zh_CN.UTF-8"), "zh_CN:zh:en");
+        assert_eq!(language_env_for_locale("en_US.UTF-8"), "en");
     }
 
     #[test]
