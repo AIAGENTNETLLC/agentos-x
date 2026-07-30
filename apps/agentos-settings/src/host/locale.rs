@@ -157,6 +157,104 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     )))
 }
 
+/// Pure: X11 layout string match (first token).
+pub fn verify_x11_layout(want: &str, observed: &str) -> Result<(), String> {
+    let w = want.trim();
+    let o = observed.trim();
+    if o.is_empty() {
+        return Err("无法读取 X11 键盘布局（拒绝宣称成功）".into());
+    }
+    // localectl may return "cn" or "cn,us"
+    if o == w || o.split(',').next().map(|s| s.trim()) == Some(w) {
+        Ok(())
+    } else {
+        Err(format!("键盘布局未变为 {w}（当前 {o}）"))
+    }
+}
+
+/// Parse `localectl list-locales` lines into cleaned locale ids.
+pub fn parse_locale_list(stdout: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        // skip header noise
+        if t.contains(' ') && !t.contains('.') {
+            continue;
+        }
+        out.push(t.to_string());
+    }
+    out
+}
+
+/// Common product locales always offered even if list-locales is sparse.
+pub fn curated_locales() -> &'static [&'static str] {
+    &[
+        "zh_CN.UTF-8",
+        "zh_TW.UTF-8",
+        "en_US.UTF-8",
+        "en_GB.UTF-8",
+        "ja_JP.UTF-8",
+        "ko_KR.UTF-8",
+        "C.UTF-8",
+    ]
+}
+
+/// List system locales (host); falls back to curated list on failure.
+pub fn list_system_locales() -> Vec<String> {
+    if which("localectl").is_some() {
+        if let Ok(out) = run_cmd("localectl", &["list-locales"]) {
+            let mut v = parse_locale_list(&out);
+            if !v.is_empty() {
+                // ensure curated appear first when present
+                let mut ordered = Vec::new();
+                for c in curated_locales() {
+                    if v.iter().any(|x| x == c) {
+                        ordered.push((*c).to_string());
+                    }
+                }
+                for x in v {
+                    if !ordered.iter().any(|o| o == &x) {
+                        ordered.push(x);
+                    }
+                }
+                return ordered;
+            }
+        }
+    }
+    curated_locales().iter().map(|s| (*s).to_string()).collect()
+}
+
+/// Set X11 keymap layout with post-verify (localectl set-x11-keymap).
+pub fn set_x11_layout(layout: &str) -> Result<(), HostError> {
+    if which("localectl").is_none() {
+        return Err(HostError::new("localectl 不可用，无法设置键盘布局"));
+    }
+    let layout = layout.trim();
+    if layout.is_empty() || layout.contains(' ') {
+        return Err(HostError::new("非法键盘布局 id"));
+    }
+    let _ = run_cmd("localectl", &["set-x11-keymap", layout])?;
+    let mut last = String::new();
+    for _ in 0..10 {
+        match probe_locale() {
+            Ok(st) => {
+                last = st.x11_layout.clone();
+                if verify_x11_layout(layout, &st.x11_layout).is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(_) => {}
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+    Err(HostError::new(format!(
+        "键盘布局未变为 {layout}（读回 {last}）— 拒绝宣称成功"
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,5 +283,16 @@ mod tests {
         let note = locale_session_note("zh_CN.UTF-8", "en_US.UTF-8").expect("note");
         assert!(note.contains("重新登录"));
         assert!(locale_session_note("zh_CN.UTF-8", "zh_CN.UTF-8").is_none());
+    }
+
+    #[test]
+    fn parse_locale_list_and_layout_verify() {
+        let raw = "C.UTF-8\nen_US.UTF-8\nzh_CN.UTF-8\n";
+        let v = parse_locale_list(raw);
+        assert!(v.iter().any(|x| x == "zh_CN.UTF-8"));
+        assert!(verify_x11_layout("cn", "cn").is_ok());
+        assert!(verify_x11_layout("cn", "cn,us").is_ok());
+        assert!(verify_x11_layout("us", "cn").is_err());
+        assert!(!curated_locales().is_empty());
     }
 }

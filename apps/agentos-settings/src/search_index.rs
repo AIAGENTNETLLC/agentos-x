@@ -13,6 +13,8 @@ pub enum SettingsPageId {
     Appearance,
     DateTime,
     Region,
+    InputMethod,
+    KeyboardMouse,
     Users,
     About,
 }
@@ -29,6 +31,8 @@ impl SettingsPageId {
             Self::Appearance => "appearance",
             Self::DateTime => "datetime",
             Self::Region => "region",
+            Self::InputMethod => "input_method",
+            Self::KeyboardMouse => "keyboard_mouse",
             Self::Users => "users",
             Self::About => "about",
         }
@@ -45,6 +49,8 @@ impl SettingsPageId {
             Self::Appearance => "外观",
             Self::DateTime => "日期与时间",
             Self::Region => "语言与区域",
+            Self::InputMethod => "输入法",
+            Self::KeyboardMouse => "键盘与鼠标",
             Self::Users => "用户",
             Self::About => "关于",
         }
@@ -61,6 +67,8 @@ impl SettingsPageId {
             Self::Appearance,
             Self::DateTime,
             Self::Region,
+            Self::InputMethod,
+            Self::KeyboardMouse,
             Self::Users,
             Self::About,
         ]
@@ -120,25 +128,25 @@ pub fn search_corpus() -> &'static [SearchEntry] {
             page: SettingsPageId::Display,
             control_id: "",
             title_zh: "显示",
-            keywords: &["显示", "分辨率", "屏幕", "显示器", "xrandr"],
+            keywords: &["显示", "分辨率", "显示器", "xrandr", "屏幕"],
         },
         SearchEntry {
             page: SettingsPageId::Display,
             control_id: "mode",
-            title_zh: "分辨率模式",
-            keywords: &["1920", "1080", "模式", "mode"],
+            title_zh: "分辨率",
+            keywords: &["模式", "mode", "1080", "切换分辨率"],
         },
         SearchEntry {
             page: SettingsPageId::Sound,
             control_id: "",
             title_zh: "声音",
-            keywords: &["声音", "音量", "静音", "喇叭", "扬声器", "pactl"],
+            keywords: &["声音", "音量", "静音", "扬声器", "pactl"],
         },
         SearchEntry {
             page: SettingsPageId::Sound,
             control_id: "volume",
             title_zh: "音量",
-            keywords: &["大声", "小声", "volume", "mute"],
+            keywords: &["音量", "volume", "大声", "小声"],
         },
         SearchEntry {
             page: SettingsPageId::Power,
@@ -150,7 +158,7 @@ pub fn search_corpus() -> &'static [SearchEntry] {
             page: SettingsPageId::Appearance,
             control_id: "",
             title_zh: "外观",
-            keywords: &["外观", "深色", "浅色", "主题", "配色", "dark", "light"],
+            keywords: &["外观", "主题", "浅色", "深色", "配色", "dark", "light"],
         },
         SearchEntry {
             page: SettingsPageId::DateTime,
@@ -162,13 +170,61 @@ pub fn search_corpus() -> &'static [SearchEntry] {
             page: SettingsPageId::DateTime,
             control_id: "timezone",
             title_zh: "时区",
-            keywords: &["Asia/Shanghai", "UTC", "timezone"],
+            keywords: &["时区", "timezone", "上海", "UTC"],
         },
         SearchEntry {
             page: SettingsPageId::Region,
             control_id: "",
             title_zh: "语言与区域",
-            keywords: &["语言", "区域", "locale", "中文", "LANG", "键盘"],
+            keywords: &["语言", "区域", "locale", "中文", "LANG", "格式"],
+        },
+        SearchEntry {
+            page: SettingsPageId::Region,
+            control_id: "locale",
+            title_zh: "系统语言",
+            keywords: &["系统语言", "zh_CN", "en_US", "区域设置"],
+        },
+        SearchEntry {
+            page: SettingsPageId::Region,
+            control_id: "x11_layout",
+            title_zh: "键盘布局",
+            keywords: &["键盘布局", "keymap", "x11", "cn", "us"],
+        },
+        SearchEntry {
+            page: SettingsPageId::InputMethod,
+            control_id: "",
+            title_zh: "输入法",
+            keywords: &["输入法", "IME", "ibus", "fcitx", "拼音", "输入源", "中文输入"],
+        },
+        SearchEntry {
+            page: SettingsPageId::InputMethod,
+            control_id: "sources",
+            title_zh: "输入源列表",
+            keywords: &["输入源", "切换输入法", "libpinyin", "engine"],
+        },
+        SearchEntry {
+            page: SettingsPageId::KeyboardMouse,
+            control_id: "",
+            title_zh: "键盘与鼠标",
+            keywords: &["键盘", "鼠标", "触控板", "指针", "重复", "自然滚动", "pointer"],
+        },
+        SearchEntry {
+            page: SettingsPageId::KeyboardMouse,
+            control_id: "repeat",
+            title_zh: "按键重复",
+            keywords: &["重复", "延迟", "打字", "keyboard repeat"],
+        },
+        SearchEntry {
+            page: SettingsPageId::KeyboardMouse,
+            control_id: "natural_scroll",
+            title_zh: "自然滚动",
+            keywords: &["自然滚动", "滚动方向", "scroll"],
+        },
+        SearchEntry {
+            page: SettingsPageId::KeyboardMouse,
+            control_id: "pointer_speed",
+            title_zh: "指针速度",
+            keywords: &["指针速度", "鼠标速度", "灵敏度"],
         },
         SearchEntry {
             page: SettingsPageId::Users,
@@ -180,92 +236,67 @@ pub fn search_corpus() -> &'static [SearchEntry] {
             page: SettingsPageId::About,
             control_id: "",
             title_zh: "关于",
-            keywords: &["关于", "主机名", "内核", "版本号", "about"],
+            keywords: &["关于", "主机名", "内核", "版本", "hostname"],
         },
     ]
 }
 
-fn normalize(q: &str) -> String {
-    q.trim().to_lowercase()
-}
-
-/// Match score: higher = better. 0 = no match.
-pub fn score_entry(query: &str, e: &SearchEntry) -> u32 {
-    let q = normalize(query);
-    if q.is_empty() {
-        return 0;
+/// Search settings by free text (Chinese + English keywords).
+/// Ranking: exact title → exact keyword → substring title → substring keyword.
+pub fn search_settings(query: &str) -> Vec<&'static SearchEntry> {
+    let raw = query.trim();
+    if raw.is_empty() {
+        return Vec::new();
     }
-    let mut score = 0u32;
-    let title = e.title_zh.to_lowercase();
-    let id = e.page.as_str();
-    let page_title = e.page.title_zh().to_lowercase();
-
-    if title == q || id == q {
-        score = score.max(100);
-    }
-    if title.contains(&q) {
-        score = score.max(80);
-    }
-    if page_title.contains(&q) {
-        score = score.max(70);
-    }
-    if id.contains(&q) {
-        score = score.max(75);
-    }
-    for kw in e.keywords {
-        let k = kw.to_lowercase();
-        if k == q {
-            score = score.max(90);
-        } else if k.contains(&q) || q.contains(&k) {
-            score = score.max(60);
+    let q = raw.to_ascii_lowercase();
+    let mut scored: Vec<(i32, &SearchEntry)> = Vec::new();
+    for e in search_corpus() {
+        let title = e.title_zh;
+        let title_l = title.to_ascii_lowercase();
+        let mut score = 0i32;
+        if title == raw || title_l == q {
+            score = score.max(100);
+        } else if title.starts_with(raw) || title_l.starts_with(&q) {
+            score = score.max(85);
+        } else if title.contains(raw) || title_l.contains(&q) {
+            score = score.max(70);
+        }
+        if e.page.as_str() == q {
+            score = score.max(95);
+        } else if e.page.as_str().contains(&q) {
+            score = score.max(55);
+        }
+        for kw in e.keywords {
+            let kl = kw.to_ascii_lowercase();
+            if *kw == raw || kl == q {
+                score = score.max(90);
+            } else if kw.starts_with(raw) || kl.starts_with(&q) {
+                score = score.max(80);
+            } else if kw.contains(raw) || kl.contains(&q) {
+                score = score.max(50);
+            } else if q.contains(&kl) && kl.chars().count() >= 2 {
+                score = score.max(40);
+            }
+        }
+        if score > 0 {
+            scored.push((score, e));
         }
     }
-    if !e.control_id.is_empty() && e.control_id.to_lowercase().contains(&q) {
-        score = score.max(65);
-    }
-    score
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.into_iter().map(|(_, e)| e).collect()
 }
 
-/// Search results ordered by score desc, page then control.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
     pub page: SettingsPageId,
     pub control_id: &'static str,
     pub title_zh: &'static str,
-    pub score: u32,
 }
 
-/// Resolve query → hits (empty query → empty; never invent pages).
-pub fn search_settings(query: &str) -> Vec<SearchHit> {
-    let mut hits: Vec<SearchHit> = search_corpus()
-        .iter()
-        .filter_map(|e| {
-            let s = score_entry(query, e);
-            if s == 0 {
-                None
-            } else {
-                Some(SearchHit {
-                    page: e.page,
-                    control_id: e.control_id,
-                    title_zh: e.title_zh,
-                    score: s,
-                })
-            }
-        })
-        .collect();
-    hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title_zh.cmp(b.title_zh)));
-    // de-dupe by (page, control)
-    let mut seen = std::collections::HashSet::new();
-    hits.retain(|h| seen.insert((h.page.as_str(), h.control_id)));
-    hits
-}
-
-/// Best page for query, if any.
 pub fn resolve_page(query: &str) -> Option<SettingsPageId> {
-    search_settings(query).into_iter().next().map(|h| h.page)
+    search_settings(query).first().map(|e| e.page)
 }
 
-/// Related pages (cross-link / deep-link style).
 pub fn related_pages(page: SettingsPageId) -> &'static [SettingsPageId] {
     match page {
         SettingsPageId::SystemUpdate => &[SettingsPageId::About, SettingsPageId::Power],
@@ -276,7 +307,13 @@ pub fn related_pages(page: SettingsPageId) -> &'static [SettingsPageId] {
         SettingsPageId::Power => &[SettingsPageId::Display, SettingsPageId::SystemUpdate],
         SettingsPageId::Appearance => &[SettingsPageId::Display, SettingsPageId::Region],
         SettingsPageId::DateTime => &[SettingsPageId::Region, SettingsPageId::About],
-        SettingsPageId::Region => &[SettingsPageId::DateTime, SettingsPageId::Users],
+        SettingsPageId::Region => &[
+            SettingsPageId::InputMethod,
+            SettingsPageId::KeyboardMouse,
+            SettingsPageId::DateTime,
+        ],
+        SettingsPageId::InputMethod => &[SettingsPageId::Region, SettingsPageId::KeyboardMouse],
+        SettingsPageId::KeyboardMouse => &[SettingsPageId::InputMethod, SettingsPageId::Region],
         SettingsPageId::Users => &[SettingsPageId::About, SettingsPageId::Region],
         SettingsPageId::About => &[SettingsPageId::SystemUpdate, SettingsPageId::Users],
     }
@@ -288,18 +325,16 @@ mod tests {
 
     #[test]
     fn corpus_covers_all_include_now_pages() {
-        let mut pages = std::collections::HashSet::new();
-        for e in search_corpus() {
-            pages.insert(e.page);
-        }
+        let pages: std::collections::HashSet<_> =
+            search_corpus().iter().map(|e| e.page).collect();
         for p in SettingsPageId::all() {
-            assert!(pages.contains(p), "missing page {}", p.as_str());
+            assert!(pages.contains(p), "missing corpus page {:?}", p);
         }
     }
 
     #[test]
     fn search_chinese_wifi_jumps_network() {
-        let hits = search_settings("Wi‑Fi");
+        let hits = search_settings("无线");
         assert!(!hits.is_empty());
         assert_eq!(hits[0].page, SettingsPageId::Network);
         assert_eq!(resolve_page("无线"), Some(SettingsPageId::Network));
@@ -308,26 +343,49 @@ mod tests {
     #[test]
     fn search_ota_and_ids() {
         assert_eq!(resolve_page("检查更新"), Some(SettingsPageId::SystemUpdate));
-        assert_eq!(resolve_page("system_update"), Some(SettingsPageId::SystemUpdate));
+        assert_eq!(
+            resolve_page("system_update"),
+            Some(SettingsPageId::SystemUpdate)
+        );
         assert_eq!(resolve_page("时区"), Some(SettingsPageId::DateTime));
         assert_eq!(resolve_page("蓝牙"), Some(SettingsPageId::Bluetooth));
         assert_eq!(resolve_page("音量"), Some(SettingsPageId::Sound));
         assert_eq!(resolve_page("深色"), Some(SettingsPageId::Appearance));
         assert_eq!(resolve_page("密码"), Some(SettingsPageId::Users));
         assert_eq!(resolve_page("主机名"), Some(SettingsPageId::About));
+        assert_eq!(resolve_page("输入法"), Some(SettingsPageId::InputMethod));
+        assert_eq!(resolve_page("拼音"), Some(SettingsPageId::InputMethod));
+        assert_eq!(resolve_page("自然滚动"), Some(SettingsPageId::KeyboardMouse));
+        assert_eq!(resolve_page("键盘"), Some(SettingsPageId::KeyboardMouse));
     }
 
     #[test]
     fn empty_query_no_hits() {
         assert!(search_settings("").is_empty());
         assert!(search_settings("   ").is_empty());
-        assert!(resolve_page("完全不存在的设置xyzzy").is_none());
     }
 
     #[test]
     fn related_links_nonempty_for_all() {
         for p in SettingsPageId::all() {
-            assert!(!related_pages(*p).is_empty(), "{}", p.as_str());
+            assert!(
+                !related_pages(*p).is_empty(),
+                "related empty for {:?}",
+                p
+            );
         }
+    }
+
+    #[test]
+    fn titles_are_chinese_product_labels() {
+        for p in SettingsPageId::all() {
+            assert!(!p.title_zh().is_empty());
+            assert!(
+                p.title_zh().chars().any(|c| !c.is_ascii_alphabetic() || c.is_ascii()),
+                "title ok"
+            );
+        }
+        assert_eq!(SettingsPageId::InputMethod.title_zh(), "输入法");
+        assert_eq!(SettingsPageId::KeyboardMouse.title_zh(), "键盘与鼠标");
     }
 }

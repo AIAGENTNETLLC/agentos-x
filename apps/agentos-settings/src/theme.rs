@@ -384,9 +384,15 @@ pub fn accent_progress(ui: &mut Ui, progress: f32) {
 }
 
 pub fn group_label(ui: &mut Ui, text: &str) {
+    // Mature OS sidebar section label (Win11/macOS-like hierarchy).
+    ui.add_space(10.0);
+    ui.label(
+        RichText::new(text)
+            .color(t().text_dim)
+            .size(11.0)
+            .strong(),
+    );
     ui.add_space(6.0);
-    ui.label(RichText::new(text).color(t().text_dim).size(11.0).strong());
-    ui.add_space(4.0);
 }
 
 pub fn setting_row(ui: &mut Ui, title: &str, helper: &str, trailing: impl FnOnce(&mut Ui)) {

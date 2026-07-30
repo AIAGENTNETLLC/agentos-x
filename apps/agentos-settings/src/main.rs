@@ -15,14 +15,17 @@ mod theme;
 
 use eframe::egui;
 use host::{
-    connection_down, connection_up, cycle_next_mode, device_display_state, locale_session_note,
-    probe_appearance, probe_bluetooth, probe_datetime, probe_display, probe_locale, probe_network,
+    connection_down, connection_up, curated_locales, cycle_next_mode, device_display_state,
+    list_system_locales, locale_session_note, probe_appearance, probe_bluetooth, probe_datetime,
+    probe_display, probe_input_method, probe_keyboard, probe_locale, probe_network, probe_pointer,
     probe_power, probe_sound, probe_users, probe_wifi_list, request_password_change,
-    scheme_to_chrome_mode, set_bluetooth_powered, set_color_scheme, set_display_mode, set_muted,
-    set_networking_enabled, set_ntp, set_system_locale, set_timezone, set_volume_pct,
-    set_wifi_enabled, suspend_system, wifi_rescan, AppearanceState, BluetoothState,
-    ChromeMode as HostChromeMode, ColorScheme, DateTimeState, DisplayState, LocaleState,
-    NetworkState, PowerState, SoundState, UsersState, WifiAccessPoint,
+    scheme_to_chrome_mode, set_bluetooth_powered, set_color_scheme, set_current_input_source,
+    set_display_mode, set_keyboard_delay, set_keyboard_repeat_interval, set_muted,
+    set_natural_scroll, set_networking_enabled, set_ntp, set_pointer_speed, set_system_locale,
+    set_tap_to_click, set_timezone, set_volume_pct, set_wifi_enabled, set_x11_layout,
+    suspend_system, wifi_rescan, AppearanceState, BluetoothState, ChromeMode as HostChromeMode,
+    ColorScheme, DateTimeState, DisplayState, InputMethodState, KeyboardState, LocaleState,
+    NetworkState, PointerState, PowerState, SoundState, UsersState, WifiAccessPoint,
 };
 use ota_logic::{
     extract_gdbus_string, interpret_check_json, interpret_status_json, pick_version_from_stamps,
@@ -94,6 +97,8 @@ enum Page {
     Appearance,
     DateTime,
     Region,
+    InputMethod,
+    KeyboardMouse,
     Users,
     About,
 }
@@ -110,6 +115,8 @@ impl Page {
             Page::Appearance => "外观",
             Page::DateTime => "日期与时间",
             Page::Region => "语言与区域",
+            Page::InputMethod => "输入法",
+            Page::KeyboardMouse => "键盘与鼠标",
             Page::Users => "用户",
             Page::About => "关于",
         }
@@ -126,6 +133,8 @@ impl Page {
             Page::Appearance => "appearance",
             Page::DateTime => "datetime",
             Page::Region => "region",
+            Page::InputMethod => "input_method",
+            Page::KeyboardMouse => "keyboard_mouse",
             Page::Users => "users",
             Page::About => "about",
         }
@@ -142,6 +151,8 @@ impl Page {
             Page::Appearance,
             Page::DateTime,
             Page::Region,
+            Page::InputMethod,
+            Page::KeyboardMouse,
             Page::Users,
             Page::About,
         ]
@@ -158,6 +169,8 @@ impl Page {
             Page::Appearance => "◐",
             Page::DateTime => "◷",
             Page::Region => "文",
+            Page::InputMethod => "拼",
+            Page::KeyboardMouse => "⌨",
             Page::Users => "◎",
             Page::About => "◆",
         }
@@ -173,7 +186,9 @@ impl Page {
             Page::Power => "电池与休眠",
             Page::Appearance => "浅色 / 深色外观",
             Page::DateTime => "时区与网络时间",
-            Page::Region => "语言与区域格式",
+            Page::Region => "系统语言 · 键盘布局 · 区域格式",
+            Page::InputMethod => "输入源与输入法引擎",
+            Page::KeyboardMouse => "按键重复 · 指针 · 触控板",
             Page::Users => "本机账户",
             Page::About => "系统标识与版本",
         }
@@ -183,7 +198,9 @@ impl Page {
         match self {
             Page::SystemUpdate | Page::About => "系统",
             Page::Network | Page::Bluetooth | Page::Display | Page::Sound | Page::Power => "设备",
-            Page::Appearance | Page::DateTime | Page::Region | Page::Users => "个人",
+            Page::Appearance | Page::DateTime => "个人",
+            Page::Region | Page::InputMethod | Page::KeyboardMouse => "语言与输入",
+            Page::Users => "账户",
         }
     }
 
@@ -198,6 +215,8 @@ impl Page {
             Page::Appearance => SettingsPageId::Appearance,
             Page::DateTime => SettingsPageId::DateTime,
             Page::Region => SettingsPageId::Region,
+            Page::InputMethod => SettingsPageId::InputMethod,
+            Page::KeyboardMouse => SettingsPageId::KeyboardMouse,
             Page::Users => SettingsPageId::Users,
             Page::About => SettingsPageId::About,
         }
@@ -214,6 +233,8 @@ impl Page {
             SettingsPageId::Appearance => Page::Appearance,
             SettingsPageId::DateTime => Page::DateTime,
             SettingsPageId::Region => Page::Region,
+            SettingsPageId::InputMethod => Page::InputMethod,
+            SettingsPageId::KeyboardMouse => Page::KeyboardMouse,
             SettingsPageId::Users => Page::Users,
             SettingsPageId::About => Page::About,
         }
@@ -260,12 +281,17 @@ struct PanelCache {
     appearance: Option<Result<AppearanceState, String>>,
     datetime: Option<Result<DateTimeState, String>>,
     locale: Option<Result<LocaleState, String>>,
+    locale_choices: Vec<String>,
+    input_method: Option<Result<InputMethodState, String>>,
+    keyboard: Option<Result<KeyboardState, String>>,
+    pointer: Option<Result<PointerState, String>>,
     users: Option<Result<UsersState, String>>,
     action_msg: String,
     action_ok: bool,
     timezone_input: String,
     locale_input: String,
     volume_slider: f32,
+    pointer_speed_slider: f32,
 }
 
 impl Default for PanelCache {
@@ -280,12 +306,17 @@ impl Default for PanelCache {
             appearance: None,
             datetime: None,
             locale: None,
+            locale_choices: curated_locales().iter().map(|s| (*s).to_string()).collect(),
+            input_method: None,
+            keyboard: None,
+            pointer: None,
             users: None,
             action_msg: String::new(),
             action_ok: false,
             timezone_input: String::new(),
             locale_input: String::new(),
             volume_slider: 50.0,
+            pointer_speed_slider: 0.0,
         }
     }
 }
@@ -385,6 +416,20 @@ impl SettingsApp {
                     };
                 }
                 self.panels.locale = Some(r);
+                self.panels.locale_choices = list_system_locales();
+            }
+            Page::InputMethod => {
+                self.panels.input_method = Some(probe_input_method().map_err(|e| e.message));
+            }
+            Page::KeyboardMouse => {
+                self.panels.keyboard = Some(probe_keyboard().map_err(|e| e.message));
+                let r = probe_pointer().map_err(|e| e.message);
+                if let Ok(ref p) = r {
+                    if let Some(s) = p.speed {
+                        self.panels.pointer_speed_slider = s;
+                    }
+                }
+                self.panels.pointer = Some(r);
             }
             Page::Users => {
                 self.panels.users = Some(probe_users().map_err(|e| e.message));
@@ -410,6 +455,10 @@ impl SettingsApp {
             Page::Appearance => self.panels.appearance.is_none(),
             Page::DateTime => self.panels.datetime.is_none(),
             Page::Region => self.panels.locale.is_none(),
+            Page::InputMethod => self.panels.input_method.is_none(),
+            Page::KeyboardMouse => {
+                self.panels.keyboard.is_none() || self.panels.pointer.is_none()
+            }
             Page::Users => self.panels.users.is_none(),
             Page::About | Page::SystemUpdate => false,
         };
@@ -562,6 +611,29 @@ impl SettingsApp {
                 .as_ref()
                 .and_then(|r| r.as_ref().ok())
                 .map(|s| s.summary.clone()),
+            Page::InputMethod => self
+                .panels
+                .input_method
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|s| s.summary.clone()),
+            Page::KeyboardMouse => {
+                let k = self
+                    .panels
+                    .keyboard
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .map(|s| s.summary.as_str())
+                    .unwrap_or("?");
+                let p = self
+                    .panels
+                    .pointer
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .map(|s| s.summary.as_str())
+                    .unwrap_or("?");
+                Some(format!("{k} · {p}"))
+            }
             Page::Users => self
                 .panels
                 .users
@@ -725,6 +797,8 @@ impl eframe::App for SettingsApp {
                             Page::Appearance => self.ui_appearance(ui),
                             Page::DateTime => self.ui_datetime(ui),
                             Page::Region => self.ui_region(ui),
+                            Page::InputMethod => self.ui_input_method(ui),
+                            Page::KeyboardMouse => self.ui_keyboard_mouse(ui),
                             Page::Users => self.ui_users(ui),
                             Page::About => self.ui_about(ui),
                         }
@@ -1527,20 +1601,29 @@ impl SettingsApp {
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("常用区域"));
-                    ui.add_space(8.0);
+                    ui.label(theme::section_title("系统语言"));
+                    ui.add_space(6.0);
+                    ui.label(theme::dim(
+                        "选择写入 localectl 的 LANG；成功只表示系统 store 已匹配，不冒充本窗口语言已切换",
+                    ));
+                    ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
-                        for loc in ["zh_CN.UTF-8", "en_US.UTF-8", "C.UTF-8"] {
+                        let choices: Vec<String> = if self.panels.locale_choices.is_empty() {
+                            curated_locales().iter().map(|s| (*s).to_string()).collect()
+                        } else {
+                            self.panels.locale_choices.iter().take(12).cloned().collect()
+                        };
+                        for loc in choices {
                             let selected = st.system_locale == loc;
                             let resp = if selected {
-                                theme::primary_button(ui, loc, true)
+                                theme::primary_button(ui, &loc, true)
                             } else {
-                                theme::secondary_button(ui, loc)
+                                theme::secondary_button(ui, &loc)
                             };
                             if resp.clicked() && !selected {
-                                self.panels.locale_input = loc.to_string();
+                                self.panels.locale_input = loc.clone();
                                 self.apply_msg(
-                                    set_system_locale(loc)
+                                    set_system_locale(&loc)
                                         .map(|_| format!("locale → {loc}"))
                                         .map_err(|e| e.message),
                                 );
@@ -1548,15 +1631,38 @@ impl SettingsApp {
                             ui.add_space(4.0);
                         }
                     });
-                    ui.add_space(6.0);
-                    ui.label(theme::dim(
-                        "只验证系统 localectl 读回；本进程语言不随成功冒充已切换",
-                    ));
                 });
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("设置 LANG"));
+                    ui.label(theme::section_title("键盘布局 (X11)"));
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for layout in ["cn", "us", "jp", "kr", "gb"] {
+                            let selected = st.x11_layout == layout
+                                || st.x11_layout.starts_with(&format!("{layout},"));
+                            let resp = if selected {
+                                theme::primary_button(ui, layout, true)
+                            } else {
+                                theme::secondary_button(ui, layout)
+                            };
+                            if resp.clicked() && !selected {
+                                self.apply_msg(
+                                    set_x11_layout(layout)
+                                        .map(|_| format!("布局 → {layout}"))
+                                        .map_err(|e| e.message),
+                                );
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.label(theme::dim("localectl set-x11-keymap · 读回匹配才算成功"));
+                });
+                ui.add_space(14.0);
+                theme::card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(theme::section_title("自定义 LANG"));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add(
@@ -1576,6 +1682,210 @@ impl SettingsApp {
                     });
                     ui.add_space(6.0);
                     ui.label(theme::dim("通常需管理员权限 · 失败显示未生效"));
+                });
+            }
+        }
+    }
+
+    fn ui_input_method(&mut self, ui: &mut egui::Ui) {
+        match self.panels.input_method.clone() {
+            None => self.loading(ui),
+            Some(Err(e)) => self.show_err(ui, &e),
+            Some(Ok(st)) => {
+                theme::card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(theme::section_title("输入法"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            theme::status_pill(ui, &st.summary, !st.sources.is_empty());
+                        });
+                    });
+                    ui.add_space(8.0);
+                    theme::kv_row(ui, "后端", &st.backend);
+                    if let Some(i) = st.current_index {
+                        theme::kv_row(ui, "当前索引", format!("{i}"));
+                    }
+                    ui.add_space(6.0);
+                    ui.label(theme::dim(
+                        "切换会写 gsettings current 并读回校验 · 无后端时诚实报错，不假装完成",
+                    ));
+                });
+                ui.add_space(14.0);
+                theme::card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(theme::section_title("输入源"));
+                    ui.add_space(10.0);
+                    if st.sources.is_empty() {
+                        ui.label(theme::muted("无已配置输入源"));
+                    } else {
+                        for (idx, src) in st.sources.iter().enumerate() {
+                            let active = st.current_index == Some(idx);
+                            let title = src.label();
+                            let helper = if active {
+                                "当前使用中"
+                            } else {
+                                "点击切换为此输入源"
+                            };
+                            theme::setting_row(ui, &title, helper, |ui| {
+                                if active {
+                                    theme::status_pill(ui, "当前", true);
+                                } else if theme::primary_button(ui, "切换", true).clicked() {
+                                    self.apply_msg(
+                                        set_current_input_source(idx)
+                                            .map(|_| format!("输入源 → {idx}"))
+                                            .map_err(|e| e.message),
+                                    );
+                                }
+                            });
+                            ui.add_space(8.0);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    fn ui_keyboard_mouse(&mut self, ui: &mut egui::Ui) {
+        // Keyboard card
+        match self.panels.keyboard.clone() {
+            None => self.loading(ui),
+            Some(Err(e)) => self.show_err(ui, &e),
+            Some(Ok(st)) => {
+                theme::card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(theme::section_title("键盘"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            theme::status_pill(ui, &st.summary, true);
+                        });
+                    });
+                    ui.add_space(8.0);
+                    theme::kv_row(ui, "后端", &st.backend);
+                    if let Some(i) = st.repeat_interval_ms {
+                        theme::kv_row(ui, "重复间隔", format!("{i} ms"));
+                    }
+                    if let Some(d) = st.delay_ms {
+                        theme::kv_row(ui, "首次延迟", format!("{d} ms"));
+                    }
+                    ui.add_space(12.0);
+                    ui.label(theme::muted("重复间隔预设"));
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for ms in [20u32, 30, 40, 50, 80] {
+                            let selected = st.repeat_interval_ms == Some(ms);
+                            let lab = format!("{ms} ms");
+                            let resp = if selected {
+                                theme::primary_button(ui, &lab, true)
+                            } else {
+                                theme::secondary_button(ui, &lab)
+                            };
+                            if resp.clicked() && !selected {
+                                self.apply_msg(
+                                    set_keyboard_repeat_interval(ms)
+                                        .map(|_| format!("重复间隔 → {ms} ms"))
+                                        .map_err(|e| e.message),
+                                );
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+                    ui.add_space(12.0);
+                    ui.label(theme::muted("首次延迟预设"));
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for ms in [200u32, 300, 500, 750, 1000] {
+                            let selected = st.delay_ms == Some(ms);
+                            let lab = format!("{ms} ms");
+                            let resp = if selected {
+                                theme::primary_button(ui, &lab, true)
+                            } else {
+                                theme::secondary_button(ui, &lab)
+                            };
+                            if resp.clicked() && !selected {
+                                self.apply_msg(
+                                    set_keyboard_delay(ms)
+                                        .map(|_| format!("延迟 → {ms} ms"))
+                                        .map_err(|e| e.message),
+                                );
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+                });
+            }
+        }
+
+        ui.add_space(14.0);
+
+        match self.panels.pointer.clone() {
+            None => {}
+            Some(Err(e)) => self.show_err(ui, &e),
+            Some(Ok(st)) => {
+                theme::card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(theme::section_title("鼠标与触控板"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            theme::status_pill(ui, &st.summary, true);
+                        });
+                    });
+                    ui.add_space(8.0);
+                    theme::kv_row(ui, "后端", &st.backend);
+                    theme::kv_row(ui, "来源", &st.source);
+                    ui.add_space(12.0);
+                    if let Some(n) = st.natural_scroll {
+                        let label = if n { "关闭" } else { "打开" };
+                        theme::setting_row(
+                            ui,
+                            "自然滚动",
+                            "内容方向随手指/滚轮（macOS 风格）",
+                            |ui| {
+                                if theme::primary_button(ui, label, true).clicked() {
+                                    let want = !n;
+                                    self.apply_msg(
+                                        set_natural_scroll(want)
+                                            .map(|_| format!("自然滚动 → {want}"))
+                                            .map_err(|e| e.message),
+                                    );
+                                }
+                            },
+                        );
+                        ui.add_space(8.0);
+                    }
+                    if st.tap_to_click.is_some() {
+                        let t = st.tap_to_click.unwrap();
+                        let label = if t { "关闭" } else { "打开" };
+                        theme::setting_row(ui, "轻触点击", "触控板轻点即点击", |ui| {
+                            if theme::secondary_button(ui, label).clicked() {
+                                let want = !t;
+                                self.apply_msg(
+                                    set_tap_to_click(want)
+                                        .map(|_| format!("轻触点击 → {want}"))
+                                        .map_err(|e| e.message),
+                                );
+                            }
+                        });
+                        ui.add_space(8.0);
+                    }
+                    ui.label(theme::muted("指针速度"));
+                    ui.add_space(4.0);
+                    let resp = ui.add(
+                        egui::Slider::new(&mut self.panels.pointer_speed_slider, -1.0..=1.0)
+                            .show_value(true)
+                            .fixed_decimals(2),
+                    );
+                    if resp.drag_stopped()
+                        || (resp.changed() && !ui.input(|i| i.pointer.any_down()))
+                    {
+                        let v = self.panels.pointer_speed_slider;
+                        self.apply_msg(
+                            set_pointer_speed(v)
+                                .map(|_| format!("指针速度 → {v:.2}"))
+                                .map_err(|e| e.message),
+                        );
+                    }
+                    ui.add_space(6.0);
+                    ui.label(theme::dim("范围 -1.0 … 1.0 · 写后读回容差 0.05"));
                 });
             }
         }
@@ -1831,11 +2141,13 @@ mod include_now_tests {
                 "appearance",
                 "datetime",
                 "region",
+                "input_method",
+                "keyboard_mouse",
                 "users",
                 "about",
             ]
         );
-        assert_eq!(Page::all().len(), 11);
+        assert_eq!(Page::all().len(), 13);
     }
 
     #[test]
@@ -1844,6 +2156,10 @@ mod include_now_tests {
         assert_eq!(Page::Appearance.title(), "外观");
         assert_eq!(Page::DateTime.title(), "日期与时间");
         assert_eq!(Page::Region.title(), "语言与区域");
+        assert_eq!(Page::InputMethod.title(), "输入法");
+        assert_eq!(Page::KeyboardMouse.title(), "键盘与鼠标");
         assert_eq!(Page::Users.title(), "用户");
+        assert_eq!(Page::InputMethod.nav_group(), "语言与输入");
+        assert_eq!(Page::KeyboardMouse.nav_group(), "语言与输入");
     }
 }
