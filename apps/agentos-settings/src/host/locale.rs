@@ -121,10 +121,50 @@ pub fn process_lang_matches_system(system: &str, env_lang: &str) -> bool {
 pub fn locale_session_note(system: &str, env_lang: &str) -> Option<String> {
     if process_lang_matches_system(system, env_lang) {
         None
+    } else if system.is_empty() || env_lang.is_empty() {
+        None
     } else {
         Some(format!(
-            "系统 locale 为 {system}；本进程 LANG={env_lang} — 完整界面语言可能需重新登录"
+            "系统语言已设为 {}，当前会话仍为 {} — 完整界面语言需注销后生效",
+            locale_display_name(system),
+            locale_display_name(env_lang)
         ))
+    }
+}
+
+/// Product label for a locale id (keep id for advanced rows when unknown).
+pub fn locale_display_name(locale: &str) -> String {
+    let base = locale
+        .split('.')
+        .next()
+        .unwrap_or(locale)
+        .trim();
+    match base {
+        "zh_CN" => "简体中文".into(),
+        "zh_TW" | "zh_HK" => "繁体中文".into(),
+        "en_US" => "英语（美国）".into(),
+        "en_GB" => "英语（英国）".into(),
+        "ja_JP" => "日本語".into(),
+        "ko_KR" => "한국어".into(),
+        "C" | "POSIX" => "C（兼容）".into(),
+        _ if locale.is_empty() || locale == "(unset)" => "未设置".into(),
+        _ => locale.to_string(),
+    }
+}
+
+/// Product label for X11 / VC keyboard layout id.
+pub fn layout_display_name(layout: &str) -> String {
+    let first = layout.split(',').next().unwrap_or(layout).trim();
+    match first {
+        "cn" => "中文".into(),
+        "us" => "英语（美国）".into(),
+        "jp" => "日本語".into(),
+        "kr" => "한국어".into(),
+        "gb" => "英语（英国）".into(),
+        "de" => "Deutsch".into(),
+        "fr" => "Français".into(),
+        "" | "(unset)" => "未设置".into(),
+        _ => first.to_string(),
     }
 }
 
@@ -281,8 +321,12 @@ mod tests {
         assert!(process_lang_matches_system("zh_CN.UTF-8", "zh_CN.UTF-8"));
         assert!(!process_lang_matches_system("zh_CN.UTF-8", "en_US.UTF-8"));
         let note = locale_session_note("zh_CN.UTF-8", "en_US.UTF-8").expect("note");
-        assert!(note.contains("重新登录"));
+        assert!(note.contains("注销"));
+        assert!(note.contains("简体中文"));
         assert!(locale_session_note("zh_CN.UTF-8", "zh_CN.UTF-8").is_none());
+        assert_eq!(locale_display_name("zh_CN.UTF-8"), "简体中文");
+        assert_eq!(layout_display_name("cn"), "中文");
+        assert_eq!(layout_display_name("(unset)"), "未设置");
     }
 
     #[test]

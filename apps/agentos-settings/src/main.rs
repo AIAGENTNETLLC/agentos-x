@@ -15,17 +15,19 @@ mod theme;
 
 use eframe::egui;
 use host::{
-    connection_down, connection_up, curated_locales, cycle_next_mode, device_display_state,
-    list_system_locales, locale_session_note, probe_appearance, probe_bluetooth, probe_datetime,
-    probe_display, probe_input_method, probe_keyboard, probe_locale, probe_network, probe_pointer,
-    probe_power, probe_sound, probe_users, probe_wifi_list, request_password_change,
-    scheme_to_chrome_mode, set_bluetooth_powered, set_color_scheme, set_current_input_source,
-    set_display_mode, set_keyboard_delay, set_keyboard_repeat_interval, set_muted,
-    set_natural_scroll, set_networking_enabled, set_ntp, set_pointer_speed, set_system_locale,
-    set_tap_to_click, set_timezone, set_volume_pct, set_wifi_enabled, set_x11_layout,
-    suspend_system, wifi_rescan, AppearanceState, BluetoothState, ChromeMode as HostChromeMode,
-    ColorScheme, DateTimeState, DisplayState, InputMethodState, KeyboardState, LocaleState,
-    NetworkState, PointerState, PowerState, SoundState, UsersState, WifiAccessPoint,
+    connection_down, connection_up, curated_locales, curated_timezones, cycle_next_mode,
+    device_display_state, layout_display_name, list_system_locales, locale_display_name,
+    locale_session_note, probe_appearance, probe_bluetooth, probe_datetime, probe_display,
+    probe_input_method, probe_keyboard, probe_locale, probe_network, probe_pointer, probe_power,
+    probe_sound, probe_users, probe_wifi_list, request_password_change, scheme_to_chrome_mode,
+    set_bluetooth_powered, set_color_scheme, set_current_input_source, set_display_mode,
+    set_keyboard_delay, set_keyboard_repeat_interval, set_muted, set_natural_scroll,
+    set_networking_enabled, set_ntp, set_pointer_speed, set_system_locale, set_tap_to_click,
+    set_timezone, set_volume_pct, set_wifi_enabled, set_x11_layout, suspend_system,
+    timezone_display_name, wifi_rescan, AppearanceState, BluetoothState,
+    ChromeMode as HostChromeMode, ColorScheme, DateTimeState, DisplayState, InputMethodState,
+    KeyboardState, LocaleState, NetworkState, PointerState, PowerState, SoundState, UsersState,
+    WifiAccessPoint,
 };
 use ota_logic::{
     extract_gdbus_string, interpret_check_json, interpret_status_json, pick_version_from_stamps,
@@ -1437,12 +1439,8 @@ impl SettingsApp {
                     ui.label(theme::section_title("外观"));
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new(&st.summary).color(theme::text()).size(14.0));
-                    theme::kv_row(ui, "后端", &st.backend);
-                    if !st.gtk_theme.is_empty() {
-                        theme::kv_row(ui, "GTK 主题", &st.gtk_theme);
-                    }
                     ui.add_space(14.0);
-                    ui.label(theme::muted("配色方案"));
+                    ui.label(theme::muted("外观模式"));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         for scheme in [
@@ -1458,7 +1456,6 @@ impl SettingsApp {
                                 theme::secondary_button(ui, label)
                             };
                             if resp.clicked() {
-                                let name = scheme.as_gsettings().to_string();
                                 let mode = match scheme_to_chrome_mode(Some(scheme)) {
                                     HostChromeMode::Light => ChromeMode::Light,
                                     HostChromeMode::Dark => ChromeMode::Dark,
@@ -1467,7 +1464,10 @@ impl SettingsApp {
                                     Ok(()) => {
                                         // true linkage: host matched + whole-window chrome follows
                                         self.pending_chrome = Some(mode);
-                                        self.apply_msg(Ok(format!("配色 → {name}")));
+                                        self.apply_msg(Ok(format!(
+                                            "外观已切换为{}",
+                                            scheme.label()
+                                        )));
                                     }
                                     Err(e) => self.apply_msg(Err(e.message)),
                                 }
@@ -1475,6 +1475,8 @@ impl SettingsApp {
                             ui.add_space(6.0);
                         }
                     });
+                    ui.add_space(8.0);
+                    ui.label(theme::dim("浅色 / 深色会同步桌面控件主题；未生效时会显示错误。"));
                 });
             }
         }
@@ -1493,23 +1495,48 @@ impl SettingsApp {
                         theme::kv_row(ui, "本地时间", &st.local_time);
                     }
                     if !st.universal_time.is_empty() {
-                        theme::kv_row(ui, "UTC", &st.universal_time);
+                        theme::kv_row(ui, "世界时", &st.universal_time);
                     }
-                    theme::kv_row(ui, "时区", &st.time_zone);
-                    theme::kv_row(ui, "后端", &st.backend);
+                    let tz_show = if st.time_zone.is_empty() {
+                        "未设置".to_string()
+                    } else {
+                        format!(
+                            "{}  ·  {}",
+                            timezone_display_name(&st.time_zone),
+                            st.time_zone
+                        )
+                    };
+                    theme::kv_row(ui, "时区", tz_show);
                     ui.add_space(12.0);
                     if let Some(n) = st.ntp {
-                        let label = if n { "关闭" } else { "打开" };
-                        theme::setting_row(ui, "网络时间 (NTP)", "与网络时钟同步", |ui| {
-                            if theme::primary_button(ui, label, true).clicked() {
-                                let want = !n;
-                                self.apply_msg(
-                                    set_ntp(want)
-                                        .map(|_| format!("NTP → {want}"))
-                                        .map_err(|e| e.message),
-                                );
-                            }
-                        });
+                        theme::setting_row(
+                            ui,
+                            "自动设置时间",
+                            "通过网络同步时间（推荐开启）",
+                            |ui| {
+                                if n {
+                                    theme::status_pill(ui, "已开启", true);
+                                    ui.add_space(6.0);
+                                    if theme::secondary_button(ui, "关闭").clicked() {
+                                        self.apply_msg(
+                                            set_ntp(false)
+                                                .map(|_| "已关闭自动对时".into())
+                                                .map_err(|e| e.message),
+                                        );
+                                    }
+                                } else {
+                                    theme::status_pill(ui, "已关闭", false);
+                                    ui.add_space(6.0);
+                                    if theme::primary_button(ui, "打开", true).clicked() {
+                                        self.apply_msg(
+                                            set_ntp(true)
+                                                .map(|_| "已开启自动对时".into())
+                                                .map_err(|e| e.message),
+                                        );
+                                    }
+                                }
+                            },
+                        );
                     }
                 });
                 ui.add_space(14.0);
@@ -1518,24 +1545,20 @@ impl SettingsApp {
                     ui.label(theme::section_title("常用时区"));
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
-                        for tz in [
-                            "Asia/Shanghai",
-                            "UTC",
-                            "America/New_York",
-                            "Europe/London",
-                            "Asia/Tokyo",
-                        ] {
-                            let selected = st.time_zone == tz;
+                        for (tz, chip) in curated_timezones() {
+                            let selected = st.time_zone == *tz;
                             let resp = if selected {
-                                theme::primary_button(ui, tz, true)
+                                theme::primary_button(ui, chip, true)
                             } else {
-                                theme::secondary_button(ui, tz)
+                                theme::secondary_button(ui, chip)
                             };
                             if resp.clicked() && !selected {
                                 self.panels.timezone_input = tz.to_string();
                                 self.apply_msg(
                                     set_timezone(tz)
-                                        .map(|_| format!("时区 → {tz}"))
+                                        .map(|_| {
+                                            format!("时区已设为{}", timezone_display_name(tz))
+                                        })
                                         .map_err(|e| e.message),
                                 );
                             }
@@ -1546,7 +1569,7 @@ impl SettingsApp {
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("设置时区"));
+                    ui.label(theme::section_title("自定义时区"));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add(
@@ -1559,13 +1582,15 @@ impl SettingsApp {
                             let tz = self.panels.timezone_input.trim().to_string();
                             self.apply_msg(
                                 set_timezone(&tz)
-                                    .map(|_| format!("时区 → {tz}"))
+                                    .map(|_| format!("时区已设为{}", timezone_display_name(&tz)))
                                     .map_err(|e| e.message),
                             );
                         }
                     });
                     ui.add_space(6.0);
-                    ui.label(theme::dim("写后读回 timedatectl；未匹配意图则失败 · 未生效"));
+                    ui.label(theme::dim(
+                        "可填写标准时区名（如 Asia/Shanghai）。失败时会提示未生效。",
+                    ));
                 });
             }
         }
@@ -1581,18 +1606,42 @@ impl SettingsApp {
                     ui.label(theme::section_title("语言与区域"));
                     ui.add_space(8.0);
                     if !st.system_locale.is_empty() {
-                        theme::kv_row(ui, "系统 locale", &st.system_locale);
+                        theme::kv_row(
+                            ui,
+                            "系统语言",
+                            format!(
+                                "{}  ·  {}",
+                                locale_display_name(&st.system_locale),
+                                st.system_locale
+                            ),
+                        );
                     }
-                    if !st.lang_env.is_empty() {
-                        theme::kv_row(ui, "环境 LANG", &st.lang_env);
+                    if !st.lang_env.is_empty() && st.lang_env != st.system_locale {
+                        theme::kv_row(
+                            ui,
+                            "当前会话",
+                            format!(
+                                "{}  ·  {}",
+                                locale_display_name(&st.lang_env),
+                                st.lang_env
+                            ),
+                        );
                     }
                     if !st.x11_layout.is_empty() {
-                        theme::kv_row(ui, "键盘布局", &st.x11_layout);
+                        theme::kv_row(
+                            ui,
+                            "键盘布局",
+                            format!(
+                                "{}  ·  {}",
+                                layout_display_name(&st.x11_layout),
+                                if st.x11_layout == "(unset)" {
+                                    "未设置".to_string()
+                                } else {
+                                    st.x11_layout.clone()
+                                }
+                            ),
+                        );
                     }
-                    if !st.vc_keymap.is_empty() {
-                        theme::kv_row(ui, "VC 键位", &st.vc_keymap);
-                    }
-                    theme::kv_row(ui, "后端", &st.backend);
                     if let Some(note) = locale_session_note(&st.system_locale, &st.lang_env) {
                         ui.add_space(10.0);
                         ui.label(theme::dim(note));
@@ -1604,7 +1653,7 @@ impl SettingsApp {
                     ui.label(theme::section_title("系统语言"));
                     ui.add_space(6.0);
                     ui.label(theme::dim(
-                        "选择写入 localectl 的 LANG；成功只表示系统 store 已匹配，不冒充本窗口语言已切换",
+                        "更改系统语言后，完整界面可能需要注销重新登录。",
                     ));
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
@@ -1615,16 +1664,19 @@ impl SettingsApp {
                         };
                         for loc in choices {
                             let selected = st.system_locale == loc;
+                            let label = locale_display_name(&loc);
                             let resp = if selected {
-                                theme::primary_button(ui, &loc, true)
+                                theme::primary_button(ui, &label, true)
                             } else {
-                                theme::secondary_button(ui, &loc)
+                                theme::secondary_button(ui, &label)
                             };
                             if resp.clicked() && !selected {
                                 self.panels.locale_input = loc.clone();
                                 self.apply_msg(
                                     set_system_locale(&loc)
-                                        .map(|_| format!("locale → {loc}"))
+                                        .map(|_| {
+                                            format!("系统语言已设为{}", locale_display_name(&loc))
+                                        })
                                         .map_err(|e| e.message),
                                 );
                             }
@@ -1635,34 +1687,35 @@ impl SettingsApp {
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("键盘布局 (X11)"));
+                    ui.label(theme::section_title("键盘布局"));
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         for layout in ["cn", "us", "jp", "kr", "gb"] {
                             let selected = st.x11_layout == layout
                                 || st.x11_layout.starts_with(&format!("{layout},"));
+                            let label = layout_display_name(layout);
                             let resp = if selected {
-                                theme::primary_button(ui, layout, true)
+                                theme::primary_button(ui, &label, true)
                             } else {
-                                theme::secondary_button(ui, layout)
+                                theme::secondary_button(ui, &label)
                             };
                             if resp.clicked() && !selected {
                                 self.apply_msg(
                                     set_x11_layout(layout)
-                                        .map(|_| format!("布局 → {layout}"))
+                                        .map(|_| {
+                                            format!("键盘布局已设为{}", layout_display_name(layout))
+                                        })
                                         .map_err(|e| e.message),
                                 );
                             }
                             ui.add_space(4.0);
                         }
                     });
-                    ui.add_space(6.0);
-                    ui.label(theme::dim("localectl set-x11-keymap · 读回匹配才算成功"));
                 });
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("自定义 LANG"));
+                    ui.label(theme::section_title("其他语言代码"));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add(
@@ -1675,13 +1728,17 @@ impl SettingsApp {
                             let loc = self.panels.locale_input.trim().to_string();
                             self.apply_msg(
                                 set_system_locale(&loc)
-                                    .map(|_| format!("locale → {loc}"))
+                                    .map(|_| {
+                                        format!("系统语言已设为{}", locale_display_name(&loc))
+                                    })
                                     .map_err(|e| e.message),
                             );
                         }
                     });
                     ui.add_space(6.0);
-                    ui.label(theme::dim("通常需管理员权限 · 失败显示未生效"));
+                    ui.label(theme::dim(
+                        "高级选项。通常需要管理员权限；失败会显示未生效。",
+                    ));
                 });
             }
         }
@@ -1701,14 +1758,7 @@ impl SettingsApp {
                         });
                     });
                     ui.add_space(8.0);
-                    theme::kv_row(ui, "后端", &st.backend);
-                    if let Some(i) = st.current_index {
-                        theme::kv_row(ui, "当前索引", format!("{i}"));
-                    }
-                    ui.add_space(6.0);
-                    ui.label(theme::dim(
-                        "切换会写 gsettings current 并读回校验 · 无后端时诚实报错，不假装完成",
-                    ));
+                    ui.label(theme::dim("切换后立即生效；失败会显示未生效。"));
                 });
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
@@ -1732,7 +1782,7 @@ impl SettingsApp {
                                 } else if theme::primary_button(ui, "切换", true).clicked() {
                                     self.apply_msg(
                                         set_current_input_source(idx)
-                                            .map(|_| format!("输入源 → {idx}"))
+                                            .map(|_| format!("已切换到{title}"))
                                             .map_err(|e| e.message),
                                     );
                                 }
@@ -1760,7 +1810,6 @@ impl SettingsApp {
                         });
                     });
                     ui.add_space(8.0);
-                    theme::kv_row(ui, "后端", &st.backend);
                     if let Some(i) = st.repeat_interval_ms {
                         theme::kv_row(ui, "重复间隔", format!("{i} ms"));
                     }
@@ -1830,9 +1879,7 @@ impl SettingsApp {
                         });
                     });
                     ui.add_space(8.0);
-                    theme::kv_row(ui, "后端", &st.backend);
-                    theme::kv_row(ui, "来源", &st.source);
-                    ui.add_space(12.0);
+                    ui.add_space(4.0);
                     if let Some(n) = st.natural_scroll {
                         let label = if n { "关闭" } else { "打开" };
                         theme::setting_row(
@@ -1885,7 +1932,7 @@ impl SettingsApp {
                         );
                     }
                     ui.add_space(6.0);
-                    ui.label(theme::dim("范围 -1.0 … 1.0 · 写后读回容差 0.05"));
+                    ui.label(theme::dim("向左更慢，向右更快。"));
                 });
             }
         }

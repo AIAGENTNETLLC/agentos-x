@@ -85,16 +85,51 @@ pub fn parse_timedatectl_status(stdout: &str) -> DateTimeState {
 
 pub fn datetime_summary(tz: &str, ntp: Option<bool>, local: &str) -> String {
     let n = match ntp {
-        Some(true) => "NTP 开",
-        Some(false) => "NTP 关",
-        None => "NTP ?",
+        Some(true) => "自动对时 开",
+        Some(false) => "自动对时 关",
+        None => "自动对时 ?",
     };
-    let tz = if tz.is_empty() { "?" } else { tz };
-    if local.is_empty() {
-        format!("{tz} · {n}")
+    let tz_label = if tz.is_empty() {
+        "?".to_string()
     } else {
-        format!("{tz} · {n} · {local}")
+        timezone_display_name(tz)
+    };
+    if local.is_empty() {
+        format!("{tz_label} · {n}")
+    } else {
+        format!("{tz_label} · {n}")
     }
+}
+
+/// Product label for IANA timezone id.
+pub fn timezone_display_name(tz: &str) -> String {
+    match tz.trim() {
+        "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Urumqi" => "中国（上海）".into(),
+        "Asia/Hong_Kong" => "中国香港".into(),
+        "Asia/Taipei" => "台北".into(),
+        "Asia/Tokyo" => "东京".into(),
+        "Asia/Seoul" => "首尔".into(),
+        "Asia/Singapore" => "新加坡".into(),
+        "UTC" | "Etc/UTC" => "协调世界时 (UTC)".into(),
+        "America/New_York" => "纽约（美东）".into(),
+        "America/Los_Angeles" => "洛杉矶（美西）".into(),
+        "America/Chicago" => "芝加哥（美中）".into(),
+        "Europe/London" => "伦敦".into(),
+        "Europe/Paris" | "Europe/Berlin" => "欧洲中部".into(),
+        "" => "未设置".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Common product timezones: (iana_id, chip label).
+pub fn curated_timezones() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("Asia/Shanghai", "上海"),
+        ("Asia/Tokyo", "东京"),
+        ("UTC", "UTC"),
+        ("America/New_York", "纽约"),
+        ("Europe/London", "伦敦"),
+    ]
 }
 
 pub fn probe_datetime() -> Result<DateTimeState, HostError> {
@@ -212,8 +247,9 @@ System clock synchronized: yes
         assert_eq!(st.time_zone, "Asia/Shanghai");
         assert_eq!(st.ntp, Some(true));
         assert!(st.local_time.contains("2026"));
-        assert!(st.summary.contains("Asia/Shanghai"));
-        assert!(st.summary.contains("NTP 开"));
+        assert!(st.summary.contains("中国") || st.summary.contains("上海"));
+        assert!(st.summary.contains("自动对时 开"));
+        assert_eq!(timezone_display_name("Asia/Shanghai"), "中国（上海）");
     }
 
     #[test]
@@ -241,7 +277,7 @@ System clock synchronized: no
 ";
         let st = parse_timedatectl_status(raw);
         assert_eq!(st.ntp, Some(false), "inactive must map to NTP off");
-        assert!(st.summary.contains("NTP 关"));
+        assert!(st.summary.contains("自动对时 关"));
         assert_eq!(st.time_zone, "UTC");
         // set_ntp(false) verify path must accept this observation
         assert!(verify_ntp(false, st.ntp).is_ok());

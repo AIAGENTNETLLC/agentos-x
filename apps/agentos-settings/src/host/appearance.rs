@@ -76,10 +76,27 @@ pub fn parse_gsettings_string(stdout: &str) -> String {
 
 pub fn appearance_summary(scheme: Option<ColorScheme>, theme: &str) -> String {
     let s = scheme.map(|c| c.label()).unwrap_or("?");
-    if theme.is_empty() {
-        format!("配色：{s}")
-    } else {
-        format!("配色：{s} · 主题：{theme}")
+    // Product copy: do not surface raw GTK theme ids when they contradict the scheme
+    // (e.g. prefer-light + Yaru-dark). Prefer human scheme only; theme only if aligned.
+    match scheme {
+        Some(ColorScheme::PreferLight) if theme.to_ascii_lowercase().contains("dark") => {
+            format!("外观：{s}（桌面控件主题待同步）")
+        }
+        Some(ColorScheme::PreferDark)
+            if !theme.is_empty() && !theme.to_ascii_lowercase().contains("dark") =>
+        {
+            format!("外观：{s}（桌面控件主题待同步）")
+        }
+        _ if theme.is_empty() => format!("外观：{s}"),
+        _ => format!("外观：{s}"),
+    }
+}
+
+/// GTK theme name to pair with color-scheme (Ubuntu Yaru).
+pub fn gtk_theme_for_scheme(scheme: ColorScheme) -> &'static str {
+    match scheme {
+        ColorScheme::PreferDark => "Yaru-dark",
+        ColorScheme::PreferLight | ColorScheme::Default => "Yaru",
     }
 }
 
@@ -146,7 +163,13 @@ pub fn set_color_scheme(scheme: ColorScheme) -> Result<(), HostError> {
             scheme.as_gsettings(),
         ],
     )?;
-    // post-condition: must read back
+    // Keep gtk-theme aligned so product never shows 浅色 + Yaru-dark.
+    let gtk = gtk_theme_for_scheme(scheme);
+    let _ = run_cmd(
+        "gsettings",
+        &["set", "org.gnome.desktop.interface", "gtk-theme", gtk],
+    );
+    // post-condition: must read back color-scheme
     let got = run_cmd(
         "gsettings",
         &["get", "org.gnome.desktop.interface", "color-scheme"],
