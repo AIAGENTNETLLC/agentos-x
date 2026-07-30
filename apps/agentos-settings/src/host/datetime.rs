@@ -16,6 +16,27 @@ pub struct DateTimeState {
     pub summary: String,
 }
 
+/// Parse `NTP service:` field value from timedatectl (shipped pure).
+///
+/// **Critical:** must not use bare `contains("active")` — the word **inactive**
+/// also contains the substring `active` and would false-positive as ON.
+pub fn parse_ntp_service_field(rest: &str) -> Option<bool> {
+    let v = rest.trim().to_ascii_lowercase();
+    if v.is_empty() {
+        return None;
+    }
+    // First token only (timedatectl prints e.g. "active" / "inactive")
+    let token = v.split_whitespace().next().unwrap_or("");
+    match token {
+        "active" | "yes" | "enabled" | "on" => Some(true),
+        "inactive" | "n/a" | "na" | "no" | "disabled" | "failed" | "off" => Some(false),
+        _ if token.starts_with("inactive") => Some(false),
+        _ if token.starts_with("failed") => Some(false),
+        _ if token.starts_with("active") => Some(true),
+        _ => None,
+    }
+}
+
 /// Parse `timedatectl status` (or plain timedatectl) key lines (shipped).
 pub fn parse_timedatectl_status(stdout: &str) -> DateTimeState {
     let mut local_time = String::new();
@@ -39,11 +60,10 @@ pub fn parse_timedatectl_status(stdout: &str) -> DateTimeState {
                 .unwrap_or("")
                 .to_string();
         } else if let Some(rest) = t.strip_prefix("System clock synchronized:") {
-            // yes/no related to NTP success
+            // yes/no related to NTP success (not the enable switch)
             let _ = rest;
         } else if let Some(rest) = t.strip_prefix("NTP service:") {
-            let v = rest.trim().to_ascii_lowercase();
-            ntp = Some(v.contains("active"));
+            ntp = parse_ntp_service_field(rest);
         } else if let Some(rest) = t.strip_prefix("Network time on:") {
             // older timedatectl
             ntp = Some(rest.trim().eq_ignore_ascii_case("yes"));
@@ -197,9 +217,52 @@ System clock synchronized: yes
     }
 
     #[test]
+    fn parse_ntp_service_inactive_not_active() {
+        // Regression: "inactive".contains("active") == true was a shipped bug
+        assert_eq!(parse_ntp_service_field("active"), Some(true));
+        assert_eq!(parse_ntp_service_field(" active\n"), Some(true));
+        assert_eq!(parse_ntp_service_field("inactive"), Some(false));
+        assert_eq!(parse_ntp_service_field(" inactive "), Some(false));
+        assert_eq!(parse_ntp_service_field("n/a"), Some(false));
+        assert_eq!(parse_ntp_service_field("failed"), Some(false));
+        assert_eq!(parse_ntp_service_field("Failed"), Some(false));
+        assert_eq!(parse_ntp_service_field(""), None);
+        assert_eq!(parse_ntp_service_field("unknown-state"), None);
+    }
+
+    #[test]
+    fn parse_timedatectl_ntp_inactive_fixture() {
+        let raw = "\
+               Local time: Wed 2026-07-30 16:40:00 CST
+                Time zone: UTC (UTC, +0000)
+System clock synchronized: no
+              NTP service: inactive
+          RTC in local TZ: no
+";
+        let st = parse_timedatectl_status(raw);
+        assert_eq!(st.ntp, Some(false), "inactive must map to NTP off");
+        assert!(st.summary.contains("NTP 关"));
+        assert_eq!(st.time_zone, "UTC");
+        // set_ntp(false) verify path must accept this observation
+        assert!(verify_ntp(false, st.ntp).is_ok());
+        assert!(verify_ntp(true, st.ntp).is_err());
+    }
+
+    #[test]
+    fn parse_timedatectl_ntp_na_and_failed_fixtures() {
+        let na = "Time zone: Asia/Shanghai\nNTP service: n/a\n";
+        assert_eq!(parse_timedatectl_status(na).ntp, Some(false));
+        let failed = "Time zone: Asia/Shanghai\nNTP service: failed\n";
+        assert_eq!(parse_timedatectl_status(failed).ntp, Some(false));
+        assert!(verify_ntp(false, parse_timedatectl_status(na).ntp).is_ok());
+    }
+
+    #[test]
     fn verify_ntp_and_timezone_match() {
         assert!(verify_ntp(true, Some(true)).is_ok());
         assert!(verify_ntp(true, Some(false)).is_err());
+        assert!(verify_ntp(false, Some(false)).is_ok());
+        assert!(verify_ntp(false, Some(true)).is_err());
         assert!(verify_ntp(false, None).is_err());
         assert!(verify_timezone("Asia/Shanghai", "Asia/Shanghai").is_ok());
         assert!(verify_timezone("UTC", "Asia/Shanghai").is_err());
