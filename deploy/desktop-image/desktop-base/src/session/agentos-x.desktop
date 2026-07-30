@@ -5,12 +5,10 @@ Name=AgentOS X
 Name[zh_CN]=AgentOS X 桌面
 Comment=AgentOS X Desktop (AgentOS-manufactured session)
 Comment[zh_CN]=AgentOS X 桌面会话
-# Full path + shell TryExec so GDM rejects broken images; GNOME_SHELL_SESSION_MODE
-# keeps agentos mode (not ubuntu) for theming.
-Exec=env GNOME_SHELL_SESSION_MODE=agentos /usr/bin/gnome-session --session=agentos-x
-TryExec=/usr/bin/gnome-shell
+# Locale pure chain applied before shell (see agentos-desktop-session)
+Exec=/usr/local/bin/agentos-desktop-session
+TryExec=/usr/local/bin/agentos-desktop-session
 Type=Application
 DesktopNames=AgentOS;GNOME;
 X-GDM-SessionRegisters=true
-# Product session — no X-Ubuntu-* keys (gettext via gnome-session domain is optional)
 X-GNOME-Gettext-Domain=gnome-session-46

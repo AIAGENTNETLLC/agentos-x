@@ -53,9 +53,18 @@ fi
 [ -n "$lang" ] || exit 0
 
 cur=""
+cur_lang=""
 [ -f "$OUT" ] && cur=$(grep '^LANG=' "$OUT" | head -1 | cut -d= -f2- || true)
+[ -f "$OUT" ] && cur_lang=$(grep '^LANGUAGE=' "$OUT" | head -1 | cut -d= -f2- || true)
 need=0
 [ "$cur" != "$lang" ] && need=1
+[ "$cur_lang" != "$language" ] && need=1
+# Hybrid GDM chain: LANGUAGE=zh_CN:en_US:en must be rewritten to pure product chain
+case "${LANGUAGE:-$cur_lang}" in
+  *en_US*)
+    case "$lang" in zh_*) need=1 ;; esac
+    ;;
+esac
 # Also rewrite if LC_MESSAGES still zh while LANG en (broken hybrid)
 if [ -f "$OUT" ] && grep -q 'LC_MESSAGES=zh_CN' "$OUT" 2>/dev/null; then
   case "$lang" in en_*) need=1 ;; esac
@@ -71,17 +80,18 @@ LC_TIME=$lang
 LC_NUMERIC=$lang
 LC_MONETARY=$lang
 EOT
-# Clear legacy pam_environment force-zh that overrides environment.d inconsistently
+# Clear legacy pam_environment force that overrides environment.d inconsistently
+# (including LANGUAGE=zh_CN:en_US:en mid-chain)
 if [ -f "${HOME}/.pam_environment" ]; then
-  if grep -q 'zh_CN' "${HOME}/.pam_environment" 2>/dev/null; then
-    # rewrite pam_environment to match (or empty if only locale keys)
+  if grep -qE 'zh_CN|en_US|LANGUAGE|LANG|LC_' "${HOME}/.pam_environment" 2>/dev/null; then
     cat >"${HOME}/.pam_environment" <<EOT
 LANG DEFAULT=$lang
 LANGUAGE DEFAULT=$language
 LC_MESSAGES DEFAULT=$lang
 LC_TIME DEFAULT=$lang
+LC_CTYPE DEFAULT=$lang
 EOT
     echo "agentos-sync-user-locale: aligned .pam_environment"
   fi
 fi
-echo "agentos-sync-user-locale: wrote $OUT ($lang)"
+echo "agentos-sync-user-locale: wrote $OUT ($lang / LANGUAGE=$language)"

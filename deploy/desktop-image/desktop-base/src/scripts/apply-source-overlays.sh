@@ -110,7 +110,27 @@ echo "  OK gdm source overlays (greeter display seed + Xorg greeter policy)"
 # ── 3) Session source ────────────────────────────────────────────────
 mkdir -p "$(R /usr/share/gnome-session/sessions)" \
   "$(R /usr/share/wayland-sessions)" \
-  "$(R /usr/share/xsessions)"
+  "$(R /usr/share/xsessions)" \
+  "$(R /usr/local/bin)"
+# Session wrapper: pure LANGUAGE chain before gnome-shell (kills GDM zh_CN:en_US:en)
+_SESSION_LAUNCH=""
+for _cand in \
+  "$SRC/scripts/agentos-desktop-session.sh" \
+  "$SRC/../agentos-desktop-session.sh" \
+  "$(cd "$SRC/../.." 2>/dev/null && pwd)/agentos-desktop-session.sh" \
+  "$(cd "$SELF/../../.." 2>/dev/null && pwd)/agentos-desktop-session.sh"
+do
+  if [ -f "$_cand" ]; then
+    _SESSION_LAUNCH="$_cand"
+    break
+  fi
+done
+if [ -n "$_SESSION_LAUNCH" ]; then
+  install -m 755 "$_SESSION_LAUNCH" "$(R /usr/local/bin/agentos-desktop-session)"
+  echo "  OK agentos-desktop-session (pure locale chain)"
+else
+  echo "  WARN missing agentos-desktop-session.sh" >&2
+fi
 install -m 644 "$SRC/session/agentos-x.session" \
   "$(R /usr/share/gnome-session/sessions/agentos-x.session)"
 install -m 644 "$SRC/session/agentos-x.desktop" \

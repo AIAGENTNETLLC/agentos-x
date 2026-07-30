@@ -3,8 +3,9 @@
 Name=AgentOS X on Xorg
 Name[zh_CN]=AgentOS X（Xorg）
 Comment=AgentOS X Desktop X11 session
-Exec=env GNOME_SHELL_SESSION_MODE=agentos /usr/bin/gnome-session --session=agentos-x
-TryExec=/usr/bin/gnome-shell
+# Locale pure chain applied before shell (see agentos-desktop-session)
+Exec=/usr/local/bin/agentos-desktop-session
+TryExec=/usr/local/bin/agentos-desktop-session
 Type=Application
 DesktopNames=AgentOS;GNOME;
 X-GDM-SessionRegisters=true
