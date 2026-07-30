@@ -453,7 +453,11 @@ pub fn write_accounts_service_language(locale: &str) -> Result<(), HostError> {
 /// Set system + user locale so language actually follows the switch (store match).
 /// Projects into: localectl LC_*, user environment.d, AccountsService Language,
 /// and gsettings region — so next login top bar / Settings follow the choice.
-/// Does not claim the *running* gnome-shell top bar flipped without re-login.
+///
+/// The running gnome-shell top bar does **not** re-read LANG without a new
+/// session. Callers should invoke [`request_session_relogin_for_locale`] after
+/// success so the top-right clock/menus actually follow the switch (GDM
+/// autologin brings the user back with the new pure LANGUAGE chain).
 pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     if which("localectl").is_none() {
         return Err(HostError::new("localectl 不可用，无法设置系统区域"));
@@ -461,7 +465,9 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     if locale.is_empty() || locale.contains(' ') {
         return Err(HostError::new("非法 locale"));
     }
-    let language = language_env_for_locale(locale);
+    // Normalize to *.UTF-8 so LC_TIME / Accounts FormatsLocale never stay bare.
+    let locale = normalize_locale_id(locale);
+    let language = language_env_for_locale(&locale);
     // Full LC_* so clock / shell get valid categories (never bare LC_CTYPE=UTF-8).
     let mut args: Vec<String> = vec![
         "set-locale".into(),
@@ -478,27 +484,27 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let _ = run_cmd("localectl", &arg_refs)?;
     // User session projection — hard fail if cannot write (was silently dropped).
-    write_user_locale_env(locale)?;
+    write_user_locale_env(&locale)?;
     // GDM / AccountsService — empty Languages= left top bar / greeter language stuck.
-    write_accounts_service_language(locale)?;
+    write_accounts_service_language(&locale)?;
     // Drop legacy pam_environment locale overrides that fight environment.d.
     clear_pam_environment_locale_overrides();
     // GNOME region (formats / calendar) on live user session bus when possible.
-    apply_gsettings_region(locale);
+    apply_gsettings_region(&locale);
     // Align this process so Settings chrome matches without waiting for re-login.
-    std::env::set_var("LANG", locale);
+    std::env::set_var("LANG", &locale);
     if !language.is_empty() {
         std::env::set_var("LANGUAGE", &language);
     }
     for key in ["LC_MESSAGES", "LC_TIME", "LC_CTYPE", "LC_NUMERIC", "LC_MONETARY"] {
-        std::env::set_var(key, locale);
+        std::env::set_var(key, &locale);
     }
     let mut last = String::new();
     for _ in 0..10 {
         match probe_locale() {
             Ok(st) => {
                 last = st.system_locale.clone();
-                if verify_system_locale(locale, &st.system_locale).is_ok() {
+                if verify_system_locale(&locale, &st.system_locale).is_ok() {
                     // Also verify user env file was written correctly.
                     if let Some(home) = desktop_user_home() {
                         let conf = home.join(".config/environment.d/00-agentos-locale.conf");
@@ -522,6 +528,60 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     Err(HostError::new(format!(
         "系统语言未变为 {locale}（读回 {last}）— 拒绝宣称成功"
     )))
+}
+
+/// Ensure locale ids used for LANG/LC_* end with `.UTF-8`.
+pub fn normalize_locale_id(locale: &str) -> String {
+    let t = locale.trim();
+    if t.is_empty() {
+        return t.to_string();
+    }
+    if t.contains('.') {
+        // en_US.utf8 → en_US.UTF-8
+        if let Some((base, _cs)) = t.split_once('.') {
+            return format!("{base}.UTF-8");
+        }
+        return t.to_string();
+    }
+    format!("{t}.UTF-8")
+}
+
+/// Schedule a soft logout so the next session picks up language for the top bar.
+///
+/// GNOME Shell inherits LANG at session start; rewriting environment.d alone
+/// cannot flip the running top-right clock. On AgentOS Desktop with GDM
+/// autologin, logout returns the user automatically with the pure chain from
+/// `agentos-desktop-session` + environment.d.
+pub fn request_session_relogin_for_locale() {
+    // Prefer gnome-session-quit (session-aware). Fall back to loginctl.
+    if which("gnome-session-quit").is_some() {
+        // Detach: give UI a moment to show the success toast.
+        let _ = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "sleep 1.2; gnome-session-quit --logout --no-prompt 2>/dev/null \
+                 || loginctl terminate-session \"${XDG_SESSION_ID:-}\" 2>/dev/null \
+                 || true",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        return;
+    }
+    if let Ok(sid) = std::env::var("XDG_SESSION_ID") {
+        if !sid.is_empty() && which("loginctl").is_some() {
+            let _ = std::process::Command::new("sh")
+                .args([
+                    "-c",
+                    &format!("sleep 1.2; loginctl terminate-session {sid} 2>/dev/null || true"),
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+        }
+    }
 }
 
 /// Remove conflicting LANG/LC_* from ~/.pam_environment (legacy force-zh).

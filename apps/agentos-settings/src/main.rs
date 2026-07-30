@@ -23,7 +23,8 @@ use host::{
     probe_sound, probe_users, probe_wifi_list, request_password_change, scheme_to_chrome_mode,
     set_bluetooth_powered, set_color_scheme, set_current_input_source, set_display_mode,
     set_keyboard_delay, set_keyboard_repeat_interval, set_muted, set_natural_scroll,
-    set_networking_enabled, set_ntp, set_pointer_speed, set_system_locale, set_tap_to_click,
+    request_session_relogin_for_locale, set_networking_enabled, set_ntp, set_pointer_speed,
+    set_system_locale, set_tap_to_click,
     set_timezone, set_volume_pct, set_wifi_enabled, set_x11_layout, suspend_system,
     timezone_display_name, wifi_rescan, AppearanceState, BluetoothState,
     ChromeMode as HostChromeMode, ColorScheme, DateTimeState, DisplayState, InputMethodState,
@@ -34,7 +35,10 @@ use ota_logic::{
     extract_gdbus_string, interpret_check_json_lang, interpret_status_json_lang,
     pick_version_from_stamps,
 };
-use i18n::{t, t_nav_group, t_page_subtitle, t_page_title, ui_lang_from_session, UiLang};
+use i18n::{
+    t, t_layout_name, t_locale_name, t_nav_group, t_page_subtitle, t_page_title,
+    ui_lang_from_session, UiLang,
+};
 use linkage::{linkage_status_line, ApplyOutcome};
 use search_index::{related_pages, search_settings, SettingsPageId};
 use theme::{ChromeMode, SIDEBAR_W, ACCENT};
@@ -42,13 +46,47 @@ use serde_json::Value;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+fn read_user_environment_d_lang() -> (String, String) {
+    // Product projection written by set_system_locale — survives login better than
+    // a single process env when Settings is launched oddly.
+    let home = std::env::var("HOME").unwrap_or_default();
+    if home.is_empty() {
+        return (String::new(), String::new());
+    }
+    let path = std::path::PathBuf::from(home)
+        .join(".config/environment.d/00-agentos-locale.conf");
+    let Ok(body) = std::fs::read_to_string(path) else {
+        return (String::new(), String::new());
+    };
+    let mut lang = String::new();
+    let mut language = String::new();
+    for line in body.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("LANG=") {
+            lang = v.trim().to_string();
+        } else if let Some(v) = t.strip_prefix("LANGUAGE=") {
+            language = v.trim().to_string();
+        }
+    }
+    (lang, language)
+}
+
 fn detect_ui_lang() -> UiLang {
     let (sys, env_lang) = match probe_locale() {
         Ok(st) => (st.system_locale, st.lang_env),
         Err(_) => (String::new(), std::env::var("LANG").unwrap_or_default()),
     };
-    let language = std::env::var("LANGUAGE").unwrap_or_default();
-    ui_lang_from_session(&sys, &env_lang, &language)
+    let mut language = std::env::var("LANGUAGE").unwrap_or_default();
+    let mut session_lang = env_lang;
+    // Prefer user product projection when process env lags (re-login race).
+    let (ed_lang, ed_language) = read_user_environment_d_lang();
+    if !ed_language.is_empty() {
+        language = ed_language;
+    }
+    if !ed_lang.is_empty() {
+        session_lang = ed_lang;
+    }
+    ui_lang_from_session(&sys, &session_lang, &language)
 }
 
 fn main() -> eframe::Result<()> {
@@ -351,9 +389,22 @@ impl SettingsApp {
     }
 
     fn sync_ui_lang_from_locale(&mut self) {
+        // Always re-detect from process env + environment.d + localectl (product path).
+        self.ui_lang = detect_ui_lang();
         if let Some(Ok(st)) = &self.panels.locale {
-            let language = std::env::var("LANGUAGE").unwrap_or_default();
-            self.ui_lang = ui_lang_from_session(&st.system_locale, &st.lang_env, &language);
+            // Prefer session/system when environment.d empty.
+            let (ed_lang, ed_language) = read_user_environment_d_lang();
+            let language = if !ed_language.is_empty() {
+                ed_language
+            } else {
+                std::env::var("LANGUAGE").unwrap_or_default()
+            };
+            let session = if !ed_lang.is_empty() {
+                ed_lang
+            } else {
+                st.lang_env.clone()
+            };
+            self.ui_lang = ui_lang_from_session(&st.system_locale, &session, &language);
         }
     }
 
@@ -855,7 +906,7 @@ impl eframe::App for SettingsApp {
                             theme::danger_frame().show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    theme::status_pill(ui, "未生效", false);
+                                    theme::status_pill(ui, t(self.ui_lang, "not_applied"), false);
                                     ui.label(
                                         egui::RichText::new(&self.panels.action_msg)
                                             .color(theme::text())
@@ -871,11 +922,11 @@ impl eframe::App for SettingsApp {
 
 impl SettingsApp {
     fn show_err(&self, ui: &mut egui::Ui, e: &str) {
-        let _ = self;
+        let L = self.ui_lang;
         theme::danger_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(
-                egui::RichText::new("无法连接系统服务")
+                egui::RichText::new(t(L, "service_unavailable"))
                     .color(theme::DANGER)
                     .size(14.0)
                     .strong(),
@@ -883,16 +934,16 @@ impl SettingsApp {
             ui.add_space(6.0);
             ui.label(egui::RichText::new(e).color(theme::text()).size(13.5));
             ui.add_space(6.0);
-            ui.label(theme::dim("这是真实后端探测结果，不是占位页。可点右上角「刷新」重试。"));
+            ui.label(theme::dim(t(L, "service_unavailable_hint")));
         });
     }
 
     fn loading(&self, ui: &mut egui::Ui) {
-        let _ = self;
+        let L = self.ui_lang;
         theme::card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(theme::muted("正在读取系统状态…"));
+                ui.label(theme::muted(t(L, "loading_status")));
             });
         });
     }
@@ -982,6 +1033,7 @@ impl SettingsApp {
     }
 
     fn ui_network(&mut self, ui: &mut egui::Ui) {
+        let L = self.ui_lang;
         match self.panels.network.clone() {
             None => self.loading(ui),
             Some(Err(e)) => self.show_err(ui, &e),
@@ -989,31 +1041,43 @@ impl SettingsApp {
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(theme::section_title("网络状态"));
+                        ui.label(theme::section_title(t(L, "net_status")));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             theme::status_pill(ui, &st.summary, true);
                         });
                     });
                     ui.add_space(12.0);
                     if let Some(w) = st.wifi_enabled {
-                        theme::setting_row(ui, "Wi‑Fi", "打开后可扫描并连接无线网络", |ui| {
+                        theme::setting_row(ui, t(L, "wifi_row"), t(L, "wifi_hint"), |ui| {
                             if w {
-                                theme::status_pill(ui, "已开启", true);
+                                theme::status_pill(ui, t(L, "on"), true);
                                 ui.add_space(6.0);
-                                if theme::secondary_button(ui, "关闭").clicked() {
+                                if theme::secondary_button(ui, t(L, "close")).clicked() {
                                     self.apply_msg(
                                         set_wifi_enabled(false)
-                                            .map(|_| "已关闭 Wi‑Fi".into())
+                                            .map(|_| {
+                                                if L == UiLang::En {
+                                                    "Wi‑Fi turned off".into()
+                                                } else {
+                                                    "已关闭 Wi‑Fi".into()
+                                                }
+                                            })
                                             .map_err(|e| e.message),
                                     );
                                 }
                             } else {
-                                theme::status_pill(ui, "已关闭", false);
+                                theme::status_pill(ui, t(L, "off"), false);
                                 ui.add_space(6.0);
-                                if theme::primary_button(ui, "打开", true).clicked() {
+                                if theme::primary_button(ui, t(L, "open"), true).clicked() {
                                     self.apply_msg(
                                         set_wifi_enabled(true)
-                                            .map(|_| "已打开 Wi‑Fi".into())
+                                            .map(|_| {
+                                                if L == UiLang::En {
+                                                    "Wi‑Fi turned on".into()
+                                                } else {
+                                                    "已打开 Wi‑Fi".into()
+                                                }
+                                            })
                                             .map_err(|e| e.message),
                                     );
                                 }
@@ -1022,24 +1086,36 @@ impl SettingsApp {
                         ui.add_space(8.0);
                     }
                     if let Some(n) = st.networking_enabled {
-                        theme::setting_row(ui, "网络总开关", "关闭后将断开全部网络连接", |ui| {
+                        theme::setting_row(ui, t(L, "net_master"), t(L, "net_master_hint"), |ui| {
                             if n {
-                                theme::status_pill(ui, "已开启", true);
+                                theme::status_pill(ui, t(L, "on"), true);
                                 ui.add_space(6.0);
-                                if theme::secondary_button(ui, "关闭").clicked() {
+                                if theme::secondary_button(ui, t(L, "close")).clicked() {
                                     self.apply_msg(
                                         set_networking_enabled(false)
-                                            .map(|_| "已关闭全部网络".into())
+                                            .map(|_| {
+                                                if L == UiLang::En {
+                                                    "Networking off".into()
+                                                } else {
+                                                    "已关闭全部网络".into()
+                                                }
+                                            })
                                             .map_err(|e| e.message),
                                     );
                                 }
                             } else {
-                                theme::status_pill(ui, "已关闭", false);
+                                theme::status_pill(ui, t(L, "off"), false);
                                 ui.add_space(6.0);
-                                if theme::primary_button(ui, "打开", true).clicked() {
+                                if theme::primary_button(ui, t(L, "open"), true).clicked() {
                                     self.apply_msg(
                                         set_networking_enabled(true)
-                                            .map(|_| "已打开网络".into())
+                                            .map(|_| {
+                                                if L == UiLang::En {
+                                                    "Networking on".into()
+                                                } else {
+                                                    "已打开网络".into()
+                                                }
+                                            })
                                             .map_err(|e| e.message),
                                     );
                                 }
@@ -1051,14 +1127,14 @@ impl SettingsApp {
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(theme::section_title("网络设备"));
+                        ui.label(theme::section_title(t(L, "net_devices")));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::secondary_button(ui, "扫描 Wi‑Fi").clicked() {
+                            if theme::secondary_button(ui, t(L, "scan_wifi")).clicked() {
                                 match wifi_rescan() {
                                     Ok(()) => {
                                         self.panels.wifi_list =
                                             Some(probe_wifi_list().map_err(|e| e.message));
-                                        self.apply_msg(Ok("已扫描附近无线网络".into()));
+                                        self.apply_msg(Ok(t(L, "wifi_scan_ok").into()));
                                     }
                                     Err(e) => {
                                         self.panels.wifi_list =
@@ -1071,15 +1147,26 @@ impl SettingsApp {
                     });
                     ui.add_space(10.0);
                     for d in &st.devices {
-                        let shown = device_display_state(st.wifi_enabled, d);
+                        let shown_raw = device_display_state(st.wifi_enabled, d);
+                        let shown = if L == UiLang::En {
+                            match shown_raw.as_str() {
+                                "已连接" => t(L, "connected").to_string(),
+                                "未连接" => t(L, "disconnected").to_string(),
+                                "无线已关闭" => "Wi‑Fi off".into(),
+                                "接口未就绪（无法扫描）" => "Not ready (cannot scan)".into(),
+                                other => other.to_string(),
+                            }
+                        } else {
+                            shown_raw.clone()
+                        };
                         let dtype_label = if d.dtype.eq_ignore_ascii_case("wifi")
                             || d.dtype == "802-11-wireless"
                         {
-                            "无线"
+                            t(L, "wireless")
                         } else if d.dtype.eq_ignore_ascii_case("ethernet") {
-                            "有线"
+                            t(L, "wired")
                         } else if d.dtype.eq_ignore_ascii_case("loopback") {
-                            "回环"
+                            t(L, "loopback")
                         } else {
                             d.dtype.as_str()
                         };
@@ -1095,14 +1182,15 @@ impl SettingsApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        let ok = shown == "已连接";
+                                        let ok = shown_raw == "已连接";
                                         theme::status_pill(ui, &shown, ok);
                                     },
                                 );
                             });
                             if !d.connection.is_empty() && d.connection != "--" {
                                 ui.add_space(4.0);
-                                ui.label(theme::muted(format!("连接 · {}", d.connection)));
+                                let conn_l = if L == UiLang::En { "Link" } else { "连接" };
+                                ui.label(theme::muted(format!("{conn_l} · {}", d.connection)));
                             }
                         });
                         ui.add_space(8.0);
@@ -1111,43 +1199,59 @@ impl SettingsApp {
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("已保存连接"));
+                    ui.label(theme::section_title(t(L, "saved_connections")));
                     ui.add_space(8.0);
                     if st.connections.is_empty() {
-                        ui.label(theme::muted("暂无已保存的网络连接"));
+                        ui.label(theme::muted(t(L, "no_saved_nets")));
                     } else {
                         for c in st.connections.iter().take(12) {
                             let name = c.name.clone();
                             let active = !c.device.is_empty() && c.device != "--";
                             let kind = if c.ctype.contains("wireless") || c.ctype == "802-11-wireless"
                             {
-                                "无线"
+                                t(L, "wireless")
                             } else if c.ctype.contains("ethernet") {
-                                "有线"
+                                t(L, "wired")
                             } else {
                                 c.ctype.as_str()
                             };
+                            let inactive = t(L, "inactive");
                             theme::setting_row(
                                 ui,
                                 &name,
                                 &format!(
                                     "{} · {}",
                                     kind,
-                                    if active { &c.device } else { "未激活" }
+                                    if active { c.device.as_str() } else { inactive }
                                 ),
                                 |ui| {
                                     if active {
-                                        if theme::secondary_button(ui, "断开").clicked() {
+                                        if theme::secondary_button(ui, t(L, "disconnect")).clicked()
+                                        {
                                             self.apply_msg(
                                                 connection_down(&name)
-                                                    .map(|_| format!("已断开 {name}"))
+                                                    .map(|_| {
+                                                        if L == UiLang::En {
+                                                            format!("Disconnected {name}")
+                                                        } else {
+                                                            format!("已断开 {name}")
+                                                        }
+                                                    })
                                                     .map_err(|e| e.message),
                                             );
                                         }
-                                    } else if theme::primary_button(ui, "连接", true).clicked() {
+                                    } else if theme::primary_button(ui, t(L, "connect"), true)
+                                        .clicked()
+                                    {
                                         self.apply_msg(
                                             connection_up(&name)
-                                                .map(|_| format!("已连接 {name}"))
+                                                .map(|_| {
+                                                    if L == UiLang::En {
+                                                        format!("Connected {name}")
+                                                    } else {
+                                                        format!("已连接 {name}")
+                                                    }
+                                                })
                                                 .map_err(|e| e.message),
                                         );
                                     }
@@ -1161,14 +1265,14 @@ impl SettingsApp {
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(theme::section_title("附近 Wi‑Fi"));
+                        ui.label(theme::section_title(t(L, "nearby_wifi")));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::secondary_button(ui, "重新扫描").clicked() {
+                            if theme::secondary_button(ui, t(L, "rescan")).clicked() {
                                 match wifi_rescan() {
                                     Ok(()) => {
                                         self.panels.wifi_list =
                                             Some(probe_wifi_list().map_err(|e| e.message));
-                                        self.apply_msg(Ok("已扫描附近无线网络".into()));
+                                        self.apply_msg(Ok(t(L, "wifi_scan_ok").into()));
                                     }
                                     Err(e) => {
                                         self.panels.wifi_list =
@@ -1182,15 +1286,18 @@ impl SettingsApp {
                     ui.add_space(8.0);
                     match &self.panels.wifi_list {
                         None => {
-                            ui.label(theme::muted("正在读取无线网络列表…"));
+                            ui.label(theme::muted(t(L, "wifi_reading")));
                         }
                         Some(Err(e)) => {
-                            ui.label(theme::dim(format!("无线列表不可用 · {e}")));
+                            let prefix = if L == UiLang::En {
+                                "Wi‑Fi list unavailable"
+                            } else {
+                                "无线列表不可用"
+                            };
+                            ui.label(theme::dim(format!("{prefix} · {e}")));
                         }
                         Some(Ok(aps)) if aps.is_empty() => {
-                            ui.label(theme::muted(
-                                "未发现接入点。若接口显示「未就绪」，请稍后重试扫描。",
-                            ));
+                            ui.label(theme::muted(t(L, "wifi_empty")));
                         }
                         Some(Ok(aps)) => {
                             for ap in aps.iter().take(10) {
@@ -1224,7 +1331,7 @@ impl SettingsApp {
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 if ap.in_use {
-                                                    theme::status_pill(ui, "使用中", true);
+                                                    theme::status_pill(ui, t(L, "in_use"), true);
                                                 }
                                             },
                                         );
@@ -1241,6 +1348,7 @@ impl SettingsApp {
     }
 
     fn ui_bluetooth(&mut self, ui: &mut egui::Ui) {
+        let L = self.ui_lang;
         match self.panels.bluetooth.clone() {
             None => self.loading(ui),
             Some(Err(e)) => self.show_err(ui, &e),
@@ -1248,23 +1356,29 @@ impl SettingsApp {
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(theme::section_title("蓝牙"));
+                        ui.label(theme::section_title(t(L, "bluetooth_section")));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             theme::status_pill(ui, &st.summary, st.powered == Some(true));
                         });
                     });
                     ui.add_space(8.0);
-                    theme::kv_row(ui, "后端", &st.backend);
+                    theme::kv_row(ui, t(L, "backend"), &st.backend);
                     ui.add_space(12.0);
                     match st.powered {
                         Some(p) => {
-                            let label = if p { "关闭" } else { "打开" };
-                            theme::setting_row(ui, "蓝牙电源", "BlueZ / rfkill 适配器开关", |ui| {
+                            let label = if p { t(L, "close") } else { t(L, "open") };
+                            theme::setting_row(ui, t(L, "bt_power"), t(L, "bt_power_hint"), |ui| {
                                 if theme::primary_button(ui, label, true).clicked() {
                                     let want = !p;
                                     self.apply_msg(
                                         set_bluetooth_powered(want)
-                                            .map(|_| format!("蓝牙电源 → {want}"))
+                                            .map(|_| {
+                                                if L == UiLang::En {
+                                                    format!("Bluetooth power → {want}")
+                                                } else {
+                                                    format!("蓝牙电源 → {want}")
+                                                }
+                                            })
                                             .map_err(|e| e.message),
                                     );
                                 }
@@ -1272,17 +1386,21 @@ impl SettingsApp {
                         }
                         None => self.show_err(
                             ui,
-                            "蓝牙电源状态未知，无法提供开关（后端未返回 Powered）",
+                            if L == UiLang::En {
+                                "Bluetooth power unknown (backend did not return Powered)"
+                            } else {
+                                "蓝牙电源状态未知，无法提供开关（后端未返回 Powered）"
+                            },
                         ),
                     }
                 });
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("已配对设备"));
+                    ui.label(theme::section_title(t(L, "bt_paired")));
                     ui.add_space(10.0);
                     if st.devices.is_empty() {
-                        ui.label(theme::muted("暂无设备 · 打开蓝牙后可在此查看配对列表"));
+                        ui.label(theme::muted(t(L, "bt_none")));
                     } else {
                         for d in &st.devices {
                             theme::card_elevated().show(ui, |ui| {
@@ -1295,7 +1413,11 @@ impl SettingsApp {
                                         |ui| {
                                             theme::status_pill(
                                                 ui,
-                                                if d.connected { "已连接" } else { "已配对" },
+                                                if d.connected {
+                                                    t(L, "connected")
+                                                } else {
+                                                    t(L, "paired")
+                                                },
                                                 d.connected,
                                             );
                                         },
@@ -1317,28 +1439,30 @@ impl SettingsApp {
     }
 
     fn ui_display(&mut self, ui: &mut egui::Ui) {
+        let L = self.ui_lang;
         match self.panels.display.clone() {
             None => self.loading(ui),
             Some(Err(e)) => self.show_err(ui, &e),
             Some(Ok(st)) => {
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("显示"));
+                    ui.label(theme::section_title(t(L, "display_section")));
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new(&st.summary).color(theme::text()).size(14.0));
                     ui.add_space(4.0);
-                    theme::kv_row(ui, "后端", &st.backend);
+                    theme::kv_row(ui, t(L, "backend"), &st.backend);
                     ui.add_space(12.0);
-                    if theme::primary_button(ui, "切换下一分辨率", true).clicked() {
+                    if theme::primary_button(ui, t(L, "next_resolution"), true).clicked() {
                         self.apply_msg(
                             cycle_next_mode(&st).map_err(|e| e.message),
                         );
                     }
                     ui.add_space(6.0);
-                    ui.label(theme::dim("作用于主显示器 · 在可用模式列表中循环"));
+                    ui.label(theme::dim(t(L, "display_hint")));
                     if let Some(o) = st.outputs.iter().find(|o| o.connected && o.primary).or_else(|| st.outputs.iter().find(|o| o.connected)) {
                         ui.add_space(10.0);
-                        ui.label(theme::muted(format!("快速选择 · {}", o.name)));
+                        let quick = if L == UiLang::En { "Quick pick" } else { "快速选择" };
+                        ui.label(theme::muted(format!("{quick} · {}", o.name)));
                         ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
                             for m in o.modes.iter().take(6) {
@@ -1376,21 +1500,22 @@ impl SettingsApp {
                                     .family(egui::FontFamily::Monospace),
                             );
                             if o.primary {
-                                theme::status_pill(ui, "主屏", true);
+                                theme::status_pill(ui, t(L, "primary_display"), true);
                             }
                             theme::status_pill(
                                 ui,
-                                if o.connected { "已连接" } else { "未连接" },
+                                if o.connected { t(L, "connected") } else { t(L, "disconnected") },
                                 o.connected,
                             );
                         });
                         if !o.current_mode.is_empty() {
                             ui.add_space(8.0);
-                            theme::kv_row(ui, "当前模式", &o.current_mode);
+                            theme::kv_row(ui, t(L, "current_mode"), &o.current_mode);
                         }
                         if !o.modes.is_empty() {
                             ui.add_space(8.0);
-                            ui.label(theme::muted(format!("可用 · {}", o.modes.join("  ·  "))));
+                            let avail = if L == UiLang::En { "Available" } else { "可用" };
+                            ui.label(theme::muted(format!("{avail} · {}", o.modes.join("  ·  "))));
                         }
                     });
                     ui.add_space(10.0);
@@ -1400,6 +1525,7 @@ impl SettingsApp {
     }
 
     fn ui_sound(&mut self, ui: &mut egui::Ui) {
+        let L = self.ui_lang;
         match self.panels.sound.clone() {
             None => self.loading(ui),
             Some(Err(e)) => self.show_err(ui, &e),
@@ -1407,20 +1533,20 @@ impl SettingsApp {
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(theme::section_title("声音输出"));
+                        ui.label(theme::section_title(t(L, "sound_out")));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             theme::status_pill(
                                 ui,
-                                if st.muted { "静音" } else { "播放中" },
+                                if st.muted { t(L, "muted") } else { t(L, "playing") },
                                 !st.muted,
                             );
                         });
                     });
                     ui.add_space(8.0);
-                    theme::kv_row(ui, "后端", &st.backend);
-                    theme::kv_row(ui, "输出设备", &st.sink_name);
+                    theme::kv_row(ui, t(L, "backend"), &st.backend);
+                    theme::kv_row(ui, t(L, "output_device"), &st.sink_name);
                     ui.add_space(14.0);
-                    ui.label(theme::muted("音量"));
+                    ui.label(theme::muted(t(L, "volume")));
                     ui.add_space(4.0);
                     let resp = ui.add(
                         egui::Slider::new(&mut self.panels.volume_slider, 0.0..=150.0)
@@ -1433,22 +1559,22 @@ impl SettingsApp {
                         let v = self.panels.volume_slider.round() as u32;
                         self.apply_msg(
                             set_volume_pct(v)
-                                .map(|_| format!("音量 → {v}%"))
+                                .map(|_| format!("{} → {v}%", t(L, "volume")))
                                 .map_err(|e| e.message),
                         );
                     }
                     ui.add_space(12.0);
-                    let mute_label = if st.muted { "取消静音" } else { "静音" };
+                    let mute_label = if st.muted { t(L, "unmute") } else { t(L, "muted") };
                     if theme::secondary_button(ui, mute_label).clicked() {
                         let want = !st.muted;
                         self.apply_msg(
                             set_muted(want)
-                                .map(|_| format!("静音 → {want}"))
+                                .map(|_| format!("{} → {want}", t(L, "muted")))
                                 .map_err(|e| e.message),
                         );
                     }
                     ui.add_space(14.0);
-                    ui.label(theme::muted("快速音量"));
+                    ui.label(theme::muted(t(L, "quick_volume")));
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         for pct in [0u32, 25, 50, 75, 100] {
@@ -1476,55 +1602,76 @@ impl SettingsApp {
     }
 
     fn ui_power(&mut self, ui: &mut egui::Ui) {
+        let L = self.ui_lang;
         match self.panels.power.clone() {
             None => self.loading(ui),
             Some(Err(e)) => self.show_err(ui, &e),
             Some(Ok(st)) => {
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("电源"));
+                    ui.label(theme::section_title(t(L, "power_section")));
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new(&st.summary).color(theme::text()).size(15.0).strong());
                     ui.add_space(6.0);
-                    theme::kv_row(ui, "后端", &st.backend);
+                    theme::kv_row(ui, t(L, "backend"), &st.backend);
                     if !st.state.is_empty() {
-                        theme::kv_row(ui, "状态", &st.state);
+                        theme::kv_row(ui, t(L, "status"), &st.state);
                     }
                     if let Some(p) = st.percentage {
                         ui.add_space(12.0);
                         theme::accent_progress(ui, (p as f32 / 100.0).clamp(0.0, 1.0));
-                        ui.label(theme::dim(format!("电量 {p}%")));
+                        let batt = if L == UiLang::En {
+                            format!("Charge {p}%")
+                        } else {
+                            format!("电量 {p}%")
+                        };
+                        ui.label(theme::dim(batt));
                     }
                     if let Some(sec) = st.time_to_empty_sec {
                         let mins = sec / 60;
+                        let eta = if L == UiLang::En {
+                            if mins >= 60 {
+                                format!("{} h {} min", mins / 60, mins % 60)
+                            } else {
+                                format!("{mins} min")
+                            }
+                        } else if mins >= 60 {
+                            format!("{} 小时 {} 分", mins / 60, mins % 60)
+                        } else {
+                            format!("{mins} 分钟")
+                        };
                         theme::kv_row(
                             ui,
-                            "预计可用",
-                            if mins >= 60 {
-                                format!("{} 小时 {} 分", mins / 60, mins % 60)
-                            } else {
-                                format!("{mins} 分钟")
-                            },
+                            if L == UiLang::En { "Time remaining" } else { "预计可用" },
+                            eta,
                         );
                     }
                     if let Some(ob) = st.on_battery {
-                        theme::kv_row(ui, "供电", if ob { "电池" } else { "交流电" });
+                        theme::kv_row(
+                            ui,
+                            if L == UiLang::En { "Power source" } else { "供电" },
+                            if ob { t(L, "battery") } else { t(L, "ac_power") },
+                        );
                     }
                 });
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("电源操作"));
+                    ui.label(theme::section_title(t(L, "power_actions")));
                     ui.add_space(6.0);
-                    ui.label(theme::muted("休眠将使系统进入 suspend（可能需要授权）"));
+                    ui.label(theme::muted(if L == UiLang::En {
+                        "Suspend puts the system to sleep (may require auth)"
+                    } else {
+                        "休眠将使系统进入 suspend（可能需要授权）"
+                    }));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if theme::secondary_button(ui, "刷新电量").clicked() {
+                        if theme::secondary_button(ui, t(L, "refresh_battery")).clicked() {
                             self.panels.action_msg.clear();
                             self.refresh_page();
                         }
                         ui.add_space(8.0);
-                        if theme::secondary_button(ui, "立即休眠").clicked() {
+                        if theme::secondary_button(ui, t(L, "suspend_now")).clicked() {
                             self.apply_msg(
                                 suspend_system()
                                     .map(|_| "已请求 suspend".into())
@@ -1538,17 +1685,18 @@ impl SettingsApp {
     }
 
     fn ui_appearance(&mut self, ui: &mut egui::Ui) {
+        let L = self.ui_lang;
         match self.panels.appearance.clone() {
             None => self.loading(ui),
             Some(Err(e)) => self.show_err(ui, &e),
             Some(Ok(st)) => {
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("外观"));
+                    ui.label(theme::section_title(t(L, "appearance_section")));
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new(&st.summary).color(theme::text()).size(14.0));
                     ui.add_space(14.0);
-                    ui.label(theme::muted("外观模式"));
+                    ui.label(theme::muted(t(L, "appearance_mode")));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         for scheme in [
@@ -1557,7 +1705,11 @@ impl SettingsApp {
                             ColorScheme::PreferDark,
                         ] {
                             let selected = st.color_scheme == Some(scheme);
-                            let label = scheme.label();
+                            let label = match scheme {
+                                ColorScheme::PreferLight => t(L, "light"),
+                                ColorScheme::PreferDark => t(L, "dark"),
+                                ColorScheme::Default => t(L, "default"),
+                            };
                             let resp = if selected {
                                 theme::primary_button(ui, label, true)
                             } else {
@@ -1573,8 +1725,9 @@ impl SettingsApp {
                                         // true linkage: host matched + whole-window chrome follows
                                         self.pending_chrome = Some(mode);
                                         self.apply_msg(Ok(format!(
-                                            "外观已切换为{}",
-                                            scheme.label()
+                                            "{}{}",
+                                            t(L, "appearance_switched"),
+                                            label
                                         )));
                                     }
                                     Err(e) => self.apply_msg(Err(e.message)),
@@ -1584,29 +1737,30 @@ impl SettingsApp {
                         }
                     });
                     ui.add_space(8.0);
-                    ui.label(theme::dim("浅色 / 深色会同步桌面控件主题；未生效时会显示错误。"));
+                    ui.label(theme::dim(t(L, "appearance_hint")));
                 });
             }
         }
     }
 
     fn ui_datetime(&mut self, ui: &mut egui::Ui) {
+        let L = self.ui_lang;
         match self.panels.datetime.clone() {
             None => self.loading(ui),
             Some(Err(e)) => self.show_err(ui, &e),
             Some(Ok(st)) => {
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("日期与时间"));
+                    ui.label(theme::section_title(t(L, "datetime_section")));
                     ui.add_space(8.0);
                     if !st.local_time.is_empty() {
-                        theme::kv_row(ui, "本地时间", &st.local_time);
+                        theme::kv_row(ui, t(L, "local_time"), &st.local_time);
                     }
                     if !st.universal_time.is_empty() {
-                        theme::kv_row(ui, "世界时", &st.universal_time);
+                        theme::kv_row(ui, t(L, "utc_time"), &st.universal_time);
                     }
                     let tz_show = if st.time_zone.is_empty() {
-                        "未设置".to_string()
+                        t(L, "unset").to_string()
                     } else {
                         format!(
                             "{}  ·  {}",
@@ -1614,31 +1768,31 @@ impl SettingsApp {
                             st.time_zone
                         )
                     };
-                    theme::kv_row(ui, "时区", tz_show);
+                    theme::kv_row(ui, t(L, "timezone"), tz_show);
                     ui.add_space(12.0);
                     if let Some(n) = st.ntp {
                         theme::setting_row(
                             ui,
-                            "自动设置时间",
-                            "通过网络同步时间（推荐开启）",
+                            t(L, "auto_time"),
+                            t(L, "auto_time_hint"),
                             |ui| {
                                 if n {
-                                    theme::status_pill(ui, "已开启", true);
+                                    theme::status_pill(ui, t(L, "on"), true);
                                     ui.add_space(6.0);
-                                    if theme::secondary_button(ui, "关闭").clicked() {
+                                    if theme::secondary_button(ui, t(L, "close")).clicked() {
                                         self.apply_msg(
                                             set_ntp(false)
-                                                .map(|_| "已关闭自动对时".into())
+                                                .map(|_| t(L, "ntp_off_ok").to_string())
                                                 .map_err(|e| e.message),
                                         );
                                     }
                                 } else {
-                                    theme::status_pill(ui, "已关闭", false);
+                                    theme::status_pill(ui, t(L, "off"), false);
                                     ui.add_space(6.0);
-                                    if theme::primary_button(ui, "打开", true).clicked() {
+                                    if theme::primary_button(ui, t(L, "open"), true).clicked() {
                                         self.apply_msg(
                                             set_ntp(true)
-                                                .map(|_| "已开启自动对时".into())
+                                                .map(|_| t(L, "ntp_on_ok").to_string())
                                                 .map_err(|e| e.message),
                                         );
                                     }
@@ -1650,7 +1804,7 @@ impl SettingsApp {
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("常用时区"));
+                    ui.label(theme::section_title(t(L, "common_tz")));
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         for (tz, chip) in curated_timezones() {
@@ -1665,7 +1819,11 @@ impl SettingsApp {
                                 self.apply_msg(
                                     set_timezone(tz)
                                         .map(|_| {
-                                            format!("时区已设为{}", timezone_display_name(tz))
+                                            format!(
+                                                "{}{}",
+                                                t(L, "tz_set_ok"),
+                                                timezone_display_name(tz)
+                                            )
                                         })
                                         .map_err(|e| e.message),
                                 );
@@ -1677,7 +1835,7 @@ impl SettingsApp {
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("自定义时区"));
+                    ui.label(theme::section_title(t(L, "custom_tz")));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add(
@@ -1686,40 +1844,45 @@ impl SettingsApp {
                                 .hint_text("Asia/Shanghai"),
                         );
                         ui.add_space(8.0);
-                        if theme::secondary_button(ui, "应用").clicked() {
+                        if theme::secondary_button(ui, t(L, "apply")).clicked() {
                             let tz = self.panels.timezone_input.trim().to_string();
                             self.apply_msg(
                                 set_timezone(&tz)
-                                    .map(|_| format!("时区已设为{}", timezone_display_name(&tz)))
+                                    .map(|_| {
+                                        format!(
+                                            "{}{}",
+                                            t(L, "tz_set_ok"),
+                                            timezone_display_name(&tz)
+                                        )
+                                    })
                                     .map_err(|e| e.message),
                             );
                         }
                     });
                     ui.add_space(6.0);
-                    ui.label(theme::dim(
-                        "可填写标准时区名（如 Asia/Shanghai）。失败时会提示未生效。",
-                    ));
+                    ui.label(theme::dim(t(L, "tz_hint")));
                 });
             }
         }
     }
 
     fn ui_region(&mut self, ui: &mut egui::Ui) {
+        let L = self.ui_lang;
         match self.panels.locale.clone() {
             None => self.loading(ui),
             Some(Err(e)) => self.show_err(ui, &e),
             Some(Ok(st)) => {
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("语言与区域"));
+                    ui.label(theme::section_title(t(L, "region_section")));
                     ui.add_space(8.0);
                     if !st.system_locale.is_empty() {
                         theme::kv_row(
                             ui,
-                            "系统语言",
+                            t(L, "system_language"),
                             format!(
                                 "{}  ·  {}",
-                                locale_display_name(&st.system_locale),
+                                t_locale_name(L, &st.system_locale),
                                 st.system_locale
                             ),
                         );
@@ -1727,10 +1890,10 @@ impl SettingsApp {
                     if !st.lang_env.is_empty() && st.lang_env != st.system_locale {
                         theme::kv_row(
                             ui,
-                            "当前会话",
+                            t(L, "current_session"),
                             format!(
                                 "{}  ·  {}",
-                                locale_display_name(&st.lang_env),
+                                t_locale_name(L, &st.lang_env),
                                 st.lang_env
                             ),
                         );
@@ -1738,12 +1901,12 @@ impl SettingsApp {
                     if !st.x11_layout.is_empty() {
                         theme::kv_row(
                             ui,
-                            "键盘布局",
+                            t(L, "keyboard_layout"),
                             format!(
                                 "{}  ·  {}",
-                                layout_display_name(&st.x11_layout),
+                                t_layout_name(L, &st.x11_layout),
                                 if st.x11_layout == "(unset)" {
-                                    "未设置".to_string()
+                                    t(L, "unset").to_string()
                                 } else {
                                     st.x11_layout.clone()
                                 }
@@ -1758,11 +1921,9 @@ impl SettingsApp {
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("系统语言"));
+                    ui.label(theme::section_title(t(L, "system_language")));
                     ui.add_space(6.0);
-                    ui.label(theme::dim(
-                        "更改系统语言后，完整界面可能需要注销重新登录。",
-                    ));
+                    ui.label(theme::dim(t(L, "need_relogin")));
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
                         let choices: Vec<String> = if self.panels.locale_choices.is_empty() {
@@ -1772,7 +1933,7 @@ impl SettingsApp {
                         };
                         for loc in choices {
                             let selected = st.system_locale == loc;
-                            let label = locale_display_name(&loc);
+                            let label = t_locale_name(L, &loc);
                             let resp = if selected {
                                 theme::primary_button(ui, &label, true)
                             } else {
@@ -1782,13 +1943,15 @@ impl SettingsApp {
                                 self.panels.locale_input = loc.clone();
                                 match set_system_locale(&loc) {
                                     Ok(()) => {
-                                        // Settings chrome follows immediately; shell needs re-login.
+                                        // Settings chrome follows immediately; top bar needs new session.
                                         self.ui_lang = ui_lang_from_session(&loc, &loc, "");
                                         self.apply_msg(Ok(t(
                                             self.ui_lang,
                                             "lang_applied_reopen",
                                         )
                                         .to_string()));
+                                        // Soft logout so top-right clock/menus follow (autologin returns).
+                                        request_session_relogin_for_locale();
                                     }
                                     Err(e) => self.apply_msg(Err(e.message)),
                                 }
@@ -1800,23 +1963,28 @@ impl SettingsApp {
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("键盘布局"));
+                    ui.label(theme::section_title(t(L, "keyboard_layout")));
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
                         for layout in ["cn", "us", "jp", "kr", "gb"] {
                             let selected = st.x11_layout == layout
                                 || st.x11_layout.starts_with(&format!("{layout},"));
-                            let label = layout_display_name(layout);
+                            let label = t_layout_name(L, layout);
                             let resp = if selected {
                                 theme::primary_button(ui, &label, true)
                             } else {
                                 theme::secondary_button(ui, &label)
                             };
                             if resp.clicked() && !selected {
+                                let msg_label = t_layout_name(L, layout);
                                 self.apply_msg(
                                     set_x11_layout(layout)
                                         .map(|_| {
-                                            format!("键盘布局已设为{}", layout_display_name(layout))
+                                            if L == UiLang::En {
+                                                format!("Keyboard layout set to {msg_label}")
+                                            } else {
+                                                format!("键盘布局已设为{msg_label}")
+                                            }
                                         })
                                         .map_err(|e| e.message),
                                 );
@@ -1828,7 +1996,7 @@ impl SettingsApp {
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("其他语言代码"));
+                    ui.label(theme::section_title(t(L, "other_locale_code")));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add(
@@ -1844,15 +2012,14 @@ impl SettingsApp {
                                     self.ui_lang = ui_lang_from_session(&loc, &loc, "");
                                     self.apply_msg(Ok(t(self.ui_lang, "lang_applied_reopen")
                                         .to_string()));
+                                    request_session_relogin_for_locale();
                                 }
                                 Err(e) => self.apply_msg(Err(e.message)),
                             }
                         }
                     });
                     ui.add_space(6.0);
-                    ui.label(theme::dim(
-                        "高级选项。通常需要管理员权限；失败会显示未生效。",
-                    ));
+                    ui.label(theme::dim(t(L, "locale_advanced_hint")));
                 });
             }
         }
