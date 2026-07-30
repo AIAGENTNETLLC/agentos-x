@@ -359,6 +359,17 @@ pub fn t(lang: UiLang, key: &str) -> &'static str {
         (UiLang::En, "release_notes") => "Release notes",
         (UiLang::Zh, "ota_backend_note") => "由 agentos-updated 执行签名 OTA · 不走 apt / Ubuntu 软件更新",
         (UiLang::En, "ota_backend_note") => "Signed OTA via agentos-updated · not apt / Ubuntu Software Updater",
+        // About
+        (UiLang::Zh, "about_tagline") => "自己的系统 · 自己的升级 · 自己的设置",
+        (UiLang::En, "about_tagline") => "Our system · our upgrades · our settings",
+        (UiLang::Zh, "hostname") => "主机名",
+        (UiLang::En, "hostname") => "Hostname",
+        (UiLang::Zh, "kernel") => "内核",
+        (UiLang::En, "kernel") => "Kernel",
+        (UiLang::Zh, "about_settings_note") => "产品设置入口为自研 AgentOS Settings · 不再改造 GNOME/Ubuntu 控制中心",
+        (UiLang::En, "about_settings_note") => "Product settings are AgentOS Settings — not a reskin of GNOME/Ubuntu Control Center",
+        (UiLang::Zh, "about_brand_note") => "品牌主色 #3DF59A · 画布 #0C0B0A · AgentNet Brand System",
+        (UiLang::En, "about_brand_note") => "Brand accent #3DF59A · canvas #0C0B0A · AgentNet Brand System",
         _ => "",
     }
 }
@@ -432,5 +443,9 @@ mod tests {
         assert_eq!(t_locale_name(UiLang::En, "zh_CN.UTF-8"), "Simplified Chinese");
         assert_eq!(t_locale_name(UiLang::Zh, "en_US.UTF-8"), "英语（美国）");
         assert_eq!(t_layout_name(UiLang::En, "cn"), "Chinese");
+        assert_eq!(t(UiLang::En, "hostname"), "Hostname");
+        assert_eq!(t(UiLang::Zh, "hostname"), "主机名");
+        assert_eq!(t(UiLang::En, "about_tagline"), "Our system · our upgrades · our settings");
+        assert_ne!(t(UiLang::Zh, "about_settings_note"), t(UiLang::En, "about_settings_note"));
     }
 }

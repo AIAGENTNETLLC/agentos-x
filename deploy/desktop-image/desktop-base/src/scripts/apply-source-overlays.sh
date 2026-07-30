@@ -97,6 +97,12 @@ fi
 if [ -f "$SRC/gdm/Init-Default" ]; then
   install -m 755 "$SRC/gdm/Init-Default" "$(R /etc/gdm3/Init/Default)"
   echo "  OK /etc/gdm3/Init/Default (xrandr --auto + seed)"
+
+# ── greeter GPU probe stub (black login / logo never paints) ──
+if [ -f "$SRC/scripts/install-greeter-accel-stub.sh" ]; then
+  ROOTFS="${ROOTFS:-}" bash "$SRC/scripts/install-greeter-accel-stub.sh"
+  echo "  OK greeter check-accelerated hang-safe stub"
+fi
 fi
 # gdm.service drop-in: seed greeter monitors before every greeter start
 if [ -f "$SRC/systemd/gdm-10-agentos-display-seed.conf" ]; then

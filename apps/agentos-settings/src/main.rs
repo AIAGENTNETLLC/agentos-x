@@ -72,18 +72,22 @@ fn read_user_environment_d_lang() -> (String, String) {
 }
 
 fn detect_ui_lang() -> UiLang {
-    let (sys, env_lang) = match probe_locale() {
+    // Precedence for *running* Settings chrome (must match the desktop the user sees):
+    // 1) process LANGUAGE / LANG (gnome-session inheritance)
+    // 2) environment.d product projection (next-login intent, only if process empty)
+    // 3) localectl system locale
+    // Preferring environment.d over process caused hybrid: Settings EN while top bar ZH.
+    let (sys, process_lang) = match probe_locale() {
         Ok(st) => (st.system_locale, st.lang_env),
         Err(_) => (String::new(), std::env::var("LANG").unwrap_or_default()),
     };
     let mut language = std::env::var("LANGUAGE").unwrap_or_default();
-    let mut session_lang = env_lang;
-    // Prefer user product projection when process env lags (re-login race).
+    let mut session_lang = process_lang;
     let (ed_lang, ed_language) = read_user_environment_d_lang();
-    if !ed_language.is_empty() {
+    if language.is_empty() && !ed_language.is_empty() {
         language = ed_language;
     }
-    if !ed_lang.is_empty() {
+    if session_lang.is_empty() && !ed_lang.is_empty() {
         session_lang = ed_lang;
     }
     ui_lang_from_session(&sys, &session_lang, &language)
@@ -389,23 +393,8 @@ impl SettingsApp {
     }
 
     fn sync_ui_lang_from_locale(&mut self) {
-        // Always re-detect from process env + environment.d + localectl (product path).
+        // Match the *running* session (same rules as detect_ui_lang).
         self.ui_lang = detect_ui_lang();
-        if let Some(Ok(st)) = &self.panels.locale {
-            // Prefer session/system when environment.d empty.
-            let (ed_lang, ed_language) = read_user_environment_d_lang();
-            let language = if !ed_language.is_empty() {
-                ed_language
-            } else {
-                std::env::var("LANGUAGE").unwrap_or_default()
-            };
-            let session = if !ed_lang.is_empty() {
-                ed_lang
-            } else {
-                st.lang_env.clone()
-            };
-            self.ui_lang = ui_lang_from_session(&st.system_locale, &session, &language);
-        }
     }
 
     fn apply_chrome(&mut self, ctx: &egui::Context, mode: ChromeMode) {
@@ -2281,6 +2270,7 @@ impl SettingsApp {
     }
 
     fn ui_about(&mut self, ui: &mut egui::Ui) {
+        let L = self.ui_lang;
         theme::card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -2307,23 +2297,19 @@ impl SettingsApp {
                             .size(22.0)
                             .strong(),
                     );
-                    ui.label(theme::muted("自己的系统 · 自己的升级 · 自己的设置"));
+                    ui.label(theme::muted(t(L, "about_tagline")));
                 });
             });
             ui.add_space(18.0);
-            theme::kv_row(ui, "主机名", &self.hostname);
+            theme::kv_row(ui, t(L, "hostname"), &self.hostname);
             ui.add_space(6.0);
-            theme::kv_row(ui, "系统版本", &self.host_version);
+            theme::kv_row(ui, t(L, "sys_version"), &self.host_version);
             ui.add_space(6.0);
-            theme::kv_row(ui, "内核", &self.kernel);
+            theme::kv_row(ui, t(L, "kernel"), &self.kernel);
             ui.add_space(16.0);
-            ui.label(theme::dim(
-                "产品设置入口为自研 AgentOS Settings · 不再改造 GNOME/Ubuntu 控制中心",
-            ));
+            ui.label(theme::dim(t(L, "about_settings_note")));
             ui.add_space(4.0);
-            ui.label(theme::dim(
-                "品牌主色 #3DF59A · 画布 #0C0B0A · AgentNet Brand System",
-            ));
+            ui.label(theme::dim(t(L, "about_brand_note")));
         });
     }
 }
