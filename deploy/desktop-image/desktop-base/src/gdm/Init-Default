@@ -14,14 +14,17 @@ if [ -x /usr/lib/agentos-x/gdm-greeter-display-seed ]; then
 fi
 
 # Light up every connected output (Xorg greeter path).
+# xrandr is a hard package-set dep (x11-xserver-utils) when WaylandEnable=false.
 if command -v xrandr >/dev/null 2>&1; then
-  # Prefer --auto; fall back to enabling first connected output name from xrandr.
+  # Prefer --auto; fall back to enabling each connected output with preferred.
   xrandr --auto 2>/dev/null || true
-  # If still no active mode, try enabling each connected output with preferred.
   xrandr 2>/dev/null | awk '/ connected/{print $1}' | while read -r out; do
     [ -n "$out" ] || continue
     xrandr --output "$out" --auto 2>/dev/null || true
   done
+else
+  # Visible in greeter journal if bake omitted package-set hard-deps
+  echo "agentos-gdm-Init: WARN xrandr missing — install x11-xserver-utils (package-set)" >&2
 fi
 
 exit 0

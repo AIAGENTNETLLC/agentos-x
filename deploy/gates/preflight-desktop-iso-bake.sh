@@ -725,6 +725,29 @@ if grep -q 'gdm-greeter-display-seed' "$SELF_DIR/desktop-base/src/scripts/apply-
 else
   bad "apply-source-overlays missing greeter display seed install"
 fi
+# Xorg greeter needs explicit X server + xrandr under --no-install-recommends
+_PKGSET="$SELF_DIR/desktop-base/package-set.list"
+if [ -f "$_GDM_SRC/custom.conf" ] && grep -Eiq '^WaylandEnable=false' "$_GDM_SRC/custom.conf"; then
+  _XORG_OK=1
+  for _p in xserver-xorg xserver-xorg-core x11-xserver-utils; do
+    if [ -f "$_PKGSET" ] && grep -Eq "^${_p}([[:space:]]|$)" "$_PKGSET"; then
+      ok "package-set.list hard-deps Xorg greeter: $_p"
+    else
+      bad "package-set.list missing $_p (required when WaylandEnable=false; gdm3 Recommends alone insufficient)"
+      _XORG_OK=0
+    fi
+  done
+  # Init/Default must invoke xrandr (shipped light-up path)
+  if [ -f "$_GDM_SRC/Init-Default" ] && grep -q 'xrandr' "$_GDM_SRC/Init-Default"; then
+    ok "gdm Init-Default invokes xrandr for greeter light-up"
+  else
+    bad "gdm Init-Default missing xrandr (Xorg greeter light-up path)"
+  fi
+  # refuse config that enables Xorg greeter without package hard-deps
+  if [ "$_XORG_OK" -eq 1 ]; then
+    ok "Xorg greeter package hard-deps complete for WaylandEnable=false"
+  fi
+fi
 # AccountsService 钉死 agentos-x session
 _AS="$SELF_DIR/desktop-base/src/accountsservice/agentx"
 if [ -f "$_AS" ] && grep -q 'Session=agentos-x' "$_AS"; then

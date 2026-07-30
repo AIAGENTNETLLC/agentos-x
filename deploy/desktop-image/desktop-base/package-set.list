@@ -8,6 +8,13 @@
 
 # session / display
 gdm3
+# Xorg greeter light-up (custom.conf WaylandEnable=false · 2026-07-30):
+# gdm3 only Recommends xorg — with apt --no-install-recommends the greeter would
+# have no X server / no xrandr and stay black after logout. Explicit hard deps:
+xserver-xorg
+xserver-xorg-core
+x11-xserver-utils
+xinit
 # --- shell stack PRODUCT ---
 # Ubuntu compositor/shell 禁止作为产品路径
 agentos-mutter

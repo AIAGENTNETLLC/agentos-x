@@ -117,6 +117,25 @@ else
   fail "missing /usr/bin/gnome-shell (agentos-gnome-shell not installed in rootfs)"
 fi
 
+# Greeter light-up (2026-07-30): Xorg greeter needs X server + xrandr under no-install-recommends
+_gdm_conf="$(P /etc/gdm3/custom.conf)"
+if [ -f "$_gdm_conf" ] && grep -Eiq '^WaylandEnable=false' "$_gdm_conf"; then
+  [ -x "$(P /usr/lib/agentos-x/gdm-greeter-display-seed)" ] \
+    || fail "WaylandEnable=false but missing /usr/lib/agentos-x/gdm-greeter-display-seed"
+  [ -x "$(P /etc/gdm3/Init/Default)" ] \
+    || fail "WaylandEnable=false but missing /etc/gdm3/Init/Default"
+  [ -f "$(P /etc/systemd/system/gdm.service.d/10-agentos-display-seed.conf)" ] \
+    || fail "WaylandEnable=false but missing gdm.service.d/10-agentos-display-seed.conf"
+  # X server binary (package xserver-xorg / xserver-xorg-core)
+  if [ ! -x "$(P /usr/lib/xorg/Xorg)" ] && [ ! -x "$(P /usr/bin/Xorg)" ]; then
+    fail "WaylandEnable=false but Xorg binary missing (need xserver-xorg in package-set; gdm3 Recommends alone insufficient)"
+  fi
+  # xrandr for Init/Default light-up
+  if [ ! -x "$(P /usr/bin/xrandr)" ]; then
+    fail "WaylandEnable=false but /usr/bin/xrandr missing (need x11-xserver-utils in package-set)"
+  fi
+fi
+
 if [ "$FAIL" -ne 0 ]; then
   exit 1
 fi
