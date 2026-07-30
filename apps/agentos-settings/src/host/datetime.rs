@@ -1,6 +1,9 @@
 //! Date & time — timedatectl (shipped).
+//! True linkage: set → settle → verify observed == want.
 
 use super::common::{run_cmd, which, HostError};
+use std::thread;
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DateTimeState {
@@ -103,12 +106,57 @@ pub fn probe_datetime() -> Result<DateTimeState, HostError> {
     Ok(st)
 }
 
+/// Pure: NTP observed must equal want.
+pub fn verify_ntp(want: bool, observed: Option<bool>) -> Result<(), String> {
+    match observed {
+        Some(v) if v == want => Ok(()),
+        Some(v) => Err(format!(
+            "NTP 未变为 {}（当前 {}）",
+            if want { "开" } else { "关" },
+            if v { "开" } else { "关" }
+        )),
+        None => Err("无法读取 NTP 状态（拒绝宣称成功）".into()),
+    }
+}
+
+/// Pure: timezone string must match want (exact zone id).
+pub fn verify_timezone(want: &str, observed: &str) -> Result<(), String> {
+    if observed == want {
+        Ok(())
+    } else if observed.is_empty() {
+        Err("无法读取时区（拒绝宣称成功）".into())
+    } else {
+        Err(format!("时区未变为 {want}（当前 {observed}）"))
+    }
+}
+
+fn poll_datetime_until(
+    mut ok: impl FnMut(&DateTimeState) -> bool,
+    attempts: u32,
+    delay_ms: u64,
+) -> Result<DateTimeState, HostError> {
+    let mut last_err = HostError::new("timedatectl 状态未收敛");
+    for _ in 0..attempts {
+        match probe_datetime() {
+            Ok(st) if ok(&st) => return Ok(st),
+            Ok(_) => {
+                last_err = HostError::new("timedatectl 状态未匹配意图");
+            }
+            Err(e) => last_err = e,
+        }
+        thread::sleep(Duration::from_millis(delay_ms));
+    }
+    Err(last_err)
+}
+
 pub fn set_ntp(enabled: bool) -> Result<(), HostError> {
     if which("timedatectl").is_none() {
         return Err(HostError::new("timedatectl 不可用，无法切换 NTP"));
     }
     let arg = if enabled { "true" } else { "false" };
     let _ = run_cmd("timedatectl", &["set-ntp", arg])?;
+    let st = poll_datetime_until(|s| verify_ntp(enabled, s.ntp).is_ok(), 10, 150)?;
+    verify_ntp(enabled, st.ntp).map_err(HostError::new)?;
     Ok(())
 }
 
@@ -120,6 +168,8 @@ pub fn set_timezone(tz: &str) -> Result<(), HostError> {
         return Err(HostError::new("非法时区名"));
     }
     let _ = run_cmd("timedatectl", &["set-timezone", tz])?;
+    let st = poll_datetime_until(|s| verify_timezone(tz, &s.time_zone).is_ok(), 10, 150)?;
+    verify_timezone(tz, &st.time_zone).map_err(HostError::new)?;
     Ok(())
 }
 
@@ -144,5 +194,15 @@ System clock synchronized: yes
         assert!(st.local_time.contains("2026"));
         assert!(st.summary.contains("Asia/Shanghai"));
         assert!(st.summary.contains("NTP 开"));
+    }
+
+    #[test]
+    fn verify_ntp_and_timezone_match() {
+        assert!(verify_ntp(true, Some(true)).is_ok());
+        assert!(verify_ntp(true, Some(false)).is_err());
+        assert!(verify_ntp(false, None).is_err());
+        assert!(verify_timezone("Asia/Shanghai", "Asia/Shanghai").is_ok());
+        assert!(verify_timezone("UTC", "Asia/Shanghai").is_err());
+        assert!(verify_timezone("UTC", "").is_err());
     }
 }

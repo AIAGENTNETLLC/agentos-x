@@ -150,14 +150,24 @@ pub fn is_wifi_type(dtype: &str) -> bool {
     t == "wifi" || t == "802-11-wireless"
 }
 
-/// Pure: when radio is off, no wifi iface may appear as connected.
+/// NM soft-kill when radio is off (typical `unavailable`, not hardware dead).
+pub fn is_wifi_radio_unusable_state(state: &str) -> bool {
+    state.to_ascii_lowercase().contains("unavailable")
+}
+
+/// Pure bidirectional device ⇔ radio consistency (true linkage gate).
+/// - radio off: no wifi iface may appear connected
+/// - radio on: no wifi iface may remain in radio-off unusable (`unavailable`)
 pub fn wifi_devices_consistent_with_radio(radio_on: bool, devices: &[NetDevice]) -> bool {
     if radio_on {
-        return true;
+        !devices
+            .iter()
+            .any(|d| is_wifi_type(&d.dtype) && is_wifi_radio_unusable_state(&d.state))
+    } else {
+        !devices
+            .iter()
+            .any(|d| is_wifi_type(&d.dtype) && is_connected_state(&d.state))
     }
-    !devices
-        .iter()
-        .any(|d| is_wifi_type(&d.dtype) && is_connected_state(&d.state))
 }
 
 /// UI presentation state for a device row given radio (shipped pure).
@@ -235,7 +245,45 @@ fn poll_wifi_radio(want: bool, attempts: u32, delay_ms: u64) -> Result<bool, Hos
     Ok(want)
 }
 
+fn poll_wifi_devices_consistent(on: bool, attempts: u32, delay_ms: u64) -> Result<(), HostError> {
+    let mut last_devices: Vec<NetDevice> = Vec::new();
+    let mut saw_status = false;
+    for _ in 0..attempts {
+        match run_cmd(
+            "nmcli",
+            &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"],
+        ) {
+            Ok(dev_out) => {
+                saw_status = true;
+                last_devices = parse_nmcli_device_status(&dev_out);
+                if wifi_devices_consistent_with_radio(on, &last_devices) {
+                    return Ok(());
+                }
+            }
+            Err(_) => {
+                // keep trying; final failure handled below
+            }
+        }
+        thread::sleep(Duration::from_millis(delay_ms));
+    }
+    if !saw_status {
+        return Err(HostError::new(
+            "无法读取网络设备状态（拒绝宣称 Wi‑Fi 切换成功）",
+        ));
+    }
+    if wifi_devices_consistent_with_radio(on, &last_devices) {
+        return Ok(());
+    }
+    let msg = if on {
+        "Wi‑Fi 已开但 wifi 接口仍为 unavailable — 状态未收敛，拒绝宣称成功"
+    } else {
+        "Wi‑Fi 已关但仍有 wifi 接口显示已连接 — 状态未收敛，拒绝宣称成功"
+    };
+    Err(HostError::new(msg))
+}
+
 /// Toggle Wi‑Fi radio with settle + verify (true linkage).
+/// Success only if radio matches intent **and** wifi device rows match radio rules.
 pub fn set_wifi_enabled(on: bool) -> Result<(), HostError> {
     if which("nmcli").is_none() {
         return Err(HostError::new("nmcli 不可用，无法切换 Wi‑Fi"));
@@ -243,18 +291,7 @@ pub fn set_wifi_enabled(on: bool) -> Result<(), HostError> {
     let arg = if on { "on" } else { "off" };
     let _ = run_cmd("nmcli", &["radio", "wifi", arg])?;
     let _ = poll_wifi_radio(on, 8, 150)?;
-    // re-read devices for consistency
-    let dev_out = run_cmd(
-        "nmcli",
-        &["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"],
-    )
-    .unwrap_or_default();
-    let devices = parse_nmcli_device_status(&dev_out);
-    if !wifi_devices_consistent_with_radio(on, &devices) {
-        return Err(HostError::new(
-            "Wi‑Fi 已关但仍有 wifi 接口显示已连接 — 状态未收敛，拒绝宣称成功",
-        ));
-    }
+    poll_wifi_devices_consistent(on, 10, 150)?;
     Ok(())
 }
 
@@ -279,7 +316,65 @@ pub fn set_networking_enabled(on: bool) -> Result<(), HostError> {
     )))
 }
 
-/// Activate a named connection (extra host control).
+/// Pure: connection is active when DEVICE is non-empty and not `--`.
+pub fn connection_is_active(conns: &[NetConnection], name: &str) -> bool {
+    conns.iter().any(|c| {
+        c.name == name && !c.device.is_empty() && c.device != "--"
+    })
+}
+
+/// Pure verify for connection up/down intent.
+pub fn verify_connection_active(
+    name: &str,
+    want_active: bool,
+    conns: &[NetConnection],
+) -> Result<(), String> {
+    let active = connection_is_active(conns, name);
+    if active == want_active {
+        Ok(())
+    } else if want_active {
+        Err(format!("连接「{name}」未激活（设备未绑定）"))
+    } else {
+        Err(format!("连接「{name}」仍处于激活状态"))
+    }
+}
+
+fn read_connections() -> Result<Vec<NetConnection>, HostError> {
+    let conn_out = run_cmd(
+        "nmcli",
+        &["-t", "-f", "NAME,UUID,TYPE,DEVICE", "connection", "show"],
+    )?;
+    Ok(parse_nmcli_connections(&conn_out))
+}
+
+fn poll_connection_active(
+    name: &str,
+    want_active: bool,
+    attempts: u32,
+    delay_ms: u64,
+) -> Result<(), HostError> {
+    let mut last: Vec<NetConnection> = Vec::new();
+    let mut saw = false;
+    for _ in 0..attempts {
+        match read_connections() {
+            Ok(c) => {
+                saw = true;
+                last = c;
+                if verify_connection_active(name, want_active, &last).is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(_) => {}
+        }
+        thread::sleep(Duration::from_millis(delay_ms));
+    }
+    if !saw {
+        return Err(HostError::new("无法读取连接列表（拒绝宣称连接状态已变）"));
+    }
+    verify_connection_active(name, want_active, &last).map_err(HostError::new)
+}
+
+/// Activate a named connection with settle + verify (true linkage).
 pub fn connection_up(name: &str) -> Result<(), HostError> {
     if name.trim().is_empty() {
         return Err(HostError::new("连接名为空"));
@@ -288,10 +383,11 @@ pub fn connection_up(name: &str) -> Result<(), HostError> {
         return Err(HostError::new("nmcli 不可用"));
     }
     let _ = run_cmd("nmcli", &["connection", "up", name])?;
+    poll_connection_active(name, true, 12, 200)?;
     Ok(())
 }
 
-/// Deactivate connection on device or by name.
+/// Deactivate connection by name with settle + verify.
 pub fn connection_down(name: &str) -> Result<(), HostError> {
     if name.trim().is_empty() {
         return Err(HostError::new("连接名为空"));
@@ -300,6 +396,7 @@ pub fn connection_down(name: &str) -> Result<(), HostError> {
         return Err(HostError::new("nmcli 不可用"));
     }
     let _ = run_cmd("nmcli", &["connection", "down", name])?;
+    poll_connection_active(name, false, 12, 200)?;
     Ok(())
 }
 
@@ -310,6 +407,59 @@ pub fn wifi_rescan() -> Result<(), HostError> {
     }
     let _ = run_cmd("nmcli", &["device", "wifi", "rescan"])?;
     Ok(())
+}
+
+/// Visible Wi‑Fi access point (from `nmcli device wifi list`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WifiAccessPoint {
+    pub ssid: String,
+    pub signal: String,
+    pub security: String,
+    pub in_use: bool,
+}
+
+/// Parse `nmcli -t -f SSID,SIGNAL,SECURITY,IN-USE device wifi list` (shipped).
+pub fn parse_wifi_list(stdout: &str) -> Vec<WifiAccessPoint> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parts = split_nmcli_fields(line);
+        if parts.is_empty() {
+            continue;
+        }
+        let ssid = parts[0].clone();
+        if ssid.is_empty() {
+            continue;
+        }
+        let signal = parts.get(1).cloned().unwrap_or_default();
+        let security = parts.get(2).cloned().unwrap_or_default();
+        let in_use = parts
+            .get(3)
+            .map(|s| s.trim() == "*" || s.eq_ignore_ascii_case("yes"))
+            .unwrap_or(false);
+        out.push(WifiAccessPoint {
+            ssid,
+            signal,
+            security,
+            in_use,
+        });
+    }
+    out
+}
+
+/// Probe nearby / known wifi list (host-backed row data).
+pub fn probe_wifi_list() -> Result<Vec<WifiAccessPoint>, HostError> {
+    if which("nmcli").is_none() {
+        return Err(HostError::new("nmcli 不可用"));
+    }
+    let out = run_cmd(
+        "nmcli",
+        &["-t", "-f", "SSID,SIGNAL,SECURITY,IN-USE", "device", "wifi", "list"],
+    )?;
+    Ok(parse_wifi_list(&out))
 }
 
 #[cfg(test)]
@@ -357,6 +507,21 @@ p2p-dev-wlan0:wifi-p2p:disconnected:
     }
 
     #[test]
+    fn radio_on_forbids_wifi_unavailable() {
+        // User example: Wi‑Fi switch ON but wlp5s0 still unavailable → NOT consistent.
+        let stuck = parse_nmcli_device_status("wlp5s0:wifi:unavailable:\n");
+        assert!(!wifi_devices_consistent_with_radio(true, &stuck));
+        let disc = parse_nmcli_device_status("wlp5s0:wifi:disconnected:\n");
+        assert!(wifi_devices_consistent_with_radio(true, &disc));
+        let conn = parse_nmcli_device_status("wlp5s0:wifi:connected:Home\n");
+        assert!(wifi_devices_consistent_with_radio(true, &conn));
+        // no wifi devices → OK (no soft-kill rows to clear)
+        assert!(wifi_devices_consistent_with_radio(true, &[]));
+        assert!(is_wifi_radio_unusable_state("unavailable"));
+        assert!(!is_wifi_radio_unusable_state("disconnected"));
+    }
+
+    #[test]
     fn device_display_wireless_off() {
         let d = NetDevice {
             name: "wlp5s0".into(),
@@ -365,6 +530,7 @@ p2p-dev-wlan0:wifi-p2p:disconnected:
             connection: String::new(),
         };
         assert_eq!(device_display_state(Some(false), &d), "无线已关闭");
+        // radio on but still unavailable is host truth for UI; apply must Err before claim success
         assert_eq!(device_display_state(Some(true), &d), "unavailable");
     }
 
@@ -382,5 +548,35 @@ p2p-dev-wlan0:wifi-p2p:disconnected:
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].name, "Home");
         assert_eq!(c[0].device, "wlp5s0");
+    }
+
+    #[test]
+    fn connection_active_verify_match() {
+        let c = parse_nmcli_connections(
+            "Home:uuid1:802-11-wireless:wlp5s0\nOffice:uuid2:802-11-wireless:--\n",
+        );
+        assert!(connection_is_active(&c, "Home"));
+        assert!(!connection_is_active(&c, "Office"));
+        assert!(verify_connection_active("Home", true, &c).is_ok());
+        assert!(verify_connection_active("Home", false, &c).is_err());
+        assert!(verify_connection_active("Office", false, &c).is_ok());
+        assert!(verify_connection_active("Office", true, &c).is_err());
+        assert!(verify_connection_active("Missing", true, &c).is_err());
+    }
+
+    #[test]
+    fn parse_wifi_list_fixture() {
+        let raw = "\
+HomeNet:80:WPA2:*
+Cafe:40:WPA2:
+Hidden\\:SSID:10:WEP:
+";
+        let aps = parse_wifi_list(raw);
+        assert_eq!(aps.len(), 3);
+        assert_eq!(aps[0].ssid, "HomeNet");
+        assert!(aps[0].in_use);
+        assert_eq!(aps[1].signal, "40");
+        assert!(!aps[1].in_use);
+        assert_eq!(aps[2].ssid, "Hidden:SSID");
     }
 }

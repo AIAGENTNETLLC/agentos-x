@@ -152,10 +152,8 @@ pub fn apply_agentos_visuals(ctx: &egui::Context, mode: ChromeMode) {
     ctx.set_style(style);
 }
 
-// legacy aliases used by main imports
-pub const CANVAS: Color32 = Color32::from_rgb(0x0C, 0x0B, 0x0A);
-pub const TEXT: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF7);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x86, 0x86, 0x8B);
+// Fixed dark-only color constants were removed: they broke light chrome (white-on-light).
+// Always use tokens_for / text() / text_muted() / canvas() / shell().
 
 pub fn card_frame() -> Frame {
     let tok = t();
@@ -438,5 +436,17 @@ mod tests {
         assert!(d.canvas.r() < 40);
         assert!(matches!(ChromeMode::Light, ChromeMode::Light));
         assert!(!matches!(ChromeMode::Dark, ChromeMode::Light));
+    }
+
+    #[test]
+    fn adaptive_text_readable_on_light_chrome() {
+        let d = tokens_for(ChromeMode::Dark);
+        let l = tokens_for(ChromeMode::Light);
+        // body text must flip with chrome (never reuse dark #F5F5F7 on light canvas)
+        assert_ne!(d.text, l.text);
+        assert!(l.text.r() < 80, "light body text must be dark");
+        assert!(d.text.r() > 200, "dark body text must be light");
+        // light text must contrast with light canvas (not equal RGB)
+        assert_ne!(l.text, l.canvas);
     }
 }

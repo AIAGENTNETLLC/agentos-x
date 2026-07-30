@@ -1,6 +1,9 @@
 //! Language & region — localectl / locale env (shipped).
+//! True linkage: set → re-read system locale; process LANG may lag (session honesty).
 
 use super::common::{run_cmd, which, HostError};
+use std::thread;
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocaleState {
@@ -92,7 +95,41 @@ pub fn probe_locale() -> Result<LocaleState, HostError> {
     })
 }
 
-/// Set system locale LANG=... (requires privileges on real systems).
+/// Pure: system locale from host must match want exactly.
+pub fn verify_system_locale(want: &str, observed: &str) -> Result<(), String> {
+    let obs = observed.trim();
+    let want = want.trim();
+    if obs.is_empty() {
+        return Err("无法读取系统 locale（拒绝宣称成功）".into());
+    }
+    if obs == want {
+        Ok(())
+    } else {
+        Err(format!("系统 locale 未变为 {want}（当前 {obs}）"))
+    }
+}
+
+/// Whether process env LANG already matches system locale (session honesty).
+pub fn process_lang_matches_system(system: &str, env_lang: &str) -> bool {
+    if system.is_empty() || env_lang.is_empty() {
+        return false;
+    }
+    env_lang == system
+}
+
+/// Honest note when system locale differs from this process LANG.
+pub fn locale_session_note(system: &str, env_lang: &str) -> Option<String> {
+    if process_lang_matches_system(system, env_lang) {
+        None
+    } else {
+        Some(format!(
+            "系统 locale 为 {system}；本进程 LANG={env_lang} — 完整界面语言可能需重新登录"
+        ))
+    }
+}
+
+/// Set system locale LANG=... with post-verify (requires privileges on real systems).
+/// Does not claim this process's UI language flipped — only system store match.
 pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     if which("localectl").is_none() {
         return Err(HostError::new("localectl 不可用，无法设置系统区域"));
@@ -102,7 +139,22 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     }
     let arg = format!("LANG={locale}");
     let _ = run_cmd("localectl", &["set-locale", &arg])?;
-    Ok(())
+    let mut last = String::new();
+    for _ in 0..10 {
+        match probe_locale() {
+            Ok(st) => {
+                last = st.system_locale.clone();
+                if verify_system_locale(locale, &st.system_locale).is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(_) => {}
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+    Err(HostError::new(format!(
+        "系统 locale 未变为 {locale}（读回 {last}）— 拒绝宣称成功"
+    )))
 }
 
 #[cfg(test)]
@@ -121,5 +173,17 @@ mod tests {
         assert_eq!(st.vc_keymap, "cn");
         assert_eq!(st.x11_layout, "cn");
         assert!(st.summary.contains("zh_CN"));
+    }
+
+    #[test]
+    fn verify_locale_and_session_honesty() {
+        assert!(verify_system_locale("zh_CN.UTF-8", "zh_CN.UTF-8").is_ok());
+        assert!(verify_system_locale("zh_CN.UTF-8", "en_US.UTF-8").is_err());
+        assert!(verify_system_locale("zh_CN.UTF-8", "").is_err());
+        assert!(process_lang_matches_system("zh_CN.UTF-8", "zh_CN.UTF-8"));
+        assert!(!process_lang_matches_system("zh_CN.UTF-8", "en_US.UTF-8"));
+        let note = locale_session_note("zh_CN.UTF-8", "en_US.UTF-8").expect("note");
+        assert!(note.contains("重新登录"));
+        assert!(locale_session_note("zh_CN.UTF-8", "zh_CN.UTF-8").is_none());
     }
 }

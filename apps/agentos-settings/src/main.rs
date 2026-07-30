@@ -15,20 +15,21 @@ mod theme;
 
 use eframe::egui;
 use host::{
-    connection_down, connection_up, cycle_next_mode, device_display_state, probe_appearance,
-    probe_bluetooth, probe_datetime, probe_display, probe_locale, probe_network, probe_power,
-    probe_sound, probe_users, request_password_change, scheme_to_chrome_mode, set_bluetooth_powered,
-    set_color_scheme, set_display_mode, set_muted, set_networking_enabled, set_ntp,
-    set_system_locale, set_timezone, set_volume_pct, set_wifi_enabled, suspend_system, wifi_rescan,
-    AppearanceState, BluetoothState, ChromeMode as HostChromeMode, ColorScheme, DateTimeState,
-    DisplayState, LocaleState, NetworkState, PowerState, SoundState, UsersState,
+    connection_down, connection_up, cycle_next_mode, device_display_state, locale_session_note,
+    probe_appearance, probe_bluetooth, probe_datetime, probe_display, probe_locale, probe_network,
+    probe_power, probe_sound, probe_users, probe_wifi_list, request_password_change,
+    scheme_to_chrome_mode, set_bluetooth_powered, set_color_scheme, set_display_mode, set_muted,
+    set_networking_enabled, set_ntp, set_system_locale, set_timezone, set_volume_pct,
+    set_wifi_enabled, suspend_system, wifi_rescan, AppearanceState, BluetoothState,
+    ChromeMode as HostChromeMode, ColorScheme, DateTimeState, DisplayState, LocaleState,
+    NetworkState, PowerState, SoundState, UsersState, WifiAccessPoint,
 };
 use ota_logic::{
     extract_gdbus_string, interpret_check_json, interpret_status_json, pick_version_from_stamps,
 };
 use linkage::{linkage_status_line, ApplyOutcome};
 use search_index::{related_pages, search_settings, SettingsPageId};
-use theme::{ChromeMode, SIDEBAR_W, TEXT, TEXT_MUTED, ACCENT};
+use theme::{ChromeMode, SIDEBAR_W, ACCENT};
 use serde_json::Value;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -251,6 +252,7 @@ impl Default for OtaUi {
 
 struct PanelCache {
     network: Option<Result<NetworkState, String>>,
+    wifi_list: Option<Result<Vec<WifiAccessPoint>, String>>,
     bluetooth: Option<Result<BluetoothState, String>>,
     display: Option<Result<DisplayState, String>>,
     sound: Option<Result<SoundState, String>>,
@@ -270,6 +272,7 @@ impl Default for PanelCache {
     fn default() -> Self {
         Self {
             network: None,
+            wifi_list: None,
             bluetooth: None,
             display: None,
             sound: None,
@@ -344,6 +347,7 @@ impl SettingsApp {
         match self.page {
             Page::Network => {
                 self.panels.network = Some(probe_network().map_err(|e| e.message));
+                self.panels.wifi_list = Some(probe_wifi_list().map_err(|e| e.message));
             }
             Page::Bluetooth => {
                 self.panels.bluetooth = Some(probe_bluetooth().map_err(|e| e.message));
@@ -738,7 +742,7 @@ impl eframe::App for SettingsApp {
                                     theme::status_pill(ui, "未生效", false);
                                     ui.label(
                                         egui::RichText::new(&self.panels.action_msg)
-                                            .color(TEXT)
+                                            .color(theme::text())
                                             .size(13.5),
                                     );
                                 });
@@ -761,7 +765,7 @@ impl SettingsApp {
                     .strong(),
             );
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(e).color(TEXT).size(13.5));
+            ui.label(egui::RichText::new(e).color(theme::text()).size(13.5));
             ui.add_space(6.0);
             ui.label(theme::dim("这是真实后端探测结果，不是占位页。可点右上角「刷新」重试。"));
         });
@@ -808,7 +812,7 @@ impl SettingsApp {
                 ui.add_space(12.0);
                 ui.label(theme::section_title("发行说明"));
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(&self.ota.notes).color(TEXT_MUTED).size(13.5));
+                ui.label(egui::RichText::new(&self.ota.notes).color(theme::text_muted()).size(13.5));
             }
         });
 
@@ -829,7 +833,7 @@ impl SettingsApp {
                 }
             });
             ui.add_space(12.0);
-            ui.label(egui::RichText::new(&self.ota.status_line).color(TEXT).size(14.0));
+            ui.label(egui::RichText::new(&self.ota.status_line).color(theme::text()).size(14.0));
             if self.ota.progress > 0.0 && self.ota.progress < 1.0 {
                 ui.add_space(8.0);
                 theme::accent_progress(ui, self.ota.progress);
@@ -976,6 +980,78 @@ impl SettingsApp {
                         }
                     }
                 });
+                ui.add_space(14.0);
+                theme::card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(theme::section_title("附近 Wi‑Fi"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::secondary_button(ui, "重新扫描").clicked() {
+                                self.apply_msg(
+                                    wifi_rescan()
+                                        .map(|_| "已请求扫描".into())
+                                        .map_err(|e| e.message),
+                                );
+                                self.panels.wifi_list =
+                                    Some(probe_wifi_list().map_err(|e| e.message));
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    match &self.panels.wifi_list {
+                        None => {
+                            ui.label(theme::muted("正在读取无线网络列表…"));
+                        }
+                        Some(Err(e)) => {
+                            ui.label(theme::dim(format!("无线列表不可用 · {e}")));
+                        }
+                        Some(Ok(aps)) if aps.is_empty() => {
+                            ui.label(theme::muted("未发现接入点 · 打开 Wi‑Fi 后扫描"));
+                        }
+                        Some(Ok(aps)) => {
+                            for ap in aps.iter().take(10) {
+                                let title = if ap.ssid.is_empty() {
+                                    "(隐藏 SSID)"
+                                } else {
+                                    ap.ssid.as_str()
+                                };
+                                let sub = format!(
+                                    "信号 {} · {}",
+                                    if ap.signal.is_empty() {
+                                        "?"
+                                    } else {
+                                        ap.signal.as_str()
+                                    },
+                                    if ap.security.is_empty() {
+                                        "开放/未知"
+                                    } else {
+                                        ap.security.as_str()
+                                    }
+                                );
+                                theme::card_elevated().show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(title)
+                                                .color(theme::text())
+                                                .size(14.0)
+                                                .strong(),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ap.in_use {
+                                                    theme::status_pill(ui, "使用中", true);
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.label(theme::muted(sub));
+                                });
+                                ui.add_space(6.0);
+                            }
+                        }
+                    }
+                });
             }
         }
     }
@@ -1028,7 +1104,7 @@ impl SettingsApp {
                             theme::card_elevated().show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        egui::RichText::new(&d.name).color(TEXT).size(14.0).strong(),
+                                        egui::RichText::new(&d.name).color(theme::text()).size(14.0).strong(),
                                     );
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
@@ -1043,7 +1119,7 @@ impl SettingsApp {
                                 });
                                 ui.label(
                                     egui::RichText::new(&d.address)
-                                        .color(theme::TEXT_MUTED)
+                                        .color(theme::text_muted())
                                         .size(12.5)
                                         .family(egui::FontFamily::Monospace),
                                 );
@@ -1065,7 +1141,7 @@ impl SettingsApp {
                     ui.set_min_width(ui.available_width());
                     ui.label(theme::section_title("显示"));
                     ui.add_space(6.0);
-                    ui.label(egui::RichText::new(&st.summary).color(TEXT).size(14.0));
+                    ui.label(egui::RichText::new(&st.summary).color(theme::text()).size(14.0));
                     ui.add_space(4.0);
                     theme::kv_row(ui, "后端", &st.backend);
                     ui.add_space(12.0);
@@ -1187,6 +1263,29 @@ impl SettingsApp {
                                 .map_err(|e| e.message),
                         );
                     }
+                    ui.add_space(14.0);
+                    ui.label(theme::muted("快速音量"));
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for pct in [0u32, 25, 50, 75, 100] {
+                            let selected = (st.volume_pct as i32 - pct as i32).unsigned_abs() <= 2;
+                            let lab = format!("{pct}%");
+                            let resp = if selected {
+                                theme::primary_button(ui, &lab, true)
+                            } else {
+                                theme::secondary_button(ui, &lab)
+                            };
+                            if resp.clicked() {
+                                self.panels.volume_slider = pct as f32;
+                                self.apply_msg(
+                                    set_volume_pct(pct)
+                                        .map(|_| format!("音量 → {pct}%"))
+                                        .map_err(|e| e.message),
+                                );
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
                 });
             }
         }
@@ -1201,7 +1300,7 @@ impl SettingsApp {
                     ui.set_min_width(ui.available_width());
                     ui.label(theme::section_title("电源"));
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new(&st.summary).color(TEXT).size(15.0).strong());
+                    ui.label(egui::RichText::new(&st.summary).color(theme::text()).size(15.0).strong());
                     ui.add_space(6.0);
                     theme::kv_row(ui, "后端", &st.backend);
                     if !st.state.is_empty() {
@@ -1212,6 +1311,21 @@ impl SettingsApp {
                         theme::accent_progress(ui, (p as f32 / 100.0).clamp(0.0, 1.0));
                         ui.label(theme::dim(format!("电量 {p}%")));
                     }
+                    if let Some(sec) = st.time_to_empty_sec {
+                        let mins = sec / 60;
+                        theme::kv_row(
+                            ui,
+                            "预计可用",
+                            if mins >= 60 {
+                                format!("{} 小时 {} 分", mins / 60, mins % 60)
+                            } else {
+                                format!("{mins} 分钟")
+                            },
+                        );
+                    }
+                    if let Some(ob) = st.on_battery {
+                        theme::kv_row(ui, "供电", if ob { "电池" } else { "交流电" });
+                    }
                 });
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
@@ -1220,13 +1334,20 @@ impl SettingsApp {
                     ui.add_space(6.0);
                     ui.label(theme::muted("休眠将使系统进入 suspend（可能需要授权）"));
                     ui.add_space(10.0);
-                    if theme::secondary_button(ui, "立即休眠").clicked() {
-                        self.apply_msg(
-                            suspend_system()
-                                .map(|_| "已请求 suspend".into())
-                                .map_err(|e| e.message),
-                        );
-                    }
+                    ui.horizontal(|ui| {
+                        if theme::secondary_button(ui, "刷新电量").clicked() {
+                            self.panels.action_msg.clear();
+                            self.refresh_page();
+                        }
+                        ui.add_space(8.0);
+                        if theme::secondary_button(ui, "立即休眠").clicked() {
+                            self.apply_msg(
+                                suspend_system()
+                                    .map(|_| "已请求 suspend".into())
+                                    .map_err(|e| e.message),
+                            );
+                        }
+                    });
                 });
             }
         }
@@ -1241,7 +1362,7 @@ impl SettingsApp {
                     ui.set_min_width(ui.available_width());
                     ui.label(theme::section_title("外观"));
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new(&st.summary).color(TEXT).size(14.0));
+                    ui.label(egui::RichText::new(&st.summary).color(theme::text()).size(14.0));
                     theme::kv_row(ui, "后端", &st.backend);
                     if !st.gtk_theme.is_empty() {
                         theme::kv_row(ui, "GTK 主题", &st.gtk_theme);
@@ -1320,6 +1441,37 @@ impl SettingsApp {
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
+                    ui.label(theme::section_title("常用时区"));
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for tz in [
+                            "Asia/Shanghai",
+                            "UTC",
+                            "America/New_York",
+                            "Europe/London",
+                            "Asia/Tokyo",
+                        ] {
+                            let selected = st.time_zone == tz;
+                            let resp = if selected {
+                                theme::primary_button(ui, tz, true)
+                            } else {
+                                theme::secondary_button(ui, tz)
+                            };
+                            if resp.clicked() && !selected {
+                                self.panels.timezone_input = tz.to_string();
+                                self.apply_msg(
+                                    set_timezone(tz)
+                                        .map(|_| format!("时区 → {tz}"))
+                                        .map_err(|e| e.message),
+                                );
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+                });
+                ui.add_space(14.0);
+                theme::card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
                     ui.label(theme::section_title("设置时区"));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1339,7 +1491,7 @@ impl SettingsApp {
                         }
                     });
                     ui.add_space(6.0);
-                    ui.label(theme::dim("示例 · Asia/Shanghai · UTC · America/New_York"));
+                    ui.label(theme::dim("写后读回 timedatectl；未匹配意图则失败 · 未生效"));
                 });
             }
         }
@@ -1367,6 +1519,39 @@ impl SettingsApp {
                         theme::kv_row(ui, "VC 键位", &st.vc_keymap);
                     }
                     theme::kv_row(ui, "后端", &st.backend);
+                    if let Some(note) = locale_session_note(&st.system_locale, &st.lang_env) {
+                        ui.add_space(10.0);
+                        ui.label(theme::dim(note));
+                    }
+                });
+                ui.add_space(14.0);
+                theme::card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(theme::section_title("常用区域"));
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for loc in ["zh_CN.UTF-8", "en_US.UTF-8", "C.UTF-8"] {
+                            let selected = st.system_locale == loc;
+                            let resp = if selected {
+                                theme::primary_button(ui, loc, true)
+                            } else {
+                                theme::secondary_button(ui, loc)
+                            };
+                            if resp.clicked() && !selected {
+                                self.panels.locale_input = loc.to_string();
+                                self.apply_msg(
+                                    set_system_locale(loc)
+                                        .map(|_| format!("locale → {loc}"))
+                                        .map_err(|e| e.message),
+                                );
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.label(theme::dim(
+                        "只验证系统 localectl 读回；本进程语言不随成功冒充已切换",
+                    ));
                 });
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
@@ -1390,7 +1575,7 @@ impl SettingsApp {
                         }
                     });
                     ui.add_space(6.0);
-                    ui.label(theme::dim("示例 · zh_CN.UTF-8 · en_US.UTF-8（通常需管理员权限）"));
+                    ui.label(theme::dim("通常需管理员权限 · 失败显示未生效"));
                 });
             }
         }
@@ -1437,7 +1622,7 @@ impl SettingsApp {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     egui::RichText::new(&u.name)
-                                        .color(TEXT)
+                                        .color(theme::text())
                                         .size(14.0)
                                         .strong(),
                                 );
@@ -1445,7 +1630,7 @@ impl SettingsApp {
                             });
                             ui.label(
                                 egui::RichText::new(format!("{}  ·  {}", u.home, u.shell))
-                                    .color(TEXT_MUTED)
+                                    .color(theme::text_muted())
                                     .size(12.5)
                                     .family(egui::FontFamily::Monospace),
                             );
@@ -1480,7 +1665,7 @@ impl SettingsApp {
                     ui.add_space(6.0);
                     ui.label(
                         egui::RichText::new("AgentOS X")
-                            .color(TEXT)
+                            .color(theme::text())
                             .size(22.0)
                             .strong(),
                     );
