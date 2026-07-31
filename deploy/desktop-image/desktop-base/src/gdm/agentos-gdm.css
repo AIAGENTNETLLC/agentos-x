@@ -1,41 +1,41 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * AgentOS X · GDM greeter stylesheet (product aesthetic)
+ * AgentOS X greeter — product lock screen aesthetic
  *
- * GNOME 46 loginDialog.js hard-codes logo-bin to dialog BOTTOM.
- * Product: premium mint mark ABOVE user list on brand canvas #0C0B0A.
- * Stage PNG on #lockDialogGroup; logo-bin collapsed.
+ * 美观 (what we mean, not mint-pixel counters):
+ * 1) One brand hero (mark + wordmark lockup), not a floating sticker
+ * 2) Quiet dark canvas; hierarchy: brand → user card → secondary
+ * 3) User card is a calm control (mint focus ring), not Ubuntu orange junk
+ * 4) Hide or mute leftover GNOME/Ubuntu chrome that looks unfinished
  */
 
-/* Brand canvas — near-black with enough lift that greeter is not “pure black”
- * (live mean still needs logo+chrome > 20 while staying premium dark). */
 #lockDialogGroup {
-  background-color: #16171A !important;
+  background-color: #0C0B0A !important;
   background-image: url("file:///usr/share/agentos-x/desktop-base/brand/mark-greeter-stage-1440.png") !important;
-  /* stage is 300×1440 (220px mark + glow pad); center on canvas */
-  background-size: 300px 1440px !important;
+  /* wider stage: mark + "AgentOS X" wordmark */
+  background-size: 480px 1440px !important;
   background-position: center center !important;
   background-repeat: no-repeat !important;
 }
 
 .login-dialog {
   background-color: transparent !important;
-  spacing: 22px !important;
+  spacing: 28px !important;
 }
 
 .login-dialog-user-list-view {
   background-color: transparent !important;
-  spacing: 10px !important;
+  spacing: 12px !important;
+  width: 22em !important;
 }
 
-/* User row — quiet chrome, mint focus.
- * Yaru paints selection as box-shadow:inset 0 0 0 2px #ef8661 !important
- * on the triple selector below — must match specificity + override shadow. */
+/* Primary control: user card */
 .login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item,
 .login-dialog-user-list-item {
-  border-radius: 14px !important;
-  padding: 10px 16px !important;
-  background-color: rgba(36, 39, 44, 0.72) !important;
-  border: 1px solid rgba(161, 161, 166, 0.22) !important;
+  border-radius: 16px !important;
+  padding: 14px 20px !important;
+  min-height: 3.2em !important;
+  background-color: rgba(36, 39, 44, 0.88) !important;
+  border: 1px solid rgba(228, 226, 225, 0.12) !important;
   color: #F5F5F7 !important;
   box-shadow: none !important;
   -st-shadow: none !important;
@@ -50,9 +50,8 @@
 .login-dialog-user-list-item:focus,
 .login-dialog-user-list-item:hover {
   color: #F5F5F7 !important;
-  background-color: rgba(61, 245, 154, 0.14) !important;
+  background-color: rgba(36, 39, 44, 0.95) !important;
   border-color: transparent !important;
-  /* replace stock #ef8661 coral ring */
   box-shadow: inset 0 0 0 2px #3DF59A !important;
   -st-shadow: none !important;
 }
@@ -62,46 +61,47 @@
   border-color: #3DF59A !important;
 }
 
-.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:logged-in .user-icon StIcon,
-.login-dialog-user-list-item:logged-in .user-icon StIcon {
-  background-color: rgba(61, 245, 154, 0.25) !important;
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:logged-in .user-icon StIcon {
+  background-color: rgba(61, 245, 154, 0.22) !important;
 }
 
 .login-dialog-user-list-item .user-widget-label,
 .login-dialog-user-list-item StLabel {
   color: #F5F5F7 !important;
   font-weight: 600 !important;
+  font-size: 12pt !important;
   text-shadow: none !important;
 }
 
 .login-dialog-button {
-  background-color: rgba(36, 39, 44, 0.88) !important;
+  background-color: rgba(36, 39, 44, 0.9) !important;
   color: #E4E2E1 !important;
-  border: 1px solid rgba(161, 161, 166, 0.28) !important;
-  border-radius: 12px !important;
-  padding: 10px 18px !important;
+  border: 1px solid rgba(228, 226, 225, 0.14) !important;
+  border-radius: 14px !important;
+  padding: 12px 20px !important;
   box-shadow: none !important;
   -st-shadow: none !important;
 }
 
 .login-dialog-button:hover,
 .login-dialog-button:focus {
-  background-color: rgba(61, 245, 154, 0.14) !important;
+  background-color: rgba(61, 245, 154, 0.12) !important;
   color: #3DF59A !important;
-  border-color: #3DF59A !important;
+  border-color: rgba(61, 245, 154, 0.55) !important;
 }
 
 .login-dialog-prompt-entry {
-  background-color: rgba(36, 39, 44, 0.92) !important;
+  background-color: rgba(36, 39, 44, 0.95) !important;
   color: #F5F5F7 !important;
-  border: 1px solid rgba(161, 161, 166, 0.35) !important;
+  border: 1px solid rgba(228, 226, 225, 0.16) !important;
   border-radius: 12px !important;
   caret-color: #3DF59A !important;
-  selection-background-color: rgba(61, 245, 154, 0.35) !important;
+  selection-background-color: rgba(61, 245, 154, 0.32) !important;
   box-shadow: none !important;
+  padding: 10px 14px !important;
 }
 
-/* Collapse JS-pinned bottom logo-bin — brand is stage PNG only */
+/* Collapse bottom logo-bin — lockup is stage PNG only */
 .login-dialog-logo-bin,
 .login-dialog .login-dialog-logo-bin {
   margin: 0 !important;
@@ -134,20 +134,29 @@
   background: none !important;
 }
 
-/* Banner: quiet product line, not Ubuntu chrome */
+/* Banner: optional product line — keep quiet (wordmark is on stage) */
 .login-dialog-banner,
 .login-dialog-banner-label {
-  color: rgba(228, 226, 225, 0.55) !important;
-  font-weight: 500 !important;
-  font-size: 11pt !important;
-  text-shadow: none !important;
+  color: rgba(228, 226, 225, 0.0) !important;
+  font-size: 1px !important;
+  min-height: 0 !important;
+  height: 0 !important;
+  opacity: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
 }
 
+/* Secondary: "Not listed?" — mute, don't compete with brand */
 .login-dialog-not-listed-label,
-.login-dialog-not-listed-button {
-  color: rgba(228, 226, 225, 0.45) !important;
+.login-dialog-not-listed-button,
+.login-dialog-not-listed-button StLabel {
+  color: rgba(134, 134, 139, 0.75) !important;
   font-size: 10pt !important;
+  font-weight: 400 !important;
   text-shadow: none !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
 }
 
 .login-dialog-not-listed-button:hover,
@@ -155,7 +164,14 @@
   color: #3DF59A !important;
 }
 
-/* Clock / panel on greeter — tabular Latin metrics */
+/* Greeter top bar: charcoal, no Ubuntu personality */
+#panel {
+  background-color: rgba(12, 11, 10, 0.96) !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+  height: 28px !important;
+}
+
 .login-dialog-clock,
 .unlock-dialog-clock,
 #panel .clock-display,
@@ -163,19 +179,13 @@
 #panel .panel-button.clock-display,
 #panel .panel-button .clock-display,
 #panel .clock-display StLabel,
-#panel .clock StLabel,
-#panel .panel-button.clock-display StLabel {
+#panel .clock StLabel {
   font-family: "DejaVu Sans Mono", "Cantarell", "DejaVu Sans", sans-serif !important;
   font-feature-settings: "tnum" 1, "liga" 0 !important;
   letter-spacing: 0 !important;
   font-variant-numeric: tabular-nums !important;
-  font-weight: 600 !important;
+  font-weight: 500 !important;
   text-shadow: none !important;
-  color: #E4E2E1 !important;
-}
-
-#panel {
-  background-color: rgba(12, 11, 10, 0.92) !important;
-  box-shadow: none !important;
-  -st-shadow: none !important;
+  color: rgba(228, 226, 225, 0.75) !important;
+  font-size: 10.5pt !important;
 }

@@ -116,28 +116,71 @@ def high_quality_mark(master: Path, size: int) -> Image.Image:
     return luminance_to_mint(sq)
 
 
-def bake_stage(logo: Image.Image, height: int, logo_size: int = 220) -> Image.Image:
-    """Full-height transparent stage; logo in upper third (above user list)."""
+def _load_wordmark_font(size: int):
+    """Prefer clean sans for product wordmark; fall back silently."""
+    from PIL import ImageFont
+
+    candidates = [
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/Library/Fonts/Arial Bold.ttf",
+    ]
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size=size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def bake_stage(logo: Image.Image, height: int, logo_size: int = 200) -> Image.Image:
+    """Full-height stage: mark + wordmark lockup above the user list zone.
+
+    Product hierarchy (not floating icon alone):
+      [ soft mint mark ]
+      AgentOS X
+    Placed in upper-mid so GNOME user list sits cleanly below.
+    """
+    from PIL import ImageDraw
+
     logo_r = logo.resize((logo_size, logo_size), Image.Resampling.LANCZOS)
-    # subtle outer glow for premium separation on #0C0B0A canvas
-    stage_w = logo_size + 80
+    stage_w = max(logo_size + 120, 420)
     stage = Image.new("RGBA", (stage_w, height), (0, 0, 0, 0))
-    y = max(72, int(height * 0.26) - logo_size // 2)
-    y = min(y, max(96, height // 2 - logo_size - 100))
+    # Optical center of brand block sits ~28–32% of viewport height
+    y = max(64, int(height * 0.24) - logo_size // 2)
+    y = min(y, max(80, height // 2 - logo_size - 160))
     x = (stage_w - logo_size) // 2
-    # soft glow under mark (mint, low alpha)
+    # soft glow
     glow = logo_r.copy()
     gp = glow.load()
     for j in range(logo_size):
         for i in range(logo_size):
             r, g, b, a = gp[i, j]
             if a > 0:
-                gp[i, j] = (MINT[0], MINT[1], MINT[2], min(255, int(a * 0.18)))
-    # blur-ish expand via down/up
-    small = glow.resize((logo_size // 4, logo_size // 4), Image.Resampling.LANCZOS)
-    glow = small.resize((logo_size + 24, logo_size + 24), Image.Resampling.LANCZOS)
-    stage.paste(glow, (x - 12, y - 12), glow)
+                gp[i, j] = (MINT[0], MINT[1], MINT[2], min(255, int(a * 0.16)))
+    small = glow.resize((max(1, logo_size // 4), max(1, logo_size // 4)), Image.Resampling.LANCZOS)
+    glow = small.resize((logo_size + 28, logo_size + 28), Image.Resampling.LANCZOS)
+    stage.paste(glow, (x - 14, y - 14), glow)
     stage.paste(logo_r, (x, y), logo_r)
+
+    # Wordmark under mark — product, not Ubuntu greeter debris
+    draw = ImageDraw.Draw(stage)
+    font_size = max(22, int(logo_size * 0.18))
+    font = _load_wordmark_font(font_size)
+    text = "AgentOS X"
+    # textbbox preferred
+    try:
+        bbox = draw.textbbox((0, 0), text, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    except Exception:
+        tw, th = draw.textsize(text, font=font)
+    tx = (stage_w - tw) // 2
+    ty = y + logo_size + max(18, int(logo_size * 0.12))
+    # soft shadow then white/near-white wordmark
+    draw.text((tx + 1, ty + 1), text, font=font, fill=(0, 0, 0, 90))
+    draw.text((tx, ty), text, font=font, fill=(245, 245, 247, 255))
     return stage
 
 
@@ -177,7 +220,7 @@ def main() -> int:
     high_quality_mark(master, 160).save(out / "mark-greeter-opaque-160.png", optimize=True)
 
     for h in (1080, 1200, 1440, 2160):
-        stage = bake_stage(mint512, h, logo_size=220)
+        stage = bake_stage(mint512, h, logo_size=200)
         p = out / f"mark-greeter-stage-{h}.png"
         stage.save(p, optimize=True)
         ratio, soft, mint_n = soft_ratio(stage)

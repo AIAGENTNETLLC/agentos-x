@@ -118,18 +118,19 @@ gtk-theme='Yaru-dark'
 icon-theme='Yaru'
 font-name='Cantarell 11'
 
-# Slightly lifted charcoal so white greeter logo + user list stay readable
+# Brand canvas (COLOR_SYSTEM canvas-near-black)
 [org/gnome/desktop/background]
 picture-options='none'
-primary-color='#141416'
-secondary-color='#141416'
+primary-color='#0C0B0A'
+secondary-color='#0C0B0A'
 color-shading-type='solid'
 
 [org/gnome/login-screen]
 logo='/usr/share/agentos-x/desktop-base/brand/mark-greeter-256.png'
 disable-user-list=false
-banner-message-enable=true
-banner-message-text='AgentOS X'
+# Wordmark is baked into stage lockup — banner off to avoid double title clutter
+banner-message-enable=false
+banner-message-text=''
 # Always show account list (avoid empty black shell after logout)
 disable-restart-buttons=false
 EOF
