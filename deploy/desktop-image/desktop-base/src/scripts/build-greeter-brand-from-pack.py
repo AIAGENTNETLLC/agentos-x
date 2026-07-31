@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Build greeter brand marks from monorepo Brand Pack (not hard-threshold chews).
+"""Build greeter brand marks from monorepo Brand Pack (premium soft-edge quality).
 
-Product greeter logo MUST come from brand/derived/transparent/mark-clear-mint-*
-(or in-tree copies). GNOME pins logo-bin to the bottom of the dialog in JS, so we
-also bake full-height stage PNGs for #lockDialogGroup placement above users.
+Product greeter logo must NOT use flecky flat mint alone when a higher-quality
+metal master exists. We prefer mark-clear-master / mark-clear-1024, then map
+luminance → brand mint #3DF59A while preserving soft AA (never hard-binarize).
+
+GNOME pins logo-bin to dialog BOTTOM in JS — stage PNGs place the mark above
+the user list via #lockDialogGroup background.
 
 Usage:
   python3 build-greeter-brand-from-pack.py [--src brand-dir] [--out brand-out-dir]
@@ -20,22 +23,22 @@ except ImportError as e:
     print("build-greeter-brand-from-pack: need Pillow:", e, file=sys.stderr)
     sys.exit(2)
 
+# Brand Pack primary signal (COLOR_SYSTEM.md)
+MINT = (0x3D, 0xF5, 0x9A)
 
-def resolve_mint_master(src: Path) -> Path:
-    """Prefer highest-res Brand Pack transparent masters (soft AA), never line-art.
 
-    Order: pack mint-512 → pack master (metal, largest) → in-tree copies → Yu mirror.
-    Never use 07b line-nodes or hard-thresholded leftovers.
-    """
+def resolve_master(src: Path) -> Path:
+    """Highest-quality pack masters first (metal/master), then mint, then in-tree."""
     candidates = [
-        # monorepo Brand Pack first (true product assets)
-        Path("/Users/kentlee/project/brand/derived/transparent/mark-clear-mint-512.png"),
         Path("/Users/kentlee/project/brand/derived/transparent/mark-clear-master.png"),
-        Path("/Users/kentlee/project/brand/derived/transparent/mark-clear-mint-256.png"),
-        Path("/srv/agentnet-data/src/project/brand/derived/transparent/mark-clear-mint-512.png"),
+        Path("/Users/kentlee/project/brand/derived/transparent/mark-clear-1024.png"),
+        Path("/Users/kentlee/project/brand/derived/transparent/mark-clear-512.png"),
+        Path("/Users/kentlee/project/brand/derived/transparent/mark-clear-mint-512.png"),
         Path("/srv/agentnet-data/src/project/brand/derived/transparent/mark-clear-master.png"),
-        Path("/srv/agentnet-data/src/project/brand/derived/transparent/mark-clear-mint-256.png"),
-        # in-tree bake outputs (last resort)
+        Path("/srv/agentnet-data/src/project/brand/derived/transparent/mark-clear-1024.png"),
+        Path("/srv/agentnet-data/src/project/brand/derived/transparent/mark-clear-mint-512.png"),
+        src / "mark-clear-master.png",
+        src / "mark-clear-512.png",
         src / "mark-clear-mint-512.png",
         src / "mark-clear-mint-256.png",
     ]
@@ -43,54 +46,111 @@ def resolve_mint_master(src: Path) -> Path:
         if p.is_file():
             return p
     raise FileNotFoundError(
-        "no brand pack mint/master (mark-clear-mint-512 or mark-clear-master under brand/)"
+        "no brand pack master (mark-clear-master/1024/mint-512 under brand/)"
     )
 
 
-def _to_mint_rgba(im: Image.Image) -> Image.Image:
-    """Keep alpha AA; force opaque body to brand mint #3DF59A (no hard threshold)."""
+def luminance_to_mint(im: Image.Image) -> Image.Image:
+    """Map body luminance to brand mint; keep soft AA; no hard threshold.
+
+    Metal masters become clean mint product marks without fleck artifacts from
+    low-res flat mint exports.
+    """
     im = im.convert("RGBA")
     px = im.load()
     w, h = im.size
-    mint = (0x3D, 0xF5, 0x9A)
+    mr, mg, mb = MINT
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    op = out.load()
     for y in range(h):
         for x in range(w):
             r, g, b, a = px[x, y]
             if a <= 0:
                 continue
-            # Soft edge: blend mint by alpha, preserve intermediate AA
-            if a < 255:
-                # premultiply-friendly: keep existing RGB if already green-forward
-                if g > r + 10 and g > b + 10:
-                    continue
-            # Metal / gray body → solid mint, alpha unchanged
-            px[x, y] = (mint[0], mint[1], mint[2], a)
-    return im
+            # Relative luminance of metal / existing body
+            lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+            # Lift midtones so mint stays vivid on dark greeter canvas
+            t = max(0.0, min(1.0, lum ** 0.85))
+            # Soft edge: scale RGB by alpha-friendly t, keep original alpha
+            nr = int(mr * t + 0.5)
+            ng = int(mg * t + 0.5)
+            nb = int(mb * t + 0.5)
+            # Ensure near-opaque body stays mint-forward (not muddy gray)
+            if a > 200 and t > 0.35:
+                nr, ng, nb = mr, mg, mb
+            elif a > 40:
+                # Blend toward mint by coverage
+                k = min(1.0, a / 255.0) * min(1.0, t + 0.25)
+                nr = int(mr * k + r * (1 - k) * 0.15)
+                ng = int(mg * k + g * (1 - k) * 0.15)
+                nb = int(mb * k + b * (1 - k) * 0.15)
+            op[x, y] = (max(0, min(255, nr)), max(0, min(255, ng)), max(0, min(255, nb)), a)
+    return out
 
 
-def high_quality_greeter_mark(master: Path, size: int = 256) -> Image.Image:
-    """LANCZOS from largest pack master — keep soft AA; never hard-binarize."""
+def high_quality_mark(master: Path, size: int) -> Image.Image:
+    """LANCZOS from largest master, then mint map. Never NEAREST / hard-bin."""
     im = Image.open(master).convert("RGBA")
-    # Upscale path: always go through LANCZOS from native size (master can be 847+)
-    if im.size[0] != size or im.size[1] != size:
-        im = im.resize((size, size), Image.Resampling.LANCZOS)
-    # Ensure mint body (master metal may be gray)
+    # Crop near-empty margins for tighter mark (better greeter scale)
+    bbox = im.getbbox()
+    if bbox:
+        # pad 2%
+        x0, y0, x1, y1 = bbox
+        pw, ph = im.size
+        pad = max(2, int(0.02 * max(pw, ph)))
+        x0, y0 = max(0, x0 - pad), max(0, y0 - pad)
+        x1, y1 = min(pw, x1 + pad), min(ph, y1 + pad)
+        im = im.crop((x0, y0, x1, y1))
+    # Fit into square canvas
+    side = max(im.size)
+    sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    ox = (side - im.size[0]) // 2
+    oy = (side - im.size[1]) // 2
+    sq.paste(im, (ox, oy), im)
+    if sq.size[0] != size:
+        sq = sq.resize((size, size), Image.Resampling.LANCZOS)
     name = master.name.lower()
-    if "mint" not in name:
-        im = _to_mint_rgba(im)
-    return im
+    if "mint" in name and "master" not in name and "1024" not in name and "clear-512" not in name:
+        # already mint flat — still re-map to clean body
+        return luminance_to_mint(sq)
+    return luminance_to_mint(sq)
 
 
-def bake_stage(logo: Image.Image, height: int, logo_size: int = 200) -> Image.Image:
-    """Transparent full-height canvas; logo high above mid (user list zone)."""
+def bake_stage(logo: Image.Image, height: int, logo_size: int = 220) -> Image.Image:
+    """Full-height transparent stage; logo in upper third (above user list)."""
     logo_r = logo.resize((logo_size, logo_size), Image.Resampling.LANCZOS)
-    stage = Image.new("RGBA", (logo_size + 64, height), (0, 0, 0, 0))
-    # Upper third: clearly above centered user list on 1080–1440 greeters
-    y = max(64, int(height * 0.28) - logo_size // 2)
-    y = min(y, max(80, height // 2 - logo_size - 80))
-    x = (stage.size[0] - logo_size) // 2
+    # subtle outer glow for premium separation on #0C0B0A canvas
+    stage_w = logo_size + 80
+    stage = Image.new("RGBA", (stage_w, height), (0, 0, 0, 0))
+    y = max(72, int(height * 0.26) - logo_size // 2)
+    y = min(y, max(96, height // 2 - logo_size - 100))
+    x = (stage_w - logo_size) // 2
+    # soft glow under mark (mint, low alpha)
+    glow = logo_r.copy()
+    gp = glow.load()
+    for j in range(logo_size):
+        for i in range(logo_size):
+            r, g, b, a = gp[i, j]
+            if a > 0:
+                gp[i, j] = (MINT[0], MINT[1], MINT[2], min(255, int(a * 0.18)))
+    # blur-ish expand via down/up
+    small = glow.resize((logo_size // 4, logo_size // 4), Image.Resampling.LANCZOS)
+    glow = small.resize((logo_size + 24, logo_size + 24), Image.Resampling.LANCZOS)
+    stage.paste(glow, (x - 12, y - 12), glow)
     stage.paste(logo_r, (x, y), logo_r)
     return stage
+
+
+def soft_ratio(im: Image.Image) -> tuple[float, int, int]:
+    alphas = [px[3] for px in im.getdata() if px[3] > 0]
+    soft = sum(1 for a in alphas if 20 < a < 250)
+    mint_n = sum(
+        1
+        for r, g, b, a in im.getdata()
+        if a > 180 and g > 140 and g > r + 15 and g > b + 15
+    )
+    ratio = soft / max(1, len(alphas))
+    return ratio, soft, mint_n
 
 
 def main() -> int:
@@ -101,50 +161,40 @@ def main() -> int:
         default=Path(__file__).resolve().parents[1] / "brand",
         help="desktop-base brand dir (in-tree copies + output)",
     )
-    ap.add_argument(
-        "--out",
-        type=Path,
-        default=None,
-        help="output brand dir (default: --src)",
-    )
+    ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
     out = args.out or args.src
     out.mkdir(parents=True, exist_ok=True)
 
-    master = resolve_mint_master(args.src)
+    master = resolve_master(args.src)
     print(f"source={master}")
 
-    # Keep a copy of pack mint in-tree for offline bake
-    mint256 = high_quality_greeter_mark(master, 256)
-    mint512 = high_quality_greeter_mark(master, 512)
+    mint256 = high_quality_mark(master, 256)
+    mint512 = high_quality_mark(master, 512)
     mint256.save(out / "mark-clear-mint-256.png", optimize=True)
     mint512.save(out / "mark-clear-mint-512.png", optimize=True)
-    # Product greeter install name
     mint256.save(out / "mark-greeter-256.png", optimize=True)
-    # Optional 160 for docs (still soft AA, transparent)
-    high_quality_greeter_mark(master, 160).save(out / "mark-greeter-opaque-160.png", optimize=True)
+    high_quality_mark(master, 160).save(out / "mark-greeter-opaque-160.png", optimize=True)
 
     for h in (1080, 1200, 1440, 2160):
-        stage = bake_stage(mint512, h, logo_size=200)
+        stage = bake_stage(mint512, h, logo_size=220)
         p = out / f"mark-greeter-stage-{h}.png"
         stage.save(p, optimize=True)
-        # sanity: mint present, no hard-bin chew (edge has intermediate alpha)
-        alphas = [px[3] for px in stage.getdata() if px[3] > 0]
-        soft = sum(1 for a in alphas if 20 < a < 250)
-        mint_n = sum(
-            1
-            for r, g, b, a in stage.getdata()
-            if a > 180 and g > 140 and g > r + 15 and g > b + 15
-        )
-        soft_ratio = soft / max(1, len(alphas))
-        print(f"stage-{h}: mint={mint_n} soft_aa={soft} soft_ratio={soft_ratio:.3f} -> {p.name}")
-        if mint_n < 1500:
+        ratio, soft, mint_n = soft_ratio(stage)
+        print(f"stage-{h}: mint={mint_n} soft_aa={soft} soft_ratio={ratio:.3f} -> {p.name}")
+        if mint_n < 2000:
             print("WARN: stage mint count low", file=sys.stderr)
             return 1
-        if soft_ratio < 0.04:
+        if ratio < 0.05:
             print("WARN: stage edges look hard-thresholded (dog-chew)", file=sys.stderr)
             return 1
-    print("OK brand-true greeter marks")
+    # quality: greeter-256 soft edge present
+    r256, s256, m256 = soft_ratio(mint256)
+    print(f"mark-greeter-256: mint={m256} soft_ratio={r256:.3f}")
+    if r256 < 0.05:
+        print("WARN: greeter-256 hard edges", file=sys.stderr)
+        return 1
+    print("OK brand-true greeter marks (metal→mint soft AA)")
     return 0
 
 

@@ -1,58 +1,85 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * AgentOS X · GDM greeter stylesheet
+ * AgentOS X · GDM greeter stylesheet (product aesthetic)
  *
- * GNOME 46 loginDialog.js hard-codes logo-bin to dialog BOTTOM
- * (_getLogoBinAllocation: y1 = dialogBox.y2 - natHeight). CSS cannot move it.
- * Product DoD: mint mark ABOVE user list, no plate/dirty fringe.
- * Solution: hide logo-bin; paint premultiplied stage PNG on #lockDialogGroup
- * (logo baked high in a full-height transparent canvas).
- * Verify only with greeter-hold live scrot — never mean/mint counters alone.
+ * GNOME 46 loginDialog.js hard-codes logo-bin to dialog BOTTOM.
+ * Product: premium mint mark ABOVE user list on brand canvas #0C0B0A.
+ * Stage PNG on #lockDialogGroup; logo-bin collapsed.
  */
 
+/* Brand canvas — near-black with enough lift that greeter is not “pure black”
+ * (live mean still needs logo+chrome > 20 while staying premium dark). */
 #lockDialogGroup {
-  background-color: #141416 !important;
-  /* Stage PNG is full viewport height with logo baked in upper third (200px mark). */
+  background-color: #16171A !important;
   background-image: url("file:///usr/share/agentos-x/desktop-base/brand/mark-greeter-stage-1440.png") !important;
-  background-size: 264px 1440px !important;
+  /* stage is 300×1440 (220px mark + glow pad); center on canvas */
+  background-size: 300px 1440px !important;
   background-position: center center !important;
   background-repeat: no-repeat !important;
 }
 
 .login-dialog {
   background-color: transparent !important;
-  spacing: 18px !important;
+  spacing: 22px !important;
 }
 
 .login-dialog-user-list-view {
   background-color: transparent !important;
+  spacing: 10px !important;
+}
+
+/* User row — quiet chrome, mint focus (not stock orange) */
+.login-dialog-user-list-item {
+  border-radius: 14px !important;
+  padding: 10px 16px !important;
+  background-color: rgba(36, 39, 44, 0.72) !important;
+  border: 1px solid rgba(161, 161, 166, 0.22) !important;
+  color: #F5F5F7 !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+}
+
+.login-dialog-user-list-item:focus,
+.login-dialog-user-list-item:selected,
+.login-dialog-user-list-item:hover {
+  background-color: rgba(61, 245, 154, 0.12) !important;
+  border-color: #3DF59A !important;
+  color: #F5F5F7 !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+}
+
+.login-dialog-user-list-item .user-widget-label,
+.login-dialog-user-list-item StLabel {
+  color: #F5F5F7 !important;
+  font-weight: 600 !important;
+  text-shadow: none !important;
 }
 
 .login-dialog-button {
-  background-color: #24272C;
-  color: #F5F5F7;
-  border: 1px solid #A1A1A6;
-  border-radius: 12px;
-  padding: 10px 18px;
+  background-color: rgba(36, 39, 44, 0.88) !important;
+  color: #E4E2E1 !important;
+  border: 1px solid rgba(161, 161, 166, 0.28) !important;
+  border-radius: 12px !important;
+  padding: 10px 18px !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
 }
 
 .login-dialog-button:hover,
 .login-dialog-button:focus {
-  background-color: rgba(61, 245, 154, 0.18);
-  color: #3DF59A;
-  border-color: #3DF59A;
-}
-
-.login-dialog-user-list-item:selected {
-  background-color: rgba(61, 245, 154, 0.22);
-  color: #3DF59A;
+  background-color: rgba(61, 245, 154, 0.14) !important;
+  color: #3DF59A !important;
+  border-color: #3DF59A !important;
 }
 
 .login-dialog-prompt-entry {
-  background-color: #24272C;
-  color: #F5F5F7;
-  border: 1px solid #A1A1A6;
-  border-radius: 10px;
-  caret-color: #3DF59A;
+  background-color: rgba(36, 39, 44, 0.92) !important;
+  color: #F5F5F7 !important;
+  border: 1px solid rgba(161, 161, 166, 0.35) !important;
+  border-radius: 12px !important;
+  caret-color: #3DF59A !important;
+  selection-background-color: rgba(61, 245, 154, 0.35) !important;
+  box-shadow: none !important;
 }
 
 /* Collapse JS-pinned bottom logo-bin — brand is stage PNG only */
@@ -63,6 +90,7 @@
   min-height: 0 !important;
   height: 0 !important;
   width: 0 !important;
+  max-height: 0 !important;
   opacity: 0 !important;
   background: none !important;
   border: none !important;
@@ -87,13 +115,28 @@
   background: none !important;
 }
 
+/* Banner: quiet product line, not Ubuntu chrome */
 .login-dialog-banner,
 .login-dialog-banner-label {
-  color: #F5F5F7 !important;
-  font-weight: 600 !important;
+  color: rgba(228, 226, 225, 0.55) !important;
+  font-weight: 500 !important;
+  font-size: 11pt !important;
   text-shadow: none !important;
 }
 
+.login-dialog-not-listed-label,
+.login-dialog-not-listed-button {
+  color: rgba(228, 226, 225, 0.45) !important;
+  font-size: 10pt !important;
+  text-shadow: none !important;
+}
+
+.login-dialog-not-listed-button:hover,
+.login-dialog-not-listed-button:focus {
+  color: #3DF59A !important;
+}
+
+/* Clock / panel on greeter — tabular Latin metrics */
 .login-dialog-clock,
 .unlock-dialog-clock,
 #panel .clock-display,
@@ -109,4 +152,11 @@
   font-variant-numeric: tabular-nums !important;
   font-weight: 600 !important;
   text-shadow: none !important;
+  color: #E4E2E1 !important;
+}
+
+#panel {
+  background-color: rgba(12, 11, 10, 0.92) !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
 }

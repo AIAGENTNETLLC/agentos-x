@@ -1,59 +1,57 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * AgentOS X · session shell stylesheet (mode: AgentOS/gnome-shell.css)
+ * AgentOS X · session shell stylesheet (product aesthetic)
  *
- * Loaded by GNOME_SHELL_SESSION_MODE=agentos. Also injected into
- * /usr/share/gnome-shell/gnome-shell-theme.gresource (live session map).
- *
- * Volume/brightness: St.Slider paints via -barlevel-* on the actor tree;
- * selectors must reach those nodes (quick-slider descendants), not only
- * the outer .slider class — otherwise travel fill stays invisible.
+ * Mode: AgentOS/gnome-shell.css + inject into live-mapped
+ * /usr/share/gnome-shell/gnome-shell-theme.gresource
  */
 
-/* Latin-first: CJK-first stage fonts make panel clock "06 : 40" (wide colon metrics). */
 stage {
-  font-family: "DejaVu Sans Mono", "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif;
+  font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif;
 }
 
-/* Panel clock: kill CJK stage font inheritance that widens ":" into " : " */
+#panel {
+  background-color: rgba(12, 11, 10, 0.94) !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+}
+
 #panel .clock-display,
 #panel .clock,
 #panel .panel-button.clock-display,
 #panel .panel-button .clock-display,
 #panel .clock-display StLabel,
-#panel .clock StLabel,
-#panel .panel-button.clock-display StLabel {
+#panel .clock StLabel {
   font-family: "DejaVu Sans Mono", "Cantarell", "DejaVu Sans", sans-serif !important;
   font-feature-settings: "tnum" 1, "liga" 0 !important;
   letter-spacing: 0 !important;
   font-variant-numeric: tabular-nums !important;
   font-weight: 600 !important;
   text-shadow: none !important;
+  color: #E4E2E1 !important;
 }
 
-#panel {
-  background-color: rgba(20, 20, 22, 0.92) !important;
-}
-
-/* ---- Quick settings chrome ---- */
+/* ---- Quick settings: dark glass + mint signal ---- */
 .quick-settings {
-  border-radius: 18px !important;
-  padding: 12px !important;
-  background-color: rgba(24, 24, 28, 0.98) !important;
-  border: 1px solid rgba(161, 161, 166, 0.22) !important;
+  border-radius: 20px !important;
+  padding: 14px !important;
+  background-color: rgba(18, 18, 20, 0.97) !important;
+  border: 1px solid rgba(228, 226, 225, 0.10) !important;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45) !important;
 }
 
 .quick-toggle {
   border-radius: 14px !important;
-  min-height: 3em !important;
-  background-color: rgba(20, 20, 22, 0.95) !important;
-  border: 1px solid rgba(161, 161, 166, 0.2) !important;
+  min-height: 3.1em !important;
+  background-color: rgba(36, 39, 44, 0.92) !important;
+  border: 1px solid rgba(161, 161, 166, 0.18) !important;
   color: #F5F5F7 !important;
+  box-shadow: none !important;
 }
 
 .quick-toggle:checked,
 .quick-toggle:checked:hover {
-  background-color: rgba(61, 245, 154, 0.22) !important;
-  border-color: #3DF59A !important;
+  background-color: rgba(61, 245, 154, 0.16) !important;
+  border-color: rgba(61, 245, 154, 0.65) !important;
   color: #3DF59A !important;
 }
 
@@ -71,26 +69,23 @@ stage {
   color: #F5F5F7 !important;
 }
 
-/* ---- Volume / brightness travel (must be obvious left↔right) ----
- * Yu live proof: barlevel props only hit when applied to .quick-slider *
- * descendants; outer .slider alone left the trough empty at 90% volume.
- */
+/* ---- Volume / brightness: clear mint travel (not mute-only) ---- */
 .quick-slider,
 .quick-settings-slider {
-  min-height: 3.4em !important;
-  padding: 12px 16px !important;
+  min-height: 3.2em !important;
+  padding: 12px 14px !important;
   border-radius: 16px !important;
-  background-color: rgba(20, 20, 22, 0.98) !important;
-  border: 1px solid rgba(61, 245, 154, 0.35) !important;
+  background-color: rgba(36, 39, 44, 0.95) !important;
+  border: 1px solid rgba(61, 245, 154, 0.22) !important;
   spacing: 12px !important;
 }
 
 .quick-slider StIcon {
-  icon-size: 20px !important;
-  color: #E8E8ED !important;
+  icon-size: 18px !important;
+  color: #E4E2E1 !important;
 }
 
-/* St.Slider paint nodes (actor + children) */
+/* St.Slider barlevel paint nodes — must hit descendants */
 .slider,
 .quick-slider .slider,
 .quick-slider *,
@@ -99,68 +94,69 @@ stage {
 .quick-toggle-menu .slider,
 .slider-bin,
 .slider-bin * {
-  -barlevel-height: 16px !important;
-  -barlevel-background-color: #6a6a72 !important;
+  -barlevel-height: 10px !important;
+  -barlevel-background-color: rgba(120, 120, 128, 0.55) !important;
   -barlevel-border-width: 0 !important;
   -barlevel-border-color: transparent !important;
   -barlevel-active-background-color: #3DF59A !important;
   -barlevel-active-border-color: transparent !important;
   -barlevel-overdrive-color: #5CFFB0 !important;
-  -slider-handle-radius: 12px !important;
-  -slider-handle-border-width: 2px !important;
-  -slider-handle-border-color: #0C0B0A !important;
+  -slider-handle-radius: 9px !important;
+  -slider-handle-border-width: 0 !important;
+  -slider-handle-border-color: transparent !important;
   color: #FFFFFF !important;
 }
 
 .slider,
 .quick-slider .slider {
-  height: 2.2em !important;
-  min-height: 2.2em !important;
+  height: 1.9em !important;
+  min-height: 1.9em !important;
 }
 
 .quick-slider:hover .slider,
 .quick-slider:hover *,
 .slider:hover {
   -barlevel-active-background-color: #5CFFB0 !important;
-  -barlevel-background-color: #7a7a82 !important;
+  -barlevel-background-color: rgba(140, 140, 148, 0.6) !important;
 }
 
 .level-bar,
 .slider .level-bar {
-  -barlevel-height: 16px !important;
-  -barlevel-background-color: #6a6a72 !important;
+  -barlevel-height: 10px !important;
+  -barlevel-background-color: rgba(120, 120, 128, 0.55) !important;
   -barlevel-active-background-color: #3DF59A !important;
 }
 
 .slider-handle,
 .slider .handle {
   background-color: #FFFFFF !important;
-  border: 2px solid #3DF59A !important;
+  border: none !important;
   border-radius: 999px !important;
-  width: 22px !important;
-  height: 22px !important;
-  min-width: 22px !important;
-  min-height: 22px !important;
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px !important;
+  min-height: 18px !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45) !important;
 }
 
 .quick-toggle-menu {
-  border-radius: 14px !important;
-  background-color: #24272C !important;
-  border: 1px solid rgba(161, 161, 166, 0.28) !important;
-  padding: 8px !important;
+  border-radius: 16px !important;
+  background-color: rgba(24, 24, 28, 0.98) !important;
+  border: 1px solid rgba(228, 226, 225, 0.10) !important;
+  padding: 10px !important;
 }
 
 .quick-settings .button,
 .quick-toggle-menu .button {
   border-radius: 12px !important;
-  min-height: 2.6em !important;
+  min-height: 2.5em !important;
   padding: 8px 14px !important;
-  background-color: rgba(20, 20, 22, 0.92) !important;
+  background-color: rgba(36, 39, 44, 0.92) !important;
   color: #F5F5F7 !important;
-  border: 1px solid rgba(161, 161, 166, 0.2) !important;
+  border: 1px solid rgba(161, 161, 166, 0.16) !important;
 }
 
 .quick-settings .button:hover {
-  border-color: #3DF59A !important;
+  border-color: rgba(61, 245, 154, 0.55) !important;
   color: #3DF59A !important;
 }
