@@ -52,29 +52,89 @@ stage {
   box-shadow: none !important;
 }
 
-/* ----- L: Activities — visible quiet label (desktop must not look empty) ----- */
+/* ----- L: Activities / workspace indicator — intentional leading control -----
+ * Ubuntu/GNOME 46 often draws only tiny workspace-dots (~0.5em) → looks "empty".
+ * Force a quiet macOS-left-style hit target: soft pill + clearly visible dots.
+ * NEVER zero-width / opacity 0 (greeter-only hide must not leak here).
+ */
+#panelLeft {
+  spacing: 4px !important;
+  padding-left: 8px !important;
+}
+
 #panel #panelActivities,
+#panel .panel-button#panelActivities,
 #panel .panel-button.activities,
-#panel .panel-button .activities-label,
 #panelActivities {
   opacity: 1 !important;
-  color: rgba(245, 245, 247, 0.88) !important;
+  visibility: visible !important;
+  color: rgba(245, 245, 247, 0.92) !important;
+  font-weight: 600 !important;
+  font-size: 11pt !important;
+  width: auto !important;
+  min-width: 3.2em !important;
+  max-width: none !important;
+  height: auto !important;
+  padding: 3px 14px !important;
+  margin: 3px 6px 3px 4px !important;
+  border-radius: 999px !important;
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  background-gradient-direction: none !important;
+  box-shadow: none !important;
+  border: none !important;
+}
+
+#panel #panelActivities:hover,
+#panel .panel-button#panelActivities:hover,
+#panel .panel-button.activities:hover,
+#panel #panelActivities:overview,
+#panel .panel-button#panelActivities:overview,
+#panel .panel-button.activities:overview,
+#panel #panelActivities:active,
+#panel .panel-button#panelActivities:active,
+#panel #panelActivities:checked,
+#panel .panel-button#panelActivities:checked {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+  color: #F5F5F7 !important;
+  border-radius: 999px !important;
+}
+
+/* Text label path (if session still uses "Activities" / 活动 string) */
+#panel .panel-button .activities-label,
+#panel #panelActivities .activities-label,
+#panel .activities-label {
+  opacity: 1 !important;
+  color: rgba(245, 245, 247, 0.92) !important;
   font-weight: 600 !important;
   font-size: 11pt !important;
   width: auto !important;
   min-width: 0 !important;
-  max-width: none !important;
-  padding: 2px 12px !important;
-  margin: 2px 4px 2px 6px !important;
+  padding: 0 2px !important;
 }
 
-#panel #panelActivities:hover,
-#panel .panel-button.activities:hover,
-#panel #panelActivities:overview,
-#panel .panel-button.activities:overview {
-  background-color: rgba(255, 255, 255, 0.10) !important;
-  color: #F5F5F7 !important;
-  border-radius: 8px !important;
+/* Dot path (Ubuntu default) — readable leading chrome, not invisible pinpricks */
+#panel .panel-button#panelActivities StBoxLayout {
+  padding: 0 4px !important;
+  spacing: 7px !important;
+  min-width: 2.4em !important;
+}
+
+#panel .panel-button#panelActivities .workspace-dot,
+#panel #panelActivities .workspace-dot {
+  border-radius: 999px !important;
+  min-width: 8px !important;
+  min-height: 8px !important;
+  width: 8px !important;
+  height: 8px !important;
+  background-color: rgba(245, 245, 247, 0.92) !important;
+  border: none !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+}
+
+#panel:overview .panel-button#panelActivities .workspace-dot,
+#panel .panel-button#panelActivities:overview .workspace-dot {
+  background-color: #3DF59A !important;
 }
 
 /* App menu (if present) — same quiet type */
@@ -126,17 +186,19 @@ stage {
 
 /* ----- R: spaced status glyphs (macOS trailing), not random sticks ----- */
 #panelRight {
-  spacing: 4px !important;
-  padding-right: 12px !important;
+  spacing: 2px !important;
+  padding-right: 14px !important;
+  padding-left: 6px !important;
 }
 
 #panelRight .panel-button,
 #panelRight .aggregate-menu,
 #panelRight .panel-button.aggregate-menu {
-  -natural-hpadding: 7px !important;
-  padding: 2px 8px !important;
-  margin: 2px 1px !important;
-  border-radius: 8px !important;
+  -natural-hpadding: 8px !important;
+  -minimum-hpadding: 6px !important;
+  padding: 3px 9px !important;
+  margin: 3px 1px !important;
+  border-radius: 999px !important;
   background-color: transparent !important;
   background-gradient-direction: none !important;
   box-shadow: none !important;
@@ -144,20 +206,31 @@ stage {
   color: rgba(245, 245, 247, 0.92) !important;
 }
 
-#panelRight .panel-button:hover,
-#panelRight .panel-button:active,
-#panelRight .panel-button:checked,
-#panelRight .aggregate-menu:hover,
-#panelRight .aggregate-menu:checked {
-  background-color: rgba(255, 255, 255, 0.12) !important;
-  border-radius: 8px !important;
-}
-
+/* Soft group: when multiple status buttons, keep even icon weight */
 #panelRight .panel-button StIcon,
 #panelRight .aggregate-menu StIcon {
   icon-size: 16px !important;
-  color: rgba(245, 245, 247, 0.92) !important;
+  color: rgba(245, 245, 247, 0.94) !important;
   icon-shadow: none !important;
+}
+
+#panelRight .panel-button:hover,
+#panelRight .panel-button:active,
+#panelRight .panel-button:checked,
+#panelRight .panel-button:focus,
+#panelRight .aggregate-menu:hover,
+#panelRight .aggregate-menu:active,
+#panelRight .aggregate-menu:checked {
+  background-color: rgba(255, 255, 255, 0.12) !important;
+  border-radius: 999px !important;
+  color: #F5F5F7 !important;
+}
+
+#panelRight .panel-button:hover StIcon,
+#panelRight .panel-button:checked StIcon,
+#panelRight .aggregate-menu:hover StIcon,
+#panelRight .aggregate-menu:checked StIcon {
+  color: #F5F5F7 !important;
 }
 
 /* ========== Center popover: calendar + notifications (must be a finished card) ========== */
