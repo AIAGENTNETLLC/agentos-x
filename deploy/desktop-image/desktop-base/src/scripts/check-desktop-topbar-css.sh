@@ -50,13 +50,30 @@ grep -q 'barlevel-active-background-color: #3DF59A' "$CSS" || fail "volume mint 
 # libst may drop entire rule-lists if one selector is invalid — :has() must not
 # share a multi-selector block with the primary :checked mint rules.
 if awk '
-  /\{/ { if (buf ~ /:has\(/ && buf ~ /quick-toggle:checked/) { found=1 } buf="" }
-  { buf = buf $0 }
-  END { if (buf ~ /:has\(/ && buf ~ /quick-toggle:checked/) found=1; exit !found }
+  BEGIN { in_block=0; sel="" }
+  {
+    line=$0
+    # strip comments
+    gsub(/\/\*.*\*\//, "", line)
+    if (in_block) {
+      if (index(line, "}")) { in_block=0; sel=""; next }
+      next
+    }
+    sel = sel line
+    if (index(line, "{")) {
+      # selector list is everything before first {
+      split(sel, parts, "{")
+      head=parts[1]
+      if (head ~ /:has\(/ && head ~ /quick-toggle:checked/) { found=1 }
+      in_block=1
+      sel=""
+    }
+  }
+  END { exit found ? 0 : 1 }
 ' "$CSS"; then
   fail "QS :checked mint rules share a selector-list with :has() (libst can drop whole block)"
 fi
-pass "R panel + QS solid checked + continuous slider present"
+pass "R panel + QS solid checked + continuous slider + :has isolated"
 
 # Greeter file may still hide Activities — that's OK if scoped to greeter only;
 # session CSS must restore visibility after inject order issues.
