@@ -1759,7 +1759,7 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
     systemctl mask "$_snapu" 2>/dev/null || true
   done
   # wpa_supplicant：禁止 mask。NM 经 D-Bus 激活它；mask 会导致
-  # 「Couldn't initialize supplicant interface」→ Wi‑Fi 卡在 unavailable、无法扫描。
+  # mask 会导致 supplicant interface 初始化失败 → Wi-Fi 卡在 unavailable、无法扫描。
   # 不 enable 独立 multi-user wants 即可；保持 unit 可被 D-Bus 拉起。
   systemctl unmask wpa_supplicant.service 2>/dev/null || true
   systemctl disable wpa_supplicant.service 2>/dev/null || true
@@ -2125,7 +2125,7 @@ echo "=== [7] squashfs ==="
 for m in rootfs/dev/pts rootfs/dev rootfs/sys rootfs/proc rootfs/run; do
   sudo umount -lf "$WORK_DIR/$m" 2>/dev/null || true
 done
-if mount | grep -F "$WORK_DIR/rootfs" | grep -Eq ' (proc|sysfs|devtmpfs|devpts|tmpfs) '; then
+if mount 2>/dev/null | grep -F "$WORK_DIR/rootfs" | grep -E "proc|sysfs|devtmpfs|devpts|tmpfs" >/dev/null; then
   echo "ERR: [7] rootfs still has host binds after umount — refuse mksquashfs" >&2
   mount | grep -F "$WORK_DIR/rootfs" || true
   exit 1
@@ -2503,9 +2503,9 @@ check() {
 check "agentx" "$ROOTFS/usr/local/bin/agentx"
 # agentx-api binary REQUIRED (native LLM/IPC; HTML console still forbidden)
 if sudo test -x "$ROOTFS/usr/local/bin/agentx-api"; then
-  printf '  [OK]   agentx-api binary (service must be enabled for LLM/IPC)\n'
+  printf "  [OK]   agentx-api binary (service must be enabled for LLM/IPC)\n"
 else
-  printf '  [MISS] agentx-api binary absent — Desktop native UI (LLM config) will fail\n'
+  printf "  [MISS] agentx-api binary absent — Desktop native UI (LLM config) will fail\n"
   CHECK_OK=0
 fi
 check "agentos-agentx" "$ROOTFS/usr/local/bin/agentos-agentx"
@@ -2513,10 +2513,10 @@ check "AgentX.desktop" "$ROOTFS/usr/share/applications/net.agentnet.AgentX.deskt
 # 桌面禁止 web 套壳（DECISION 2026-07-23）：不装任何 HTML 页面
 if sudo test -d "$ROOTFS/usr/share/agentos-x/web" \
   && sudo test -n "$(ls -A "$ROOTFS/usr/share/agentos-x/web" 2>/dev/null)"; then
-  printf '  [MISS] /usr/share/agentos-x/web must be empty (禁止 web 套壳)\n'
+  printf "  [MISS] /usr/share/agentos-x/web must be empty (web shell forbidden)\n"
   CHECK_OK=0
 else
-  printf '  [OK]   no web pages in desktop (web console removed)\n'
+  printf "  [OK]   no web pages in desktop (web console removed)\n"
 fi
 check "productize" "$ROOTFS/usr/local/bin/agentos-desktop-productize"
 check "privileged-settings" "$ROOTFS/usr/local/lib/agentos-x/privileged-settings"
@@ -2551,7 +2551,7 @@ else
   CHECK_OK=0
 fi
 if sudo test -e "$WORK_DIR/iso/live/recovery.squashfs"; then
-  printf '  [MISS] iso/live/recovery.squashfs must NOT exist (live-boot stack poison)\n'
+  printf "  [MISS] iso/live/recovery.squashfs must NOT exist (live-boot stack poison)\n"
   CHECK_OK=0
 else
   printf '  [OK]   iso/live/ has no recovery.squashfs\n'
@@ -2561,12 +2561,12 @@ if sudo test -x "$ROOTFS/usr/sbin/iptables" || sudo test -x "$ROOTFS/sbin/iptabl
   || sudo chroot "$ROOTFS" sh -c 'command -v iptables' >/dev/null 2>&1; then
   printf '  [OK]   iptables present in rootfs\n'
 else
-  printf '  [MISS] iptables missing in rootfs (package-set must include iptables)\n'
+  printf "  [MISS] iptables missing in rootfs (package-set must include iptables)\n"
   CHECK_OK=0
 fi
 if sudo test -x "$ROOTFS/usr/sbin/nft" || sudo test -x "$ROOTFS/sbin/nft" \
   || sudo chroot "$ROOTFS" sh -c 'command -v nft' >/dev/null 2>&1; then
-  printf '  [OK]   nftables (nft) present in rootfs\n'
+  printf "  [OK]   nftables (nft) present in rootfs\n"
 else
   printf '  [MISS] nft missing in rootfs\n'
   CHECK_OK=0
@@ -2575,7 +2575,7 @@ fi
 if sudo test -x "$ROOTFS/usr/local/lib/agentos-x/agentos-settings"; then
   printf '  [OK]   native agentos-settings ELF at /usr/local/lib/agentos-x/\n'
 else
-  printf '  [MISS] native agentos-settings ELF missing (product Settings path)\n'
+  printf "  [MISS] native agentos-settings ELF missing (product Settings path)\n"
   CHECK_OK=0
 fi
 if sudo test -x "$ROOTFS/usr/local/bin/agentos-settings" \
@@ -2583,7 +2583,7 @@ if sudo test -x "$ROOTFS/usr/local/bin/agentos-settings" \
     "$ROOTFS/usr/local/bin/agentos-settings" 2>/dev/null \
   && ! sudo grep -qE 'gnome-control-center-stock|_run_stock|_run_fork|_fork_has_panels' \
     "$ROOTFS/usr/local/bin/agentos-settings" 2>/dev/null; then
-  printf '  [OK]   agentos-settings launcher is native-only (no stock/fork product path)\n'
+  printf "  [OK]   agentos-settings launcher is native-only (no stock/fork product path)\n"
 else
   printf '  [MISS] agentos-settings not native-only product launcher\n'
   CHECK_OK=0
@@ -2649,13 +2649,13 @@ if sudo test -x "$ROOTFS/usr/local/bin/agentos-system-update" \
   && sudo test -f "$ROOTFS/usr/share/applications/agentos-system-update.desktop"; then
   printf '  [OK]   system-update entry present on rootfs\n'
 else
-  printf '  [MISS] system-update entry missing on rootfs (agentos-system-update + .desktop required)\n'
+  printf "  [MISS] system-update entry missing on rootfs (agentos-system-update + .desktop required)\n"
   CHECK_OK=0
 fi
 # edition-profile 不得再描述 A/B rootfs_a/rootfs_b（v2.2 单槽）
 if sudo test -f "$ROOTFS/etc/agentos-x/edition-profile.json"; then
   if sudo grep -qE '"rootfs_a"|"rootfs_b"' "$ROOTFS/etc/agentos-x/edition-profile.json" 2>/dev/null; then
-    printf '  [MISS] edition-profile still has rootfs_a/rootfs_b (must be single-slot)\n'
+    printf "  [MISS] edition-profile still has rootfs_a/rootfs_b (must be single-slot)\n"
     CHECK_OK=0
   else
     printf '  [OK]   edition-profile has no rootfs_a/rootfs_b\n'
@@ -2666,11 +2666,11 @@ if [ "${AGENTOS_BAKE_INCLUDE_LEGACY_AB:-0}" = "1" ]; then
   check "LEGACY AB install-to-disk-ab" "$ROOTFS/usr/local/lib/agentos-x/install-to-disk-ab.sh"
   check "LEGACY AB media vmlinuz" "$WORK_DIR/iso/install-ab/boot-artifacts/vmlinuz"
 else
-  printf '  [OK]   legacy A/B installer/media not required (default off)\n'
+  printf "  [OK]   legacy A/B installer/media not required (default off)\n"
 fi
 # Desktop 服务 enable 再验（与 [5a] 双保险 · 禁止 wants 丢失仍出盘）
 if ROOTFS="$ROOTFS" bash "$SELF_DIR/assert-desktop-systemd-enable.sh" assert; then
-  printf '  [OK]   desktop systemd enable (default graphical + gdm + agentx + NM)\n'
+  printf "  [OK]   desktop systemd enable (default graphical + gdm + agentx + NM)\n"
 else
   printf '  [MISS] desktop systemd enable assert failed\n'
   CHECK_OK=0
@@ -2680,30 +2680,30 @@ for _pkg in ubuntu-keyring gnupg gpgv libpam-modules libpam-runtime libpam-syste
   if sudo chroot "$ROOTFS" dpkg-query -W -f='${Status}' "$_pkg" 2>/dev/null | grep -q 'install ok installed'; then
     printf '  [OK]   package %s\n' "$_pkg"
   elif sudo test -e "$ROOTFS/usr/share/keyrings/ubuntu-archive-keyring.gpg" && [ "$_pkg" = "ubuntu-keyring" ]; then
-    printf '  [OK]   package %s (keyring file present)\n' "$_pkg"
+    printf "  [OK]   package %s (keyring file present)\n" "$_pkg"
   elif sudo test -d "$ROOTFS/lib/x86_64-linux-gnu/security" && [[ "$_pkg" == libpam* ]]; then
     # dpkg-query 在部分 chroot 无完整 dpkg db 时降级到文件存在
-    printf '  [OK]   package %s (pam modules dir present)\n' "$_pkg"
+    printf "  [OK]   package %s (pam modules dir present)\n" "$_pkg"
   else
     # 再试文件级
     case "$_pkg" in
       ubuntu-keyring)
         if sudo test -e "$ROOTFS/etc/apt/trusted.gpg.d" || sudo test -e "$ROOTFS/usr/share/keyrings/ubuntu-archive-keyring.gpg"; then
-          printf '  [OK]   package %s (files)\n' "$_pkg"
+          printf "  [OK]   package %s (files)\n" "$_pkg"
         else
           printf '  [MISS] package %s\n' "$_pkg"; CHECK_OK=0
         fi
         ;;
       gnupg|gpgv)
         if sudo test -x "$ROOTFS/usr/bin/gpg" || sudo test -x "$ROOTFS/usr/bin/gpgv" || sudo test -x "$ROOTFS/bin/gpgv"; then
-          printf '  [OK]   package %s (bin)\n' "$_pkg"
+          printf "  [OK]   package %s (bin)\n" "$_pkg"
         else
           printf '  [MISS] package %s\n' "$_pkg"; CHECK_OK=0
         fi
         ;;
       libpam-modules|libpam-runtime|libpam-systemd)
         if sudo test -e "$ROOTFS/etc/pam.d/common-auth" || sudo test -d "$ROOTFS/lib/x86_64-linux-gnu/security"; then
-          printf '  [OK]   package %s (pam files)\n' "$_pkg"
+          printf "  [OK]   package %s (pam files)\n" "$_pkg"
         else
           printf '  [MISS] package %s\n' "$_pkg"; CHECK_OK=0
         fi
@@ -2731,7 +2731,7 @@ fi
 if sudo grep -q 'install-boot' "$ROOTFS/usr/local/lib/agentx/install-to-disk.sh" 2>/dev/null \
   && sudo grep -q 'live-boot' "$ROOTFS/usr/local/lib/agentx/install-to-disk.sh" 2>/dev/null \
   && sudo grep -q 'Found linux image' "$ROOTFS/usr/local/lib/agentx/install-to-disk.sh" 2>/dev/null; then
-  printf '  [OK]   install-to-disk quality gates (kernel seed + purge live + Found linux)\n'
+  printf "  [OK]   install-to-disk quality gates (kernel seed + purge live + Found linux)\n"
 else
   printf '  [MISS] install-to-disk missing quality gates\n'
   CHECK_OK=0
@@ -2767,7 +2767,7 @@ done
 if [ "$BROWSER_OK" -eq 1 ]; then
   printf '  [OK]   browser binary present\n'
 else
-  printf '  [MISS] browser binary (firefox/chromium/epiphany)\n'
+  printf "  [MISS] browser binary (firefox/chromium/epiphany)\n"
   CHECK_OK=0
 fi
 # IM: ELF + provenance (operator-bearer · ban stale preinstall)
@@ -2785,9 +2785,9 @@ if sudo test -x "$ROOTFS/usr/bin/agentnet-im-app"; then
     if sudo cat "$ROOTFS/usr/bin/agentnet-im-app" >"$_im_tmp" 2>/dev/null; then
       chmod +x "$_im_tmp" 2>/dev/null || true
       if bash "$_im_assert_sc" "$_im_tmp"; then
-        printf '  [OK]   agentnet-im-app provenance (has_bearer · not known-stale)\n'
+        printf "  [OK]   agentnet-im-app provenance (has_bearer · not known-stale)\n"
       else
-        printf '  [MISS] agentnet-im-app provenance FAIL (stale or pre-operator-bearer)\n'
+        printf "  [MISS] agentnet-im-app provenance FAIL (stale or pre-operator-bearer)\n"
         CHECK_OK=0
       fi
     else
@@ -2814,7 +2814,7 @@ fi
 if sudo grep -q 'search --no-floppy --set=root --file /boot/vmlinuz' "$WORK_DIR/iso/boot/grub/grub.cfg" 2>/dev/null; then
   printf '  [OK]   grub.cfg search root for /boot/vmlinuz\n'
 else
-  printf '  [MISS] grub.cfg missing search --file /boot/vmlinuz (EFI hybrid 读不到 kernel)\n'
+  printf "  [MISS] grub.cfg missing search --file /boot/vmlinuz (EFI hybrid 读不到 kernel)\n"
   CHECK_OK=0
 fi
 if sudo test -s "$WORK_DIR/iso/boot/vmlinuz" && sudo test -s "$WORK_DIR/iso/boot/initrd.img"; then
@@ -2827,7 +2827,7 @@ fi
 if sudo test -f "$ROOTFS/usr/share/applications/agentos-files.desktop"; then
   printf '  [OK]   agentos-files.desktop\n'
 else
-  printf '  [WARN] agentos-files.desktop missing (install-final-dock)\n'
+  printf "  [WARN] agentos-files.desktop missing (install-final-dock)\n"
 fi
 # FAIL if cosmic product binaries required path still present as only UI
 if sudo test -x "$ROOTFS/usr/bin/cosmic-comp" && ! sudo test -x "$ROOTFS/usr/bin/gnome-shell" && ! sudo test -d "$ROOTFS/usr/share/gnome-shell"; then
