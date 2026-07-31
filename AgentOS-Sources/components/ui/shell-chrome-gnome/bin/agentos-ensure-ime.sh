@@ -2,17 +2,19 @@
 # AgentOS X · 系统层 · 会话输入法收口
 # 归属：shell-chrome-gnome。登录 / productize 调用。
 #
-# 产品决策（2026-08-01 事故钉死）：
-#   GNOME 会话默认注入 GTK_IM_MODULE=ibus。若再强推 fcitx5 而不重登，
-#   会出现「候选列表有、选不进输入框」（daemon/env/IC 分叉）。
-#   → Desktop/GNOME **默认 ibus + libpinyin**（与会话同轨，可提交）。
-#   → 仅当 AGENTOS_IME=fcitx 或会话已是 fcitx 时走 fcitx5。
+# 产品决策（2026-08-01 · 成熟栈内置，禁止手搓候选 UI）：
+#   候选框/引擎用发行版已有成熟方案，不自写 theme/CSS。
+#   主路径：fcitx5 + fcitx5-chinese-addons（拼音）
+#           + fcitx5-material-color（成熟候选皮肤，横排留白）
+#           + fcitx5-rime + rime-data-*（可选第二方案：Rime 月宫/简拼）
+#   回落：无 fcitx5 时 ibus + ibus-libpinyin（GNOME 自带）。
+#   铁律：禁止双 IM（fcitx UI + ibus IC = 候选有、选不进）。
+#   覆盖：AGENTOS_IME=ibus|fcitx
 #
-# 切换中文：Super+Space（GNOME input-sources）
+# 切换中文：Super+Space | Ctrl+Space
 # IM Talk：Super+Shift+I
 set -eu
 
-# Prefer live gnome-shell DISPLAY (often :1 after gdm, not :0)
 if [ -z "${DISPLAY:-}" ] || [ "${DISPLAY}" = ":0" ]; then
   _gs=$(pgrep -n -u "$(id -u)" gnome-shell 2>/dev/null || true)
   if [ -n "$_gs" ] && [ -r "/proc/$_gs/environ" ]; then
@@ -43,34 +45,33 @@ if dpkg -l ibus-libpinyin 2>/dev/null | grep -q '^ii'; then
 elif [ -e /usr/share/ibus/component/libpinyin.xml ] || [ -e /usr/lib/ibus-libpinyin ]; then
   have_libpinyin=1
 fi
+have_material=0
+[ -d /usr/share/fcitx5/themes/Material-Color-blue ] && have_material=1
+have_rime=0
+if [ -f /usr/share/fcitx5/inputmethod/rime.conf ] \
+  || [ -e /usr/lib/x86_64-linux-gnu/fcitx5/librime.so ] \
+  || ls /usr/lib/*/fcitx5/librime.so >/dev/null 2>&1; then
+  have_rime=1
+fi
 
-# Session already running IM module (from gnome-shell)
 session_im=""
 _gs=$(pgrep -n -u "$(id -u)" gnome-shell 2>/dev/null || true)
 if [ -n "$_gs" ] && [ -r "/proc/$_gs/environ" ]; then
   session_im=$(tr '\0' '\n' <"/proc/$_gs/environ" 2>/dev/null | sed -n 's/^GTK_IM_MODULE=//p' | head -1)
 fi
 
-# Policy: GNOME/ibus session → ibus product path (commit works).
-# Force fcitx only via AGENTOS_IME=fcitx after full re-login with fcitx env.
-backend=ibus
+# Prefer mature fcitx5 stack when present
+backend=none
 case "${AGENTOS_IME:-}" in
   fcitx|fcitx5)
-    if [ "$have_fcitx" = "1" ]; then backend=fcitx; fi
+    if [ "$have_fcitx" = "1" ]; then backend=fcitx; elif [ "$have_ibus" = "1" ]; then backend=ibus; fi
     ;;
   ibus)
-    backend=ibus
+    if [ "$have_ibus" = "1" ]; then backend=ibus; elif [ "$have_fcitx" = "1" ]; then backend=fcitx; fi
     ;;
   *)
-    case "$session_im" in
-      fcitx|fcitx5) backend=fcitx ;;
-      ibus|*) backend=ibus ;;
-    esac
-    # Prefer ibus when available — GNOME native
-    if [ "$have_ibus" = "1" ]; then
-      backend=ibus
-    elif [ "$have_fcitx" = "1" ]; then
-      backend=fcitx
+    if [ "$have_fcitx" = "1" ]; then backend=fcitx
+    elif [ "$have_ibus" = "1" ]; then backend=ibus
     fi
     ;;
 esac
@@ -78,14 +79,13 @@ esac
 write_env() {
   b="$1"
   cat > "${HOME}/.config/environment.d/90-agentos-ime.conf" <<EOF
-# AgentOS X IME — managed by agentos-ensure-ime
+# AgentOS X IME — managed by agentos-ensure-ime (distro stack, not hand-rolled UI)
 GTK_IM_MODULE=${b}
 QT_IM_MODULE=${b}
 SDL_IM_MODULE=${b}
 XMODIFIERS=@im=${b}
 AGENTOS_IME_BACKEND=${b}
 EOF
-  # Push into current session activation environment (no re-login for new apps)
   if command -v dbus-update-activation-environment >/dev/null 2>&1; then
     dbus-update-activation-environment --systemd \
       "GTK_IM_MODULE=${b}" "QT_IM_MODULE=${b}" "SDL_IM_MODULE=${b}" "XMODIFIERS=@im=${b}" \
@@ -114,29 +114,24 @@ apply_system_shortcuts() {
   fi
 }
 
-# ── ibus + libpinyin (GNOME default product path) ──
+# ── ibus fallback (no fcitx5) ──
 apply_ibus() {
   write_env ibus
   export GTK_IM_MODULE=ibus QT_IM_MODULE=ibus SDL_IM_MODULE=ibus XMODIFIERS=@im=ibus
 
-  # Stop fcitx so classicui cannot steal keys without IC commit
   if pgrep -x fcitx5 >/dev/null 2>&1 || pgrep -x fcitx >/dev/null 2>&1; then
     pkill -x fcitx5 2>/dev/null || true
     pkill -x fcitx 2>/dev/null || true
     sleep 0.3
-    echo "IME: stopped fcitx (avoid dual-IM no-commit)"
   fi
-  # Disable fcitx autostart for this user when on ibus path
   mkdir -p "${HOME}/.config/autostart"
-  if [ -f /etc/xdg/autostart/org.fcitx.Fcitx5.desktop ] || [ -f /usr/share/applications/org.fcitx.Fcitx5.desktop ]; then
-    cat > "${HOME}/.config/autostart/org.fcitx.Fcitx5.desktop" <<'EOF'
+  cat > "${HOME}/.config/autostart/org.fcitx.Fcitx5.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Fcitx 5
 Hidden=true
 X-GNOME-Autostart-enabled=false
 EOF
-  fi
 
   if ! pgrep -x ibus-daemon >/dev/null 2>&1; then
     ibus-daemon -drx >/dev/null 2>&1 || ibus-daemon -drx &
@@ -146,70 +141,62 @@ EOF
   if command -v gsettings >/dev/null 2>&1; then
     gsettings set org.gnome.desktop.interface gtk-im-module 'ibus' 2>/dev/null || true
     if [ "$have_libpinyin" = "1" ]; then
-      if [ ! -f "$IME_STAMP" ] || [ "$FORCE" = "1" ]; then
-        gsettings set org.gnome.desktop.input-sources sources \
-          "[('xkb', 'us'), ('ibus', 'libpinyin')]" 2>/dev/null || true
-      fi
-      # Ensure list contains libpinyin even after stamp
-      src=$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || echo "")
-      case "$src" in
-        *libpinyin*) ;;
-        *)
-          gsettings set org.gnome.desktop.input-sources sources \
-            "[('xkb', 'us'), ('ibus', 'libpinyin')]" 2>/dev/null || true
-          ;;
-      esac
-    else
-      echo "IME: WARN ibus-libpinyin not installed — Chinese engine missing"
-      if [ ! -f "$IME_STAMP" ] || [ "$FORCE" = "1" ]; then
-        gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us')]" 2>/dev/null || true
-      fi
+      gsettings set org.gnome.desktop.input-sources sources \
+        "[('xkb', 'us'), ('ibus', 'libpinyin')]" 2>/dev/null || true
     fi
-    # Super+Space = GNOME switch input source (us <-> libpinyin)
     gsettings set org.gnome.desktop.wm.keybindings switch-input-source \
       "['<Super>space', 'XF86Keyboard']" 2>/dev/null || true
     gsettings set org.gnome.desktop.wm.keybindings switch-input-source-backward \
       "['<Shift><Super>space', '<Shift>XF86Keyboard']" 2>/dev/null || true
-  fi
-
-  # Soft-set engine if possible
-  if command -v ibus >/dev/null 2>&1 && [ "$have_libpinyin" = "1" ]; then
-    ibus engine libpinyin 2>/dev/null || ibus engine "libpinyin" 2>/dev/null || true
-  fi
-
-  # IME panel visual polish (AgentNet mint / readable CJK)
-  # show: 1 = auto when composing (not always-on clutter)
-  # lookup-table-orientation: 0 = horizontal candidate row (cleaner on desktop)
-  if command -v gsettings >/dev/null 2>&1; then
+    # Stock gsettings only — no hand CSS theme
     gsettings set org.freedesktop.ibus.panel use-custom-font true 2>/dev/null || true
-    gsettings set org.freedesktop.ibus.panel custom-font 'Noto Sans CJK SC 13' 2>/dev/null \
-      || gsettings set org.freedesktop.ibus.panel custom-font 'Sans 13' 2>/dev/null || true
-    gsettings set org.freedesktop.ibus.panel lookup-table-orientation 0 2>/dev/null || true
-    gsettings set org.freedesktop.ibus.panel show 1 2>/dev/null || true
-    gsettings set org.freedesktop.ibus.panel show-im-name true 2>/dev/null || true
-    gsettings set org.freedesktop.ibus.panel xkb-icon-rgba '#3DF59A' 2>/dev/null || true
-    gsettings set org.freedesktop.ibus.panel follow-input-cursor-when-always-shown true 2>/dev/null || true
-    # libpinyin: larger candidates when schema present
-    if gsettings list-schemas 2>/dev/null | grep -q 'com.github.libpinyin.ibus-libpinyin'; then
-      gsettings set com.github.libpinyin.ibus-libpinyin.init-chinese true 2>/dev/null || true
-      gsettings set com.github.libpinyin.ibus-libpinyin.orientation 0 2>/dev/null || true
+    gsettings set org.freedesktop.ibus.panel custom-font 'Noto Sans CJK SC 15' 2>/dev/null || true
+    gsettings set org.freedesktop.ibus.panel lookup-table-orientation 1 2>/dev/null || true
+    if gsettings list-schemas 2>/dev/null | grep -qx 'com.github.libpinyin.ibus-libpinyin.libpinyin'; then
+      _lp='com.github.libpinyin.ibus-libpinyin.libpinyin'
+      gsettings set "$_lp" lookup-table-orientation 1 2>/dev/null || true
+      gsettings set "$_lp" lookup-table-page-size 5 2>/dev/null || true
     fi
   fi
-
-  echo "IME_BACKEND=ibus SWITCH=Super+Space (us↔libpinyin)"
-  if [ "$have_libpinyin" != "1" ]; then
-    echo "IME_NEED_PKG=ibus-libpinyin"
+  if command -v ibus >/dev/null 2>&1 && [ "$have_libpinyin" = "1" ]; then
+    ibus engine libpinyin 2>/dev/null || true
   fi
+  echo "IME_BACKEND=ibus FALLBACK SWITCH=Super+Space (need fcitx5+material-color for product UI)"
 }
 
-# ── fcitx5 (opt-in / non-GNOME) ──
+# ── fcitx5 product path: chinese-addons pinyin + Material Color theme (+ optional rime) ──
 apply_fcitx() {
   write_env fcitx
   export GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx SDL_IM_MODULE=fcitx XMODIFIERS=@im=fcitx
 
-  mkdir -p "${HOME}/.config/fcitx5" "${HOME}/.config/autostart"
+  mkdir -p "${HOME}/.config/fcitx5/conf" "${HOME}/.config/autostart" 2>/dev/null || true
+
+  # Input group: keyboard + pinyin (+ rime if package present)
   if [ ! -f "${HOME}/.config/fcitx5/profile" ] || [ "$FORCE" = "1" ] || [ ! -f "$IME_STAMP" ]; then
-    cat > "${HOME}/.config/fcitx5/profile" <<'EOF'
+    if [ "$have_rime" = "1" ]; then
+      cat > "${HOME}/.config/fcitx5/profile" <<'EOF'
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=pinyin
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=pinyin
+Layout=
+
+[Groups/0/Items/2]
+Name=rime
+Layout=
+
+[GroupOrder]
+0=Default
+EOF
+    else
+      cat > "${HOME}/.config/fcitx5/profile" <<'EOF'
 [Groups/0]
 Name=Default
 Default Layout=us
@@ -226,7 +213,9 @@ Layout=
 [GroupOrder]
 0=Default
 EOF
+    fi
   fi
+
   if [ ! -f "${HOME}/.config/fcitx5/config" ] || [ "$FORCE" = "1" ] || [ ! -f "$IME_STAMP" ]; then
     cat > "${HOME}/.config/fcitx5/config" <<'EOF'
 [Hotkey/TriggerKeys]
@@ -236,9 +225,60 @@ EOF
 [Behavior]
 ActiveByDefault=False
 ShareInputState=No
-# Embed preedit; false helps some X11 toolkits commit via classicui only
 PreeditInApplication=True
+ShowInputMethodInformation=False
 EOF
+  fi
+
+  # classicui: ONLY point at distro Material Color theme — zero hand-drawn assets
+  theme=default
+  dark=default-dark
+  if [ "$have_material" = "1" ]; then
+    theme=Material-Color-blue
+    dark=Material-Color-deepPurple
+  fi
+  cat > "${HOME}/.config/fcitx5/conf/classicui.conf" <<EOF
+# Distro theme (fcitx5-material-color) — not AgentOS hand-rolled
+Vertical Candidate List=False
+PerScreenDPI=True
+Font="Noto Sans CJK SC 14"
+MenuFont="Noto Sans CJK SC 12"
+TrayFont="Noto Sans CJK SC Bold 11"
+PreferTextIcon=False
+ShowLayoutNameInIcon=True
+UseInputMethodLanguageToDisplayText=True
+Theme=${theme}
+DarkTheme=${dark}
+UseDarkTheme=True
+UseAccentColor=True
+EOF
+
+  # fcitx5-pinyin engine knobs (package: fcitx5-chinese-addons) — keep stock defaults mostly
+  if [ ! -f "${HOME}/.config/fcitx5/conf/pinyin.conf" ] || [ "$FORCE" = "1" ]; then
+    cat > "${HOME}/.config/fcitx5/conf/pinyin.conf" <<'EOF'
+# fcitx5-chinese-addons pinyin — stock engine, mild page size for panel
+PageSize=7
+EmojiEnabled=True
+CloudPinyinEnabled=False
+Prediction=False
+PreeditMode="Composing pinyin"
+FirstRun=False
+EOF
+  fi
+
+  # Rime: use distro luna_pinyin_simp if present (no custom schema hand-write)
+  if [ "$have_rime" = "1" ]; then
+    mkdir -p "${HOME}/.local/share/fcitx5/rime"
+    if [ ! -f "${HOME}/.local/share/fcitx5/rime/default.custom.yaml" ] || [ "$FORCE" = "1" ]; then
+      cat > "${HOME}/.local/share/fcitx5/rime/default.custom.yaml" <<'EOF'
+# Point Rime at distro schemas only (rime-data-luna-pinyin / pinyin-simp)
+patch:
+  schema_list:
+    - schema: luna_pinyin_simp
+    - schema: luna_pinyin
+    - schema: pinyin_simp
+EOF
+    fi
   fi
 
   cat > "${HOME}/.config/autostart/org.fcitx.Fcitx5.desktop" <<'EOF'
@@ -254,14 +294,31 @@ OnlyShowIn=GNOME;Unity;
 NoDisplay=true
 EOF
 
-  # Stop ibus to avoid dual IC
-  pkill -x ibus-daemon 2>/dev/null || true
+  # Single backend: kill ibus
+  if pgrep -x ibus-daemon >/dev/null 2>&1; then
+    pkill -x ibus-daemon 2>/dev/null || true
+    pkill -x ibus-ui-gtk3 2>/dev/null || true
+    sleep 0.3
+  fi
+  cat > "${HOME}/.config/autostart/ibus-autostart.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=IBus
+Hidden=true
+X-GNOME-Autostart-enabled=false
+EOF
 
-  if ! pgrep -x fcitx5 >/dev/null 2>&1 && ! pgrep -x fcitx >/dev/null 2>&1; then
-    if command -v fcitx5 >/dev/null 2>&1; then
-      fcitx5 -d >/dev/null 2>&1 || true
-      sleep 0.4
+  if pgrep -x fcitx5 >/dev/null 2>&1; then
+    if command -v fcitx5-remote >/dev/null 2>&1; then
+      fcitx5-remote -r 2>/dev/null || true
+    else
+      pkill -x fcitx5 2>/dev/null || true
+      sleep 0.3
     fi
+  fi
+  if ! pgrep -x fcitx5 >/dev/null 2>&1; then
+    fcitx5 -d >/dev/null 2>&1 || true
+    sleep 0.5
   fi
 
   if command -v gsettings >/dev/null 2>&1; then
@@ -269,10 +326,17 @@ EOF
     if [ ! -f "$IME_STAMP" ] || [ "$FORCE" = "1" ]; then
       gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us')]" 2>/dev/null || true
     fi
-    # Free Super+Space for fcitx
     gsettings set org.gnome.desktop.wm.keybindings switch-input-source "['XF86Keyboard']" 2>/dev/null || true
+    gsettings set org.gnome.desktop.wm.keybindings switch-input-source-backward "['<Shift>XF86Keyboard']" 2>/dev/null || true
   fi
-  echo "IME_BACKEND=fcitx SWITCH=Super+Space|Ctrl+Space"
+
+  miss=""
+  [ "$have_material" != "1" ] && miss="${miss}fcitx5-material-color "
+  [ "$have_rime" != "1" ] && miss="${miss}fcitx5-rime "
+  echo "IME_BACKEND=fcitx ENGINE=pinyin(+rime) THEME=${theme} SWITCH=Super+Space|Ctrl+Space"
+  if [ -n "$miss" ]; then
+    echo "IME_NEED_PKG=${miss}"
+  fi
 }
 
 # ── main ──
@@ -296,4 +360,4 @@ fi
 running=none
 pgrep -x ibus-daemon >/dev/null 2>&1 && running=ibus
 pgrep -x fcitx5 >/dev/null 2>&1 && running=fcitx5
-echo "IME_ENSURE_OK backend=$backend running=$running session_im=${session_im:-?} display=$DISPLAY"
+echo "IME_ENSURE_OK backend=$backend running=$running material=$have_material rime=$have_rime session_im=${session_im:-?} display=$DISPLAY"

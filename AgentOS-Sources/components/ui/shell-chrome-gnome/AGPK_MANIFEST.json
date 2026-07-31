@@ -1,6 +1,6 @@
 {
   "package_id": "org.agentnet.agentos-x.ui.shell-chrome-gnome",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "name": "Shell chrome (GNOME Shell top bar / overview policy)",
   "kind": "ui-component",
   "component_class": "system-ui",
@@ -16,7 +16,7 @@
       "ubuntu-dock@ubuntu.com"
     ]
   },
-  "description": "0.5.8: GNOME IME=ibus+libpinyin (fix candidate-no-commit dual fcitx); Super+Space; IM Talk Super+Shift+I",
+  "description": "0.5.9: IME=fcitx5+chinese-addons+material-color(+rime) mature distro stack; no hand-rolled candidate UI; single-backend; Super+Space; IM Talk Super+Shift+I",
   "vendor": "AIAGENTNET LLC",
   "not_from_scratch": true,
   "delivery": "system_ota"
