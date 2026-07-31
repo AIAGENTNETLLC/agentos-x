@@ -314,3 +314,163 @@
   opacity: 0.55 !important;
 }
 
+/* ============================================================
+ * Top-bar menus (center calendar · right quick settings)
+ * Opened from the panel — still "top bar L/C/R", not logo stage.
+ * ============================================================ */
+
+/* Center calendar popup: quiet card; today = mint disc (never Yaru coral) */
+.calendar,
+.datemenu-popover,
+#calendarArea {
+  color: #E4E2E1 !important;
+}
+
+.calendar .calendar-month-header .calendar-month-label,
+.calendar .calendar-day-heading {
+  color: rgba(228, 226, 225, 0.78) !important;
+  font-weight: 600 !important;
+}
+
+.calendar .calendar-day {
+  border-radius: 999px !important;
+  color: rgba(245, 245, 247, 0.9) !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+}
+
+.calendar .calendar-day:hover {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: #F5F5F7 !important;
+}
+
+/* Today badge — brand mint + dark type (readable on #3DF59A) */
+.calendar .calendar-day.calendar-today,
+.calendar .calendar-day.calendar-today:hover,
+.calendar .calendar-day.calendar-today:active,
+.calendar .calendar-day.calendar-today:selected,
+.calendar .calendar-day.calendar-today:focus,
+.calendar .calendar-day.calendar-today:checked,
+.calendar .calendar-day.calendar-today:insensitive,
+.calendar .calendar-day.calendar-today:focus:hover,
+.calendar .calendar-day.calendar-today:active:hover,
+.calendar .calendar-day.calendar-today:focus:active {
+  background-color: #3DF59A !important;
+  color: #0C0B0A !important;
+  border-radius: 999px !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+  border: none !important;
+  font-weight: 700 !important;
+}
+
+/* Right quick settings — one finished panel (macOS Control Center logic) */
+.quick-settings {
+  border-radius: 18px !important;
+  padding: 14px !important;
+  background-color: rgba(28, 30, 34, 0.96) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45) !important;
+}
+
+/* Volume / brightness track already mint via session inject; keep bar calm */
+.quick-settings .slider,
+.quick-settings-grid .slider,
+.quick-toggle-menu .slider,
+.quick-settings-slider {
+  -barlevel-active-background-color: #3DF59A !important;
+  -barlevel-background-color: rgba(255, 255, 255, 0.14) !important;
+  -slider-handle-border-width: 0 !important;
+}
+
+/* Split toggles (有线 / Wi-Fi / 蓝牙): one pill, no green wedge gap */
+.quick-menu-toggle {
+  border-radius: 14px !important;
+  spacing: 0 !important;
+  background-color: transparent !important;
+}
+
+.quick-menu-toggle .quick-toggle {
+  border-radius: 14px 0 0 14px !important;
+  background-color: rgba(255, 255, 255, 0.07) !important;
+  color: #F5F5F7 !important;
+  border: none !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+}
+
+.quick-menu-toggle .quick-toggle-arrow {
+  border-radius: 0 14px 14px 0 !important;
+  background-color: rgba(255, 255, 255, 0.07) !important;
+  color: rgba(245, 245, 247, 0.85) !important;
+  border: none !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+  padding-left: 6px !important;
+  padding-right: 10px !important;
+  min-width: 28px !important;
+}
+
+/* Active / on: full solid mint across main + chevron (no gradient wedge) */
+.quick-settings .quick-toggle:checked,
+.quick-settings .quick-toggle:checked:hover,
+.quick-settings .quick-toggle:checked:active,
+.quick-settings .quick-toggle:checked:focus,
+.quick-settings .quick-menu-toggle .quick-toggle:checked,
+.quick-settings .quick-menu-toggle .quick-toggle:checked:hover,
+.quick-settings .quick-menu-toggle .quick-toggle:checked:active,
+.quick-settings .quick-menu-toggle .quick-toggle-arrow:checked,
+.quick-settings .quick-menu-toggle .quick-toggle-arrow:checked:hover,
+.quick-settings .quick-menu-toggle .quick-toggle-arrow:checked:active,
+.quick-toggle:checked,
+.quick-toggle:checked:hover,
+.quick-toggle:checked:active,
+.quick-toggle:checked:focus,
+.quick-menu-toggle .quick-toggle:checked,
+.quick-menu-toggle .quick-toggle:checked:hover,
+.quick-menu-toggle .quick-toggle:checked:active,
+.quick-menu-toggle .quick-toggle-arrow:checked,
+.quick-menu-toggle .quick-toggle-arrow:checked:hover,
+.quick-menu-toggle .quick-toggle-arrow:checked:active {
+  background-color: #3DF59A !important;
+  background-gradient-direction: none !important;
+  background-gradient-start: #3DF59A !important;
+  background-gradient-end: #3DF59A !important;
+  color: #0C0B0A !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+  border: none !important;
+  text-shadow: none !important;
+}
+
+.quick-settings .quick-toggle:checked StIcon,
+.quick-settings .quick-toggle:checked StLabel,
+.quick-settings .quick-toggle:checked .quick-toggle-label,
+.quick-settings .quick-toggle:checked .quick-toggle-title,
+.quick-settings .quick-menu-toggle .quick-toggle:checked StIcon,
+.quick-settings .quick-menu-toggle .quick-toggle:checked StLabel,
+.quick-settings .quick-menu-toggle .quick-toggle-arrow:checked StIcon,
+.quick-toggle:checked StIcon,
+.quick-toggle:checked StLabel,
+.quick-menu-toggle .quick-toggle:checked StIcon,
+.quick-menu-toggle .quick-toggle:checked StLabel,
+.quick-menu-toggle .quick-toggle-arrow:checked StIcon {
+  color: #0C0B0A !important;
+  icon-shadow: none !important;
+  text-shadow: none !important;
+}
+
+/* Plain quick tiles (夜灯 / 暗色样式 / 性能模式) */
+.quick-toggle {
+  border-radius: 14px !important;
+  background-color: rgba(255, 255, 255, 0.07) !important;
+  color: #F5F5F7 !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.quick-toggle:hover {
+  background-color: rgba(255, 255, 255, 0.11) !important;
+}
+

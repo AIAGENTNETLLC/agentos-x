@@ -60,13 +60,27 @@ fi
 recolor_greeter_stock_orange() {
   local f="$1"
   [ -f "$f" ] || return 0
-  # common Yaru / GNOME coral–orange focus tokens on greeter
+  # Yaru / GNOME coral family — base + hover/active/insensitive shades that
+  # still painted calendar-today and default buttons after partial recolor.
+  # Map all to mint / mint-pressed so top-bar menus never flash Ubuntu orange.
   sed -i \
     -e 's/#ef8661/#3DF59A/gi' \
+    -e 's/#ef845f/#3DF59A/gi' \
     -e 's/#e84f19/#3DF59A/gi' \
-    -e 's/#d34615/#3DF59A/gi' \
+    -e 's/#e64c17/#2BC87A/gi' \
+    -e 's/#e54c17/#2BC87A/gi' \
+    -e 's/#e95c2a/#2BC87A/gi' \
+    -e 's/#ea5d2c/#2BC87A/gi' \
+    -e 's/#eb6030/#2BC87A/gi' \
+    -e 's/#ec6b3e/#2BC87A/gi' \
+    -e 's/#d34615/#2BC87A/gi' \
+    -e 's/#c54113/#1A6B4A/gi' \
     -e 's/#E95420/#3DF59A/gi' \
-    -e 's/#c01c28/#3DF59A/gi' \
+    -e 's/#c01c28/#1A6B4A/gi' \
+    -e 's/#c7162b/#1A6B4A/gi' \
+    -e 's/#de1930/#1A6B4A/gi' \
+    -e 's/#e7243b/#1A6B4A/gi' \
+    -e 's/#e82d43/#1A6B4A/gi' \
     -e 's/#8d2f0e/#1A6B4A/gi' \
     -e 's/#481807/#0C3D2A/gi' \
     "$f"
