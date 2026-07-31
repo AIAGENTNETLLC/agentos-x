@@ -1,91 +1,400 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * AgentOS X · session shell stylesheet (product aesthetic)
+ * AgentOS X · DESKTOP session shell (after login) — top bar L/C/R
  *
- * Mode: AgentOS/gnome-shell.css + inject into live-mapped
- * /usr/share/gnome-shell/gnome-shell-theme.gresource
+ * Reference: local macOS menu bar — quiet film, type clock, trailing glyphs,
+ * finished popovers. NOT greeter/login. NOT mint-pixel theater.
+ *
+ * L: quiet Activities (visible, not empty dead zone)
+ * C: weekday + time type; calendar/message popover finished card
+ * R: even status glyphs; QS tiles complete + continuous sliders
  */
 
 stage {
   font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif;
 }
 
+/* ========== Panel bar ========== */
 #panel {
-  background-color: rgba(12, 11, 10, 0.94) !important;
+  background-color: rgba(12, 11, 10, 0.88) !important;
+  background-gradient-direction: none !important;
   box-shadow: none !important;
   -st-shadow: none !important;
+  border: none !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+  height: 32px !important;
+  font-weight: 500 !important;
+  color: #E4E2E1 !important;
 }
 
+#panel .panel-button {
+  -natural-hpadding: 10px !important;
+  -minimum-hpadding: 6px !important;
+  color: rgba(245, 245, 247, 0.92) !important;
+  border-radius: 8px !important;
+  border: none !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+  text-shadow: none !important;
+  background-color: transparent !important;
+  background-gradient-direction: none !important;
+  padding: 2px 8px !important;
+  margin: 2px 1px !important;
+}
+
+#panel .panel-button:hover,
+#panel .panel-button:active,
+#panel .panel-button:overview,
+#panel .panel-button:focus,
+#panel .panel-button:checked {
+  background-color: rgba(255, 255, 255, 0.10) !important;
+  background-gradient-direction: none !important;
+  color: #F5F5F7 !important;
+  box-shadow: none !important;
+}
+
+/* ----- L: Activities — visible quiet label (desktop must not look empty) ----- */
+#panel #panelActivities,
+#panel .panel-button.activities,
+#panel .panel-button .activities-label,
+#panelActivities {
+  opacity: 1 !important;
+  color: rgba(245, 245, 247, 0.88) !important;
+  font-weight: 600 !important;
+  font-size: 11pt !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  padding: 2px 12px !important;
+  margin: 2px 4px 2px 6px !important;
+}
+
+#panel #panelActivities:hover,
+#panel .panel-button.activities:hover,
+#panel #panelActivities:overview,
+#panel .panel-button.activities:overview {
+  background-color: rgba(255, 255, 255, 0.10) !important;
+  color: #F5F5F7 !important;
+  border-radius: 8px !important;
+}
+
+/* App menu (if present) — same quiet type */
+#panel .panel-button .panel-button-text,
+#panel .app-menu-label {
+  color: rgba(245, 245, 247, 0.9) !important;
+  font-weight: 600 !important;
+  text-shadow: none !important;
+}
+
+/* ----- C: clock type-first (weekday+time; long date is gsettings) ----- */
 #panel .clock-display,
 #panel .clock,
 #panel .panel-button.clock-display,
 #panel .panel-button .clock-display,
 #panel .clock-display StLabel,
-#panel .clock StLabel {
-  font-family: "DejaVu Sans Mono", "Cantarell", "DejaVu Sans", sans-serif !important;
+#panel .clock StLabel,
+#panelCenter .panel-button,
+#panelCenter .panel-button StLabel {
+  font-family: "DejaVu Sans", "Cantarell", "Noto Sans CJK SC", sans-serif !important;
   font-feature-settings: "tnum" 1, "liga" 0 !important;
-  letter-spacing: 0 !important;
+  letter-spacing: 0.02em !important;
   font-variant-numeric: tabular-nums !important;
-  font-weight: 600 !important;
+  font-weight: 500 !important;
   text-shadow: none !important;
+  color: rgba(245, 245, 247, 0.94) !important;
+  font-size: 12pt !important;
+  background-color: transparent !important;
+}
+
+#panel .clock-display StLabel,
+#panel .clock StLabel {
+  font-family: "DejaVu Sans Mono", "DejaVu Sans", "Cantarell", sans-serif !important;
+}
+
+#panelCenter .panel-button:checked,
+#panelCenter .panel-button:active,
+#panel .panel-button.clock-display:checked,
+#panel .panel-button.clock-display:active {
+  background-color: rgba(255, 255, 255, 0.12) !important;
+  border-radius: 999px !important;
+}
+
+/* Do-not-disturb / bell next to clock: calm icon, not loud */
+#panel .panel-button .system-status-icon,
+#panel StIcon {
+  icon-shadow: none !important;
+}
+
+/* ----- R: spaced status glyphs (macOS trailing), not random sticks ----- */
+#panelRight {
+  spacing: 4px !important;
+  padding-right: 12px !important;
+}
+
+#panelRight .panel-button,
+#panelRight .aggregate-menu,
+#panelRight .panel-button.aggregate-menu {
+  -natural-hpadding: 7px !important;
+  padding: 2px 8px !important;
+  margin: 2px 1px !important;
+  border-radius: 8px !important;
+  background-color: transparent !important;
+  background-gradient-direction: none !important;
+  box-shadow: none !important;
+  border: none !important;
+  color: rgba(245, 245, 247, 0.92) !important;
+}
+
+#panelRight .panel-button:hover,
+#panelRight .panel-button:active,
+#panelRight .panel-button:checked,
+#panelRight .aggregate-menu:hover,
+#panelRight .aggregate-menu:checked {
+  background-color: rgba(255, 255, 255, 0.12) !important;
+  border-radius: 8px !important;
+}
+
+#panelRight .panel-button StIcon,
+#panelRight .aggregate-menu StIcon {
+  icon-size: 16px !important;
+  color: rgba(245, 245, 247, 0.92) !important;
+  icon-shadow: none !important;
+}
+
+/* ========== Center popover: calendar + notifications (must be a finished card) ========== */
+.datemenu-popover .popup-menu-content,
+.popup-menu-content {
+  border-radius: 16px !important;
+  padding: 10px !important;
+  background-color: rgba(28, 30, 34, 0.97) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45) !important;
   color: #E4E2E1 !important;
 }
 
-/* ---- Quick settings: dark glass + mint signal ---- */
+/* Message list column (DND / notifications) */
+.message-list,
+.message-list-sections,
+.datemenu-popover .message-list {
+  background-color: transparent !important;
+  color: #E4E2E1 !important;
+  spacing: 8px !important;
+}
+
+.message-list-section,
+.message-list-placeholder,
+.datemenu-today-button,
+.world-clocks-button,
+.weather-button,
+.events-button {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  border-radius: 12px !important;
+  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  color: #F5F5F7 !important;
+  padding: 10px 12px !important;
+}
+
+.message,
+.message-content {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  border-radius: 12px !important;
+  color: #F5F5F7 !important;
+}
+
+/* Media controls in calendar popup — need a real tile, not floating icons */
+.media-message,
+.media-message-content,
+.player-owner {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  border-radius: 12px !important;
+  color: #F5F5F7 !important;
+}
+
+/* Calendar grid */
+.calendar {
+  margin: 4px !important;
+  padding: 8px !important;
+  border-radius: 12px !important;
+  background-color: rgba(255, 255, 255, 0.04) !important;
+  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  color: #E4E2E1 !important;
+  spacing: 4px !important;
+}
+
+.calendar .calendar-month-header,
+.calendar .calendar-month-header .calendar-month-label {
+  color: rgba(245, 245, 247, 0.9) !important;
+  font-weight: 600 !important;
+  spacing: 8px !important;
+}
+
+.calendar .calendar-month-header .pager-button {
+  border-radius: 8px !important;
+  background-color: transparent !important;
+  color: #E4E2E1 !important;
+  width: 28px !important;
+  height: 28px !important;
+}
+
+.calendar .calendar-month-header .pager-button:hover {
+  background-color: rgba(255, 255, 255, 0.10) !important;
+}
+
+.calendar .calendar-day-heading {
+  color: rgba(228, 226, 225, 0.65) !important;
+  font-weight: 600 !important;
+  font-size: 9pt !important;
+  width: 2.4em !important;
+  height: 1.6em !important;
+  margin: 1px !important;
+  text-align: center !important;
+}
+
+.calendar .calendar-day {
+  border-radius: 999px !important;
+  width: 2.4em !important;
+  height: 2.4em !important;
+  margin: 1px !important;
+  padding: 0 !important;
+  font-weight: 500 !important;
+  text-align: center !important;
+  color: rgba(245, 245, 247, 0.9) !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+  border: none !important;
+}
+
+.calendar .calendar-day:hover {
+  background-color: rgba(255, 255, 255, 0.10) !important;
+  color: #F5F5F7 !important;
+}
+
+.calendar .calendar-day.calendar-other-month,
+.calendar .calendar-day.calendar-other-month.calendar-weekend {
+  color: rgba(255, 255, 255, 0.28) !important;
+  font-weight: 400 !important;
+}
+
+.calendar .calendar-day.calendar-weekend {
+  color: rgba(228, 226, 225, 0.7) !important;
+}
+
+/* Today disc — brand mint + dark type (never Yaru coral) */
+.calendar .calendar-day.calendar-today,
+.calendar .calendar-day.calendar-today:hover,
+.calendar .calendar-day.calendar-today:active,
+.calendar .calendar-day.calendar-today:selected,
+.calendar .calendar-day.calendar-today:focus,
+.calendar .calendar-day.calendar-today:checked {
+  background-color: #3DF59A !important;
+  background-gradient-direction: none !important;
+  color: #0C0B0A !important;
+  border-radius: 999px !important;
+  font-weight: 700 !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+
+/* ========== Right quick settings ========== */
 .quick-settings {
-  border-radius: 20px !important;
-  padding: 14px !important;
-  background-color: rgba(18, 18, 20, 0.97) !important;
-  border: 1px solid rgba(228, 226, 225, 0.10) !important;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45) !important;
+  border-radius: 16px !important;
+  padding: 12px !important;
+  background-color: rgba(28, 30, 34, 0.97) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5) !important;
 }
 
 .quick-toggle {
-  border-radius: 14px !important;
-  min-height: 3.1em !important;
-  background-color: rgba(36, 39, 44, 0.92) !important;
-  border: 1px solid rgba(161, 161, 166, 0.18) !important;
+  border-radius: 12px !important;
+  min-height: 3em !important;
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  border: none !important;
   color: #F5F5F7 !important;
   box-shadow: none !important;
+  background-gradient-direction: none !important;
 }
 
+.quick-toggle:hover {
+  background-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+/* ON state: solid mint + dark type (not pale outline-only) */
 .quick-toggle:checked,
-.quick-toggle:checked:hover {
-  background-color: rgba(61, 245, 154, 0.16) !important;
-  border-color: rgba(61, 245, 154, 0.65) !important;
-  color: #3DF59A !important;
+.quick-toggle:checked:hover,
+.quick-toggle:checked:active,
+.quick-menu-toggle .quick-toggle:checked,
+.quick-menu-toggle .quick-toggle:checked:hover,
+.quick-menu-toggle .quick-toggle-arrow:checked,
+.quick-menu-toggle .quick-toggle-arrow:checked:hover,
+.quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow {
+  background-color: #3DF59A !important;
+  background-gradient-direction: none !important;
+  background-gradient-start: #3DF59A !important;
+  background-gradient-end: #3DF59A !important;
+  border: none !important;
+  color: #0C0B0A !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+
+.quick-toggle:checked StIcon,
+.quick-toggle:checked StLabel,
+.quick-toggle:checked .quick-toggle-label,
+.quick-toggle:checked .quick-toggle-title,
+.quick-menu-toggle .quick-toggle:checked StIcon,
+.quick-menu-toggle .quick-toggle:checked StLabel,
+.quick-menu-toggle .quick-toggle-arrow:checked StIcon,
+.quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow StIcon {
+  color: #0C0B0A !important;
+  icon-shadow: none !important;
 }
 
 .quick-toggle StIcon {
-  icon-size: 18px !important;
+  icon-size: 16px !important;
   color: inherit !important;
 }
 
 .quick-toggle-label,
-.quick-toggle .quick-toggle-title,
-.quick-settings StLabel {
+.quick-toggle .quick-toggle-title {
   font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif !important;
   font-size: 11pt !important;
   font-weight: 600 !important;
-  color: #F5F5F7 !important;
+  color: inherit !important;
 }
 
-/* ---- Volume / brightness: clear mint travel (not mute-only) ---- */
+/* Split toggle join */
+.quick-menu-toggle {
+  spacing: 0 !important;
+  border-radius: 12px !important;
+}
+
+.quick-menu-toggle .quick-toggle {
+  border-radius: 12px 0 0 12px !important;
+}
+
+.quick-menu-toggle .quick-toggle-arrow {
+  border-radius: 0 12px 12px 0 !important;
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  margin-left: -1px !important;
+  min-width: 28px !important;
+}
+
+/* Volume / brightness continuous mint track */
 .quick-slider,
 .quick-settings-slider {
-  min-height: 3.2em !important;
-  padding: 12px 14px !important;
-  border-radius: 16px !important;
-  background-color: rgba(36, 39, 44, 0.95) !important;
-  border: 1px solid rgba(61, 245, 154, 0.22) !important;
-  spacing: 12px !important;
+  min-height: 2.8em !important;
+  padding: 10px 12px !important;
+  border-radius: 14px !important;
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  spacing: 10px !important;
 }
 
 .quick-slider StIcon {
-  icon-size: 18px !important;
+  icon-size: 16px !important;
   color: #E4E2E1 !important;
 }
 
-/* St.Slider barlevel paint nodes — must hit descendants */
 .slider,
 .quick-slider .slider,
 .quick-slider *,
@@ -94,69 +403,53 @@ stage {
 .quick-toggle-menu .slider,
 .slider-bin,
 .slider-bin * {
-  -barlevel-height: 10px !important;
-  -barlevel-background-color: rgba(120, 120, 128, 0.55) !important;
+  -barlevel-height: 6px !important;
+  -barlevel-background-color: rgba(120, 120, 128, 0.45) !important;
   -barlevel-border-width: 0 !important;
-  -barlevel-border-color: transparent !important;
   -barlevel-active-background-color: #3DF59A !important;
   -barlevel-active-border-color: transparent !important;
-  -barlevel-overdrive-color: #5CFFB0 !important;
-  -slider-handle-radius: 9px !important;
+  -slider-handle-radius: 8px !important;
   -slider-handle-border-width: 0 !important;
-  -slider-handle-border-color: transparent !important;
   color: #FFFFFF !important;
 }
 
 .slider,
 .quick-slider .slider {
-  height: 1.9em !important;
-  min-height: 1.9em !important;
-}
-
-.quick-slider:hover .slider,
-.quick-slider:hover *,
-.slider:hover {
-  -barlevel-active-background-color: #5CFFB0 !important;
-  -barlevel-background-color: rgba(140, 140, 148, 0.6) !important;
-}
-
-.level-bar,
-.slider .level-bar {
-  -barlevel-height: 10px !important;
-  -barlevel-background-color: rgba(120, 120, 128, 0.55) !important;
-  -barlevel-active-background-color: #3DF59A !important;
-}
-
-.slider-handle,
-.slider .handle {
-  background-color: #FFFFFF !important;
-  border: none !important;
-  border-radius: 999px !important;
-  width: 18px !important;
-  height: 18px !important;
-  min-width: 18px !important;
-  min-height: 18px !important;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45) !important;
+  height: 1.6em !important;
+  min-height: 1.6em !important;
 }
 
 .quick-toggle-menu {
-  border-radius: 16px !important;
-  background-color: rgba(24, 24, 28, 0.98) !important;
-  border: 1px solid rgba(228, 226, 225, 0.10) !important;
+  border-radius: 14px !important;
+  background-color: rgba(28, 30, 34, 0.98) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
   padding: 10px !important;
 }
 
 .quick-settings .button,
 .quick-toggle-menu .button {
   border-radius: 12px !important;
-  min-height: 2.5em !important;
-  padding: 8px 14px !important;
-  background-color: rgba(36, 39, 44, 0.92) !important;
+  min-height: 2.4em !important;
+  padding: 8px 12px !important;
+  background-color: rgba(255, 255, 255, 0.08) !important;
   color: #F5F5F7 !important;
-  border: 1px solid rgba(161, 161, 166, 0.16) !important;
+  border: none !important;
 }
 
 .quick-settings .button:hover {
-  border-color: rgba(61, 245, 154, 0.55) !important;
-  color: #3DF59A !important;
+  background-color: rgba(255, 255, 255, 0.12) !important;
+  color: #F5F5F7 !important;
+}
+
+/* Power menu icons row at top of QS */
+.quick-toggle-menu .popup-menu-item,
+.popup-menu-item {
+  border-radius: 8px !important;
+  color: #E4E2E1 !important;
+}
+
+.popup-menu-item:hover,
+.popup-menu-item:checked {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: #F5F5F7 !important;
 }
