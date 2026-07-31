@@ -194,6 +194,14 @@ else
   echo "  OK AgentOS loose CSS at $OUT (AGENTOS_REPLACE_SHELL_GRESOURCE=0 or no default gresource)"
 fi
 
+# Product autostart: AgentX ready notification (readable summary, not AgentOS+time glue)
+HINT_SRC="$SRC/autostart/agentos-agentx-hint.desktop"
+if [ -f "$HINT_SRC" ]; then
+  install -d "$(R /etc/xdg/autostart)"
+  install -m 644 "$HINT_SRC" "$(R /etc/xdg/autostart/agentos-agentx-hint.desktop)"
+  echo "  OK agentos-agentx-hint.desktop (product notify summary)"
+fi
+
 # Desktop top-bar leading control (extension) — same install wave as shell theme
 if [ -x "$SELF/install-panel-leading.sh" ]; then
   "$SELF/install-panel-leading.sh" || echo "  WARN install-panel-leading failed" >&2

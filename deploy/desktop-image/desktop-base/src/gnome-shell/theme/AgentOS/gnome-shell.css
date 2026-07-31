@@ -318,18 +318,37 @@ stage {
   min-height: 3.2em !important;
 }
 
-/* Source + time: room between glyphs (anti-squeeze) */
+/* Header hierarchy: title primary, source/time secondary (anti AgentOS+time glue) */
+.message-header {
+  spacing: 10px !important;
+  padding: 2px 0 4px 0 !important;
+}
+
 .message .message-title,
 .message-title,
-.message-header .message-title,
+.message-header .message-title {
+  font-weight: 600 !important;
+  font-size: 12pt !important;
+  color: rgba(245, 245, 247, 0.98) !important;
+  letter-spacing: 0.02em !important;
+  padding: 0 4px !important;
+}
+
 .message .message-source,
 .message-source-bin StLabel,
+.message-header .message-source,
+.message .event-time,
+.message-header .event-time,
+.message-time {
+  font-weight: 400 !important;
+  font-size: 10pt !important;
+  color: rgba(228, 226, 225, 0.55) !important;
+  letter-spacing: 0.03em !important;
+  padding: 0 4px !important;
+}
+
 .message-header StLabel {
-  font-weight: 600 !important;
-  font-size: 11.5pt !important;
-  color: rgba(245, 245, 247, 0.96) !important;
-  letter-spacing: 0.02em !important;
-  padding: 0 2px !important;
+  padding: 0 3px !important;
 }
 
 .message .message-secondary-bin,
@@ -519,13 +538,20 @@ stage {
   box-shadow: none !important;
 }
 
+/* Hover only — idle must stay transparent (no permanent status pill island) */
 #panelRight .panel-button:hover,
 #panelRight .panel-button:active,
-#panelRight .panel-button:checked,
 #panelRight .aggregate-menu:hover,
-#panelRight .aggregate-menu:active,
-#panelRight .aggregate-menu:checked {
+#panelRight .aggregate-menu:active {
   background-color: rgba(255, 255, 255, 0.10) !important;
+  border-radius: 6px !important;
+  color: #F5F5F7 !important;
+}
+
+/* When QS is open (:checked), subtle fill only — never idle default */
+#panelRight .panel-button:checked,
+#panelRight .aggregate-menu:checked {
+  background-color: rgba(255, 255, 255, 0.08) !important;
   border-radius: 6px !important;
   color: #F5F5F7 !important;
 }
@@ -539,28 +565,53 @@ stage {
 
 /* ========== R1/G1: QS panel — product tile scale ========== */
 .quick-settings {
-  border-radius: 18px !important;
-  padding: 14px !important;
+  border-radius: 20px !important;
+  padding: 16px !important;
   background-color: rgba(28, 30, 34, 0.97) !important;
   border: 1px solid rgba(255, 255, 255, 0.08) !important;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5) !important;
-  spacing: 12px !important;
+  box-shadow: 0 18px 52px rgba(0, 0, 0, 0.52) !important;
+  spacing: 14px !important;
 }
 
 .quick-settings-grid {
-  spacing: 10px !important;
+  spacing: 12px !important;
+}
+
+/* Header power / lock / settings row — even circular hit targets */
+.quick-settings .icon-button,
+.quick-toggle-menu .icon-button,
+.quick-settings-header .icon-button {
+  border-radius: 999px !important;
+  min-width: 42px !important;
+  min-height: 42px !important;
+  padding: 10px !important;
+  margin: 0 4px !important;
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: rgba(245, 245, 247, 0.92) !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.quick-settings .icon-button:hover,
+.quick-toggle-menu .icon-button:hover {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+  color: #FFFFFF !important;
+}
+
+.quick-settings .icon-button StIcon {
+  icon-size: 18px !important;
 }
 
 .quick-toggle {
-  border-radius: 14px !important;
-  min-height: 3.4em !important;
-  padding: 10px 12px !important;
+  border-radius: 16px !important;
+  min-height: 3.6em !important;
+  padding: 12px 14px !important;
   background-color: rgba(255, 255, 255, 0.08) !important;
   border: none !important;
   color: #F5F5F7 !important;
   box-shadow: none !important;
   background-gradient-direction: none !important;
-  spacing: 8px !important;
+  spacing: 10px !important;
 }
 
 .quick-toggle:hover {
@@ -771,33 +822,57 @@ stage {
   color: #E4E2E1 !important;
 }
 
-/* ========== L2/L6/L10: Overview search — primary control (semantic A) ==========
- * Finished search bar: height, radius, type weight, contrast — not half-done Ubuntu scrap.
+/* ========== L2/L6/L10: Overview search — PRIMARY control (semantic A) ==========
+ * Must read as the main overview affordance: optically centered, no ghost parent
+ * chrome, finished pill — not a half-done Ubuntu scrap off to the side.
  */
 #overview,
 .overview-controls,
-.controls-manager {
-  spacing: 16px !important;
+.controls-manager,
+.search-section,
+.search-section-content,
+.search-provider-icon {
+  spacing: 18px !important;
+  background-color: transparent !important;
+  background-gradient-direction: none !important;
+  border: none !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+}
+
+/* Kill light ghost rectangle behind the search pill */
+.controls-manager > StBoxLayout,
+.overview-controls > StBoxLayout,
+.search-section StBoxLayout,
+.search-section-content StBin,
+.search-entry-bin,
+.entry-bin {
+  background-color: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
 }
 
 .search-entry,
 #searchEntry,
 .overview-controls .search-entry,
 .search-statustext + .search-entry {
-  width: 28em !important;
-  min-width: 22em !important;
-  min-height: 2.8em !important;
-  height: 2.8em !important;
-  padding: 10px 18px !important;
+  width: 36em !important;
+  min-width: 28em !important;
+  max-width: 42em !important;
+  min-height: 3.1em !important;
+  height: 3.1em !important;
+  padding: 12px 22px !important;
+  margin: 8px 0 4px 0 !important;
   border-radius: 999px !important;
-  border: 1px solid rgba(255, 255, 255, 0.12) !important;
-  background-color: rgba(28, 30, 34, 0.88) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  background-color: rgba(22, 24, 28, 0.92) !important;
   background-gradient-direction: none !important;
   color: rgba(245, 245, 247, 0.96) !important;
-  font-size: 13pt !important;
+  font-size: 14pt !important;
   font-weight: 500 !important;
-  letter-spacing: 0.02em !important;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35) !important;
+  letter-spacing: 0.03em !important;
+  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.42) !important;
   caret-color: #3DF59A !important;
   selected-color: rgba(61, 245, 154, 0.35) !important;
   selection-background-color: rgba(61, 245, 154, 0.28) !important;
@@ -806,18 +881,18 @@ stage {
 .search-entry:focus,
 .search-entry:hover,
 #searchEntry:focus {
-  border: 1px solid rgba(61, 245, 154, 0.45) !important;
-  background-color: rgba(32, 34, 38, 0.94) !important;
+  border: 1.5px solid rgba(61, 245, 154, 0.55) !important;
+  background-color: rgba(28, 30, 34, 0.96) !important;
   color: #FFFFFF !important;
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.4) !important;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.48) !important;
 }
 
 .search-entry StIcon,
 .search-entry .search-entry-icon,
 #searchEntry StIcon {
-  icon-size: 18px !important;
-  color: rgba(228, 226, 225, 0.75) !important;
-  padding: 0 6px !important;
+  icon-size: 20px !important;
+  color: rgba(228, 226, 225, 0.80) !important;
+  padding: 0 8px 0 2px !important;
 }
 
 .search-entry:focus StIcon,
@@ -825,33 +900,31 @@ stage {
   color: #3DF59A !important;
 }
 
-/* Placeholder / typed text readable */
 .search-entry StLabel,
 .search-statustext {
-  font-size: 13pt !important;
-  color: rgba(228, 226, 225, 0.55) !important;
+  font-size: 14pt !important;
+  color: rgba(228, 226, 225, 0.58) !important;
   font-weight: 400 !important;
+  letter-spacing: 0.02em !important;
 }
 
-/* Overview dim + grid breathing room */
 #overviewGroup,
 .workspace-thumbnails {
-  spacing: 14px !important;
+  spacing: 16px !important;
 }
 
 .window-caption,
 .window-caption StLabel {
   font-size: 10.5pt !important;
   font-weight: 500 !important;
-  color: rgba(245, 245, 247, 0.9) !important;
-  background-color: rgba(12, 11, 10, 0.55) !important;
+  color: rgba(245, 245, 247, 0.92) !important;
+  background-color: rgba(12, 11, 10, 0.58) !important;
   border-radius: 8px !important;
-  padding: 4px 10px !important;
+  padding: 5px 12px !important;
 }
 
-/* In-overview panel: slightly clearer leading state (L10) */
 #panel:overview {
-  background-color: rgba(12, 12, 14, 0.78) !important;
+  background-color: rgba(12, 12, 14, 0.82) !important;
 }
 
 #panel:overview .panel-button.agentos-leading-button .agentos-leading-label,

@@ -1910,7 +1910,8 @@ sudo tee "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-agentx-hint.desktop" >/dev/
 [Desktop Entry]
 Type=Application
 Name=AgentX Ready
-Exec=sh -c "notify-send -a AgentOS 'AgentX' '从应用菜单或收藏打开 AgentX' 2>/dev/null || true"
+# Summary must be product-readable alone (GNOME header shows app+time; avoid -a AgentOS glue).
+Exec=sh -c "notify-send -a AgentOS -i applications-system 'AgentX 已就绪' '从应用菜单或收藏打开 AgentX' 2>/dev/null || true"
 X-GNOME-Autostart-enabled=true
 OnlyShowIn=GNOME;
 EOF
