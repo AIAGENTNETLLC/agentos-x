@@ -1,28 +1,39 @@
-/* Leading control — quiet mature product entry (macOS-left energy, not flashy) */
+/* Leading control — quiet mature product entry; never ellipsize 「活动」 */
+#panel .panel-button.agentos-leading-button {
+  min-width: 3.6em;
+  padding: 2px 12px !important;
+  margin: 2px 6px 2px 8px !important;
+  border-radius: 8px !important;
+  background-color: transparent;
+}
+
+#panel .panel-button.agentos-leading-button:hover,
+#panel .panel-button.agentos-leading-button:active,
+#panel .panel-button.agentos-leading-button:overview {
+  background-color: rgba(255, 255, 255, 0.12) !important;
+  border-radius: 8px !important;
+}
+
 .agentos-leading-box {
   spacing: 0;
-  padding: 0 2px;
+  padding: 0 4px;
+  min-width: 2.8em;
 }
 
 #panel .panel-button .agentos-leading-label,
 .agentos-leading-label {
   font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif;
   font-weight: 600;
-  font-size: 11.5pt;
-  letter-spacing: 0.02em;
-  color: rgba(245, 245, 247, 0.94);
+  font-size: 12pt;
+  letter-spacing: 0.06em;
+  color: rgba(245, 245, 247, 0.95);
   text-shadow: none;
   padding: 0 4px;
+  min-width: 2.4em;
 }
 
 #panel .panel-button:hover .agentos-leading-label,
 #panel .panel-button:active .agentos-leading-label,
 #panel .panel-button:overview .agentos-leading-label {
-  color: #F5F5F7;
-}
-
-/* Button chrome from panel: soft pill, never heavy island */
-#panel .panel-button[style-class*="agentos"],
-#panel .panel-button {
-  /* leading button uses default panel-button hover from session theme */
+  color: #FFFFFF;
 }

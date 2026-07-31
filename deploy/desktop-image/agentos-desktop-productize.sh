@@ -118,6 +118,18 @@ gsettings set com.ubuntu.update-notifier no-show-notifications true 2>/dev/null 
 gsettings set com.ubuntu.update-notifier show-apport-crashes false 2>/dev/null || true
 gsettings set org.gnome.desktop.notifications show-banners false 2>/dev/null || true || true
 
+# Always: top-bar type-first clock (weekday + time; long date only in calendar popover)
+# Product chrome — not optional wallpaper/theme preference.
+gsettings set org.gnome.desktop.interface clock-show-date false 2>/dev/null || true
+gsettings set org.gnome.desktop.interface clock-show-weekday true 2>/dev/null || true
+gsettings set org.gnome.desktop.interface clock-show-seconds false 2>/dev/null || true
+gsettings set org.gnome.desktop.interface clock-format '24h' 2>/dev/null || true
+
+# Always: top-bar leading control extension (readable 活动 / Activities)
+if command -v gnome-extensions >/dev/null 2>&1; then
+  gnome-extensions enable agentos-panel-leading@agentnet.ink 2>/dev/null || true
+fi
+
 mkdir -p "$HOME/.config/autostart"
 for junk in \
   ubuntu-report-on-upgrade.desktop \

@@ -392,6 +392,21 @@ stage {
 }
 
 /* ON state: solid mint + dark type (not pale outline-only, not white-on-mint) */
+.quick-settings .quick-toggle:checked,
+.quick-settings .quick-toggle:checked:hover,
+.quick-settings .quick-toggle:checked:active,
+.quick-settings .quick-toggle:checked:focus,
+.quick-settings .quick-menu-toggle .quick-toggle:checked,
+.quick-settings .quick-menu-toggle .quick-toggle:checked:hover,
+.quick-settings .quick-menu-toggle .quick-toggle:checked:active,
+.quick-settings .quick-menu-toggle .quick-toggle-arrow:checked,
+.quick-settings .quick-menu-toggle .quick-toggle-arrow:checked:hover,
+.quick-settings .quick-menu-toggle .quick-toggle-arrow:checked:active,
+.quick-settings .quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow,
+.quick-settings .quick-menu-toggle .quick-toggle:checked:hover + .quick-toggle-arrow,
+/* :has — unify split when only main is :checked (kills light chevron wedge) */
+.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle,
+.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow,
 .quick-toggle:checked,
 .quick-toggle:checked:hover,
 .quick-toggle:checked:active,
@@ -403,7 +418,9 @@ stage {
 .quick-menu-toggle .quick-toggle-arrow:checked:hover,
 .quick-menu-toggle .quick-toggle-arrow:checked:active,
 .quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow,
-.quick-menu-toggle .quick-toggle:checked:hover + .quick-toggle-arrow {
+.quick-menu-toggle .quick-toggle:checked:hover + .quick-toggle-arrow,
+.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle,
+.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow {
   background-color: #3DF59A !important;
   background-gradient-direction: none !important;
   background-gradient-start: #3DF59A !important;
@@ -414,6 +431,14 @@ stage {
   text-shadow: none !important;
 }
 
+.quick-settings .quick-toggle:checked StIcon,
+.quick-settings .quick-toggle:checked StLabel,
+.quick-settings .quick-toggle:checked .quick-toggle-label,
+.quick-settings .quick-toggle:checked .quick-toggle-title,
+.quick-settings .quick-toggle:checked StBoxLayout StLabel,
+.quick-settings .quick-toggle:checked StBoxLayout StIcon,
+.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) StIcon,
+.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) StLabel,
 .quick-toggle:checked StIcon,
 .quick-toggle:checked StLabel,
 .quick-toggle:checked .quick-toggle-label,
@@ -426,10 +451,12 @@ stage {
 .quick-menu-toggle .quick-toggle:checked StBoxLayout StLabel,
 .quick-menu-toggle .quick-toggle:checked StBoxLayout StIcon,
 .quick-menu-toggle .quick-toggle-arrow:checked StIcon,
-.quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow StIcon {
+.quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow StIcon,
+.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow StIcon {
   color: #0C0B0A !important;
   icon-shadow: none !important;
   text-shadow: none !important;
+  -st-icon-style: symbolic !important;
 }
 
 /* Leading product button (extension) — type weight matches quiet menu bar */

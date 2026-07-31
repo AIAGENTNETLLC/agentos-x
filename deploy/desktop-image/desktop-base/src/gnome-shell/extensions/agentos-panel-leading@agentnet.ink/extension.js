@@ -5,6 +5,7 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
 import Clutter from 'gi://Clutter';
+import Pango from 'gi://Pango';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 
@@ -20,16 +21,23 @@ class LeadingButton extends PanelMenu.Button {
     _init() {
         // dontCreateMenu=true — this is a toggle, not a dropdown
         super._init(0.0, 'AgentOS Leading', true);
+        // Never clip product leading label to "活…"
+        this.style_class = `${this.style_class} agentos-leading-button`;
 
         const box = new St.BoxLayout({
             style_class: 'agentos-leading-box',
             y_align: Clutter.ActorAlign.CENTER,
+            x_expand: false,
         });
         this._label = new St.Label({
             text: leadingLabelText(),
             y_align: Clutter.ActorAlign.CENTER,
             style_class: 'agentos-leading-label',
+            x_expand: false,
         });
+        // Critical: default panel buttons ellipsize; force full glyphs
+        this._label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        this._label.clutter_text.line_wrap = false;
         box.add_child(this._label);
         this.add_child(box);
 
