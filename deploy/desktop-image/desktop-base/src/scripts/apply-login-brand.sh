@@ -71,12 +71,24 @@ mkdir -p "$(R /usr/share/agentos-x/desktop-base/brand)" \
 
 install -m 644 "$MARK512" "$(R /usr/share/agentos-x/desktop-base/brand/mark-flat-512.png)"
 install -m 644 "$MARK512" "$(R /usr/share/agentos-x/desktop-base/brand/mark-clear-512.png)"
+# Always rebuild greeter marks from Brand Pack mint (LANCZOS AA) — never ship
+# hard-threshold "dog-chewed" mark-greeter-* leftovers.
+if [ -x "$SELF/build-greeter-brand-from-pack.py" ] || [ -f "$SELF/build-greeter-brand-from-pack.py" ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    python3 "$SELF/build-greeter-brand-from-pack.py" --src "$SRC/brand" --out "$SRC/brand" \
+      || echo "apply-login-brand: WARN stage rebuild failed; using existing brand marks" >&2
+  fi
+fi
+# Prefer freshly built greeter mark (pack-derived) over earlier MARK_GREETER pick.
+if [ -f "$SRC/brand/mark-greeter-256.png" ]; then
+  MARK_GREETER="$SRC/brand/mark-greeter-256.png"
+fi
 install -m 644 "$MARK_GREETER" "$(R /usr/share/agentos-x/desktop-base/brand/mark-greeter-256.png)"
 # Full-height stage PNGs: GNOME pins logo-bin to dialog bottom in JS; greeter CSS
 # paints brand from #lockDialogGroup using these (logo baked ABOVE mid user row).
 for stage in mark-greeter-stage-1080.png mark-greeter-stage-1200.png \
              mark-greeter-stage-1440.png mark-greeter-stage-2160.png \
-             mark-greeter-opaque-160.png; do
+             mark-greeter-opaque-160.png mark-clear-mint-256.png mark-clear-mint-512.png; do
   if [ -f "$SRC/brand/$stage" ]; then
     install -m 644 "$SRC/brand/$stage" "$(R /usr/share/agentos-x/desktop-base/brand/$stage)"
   fi

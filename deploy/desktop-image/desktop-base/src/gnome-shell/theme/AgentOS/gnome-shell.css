@@ -240,13 +240,72 @@ stage {
   color: #F5F5F7 !important;
 }
 
+/* Volume / brightness travel: obvious trough + mint fill + large thumb.
+ * Without this, left-right drag looks like a mute-only control. */
 .quick-slider,
 .quick-settings-slider,
-.quick-settings .slider {
-  min-height: 2.4em !important;
-  padding: 6px 10px !important;
-  border-radius: 12px !important;
-  background-color: rgba(20, 20, 22, 0.92) !important;
+.quick-settings .slider,
+.quick-toggle-menu .slider {
+  min-height: 2.8em !important;
+  padding: 10px 14px !important;
+  border-radius: 14px !important;
+  background-color: rgba(20, 20, 22, 0.95) !important;
+  border: 1px solid rgba(161, 161, 166, 0.22) !important;
+  spacing: 10px !important;
+}
+
+.quick-slider StIcon,
+.quick-settings .slider StIcon {
+  icon-size: 18px !important;
+  color: #E8E8ED !important;
+}
+
+/* GNOME St.Slider: bar is level-bar; fill must track value */
+.slider-bin,
+.quick-slider .slider,
+.quick-settings .slider .slider {
+  min-height: 8px !important;
+  height: 8px !important;
+  border-radius: 999px !important;
+  -barlevel-height: 8px !important;
+  -barlevel-background-color: rgba(161, 161, 166, 0.35) !important;
+  -barlevel-active-background-color: #3DF59A !important;
+  -barlevel-border-width: 0 !important;
+  -barlevel-border-color: transparent !important;
+  -slider-height: 8px !important;
+  -slider-background-color: rgba(161, 161, 166, 0.35) !important;
+  -slider-active-background-color: #3DF59A !important;
+  -slider-border-width: 0 !important;
+  -slider-handle-radius: 9px !important;
+  -slider-handle-border-width: 2px !important;
+  -slider-handle-border-color: #0C0B0A !important;
+  color: #3DF59A !important;
+}
+
+/* Explicit level bar colors (GNOME 46 naming) */
+.level-bar,
+.slider .level-bar {
+  -barlevel-height: 8px !important;
+  -barlevel-background-color: rgba(161, 161, 166, 0.35) !important;
+  -barlevel-active-background-color: #3DF59A !important;
+}
+
+.quick-slider:hover .slider,
+.quick-settings .slider:hover {
+  -slider-active-background-color: #5CFFB0 !important;
+  -barlevel-active-background-color: #5CFFB0 !important;
+}
+
+/* Handle / thumb — must stay large enough to read travel */
+.slider-handle,
+.slider .handle {
+  background-color: #F5F5F7 !important;
+  border: 2px solid #3DF59A !important;
+  border-radius: 999px !important;
+  width: 18px !important;
+  height: 18px !important;
+  min-width: 18px !important;
+  min-height: 18px !important;
 }
 
 .quick-toggle-menu {
