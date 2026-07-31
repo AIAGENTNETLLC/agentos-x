@@ -1,9 +1,9 @@
 #!/bin/sh
-# shell-chrome-gnome 0.5.7 — fcitx5 IME ensure + Super/Ctrl+Space + IM Talk hotkey + ban HTML
+# shell-chrome-gnome 0.5.8 — ibus+libpinyin (GNOME) + ensure-ime + IM Talk hotkey + ban HTML
 set -e
 ROOT="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 DEST="${AGENTOS_UI_SHELL_DIR:-/usr/share/agentos-x/ui/shell-chrome-gnome}"
-echo "shell-chrome-gnome 0.5.7 (fcitx5 IME ensure · system hotkeys · ban HTML)"
+echo "shell-chrome-gnome 0.5.8 (ibus+libpinyin · system hotkeys · ban HTML)"
 
 if [ "$(id -u)" -eq 0 ]; then
   mkdir -p "$DEST/defaults" "$DEST/policies" "$DEST/bin" "$DEST"
@@ -28,7 +28,8 @@ if [ "$(id -u)" -eq 0 ]; then
   if [ -f "$ROOT/bin/agentos-im-launch" ]; then
     install -m 0755 "$ROOT/bin/agentos-im-launch" "$DEST/bin/agentos-im-launch"
     install -m 0755 "$ROOT/bin/agentos-im-launch" /usr/local/bin/agentos-im-launch
-    echo "OK agentos-im-launch (native only · system chrome)"
+    install -m 0755 "$ROOT/bin/agentos-im-launch" /usr/bin/agentos-im-launch 2>/dev/null || true
+    echo "OK agentos-im-launch (native only · IME-aligned)"
   fi
   if [ -f "$ROOT/bin/agentos-bind-im-talk-hotkey.sh" ]; then
     install -m 0755 "$ROOT/bin/agentos-bind-im-talk-hotkey.sh" "$DEST/bin/agentos-bind-im-talk-hotkey.sh"
@@ -38,7 +39,7 @@ if [ "$(id -u)" -eq 0 ]; then
   if [ -f "$ROOT/bin/agentos-ensure-ime.sh" ]; then
     install -m 0755 "$ROOT/bin/agentos-ensure-ime.sh" "$DEST/bin/agentos-ensure-ime.sh"
     install -m 0755 "$ROOT/bin/agentos-ensure-ime.sh" /usr/local/bin/agentos-ensure-ime
-    echo "OK agentos-ensure-ime (fcitx5 session ensure)"
+    echo "OK agentos-ensure-ime (ibus+libpinyin GNOME path)"
   fi
   # Desktop session IME env — system layer (SPEC 桌面输入)
   if [ -f "$ROOT/defaults/agentos-desktop-ime.sh" ]; then
@@ -46,50 +47,36 @@ if [ "$(id -u)" -eq 0 ]; then
       /etc/profile.d/agentos-desktop-ime.sh
     echo "OK /etc/profile.d/agentos-desktop-ime.sh"
   fi
-  # GNOME/systemd user sessions read environment.d (profile.d alone is insufficient)
+  # GNOME product IME = ibus + libpinyin（与 gnome-session 同轨，可提交进输入框）
+  # 事故：env=fcitx + 会话 ibus → 候选有、选不进。系统默认勿再强写 fcitx。
   mkdir -p /etc/environment.d
   cat > /etc/environment.d/90-agentos-ime.conf <<'EOF'
-# AgentOS X Desktop IME (SPEC: fcitx5 product path)
-GTK_IM_MODULE=fcitx
-QT_IM_MODULE=fcitx
-SDL_IM_MODULE=fcitx
-XMODIFIERS=@im=fcitx
+# AgentOS X Desktop IME — GNOME path: ibus + libpinyin
+# Override with AGENTOS_IME=fcitx only after full session re-login.
+GTK_IM_MODULE=ibus
+QT_IM_MODULE=ibus
+SDL_IM_MODULE=ibus
+XMODIFIERS=@im=ibus
 EOF
-  echo "OK /etc/environment.d/90-agentos-ime.conf"
-  # System autostart fcitx5 (package desktop often only in applications/)
+  echo "OK /etc/environment.d/90-agentos-ime.conf (ibus)"
   mkdir -p /etc/xdg/autostart
+  # Do NOT autostart fcitx5 by default (dual-IM breaks commit). Hide if present.
   if [ -f /usr/share/applications/org.fcitx.Fcitx5.desktop ]; then
-    sed -e 's|^Exec=.*|Exec=/usr/bin/fcitx5 -d|' \
-      /usr/share/applications/org.fcitx.Fcitx5.desktop \
-      > /etc/xdg/autostart/org.fcitx.Fcitx5.desktop
-    # Ensure AlwaysStart / GNOME sees it
-    grep -q '^X-GNOME-Autostart-enabled=' /etc/xdg/autostart/org.fcitx.Fcitx5.desktop \
-      || echo 'X-GNOME-Autostart-enabled=true' >> /etc/xdg/autostart/org.fcitx.Fcitx5.desktop
-    echo "OK /etc/xdg/autostart/org.fcitx.Fcitx5.desktop"
-  else
     cat > /etc/xdg/autostart/org.fcitx.Fcitx5.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Fcitx 5
-Name[zh_CN]=Fcitx 5 输入法
-Comment=AgentOS X system input method
-Exec=/usr/bin/fcitx5 -d
-Icon=fcitx
-Terminal=false
-Categories=System;Utility;
-X-GNOME-Autostart-enabled=true
-X-GNOME-AutoRestart=true
-OnlyShowIn=GNOME;Unity;
-NoDisplay=true
+Hidden=true
+X-GNOME-Autostart-enabled=false
 EOF
-    echo "OK /etc/xdg/autostart/org.fcitx.Fcitx5.desktop (fallback)"
+    echo "OK fcitx5 autostart disabled (ibus product path)"
   fi
-  # Session ensure on login (profile + gsettings + start daemon)
+  # Session ensure on login (ibus-daemon + libpinyin sources + Super+Space)
   cat > /etc/xdg/autostart/agentos-ensure-ime.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=AgentOS Ensure IME
-Comment=Align fcitx5 env/daemon/hotkeys for Chinese input
+Comment=Align ibus/libpinyin env and Super+Space for Chinese input
 Exec=/usr/local/bin/agentos-ensure-ime
 X-GNOME-Autostart-enabled=true
 NoDisplay=true

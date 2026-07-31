@@ -76,6 +76,8 @@ gnome-bluetooth
 cups-pk-helper
 ibus
 ibus-gtk3
+ibus-gtk4
+ibus-libpinyin
 libcanberra-gtk3-module
 gkbd-capplet
 # 显示/会话辅助（portal 供设置/截图/权限对话框）

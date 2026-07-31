@@ -1,22 +1,28 @@
 #!/bin/sh
 # agentos-im-launch — native IM Talk only. FORBIDDEN: HTML shell.
-# Sets IME env then prefers /usr/bin/agentnet-im (full launcher) or agentnet-im-app.
+# IME: align with running daemon (GNOME product path = ibus + libpinyin).
+# Must FORCE export — inherited wrong fcitx env causes candidate-no-commit.
 set -eu
 
-# Input method for egui/winit (CJK). Skip with AGENTNET_IM_SKIP_IME=1.
 if [ -z "${AGENTNET_IM_SKIP_IME:-}" ]; then
   im=ibus
-  if command -v fcitx5 >/dev/null 2>&1 || pgrep -x fcitx5 >/dev/null 2>&1; then
-    im=fcitx
-  elif pgrep -x fcitx >/dev/null 2>&1; then
-    im=fcitx
-  elif pgrep -x ibus-daemon >/dev/null 2>&1; then
+  if pgrep -x ibus-daemon >/dev/null 2>&1; then
     im=ibus
+  elif pgrep -x fcitx5 >/dev/null 2>&1 || pgrep -x fcitx >/dev/null 2>&1; then
+    im=fcitx
+  elif [ "${AGENTOS_IME_BACKEND:-}" = "fcitx" ] || [ "${AGENTOS_IME:-}" = "fcitx" ]; then
+    im=fcitx
+  elif command -v ibus-daemon >/dev/null 2>&1; then
+    im=ibus
+  elif command -v fcitx5 >/dev/null 2>&1; then
+    im=fcitx
   fi
-  export XMODIFIERS="${XMODIFIERS:-@im=${im}}"
-  export GTK_IM_MODULE="${GTK_IM_MODULE:-$im}"
-  export QT_IM_MODULE="${QT_IM_MODULE:-$im}"
-  export SDL_IM_MODULE="${SDL_IM_MODULE:-$im}"
+  # Force — do not keep parent shell's mismatched module
+  export XMODIFIERS="@im=${im}"
+  export GTK_IM_MODULE="$im"
+  export QT_IM_MODULE="$im"
+  export SDL_IM_MODULE="$im"
+  export AGENTOS_IME_BACKEND="$im"
 fi
 
 FULL=""
