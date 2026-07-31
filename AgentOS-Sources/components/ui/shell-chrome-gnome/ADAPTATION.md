@@ -28,6 +28,17 @@
 | IM 产品内快捷键 | **IM Talk 应用**（egui KeyboardShortcut · 仅 Ctrl 组合） | 系统 shell 重写聊天快捷键 |
 | 桌面入口 Name/Icon | **app-entry-kit** 模板 | 热装手改 desktop 当交付 |
 
+## 0.5.7 · fcitx5 真可用（事故：env=fcitx 但 daemon 未起）
+
+| 现象 | 根因 | 修法 |
+|------|------|------|
+| 中文输不进去 | `GTK_IM_MODULE=fcitx` 而只有 `ibus-daemon`；缺 `fcitx5-frontend-gtk*`；GNOME sources 写了 `ibus/libpinyin` 但未装引擎 | `agentos-ensure-ime` 起 fcitx5 + profile 拼音 + autostart；package-set 补 frontend；sources 改 xkb-only |
+| 切输入法键不清 | GNOME Super+Space 抢键；fcitx 未配 TriggerKeys | fcitx `Super+space` + `Control+space`；GNOME switch-input-source 让出 Super+Space |
+| 快捷键半残 | productize 未 ensure 系统键 | ensure-ime 收口 overview/app grid/IM Talk 热键 |
+
+**切换中文：** `Super+Space` 或 `Ctrl+Space`  
+**唤起 IM Talk：** `Super+Shift+I`
+
 原则（`DECISION_软件前后台分层`）：
 - **A 服务核心** = IM API / 会话；**B 桌面元库** = shell-chrome + app-entry
 - 禁止每个产品私有一套「系统输入/系统热键」分叉

@@ -1,4 +1,4 @@
-# shell-chrome-gnome **0.5.5**
+# shell-chrome-gnome **0.5.7**
 
 AgentOS X **系统 UI 元库** · GNOME Shell 顶栏/概览策略 + 系统输入/全局热键。
 
@@ -10,7 +10,8 @@ AgentOS X **系统 UI 元库** · GNOME Shell 顶栏/概览策略 + 系统输入
 | `mask-ubuntu-update-surfaces.sh` | 关 Ubuntu 更新面（升级只走 AgentOS） |
 | `bin/agentos-im-launch` | 系统入口 → 原生 IM Talk（禁 HTML） |
 | `bin/agentos-bind-im-talk-hotkey.sh` | **系统层** 全局热键 Super+Shift+I |
-| `defaults/agentos-desktop-ime.sh` | **系统层** 会话 IME env → `/etc/profile.d/` |
+| `bin/agentos-ensure-ime.sh` | **系统层** fcitx5 会话 ensure · Super/Ctrl+Space |
+| `defaults/agentos-desktop-ime.sh` | **系统层** 会话 IME env → `/etc/profile.d/` + environment.d |
 | `apply.sh` | 用户会话 apply gsettings + 绑热键 |
 
 ## 分层（强制）
@@ -26,8 +27,10 @@ AgentOS X **系统 UI 元库** · GNOME Shell 顶栏/概览策略 + 系统输入
 # 在 AgentOS-Sources 仓根
 ./scripts/validate-ui-components.sh
 test -x components/ui/shell-chrome-gnome/bin/agentos-bind-im-talk-hotkey.sh
+test -x components/ui/shell-chrome-gnome/bin/agentos-ensure-ime.sh
 test -f components/ui/shell-chrome-gnome/defaults/agentos-desktop-ime.sh
 grep -q agentos-bind-im-talk-hotkey components/ui/shell-chrome-gnome/apply.sh
+grep -q ensure-ime components/ui/shell-chrome-gnome/apply.sh
 ```
 
 装机/OTA 路径：`scripts/install-all-ui.sh` 含本组件；会话 `agentos-apply-system-ui`。

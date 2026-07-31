@@ -1,6 +1,6 @@
 {
   "package_id": "org.agentnet.agentos-x.ui.shell-chrome-gnome",
-  "version": "0.5.5",
+  "version": "0.5.7",
   "name": "Shell chrome (GNOME Shell top bar / overview policy)",
   "kind": "ui-component",
   "component_class": "system-ui",
@@ -16,7 +16,7 @@
       "ubuntu-dock@ubuntu.com"
     ]
   },
-  "description": "0.5.5: system IME env + system IM Talk global hotkey (Super+Shift+I); ban HTML; native launch",
+  "description": "0.5.7: fcitx5 ensure (daemon+frontend env+Super/Ctrl+Space) + IM Talk Super+Shift+I; ban HTML",
   "vendor": "AIAGENTNET LLC",
   "not_from_scratch": true,
   "delivery": "system_ota"

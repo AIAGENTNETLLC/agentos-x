@@ -132,6 +132,14 @@ if command -v gnome-extensions >/dev/null 2>&1; then
   gnome-extensions enable agentos-panel-leading@agentnet.ink 2>/dev/null || true
 fi
 
+# Always: IME + system hotkeys (SPEC fcitx5 · Super/Ctrl+Space · IM Talk Super+Shift+I)
+# Fix dead Chinese: env=fcitx while daemon not running / missing frontend / fake ibus source.
+if [ -x /usr/local/bin/agentos-ensure-ime ]; then
+  /usr/local/bin/agentos-ensure-ime 2>/dev/null || true
+elif [ -x /usr/share/agentos-x/ui/shell-chrome-gnome/bin/agentos-ensure-ime.sh ]; then
+  sh /usr/share/agentos-x/ui/shell-chrome-gnome/bin/agentos-ensure-ime.sh 2>/dev/null || true
+fi
+
 # Always: project local agent status for IM Talk (reproducible; no secrets)
 # IM probes /opt/agentx/agent-status.json — must not require hand-edit on each machine.
 export AGENTX_HOME="${AGENTX_HOME:-/opt/agentx}"

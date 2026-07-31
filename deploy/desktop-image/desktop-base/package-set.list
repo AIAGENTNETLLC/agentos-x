@@ -113,8 +113,15 @@ language-pack-zh-hans
 language-pack-gnome-zh-hans
 language-pack-en
 language-pack-gnome-en
+# IME product path (SPEC 桌面输入): fcitx5 + chinese + gtk/qt frontend + autostart
+# 缺 frontend 时 env 指 fcitx 但应用挂不上 → 中文全死
 fcitx5
 fcitx5-chinese-addons
+fcitx5-frontend-gtk4
+fcitx5-frontend-gtk3
+fcitx5-frontend-qt5
+fcitx5-frontend-qt6
+fcitx5-config-qt
 
 # network / audio / firewall tools
 # Network stack: packages alone insufficient — bake also installs

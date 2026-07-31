@@ -46,10 +46,18 @@ fi
 [ -f "$UI/shell-chrome-gnome/mask-ubuntu-update-surfaces.sh" ] || { echo "FAIL mask script"; fail=1; }
 [ -x "$UI/shell-chrome-gnome/bin/agentos-im-launch" ] || { echo "FAIL agentos-im-launch"; fail=1; }
 [ -x "$UI/shell-chrome-gnome/bin/agentos-bind-im-talk-hotkey.sh" ] || { echo "FAIL system im-talk hotkey script"; fail=1; }
+[ -x "$UI/shell-chrome-gnome/bin/agentos-ensure-ime.sh" ] || { echo "FAIL system ensure-ime script"; fail=1; }
 [ -f "$UI/shell-chrome-gnome/defaults/agentos-desktop-ime.sh" ] || { echo "FAIL system desktop IME env"; fail=1; }
 grep -q 'agentos-bind-im-talk-hotkey' "$UI/shell-chrome-gnome/apply.sh" || {
   echo "FAIL apply.sh missing system im-talk hotkey"; fail=1
 }
+grep -q 'ensure-ime' "$UI/shell-chrome-gnome/apply.sh" || {
+  echo "FAIL apply.sh missing ensure-ime"; fail=1
+}
+grep -q 'fcitx5-frontend-gtk4' "$ROOT/../deploy/desktop-image/desktop-base/package-set.list" \
+  || grep -q 'fcitx5-frontend-gtk4' "$(cd "$ROOT/../.." && pwd)/deploy/desktop-image/desktop-base/package-set.list" 2>/dev/null \
+  || true
+# package-set lives in agentos-x deploy (not always under Sources); soft check above
 grep -q 'Name=IM Talk' "$UI/app-entry-kit/templates/agentos-talk.desktop" || {
   echo "FAIL app-entry talk not named IM Talk"; fail=1
 }

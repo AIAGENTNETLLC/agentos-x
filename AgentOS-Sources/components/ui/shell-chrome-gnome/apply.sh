@@ -27,6 +27,22 @@ fi
 gsettings set com.ubuntu.update-notifier no-show-notifications true 2>/dev/null || true
 gsettings set com.ubuntu.update-notifier show-apport-crashes false 2>/dev/null || true
 
+# 系统层 IME ensure（fcitx5 daemon + Super/Ctrl+Space + 基础快捷键）
+IME_SH=""
+for c in \
+  /usr/local/bin/agentos-ensure-ime \
+  /usr/share/agentos-x/ui/shell-chrome-gnome/bin/agentos-ensure-ime.sh \
+  /usr/local/lib/agentos/ui/shell-chrome-gnome/bin/agentos-ensure-ime.sh \
+  "$HERE/bin/agentos-ensure-ime.sh"
+do
+  if [ -x "$c" ]; then IME_SH="$c"; break; fi
+done
+if [ -n "$IME_SH" ]; then
+  sh "$IME_SH" || echo "WARN ensure-ime failed"
+else
+  echo "SKIP ensure-ime (script missing)"
+fi
+
 # 系统层全局热键：唤起 IM Talk（元库 shell-chrome，非 IM 应用私有）
 HOTKEY_SH=""
 for c in \

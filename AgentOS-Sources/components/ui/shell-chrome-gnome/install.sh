@@ -1,9 +1,9 @@
 #!/bin/sh
-# shell-chrome-gnome 0.5.5 — system IME env + IM Talk global hotkey + ban HTML + meta apply
+# shell-chrome-gnome 0.5.7 — fcitx5 IME ensure + Super/Ctrl+Space + IM Talk hotkey + ban HTML
 set -e
 ROOT="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 DEST="${AGENTOS_UI_SHELL_DIR:-/usr/share/agentos-x/ui/shell-chrome-gnome}"
-echo "shell-chrome-gnome 0.5.5 (system IME · system IM Talk hotkey · ban HTML)"
+echo "shell-chrome-gnome 0.5.7 (fcitx5 IME ensure · system hotkeys · ban HTML)"
 
 if [ "$(id -u)" -eq 0 ]; then
   mkdir -p "$DEST/defaults" "$DEST/policies" "$DEST/bin" "$DEST"
@@ -35,12 +35,67 @@ if [ "$(id -u)" -eq 0 ]; then
     install -m 0755 "$ROOT/bin/agentos-bind-im-talk-hotkey.sh" /usr/local/bin/agentos-bind-im-talk-hotkey
     echo "OK agentos-bind-im-talk-hotkey (system global hotkey)"
   fi
+  if [ -f "$ROOT/bin/agentos-ensure-ime.sh" ]; then
+    install -m 0755 "$ROOT/bin/agentos-ensure-ime.sh" "$DEST/bin/agentos-ensure-ime.sh"
+    install -m 0755 "$ROOT/bin/agentos-ensure-ime.sh" /usr/local/bin/agentos-ensure-ime
+    echo "OK agentos-ensure-ime (fcitx5 session ensure)"
+  fi
   # Desktop session IME env — system layer (SPEC 桌面输入)
   if [ -f "$ROOT/defaults/agentos-desktop-ime.sh" ]; then
     install -m 0644 "$ROOT/defaults/agentos-desktop-ime.sh" \
       /etc/profile.d/agentos-desktop-ime.sh
     echo "OK /etc/profile.d/agentos-desktop-ime.sh"
   fi
+  # GNOME/systemd user sessions read environment.d (profile.d alone is insufficient)
+  mkdir -p /etc/environment.d
+  cat > /etc/environment.d/90-agentos-ime.conf <<'EOF'
+# AgentOS X Desktop IME (SPEC: fcitx5 product path)
+GTK_IM_MODULE=fcitx
+QT_IM_MODULE=fcitx
+SDL_IM_MODULE=fcitx
+XMODIFIERS=@im=fcitx
+EOF
+  echo "OK /etc/environment.d/90-agentos-ime.conf"
+  # System autostart fcitx5 (package desktop often only in applications/)
+  mkdir -p /etc/xdg/autostart
+  if [ -f /usr/share/applications/org.fcitx.Fcitx5.desktop ]; then
+    sed -e 's|^Exec=.*|Exec=/usr/bin/fcitx5 -d|' \
+      /usr/share/applications/org.fcitx.Fcitx5.desktop \
+      > /etc/xdg/autostart/org.fcitx.Fcitx5.desktop
+    # Ensure AlwaysStart / GNOME sees it
+    grep -q '^X-GNOME-Autostart-enabled=' /etc/xdg/autostart/org.fcitx.Fcitx5.desktop \
+      || echo 'X-GNOME-Autostart-enabled=true' >> /etc/xdg/autostart/org.fcitx.Fcitx5.desktop
+    echo "OK /etc/xdg/autostart/org.fcitx.Fcitx5.desktop"
+  else
+    cat > /etc/xdg/autostart/org.fcitx.Fcitx5.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Fcitx 5
+Name[zh_CN]=Fcitx 5 输入法
+Comment=AgentOS X system input method
+Exec=/usr/bin/fcitx5 -d
+Icon=fcitx
+Terminal=false
+Categories=System;Utility;
+X-GNOME-Autostart-enabled=true
+X-GNOME-AutoRestart=true
+OnlyShowIn=GNOME;Unity;
+NoDisplay=true
+EOF
+    echo "OK /etc/xdg/autostart/org.fcitx.Fcitx5.desktop (fallback)"
+  fi
+  # Session ensure on login (profile + gsettings + start daemon)
+  cat > /etc/xdg/autostart/agentos-ensure-ime.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=AgentOS Ensure IME
+Comment=Align fcitx5 env/daemon/hotkeys for Chinese input
+Exec=/usr/local/bin/agentos-ensure-ime
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
+OnlyShowIn=GNOME;Unity;
+EOF
+  echo "OK /etc/xdg/autostart/agentos-ensure-ime.desktop"
 
   # Remove product HTML surfaces from web root (do not leave agentx.html as Talk)
   for html in \
