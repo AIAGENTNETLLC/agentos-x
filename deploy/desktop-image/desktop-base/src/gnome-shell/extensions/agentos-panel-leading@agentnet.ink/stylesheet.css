@@ -25,7 +25,8 @@
   font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif;
   font-weight: 600;
   font-size: 12pt;
-  letter-spacing: 0.06em;
+  /* CJK 活动 — keep tight tracking; wide Latin letter-spacing looks broken */
+  letter-spacing: 0.02em;
   color: rgba(245, 245, 247, 0.95);
   text-shadow: none;
   padding: 0 4px;

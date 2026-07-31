@@ -11,6 +11,9 @@
 
 stage {
   font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif;
+  /* GNOME 46+ accent tokens — mint brand, dark on-accent type */
+  -st-accent-color: #3DF59A;
+  -st-accent-fg-color: #0C0B0A;
 }
 
 /* ========== Panel bar ========== */
@@ -391,36 +394,43 @@ stage {
   background-color: rgba(255, 255, 255, 0.12) !important;
 }
 
-/* ON state: solid mint + dark type (not pale outline-only, not white-on-mint) */
+/* ON state: solid mint + dark type (not pale outline-only, not white-on-mint).
+ * CRITICAL: do NOT put unsupported :has() in the same rule-list as :checked —
+ * libst CSS parser can drop the ENTIRE selector block if one selector fails.
+ * Keep :has() in its own optional block below.
+ */
 .quick-settings .quick-toggle:checked,
 .quick-settings .quick-toggle:checked:hover,
 .quick-settings .quick-toggle:checked:active,
 .quick-settings .quick-toggle:checked:focus,
+.quick-settings .quick-toggle.checked,
 .quick-settings .quick-menu-toggle .quick-toggle:checked,
 .quick-settings .quick-menu-toggle .quick-toggle:checked:hover,
 .quick-settings .quick-menu-toggle .quick-toggle:checked:active,
+.quick-settings .quick-menu-toggle .quick-toggle.checked,
 .quick-settings .quick-menu-toggle .quick-toggle-arrow:checked,
 .quick-settings .quick-menu-toggle .quick-toggle-arrow:checked:hover,
 .quick-settings .quick-menu-toggle .quick-toggle-arrow:checked:active,
+.quick-settings .quick-menu-toggle .quick-toggle-arrow.checked,
 .quick-settings .quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow,
 .quick-settings .quick-menu-toggle .quick-toggle:checked:hover + .quick-toggle-arrow,
-/* :has — unify split when only main is :checked (kills light chevron wedge) */
-.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle,
-.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow,
+.quick-settings .quick-menu-toggle .quick-toggle.checked + .quick-toggle-arrow,
 .quick-toggle:checked,
 .quick-toggle:checked:hover,
 .quick-toggle:checked:active,
 .quick-toggle:checked:focus,
+.quick-toggle.checked,
 .quick-menu-toggle .quick-toggle:checked,
 .quick-menu-toggle .quick-toggle:checked:hover,
 .quick-menu-toggle .quick-toggle:checked:active,
+.quick-menu-toggle .quick-toggle.checked,
 .quick-menu-toggle .quick-toggle-arrow:checked,
 .quick-menu-toggle .quick-toggle-arrow:checked:hover,
 .quick-menu-toggle .quick-toggle-arrow:checked:active,
+.quick-menu-toggle .quick-toggle-arrow.checked,
 .quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow,
 .quick-menu-toggle .quick-toggle:checked:hover + .quick-toggle-arrow,
-.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle,
-.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow {
+.quick-menu-toggle .quick-toggle.checked + .quick-toggle-arrow {
   background-color: #3DF59A !important;
   background-gradient-direction: none !important;
   background-gradient-start: #3DF59A !important;
@@ -431,14 +441,26 @@ stage {
   text-shadow: none !important;
 }
 
+/* Optional :has() unify (split chevron) — isolated so parse failure cannot kill :checked */
+.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle,
+.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow,
+.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle,
+.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow {
+  background-color: #3DF59A !important;
+  background-gradient-direction: none !important;
+  color: #0C0B0A !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
 .quick-settings .quick-toggle:checked StIcon,
 .quick-settings .quick-toggle:checked StLabel,
 .quick-settings .quick-toggle:checked .quick-toggle-label,
 .quick-settings .quick-toggle:checked .quick-toggle-title,
 .quick-settings .quick-toggle:checked StBoxLayout StLabel,
 .quick-settings .quick-toggle:checked StBoxLayout StIcon,
-.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) StIcon,
-.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) StLabel,
+.quick-settings .quick-toggle.checked StIcon,
+.quick-settings .quick-toggle.checked StLabel,
 .quick-toggle:checked StIcon,
 .quick-toggle:checked StLabel,
 .quick-toggle:checked .quick-toggle-label,
@@ -446,17 +468,30 @@ stage {
 .quick-toggle:checked StBoxLayout,
 .quick-toggle:checked StBoxLayout StLabel,
 .quick-toggle:checked StBoxLayout StIcon,
+.quick-toggle.checked StIcon,
+.quick-toggle.checked StLabel,
 .quick-menu-toggle .quick-toggle:checked StIcon,
 .quick-menu-toggle .quick-toggle:checked StLabel,
 .quick-menu-toggle .quick-toggle:checked StBoxLayout StLabel,
 .quick-menu-toggle .quick-toggle:checked StBoxLayout StIcon,
+.quick-menu-toggle .quick-toggle.checked StIcon,
+.quick-menu-toggle .quick-toggle.checked StLabel,
 .quick-menu-toggle .quick-toggle-arrow:checked StIcon,
+.quick-menu-toggle .quick-toggle-arrow.checked StIcon,
 .quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow StIcon,
-.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow StIcon {
+.quick-menu-toggle .quick-toggle.checked + .quick-toggle-arrow StIcon {
   color: #0C0B0A !important;
   icon-shadow: none !important;
   text-shadow: none !important;
   -st-icon-style: symbolic !important;
+}
+
+/* Isolated :has() icon/label color — optional only */
+.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) StIcon,
+.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) StLabel,
+.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow StIcon {
+  color: #0C0B0A !important;
+  icon-shadow: none !important;
 }
 
 /* Leading product button (extension) — type weight matches quiet menu bar */

@@ -47,6 +47,15 @@ grep -q '#panelRight' "$CSS" || fail "panelRight rules missing"
 grep -q 'quick-toggle:checked' "$CSS" || fail "QS checked rules missing"
 grep -q 'quick-toggle-arrow' "$CSS" || fail "QS split arrow rules missing"
 grep -q 'barlevel-active-background-color: #3DF59A' "$CSS" || fail "volume mint track missing"
+# libst may drop entire rule-lists if one selector is invalid — :has() must not
+# share a multi-selector block with the primary :checked mint rules.
+if awk '
+  /\{/ { if (buf ~ /:has\(/ && buf ~ /quick-toggle:checked/) { found=1 } buf="" }
+  { buf = buf $0 }
+  END { if (buf ~ /:has\(/ && buf ~ /quick-toggle:checked/) found=1; exit !found }
+' "$CSS"; then
+  fail "QS :checked mint rules share a selector-list with :has() (libst can drop whole block)"
+fi
 pass "R panel + QS solid checked + continuous slider present"
 
 # Greeter file may still hide Activities — that's OK if scoped to greeter only;
