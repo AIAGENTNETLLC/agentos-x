@@ -117,6 +117,12 @@ color-scheme='prefer-dark'
 gtk-theme='Yaru-dark'
 icon-theme='Yaru'
 font-name='Cantarell 11'
+# Top-center clock: mature lock screens prefer calm time chrome, not a dense CJK
+# full-date parade. Weekday + time reads cleaner than "7月31日 星期五 11:55".
+clock-format='24h'
+clock-show-seconds=false
+clock-show-weekday=true
+clock-show-date=false
 
 # Brand canvas (COLOR_SYSTEM canvas-near-black)
 [org/gnome/desktop/background]

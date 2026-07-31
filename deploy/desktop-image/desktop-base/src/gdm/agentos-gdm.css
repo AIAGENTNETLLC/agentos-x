@@ -164,14 +164,72 @@
   color: #3DF59A !important;
 }
 
-/* Greeter top bar: charcoal, no Ubuntu personality */
+/* ============================================================
+ * Top bar L / C / R — mature OS lock-screen logic (macOS/Win-class)
+ * Logo/center content below is untouched; this is panel only.
+ *
+ * Left:   quiet empty (no Activities chrome)
+ * Center: clean clock — Latin tabular metrics, no CJK-wide " : "
+ * Right:  status icons as one calm group (not scattered sticks)
+ * ============================================================ */
+
 #panel {
-  background-color: rgba(12, 11, 10, 0.96) !important;
+  background-color: rgba(12, 11, 10, 0.88) !important;
+  background-gradient-direction: none !important;
   box-shadow: none !important;
   -st-shadow: none !important;
-  height: 28px !important;
+  border: none !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04) !important;
+  height: 32px !important;
+  font-weight: 500 !important;
+  color: #E4E2E1 !important;
 }
 
+/* Kill left-side Activities / app menu personality on greeter */
+#panel #panelActivities,
+#panel .panel-button.activities,
+#panel .panel-button[style-class*="activities"],
+#panel .panel-button .activities-label {
+  opacity: 0 !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+}
+
+#panelLeft,
+#panel .panel-button {
+  -natural-hpadding: 10px !important;
+  -minimum-hpadding: 6px !important;
+  spacing: 0 !important;
+}
+
+#panel .panel-button {
+  color: rgba(228, 226, 225, 0.88) !important;
+  border-radius: 999px !important;
+  border: none !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+  text-shadow: none !important;
+  background-color: transparent !important;
+  padding: 2px 8px !important;
+  margin: 2px 1px !important;
+}
+
+#panel .panel-button:hover,
+#panel .panel-button:active,
+#panel .panel-button:overview,
+#panel .panel-button:focus,
+#panel .panel-button:checked {
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: #F5F5F7 !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+}
+
+/* Center clock — product lock-screen clock (quiet, readable) */
 .login-dialog-clock,
 .unlock-dialog-clock,
 #panel .clock-display,
@@ -179,13 +237,80 @@
 #panel .panel-button.clock-display,
 #panel .panel-button .clock-display,
 #panel .clock-display StLabel,
-#panel .clock StLabel {
-  font-family: "DejaVu Sans Mono", "Cantarell", "DejaVu Sans", sans-serif !important;
+#panel .clock StLabel,
+#panel .panel-button.clock-display StLabel,
+#panelCenter .panel-button,
+#panelCenter .panel-button StLabel {
+  font-family: "DejaVu Sans", "Cantarell", "Noto Sans CJK SC", sans-serif !important;
   font-feature-settings: "tnum" 1, "liga" 0 !important;
-  letter-spacing: 0 !important;
+  letter-spacing: 0.02em !important;
   font-variant-numeric: tabular-nums !important;
   font-weight: 500 !important;
   text-shadow: none !important;
-  color: rgba(228, 226, 225, 0.75) !important;
-  font-size: 10.5pt !important;
+  color: rgba(245, 245, 247, 0.92) !important;
+  font-size: 12pt !important;
 }
+
+/* Keep colon tight (CJK stage fonts used to open " : ") */
+#panel .clock-display StLabel,
+#panel .clock StLabel {
+  font-family: "DejaVu Sans Mono", "DejaVu Sans", "Cantarell", sans-serif !important;
+}
+
+/* Right status cluster — one visual group (network / volume / power) */
+#panelRight {
+  spacing: 2px !important;
+  padding-right: 10px !important;
+}
+
+#panelRight .panel-button {
+  -natural-hpadding: 8px !important;
+  padding: 3px 9px !important;
+  margin: 3px 0 !important;
+  border-radius: 0 !important;
+  background-color: rgba(36, 39, 44, 0.72) !important;
+}
+
+/* Pill ends for the status group */
+#panelRight .panel-button:first-child {
+  border-radius: 999px 0 0 999px !important;
+  padding-left: 12px !important;
+  margin-left: 4px !important;
+}
+
+#panelRight .panel-button:last-child {
+  border-radius: 0 999px 999px 0 !important;
+  padding-right: 12px !important;
+  margin-right: 4px !important;
+}
+
+/* Single status button alone still a pill */
+#panelRight .panel-button:first-child:last-child {
+  border-radius: 999px !important;
+}
+
+#panelRight .panel-button:hover,
+#panelRight .panel-button:active,
+#panelRight .panel-button:checked {
+  background-color: rgba(61, 245, 154, 0.14) !important;
+  color: #3DF59A !important;
+}
+
+#panelRight .panel-button StIcon {
+  icon-size: 16px !important;
+  color: rgba(245, 245, 247, 0.9) !important;
+}
+
+#panelRight .panel-button:hover StIcon,
+#panelRight .panel-button:active StIcon {
+  color: #3DF59A !important;
+}
+
+/* Accessibility / a11y entry on greeter — de-emphasize (not a primary product control) */
+#panelRight .panel-button.a11y,
+#panel .panel-button.a11y,
+#panel #a11y,
+#panel .a11y {
+  opacity: 0.55 !important;
+}
+
