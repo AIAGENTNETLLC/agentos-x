@@ -22,6 +22,8 @@ pub struct ImAgentStatusProjection {
     pub bound: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
     #[serde(default)]
     pub source: String,
 }
@@ -56,6 +58,12 @@ pub fn build_projection(agentx_home: &Path) -> ImAgentStatusProjection {
 
     let has_agin = agin.is_some();
     let running = is_daemon_running(agentx_home);
+    let instance_id = identity
+        .as_ref()
+        .and_then(|v| v.get("instance_id"))
+        .and_then(|x| x.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     ImAgentStatusProjection {
         principal_id,
@@ -63,6 +71,7 @@ pub fn build_projection(agentx_home: &Path) -> ImAgentStatusProjection {
         has_agin,
         bound,
         agin,
+        instance_id,
         source: "agentx-im-status-projection".into(),
     }
 }

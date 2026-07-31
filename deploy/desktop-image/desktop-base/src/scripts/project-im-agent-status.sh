@@ -92,12 +92,14 @@ if not running:
     except Exception:
         pass
 
+instance_id = (ident.get("instance_id") or "").strip() or None
 status = {
     "principal_id": principal,
     "running": bool(running),
     "has_agin": bool(agin),
     "bound": bool(bound),
     "agin": agin,
+    "instance_id": instance_id,
     "source": "project-im-agent-status.sh",
 }
 blob = json.dumps(status, ensure_ascii=False, indent=2) + "\n"
