@@ -15,7 +15,8 @@ font-name='Cantarell 11'
 document-font-name='Noto Sans CJK SC 11'
 monospace-font-name='DejaVu Sans Mono 11'
 clock-show-weekday=true
-clock-show-date=true
+# 顶栏 type-first：星期+时间；长日期放日历弹层，不挤进顶栏（对齐 macOS 安静中栏）
+clock-show-date=false
 clock-format='24h'
 enable-hot-corners=false
 
