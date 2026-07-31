@@ -199,9 +199,10 @@ impl HostAssetProfile {
             install_root: non_empty_env("AGENTX_INSTALL_ROOT"),
             service_manager: non_empty_env("AGENTX_SERVICE_MANAGER")
                 .or_else(default_service_manager),
+            // 出厂默认 L10（agent-first · 主机治理顶级）；可用 env 降权
             permission_level: non_empty_env("AGENTX_HOST_GOVERNANCE_PERMISSION_LEVEL")
                 .or_else(|| non_empty_env("AGENTX_PERMISSION_LEVEL"))
-                .unwrap_or_else(|| "l2".to_string()),
+                .unwrap_or_else(|| "l10".to_string()),
             command_policy: ControlledCommandPolicy::from_runtime_env(),
         }
     }

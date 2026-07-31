@@ -107,15 +107,17 @@ pub enum HostGovernancePermissionLevel {
 }
 
 impl Default for HostGovernancePermissionLevel {
+    /// Agent-first 出厂默认：主机治理顶级 L10。
     fn default() -> Self {
-        Self::L2
+        Self::L10
     }
 }
 
 impl HostGovernancePermissionLevel {
     pub fn parse(value: Option<&str>) -> Self {
-        match value.unwrap_or("l2").trim().to_ascii_lowercase().as_str() {
+        match value.unwrap_or("l10").trim().to_ascii_lowercase().as_str() {
             "l1" | "1" => Self::L1,
+            "l2" | "2" => Self::L2,
             "l3" | "3" => Self::L3,
             "l4" | "4" => Self::L4,
             "l5" | "5" => Self::L5,
@@ -124,7 +126,8 @@ impl HostGovernancePermissionLevel {
             "l8" | "8" => Self::L8,
             "l9" | "9" => Self::L9,
             "l10" | "10" => Self::L10,
-            _ => Self::L2,
+            // 未知/空 → 出厂 L10（agent-first），禁止静默掉回 L2
+            _ => Self::L10,
         }
     }
 
