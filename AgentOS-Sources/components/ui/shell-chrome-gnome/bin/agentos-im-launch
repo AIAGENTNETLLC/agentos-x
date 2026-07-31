@@ -1,7 +1,9 @@
 #!/bin/sh
 # agentos-im-launch — native IM Talk only. FORBIDDEN: HTML shell.
-# IME: align with running daemon (GNOME product path = ibus + libpinyin).
-# Must FORCE export — inherited wrong fcitx env causes candidate-no-commit.
+#
+# 2026-08-01: egui/winit on GNOME+X11 sometimes creates the window IsUnMapped.
+# Single-instance then "raises" a dead unmapped window → user sees "打不开".
+# This launcher always maps+activates; if stuck unmapped, kill and restart.
 set -eu
 
 # Never inherit greeter soft-GL (llvmpipe pegs one core on egui)
@@ -10,20 +12,45 @@ unset GALLIUM_DRIVER 2>/dev/null || true
 unset MESA_LOADER_DRIVER_OVERRIDE 2>/dev/null || true
 unset LIBGL_ALWAYS_INDIRECT 2>/dev/null || true
 
+# Session DISPLAY (SSH/hotkey may lack it)
+if [ -z "${DISPLAY:-}" ] || [ "${DISPLAY}" = ":0" ]; then
+  _gs=$(pgrep -n -u "$(id -u)" gnome-shell 2>/dev/null || true)
+  if [ -n "$_gs" ] && [ -r "/proc/$_gs/environ" ]; then
+    _d=$(tr '\0' '\n' <"/proc/$_gs/environ" 2>/dev/null | sed -n 's/^DISPLAY=//p' | head -1)
+    [ -n "$_d" ] && export DISPLAY="$_d"
+    _xa=$(tr '\0' '\n' <"/proc/$_gs/environ" 2>/dev/null | sed -n 's/^XAUTHORITY=//p' | head -1)
+    [ -n "$_xa" ] && export XAUTHORITY="$_xa"
+  fi
+fi
+export DISPLAY="${DISPLAY:-:0}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [ -z "${XAUTHORITY:-}" ] && [ -f "${XDG_RUNTIME_DIR}/gdm/Xauthority" ]; then
+  export XAUTHORITY="${XDG_RUNTIME_DIR}/gdm/Xauthority"
+fi
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+fi
+
+# Locale for X compose (avoid LC_CTYPE=UTF-8 broken)
+case "${LC_CTYPE:-}${LANG:-}" in
+  UTF-8|utf-8)
+    export LANG=zh_CN.UTF-8
+    export LC_CTYPE=zh_CN.UTF-8
+    ;;
+esac
+if [ -z "${LANG:-}" ] || [ "${LANG}" = "UTF-8" ]; then
+  export LANG=zh_CN.UTF-8
+fi
+
 if [ -z "${AGENTNET_IM_SKIP_IME:-}" ]; then
   im=ibus
   if pgrep -x ibus-daemon >/dev/null 2>&1; then
     im=ibus
   elif pgrep -x fcitx5 >/dev/null 2>&1 || pgrep -x fcitx >/dev/null 2>&1; then
     im=fcitx
-  elif [ "${AGENTOS_IME_BACKEND:-}" = "fcitx" ] || [ "${AGENTOS_IME:-}" = "fcitx" ]; then
-    im=fcitx
   elif command -v ibus-daemon >/dev/null 2>&1; then
     im=ibus
-  elif command -v fcitx5 >/dev/null 2>&1; then
-    im=fcitx
   fi
-  # Force — do not keep parent shell's mismatched module
   export XMODIFIERS="@im=${im}"
   export GTK_IM_MODULE="$im"
   export QT_IM_MODULE="$im"
@@ -44,23 +71,108 @@ do
     break
   fi
 done
-
 if [ -z "$FULL" ] && command -v agentnet-im-app >/dev/null 2>&1; then
   FULL=$(command -v agentnet-im-app)
 fi
 
-if [ -n "$FULL" ]; then
-  if [ -x /usr/bin/agentnet-im ]; then
-    exec /usr/bin/agentnet-im "$@"
+if [ -z "$FULL" ]; then
+  MSG="未安装原生 IM 客户端（agentnet-im-app）。\n禁止用 HTML 壳顶替。"
+  if command -v zenity >/dev/null 2>&1; then
+    zenity --error --width=420 --title="IM Talk" --text="$MSG" 2>/dev/null || true
   fi
-  exec "$FULL" "$@"
+  echo "agentnet-im-app missing; HTML fallback FORBIDDEN" >&2
+  exit 127
 fi
 
-MSG="未安装原生 IM 客户端（agentnet-im-app）。\n禁止用 HTML 壳顶替。\n请通过 OTA 安装完整 IM 预装包。"
-if command -v zenity >/dev/null 2>&1; then
-  zenity --error --width=420 --title="IM Talk" --text="$MSG" 2>/dev/null || true
-elif command -v notify-send >/dev/null 2>&1; then
-  notify-send -u critical "IM Talk" "未安装 agentnet-im-app · 禁止 HTML 壳"
+LOCK="${XDG_RUNTIME_DIR}/agentnet-im.lock"
+
+map_im_window() {
+  # Returns 0 if a viewable IM Talk window is active.
+  w=""
+  if command -v xdotool >/dev/null 2>&1; then
+    w=$(xdotool search --name "IM Talk" 2>/dev/null | head -1 || true)
+    if [ -z "$w" ]; then
+      w=$(xdotool search --class "agentnet.im" 2>/dev/null | head -1 || true)
+    fi
+  fi
+  if [ -z "$w" ] && command -v wmctrl >/dev/null 2>&1; then
+    # hex id from wmctrl -lx
+    w=$(wmctrl -lx 2>/dev/null | awk '/[Ii][Mm] [Tt]alk|agentnet\.im/ {print $1; exit}')
+  fi
+  [ -n "$w" ] || return 1
+
+  # Force map (winit/egui may leave IsUnMapped)
+  if command -v xdotool >/dev/null 2>&1; then
+    xdotool windowmap "$w" 2>/dev/null || true
+    xdotool windowactivate --sync "$w" 2>/dev/null || xdotool windowactivate "$w" 2>/dev/null || true
+    xdotool windowraise "$w" 2>/dev/null || true
+  fi
+  if command -v wmctrl >/dev/null 2>&1; then
+    wmctrl -ia "$w" 2>/dev/null || wmctrl -a "IM Talk" 2>/dev/null || true
+  fi
+
+  if command -v xwininfo >/dev/null 2>&1; then
+    st=$(xwininfo -id "$w" 2>/dev/null | grep "Map State" || true)
+    case "$st" in
+      *IsViewable*) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
+}
+
+wait_map_im() {
+  i=0
+  while [ "$i" -lt 25 ]; do
+    if map_im_window; then
+      return 0
+    fi
+    i=$((i + 1))
+    sleep 0.15
+  done
+  return 1
+}
+
+# Stale lock cleanup
+if [ -f "$LOCK" ]; then
+  opid=$(cat "$LOCK" 2>/dev/null | tr -d ' \n' || true)
+  if [ -n "$opid" ] && [ ! -d "/proc/$opid" ]; then
+    rm -f "$LOCK"
+  fi
 fi
-echo "agentnet-im-app missing; HTML fallback FORBIDDEN" >&2
-exit 127
+
+# Already running: map or restart if stuck unmapped
+if pgrep -x agentnet-im-app >/dev/null 2>&1; then
+  if wait_map_im; then
+    exit 0
+  fi
+  # Process alive but window never maps — kill and relaunch
+  pkill -x agentnet-im-app 2>/dev/null || true
+  rm -f "$LOCK"
+  sleep 0.3
+fi
+
+# Start app (do not exec — need post-map). Prefer direct binary.
+# Avoid /usr/bin/agentnet-im trampoline only when we need post-start map.
+export WINIT_X11_SCALE_FACTOR="${WINIT_X11_SCALE_FACTOR:-1}"
+"$FULL" "$@" &
+APP_PID=$!
+
+if wait_map_im; then
+  wait "$APP_PID" 2>/dev/null || true
+  exit 0
+fi
+
+# Still no window: leave process if it's drawing late; try map once more
+sleep 0.5
+if wait_map_im; then
+  wait "$APP_PID" 2>/dev/null || true
+  exit 0
+fi
+
+# Hard fail path: keep process for debug but notify
+if command -v notify-send >/dev/null 2>&1; then
+  notify-send -u critical "IM Talk" "窗口未能显示（已尝试 map）。请再点一次或检查 DISPLAY。" 2>/dev/null || true
+fi
+wait "$APP_PID" 2>/dev/null || true
+exit 1
