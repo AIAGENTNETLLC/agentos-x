@@ -4,6 +4,12 @@
 # Must FORCE export — inherited wrong fcitx env causes candidate-no-commit.
 set -eu
 
+# Never inherit greeter soft-GL (llvmpipe pegs one core on egui)
+unset LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
+unset GALLIUM_DRIVER 2>/dev/null || true
+unset MESA_LOADER_DRIVER_OVERRIDE 2>/dev/null || true
+unset LIBGL_ALWAYS_INDIRECT 2>/dev/null || true
+
 if [ -z "${AGENTNET_IM_SKIP_IME:-}" ]; then
   im=ibus
   if pgrep -x ibus-daemon >/dev/null 2>&1; then

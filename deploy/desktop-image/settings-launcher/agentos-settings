@@ -20,6 +20,19 @@ _NATIVE_CANDIDATES=(
 # prefer libexec/binary name agentos-settings-bin when wrapper shadows.
 _self="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 
+# Greeter soft-GL must not leak into user settings (egui llvmpipe = 1 core pegged)
+unset LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
+unset GALLIUM_DRIVER 2>/dev/null || true
+unset MESA_LOADER_DRIVER_OVERRIDE 2>/dev/null || true
+unset LIBGL_ALWAYS_INDIRECT 2>/dev/null || true
+# GNOME IME = ibus for egui/winit XIM commit
+if [ -z "${AGENTOS_IME_SKIP:-}" ]; then
+  export GTK_IM_MODULE="${GTK_IM_MODULE:-ibus}"
+  export QT_IM_MODULE="${QT_IM_MODULE:-ibus}"
+  export SDL_IM_MODULE="${SDL_IM_MODULE:-ibus}"
+  export XMODIFIERS="${XMODIFIERS:-@im=ibus}"
+fi
+
 for cand in "${_NATIVE_CANDIDATES[@]}"; do
   [ -n "$cand" ] || continue
   [ -x "$cand" ] || continue

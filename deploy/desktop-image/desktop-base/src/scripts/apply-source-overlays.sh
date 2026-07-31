@@ -130,11 +130,18 @@ if [ -f "$SRC/gdm/gdm-environment.d-00-agentos-soft-gl.conf" ]; then
   chown -R gdm:gdm "$(R /var/lib/gdm3/.config)" 2>/dev/null || true
   echo "  OK gdm environment.d soft-GL (greeter llvmpipe)"
 fi
-# Xorg modesetting stability (nouveau greeter dma_fence / black login)
+# Xorg modesetting: user session must keep DRI2/glamor (no AccelMethod none).
+# greeter soft-GL is ONLY via gdm environment.d above — not global xorg.
 if [ -f "$SRC/xorg.conf.d/20-agentos-modesetting-stable.conf" ]; then
   mkdir -p "$(R /etc/X11/xorg.conf.d)"
-  install -m 644 "$SRC/xorg.conf.d/20-agentos-modesetting-stable.conf"     "$(R /etc/X11/xorg.conf.d/20-agentos-modesetting-stable.conf)"
-  echo "  OK xorg modesetting AccelMethod none (greeter paint)"
+  install -m 644 "$SRC/xorg.conf.d/20-agentos-modesetting-stable.conf" \
+    "$(R /etc/X11/xorg.conf.d/20-agentos-modesetting-stable.conf)"
+  if grep -E '^[[:space:]]*Option[[:space:]]+"AccelMethod"[[:space:]]+"none"' \
+      "$(R /etc/X11/xorg.conf.d/20-agentos-modesetting-stable.conf)" >/dev/null 2>&1; then
+    echo "  ERR xorg still has Option AccelMethod none (forces llvmpipe for all egui)" >&2
+    exit 1
+  fi
+  echo "  OK xorg modesetting glamor/DRI (user HW GL; greeter soft-GL=gdm env only)"
 fi
 echo "  OK gdm source overlays (greeter display seed + Xorg greeter policy)"
 

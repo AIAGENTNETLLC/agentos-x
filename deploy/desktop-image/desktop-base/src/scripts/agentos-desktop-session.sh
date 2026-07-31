@@ -98,4 +98,29 @@ esac
 } >>/tmp/agentos-session-locale.log 2>/dev/null || true
 
 export GNOME_SHELL_SESSION_MODE="${GNOME_SHELL_SESSION_MODE:-agentos}"
+
+# GL: never inherit greeter soft-GL (llvmpipe) into user egui shells
+unset LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
+unset GALLIUM_DRIVER 2>/dev/null || true
+unset MESA_LOADER_DRIVER_OVERRIDE 2>/dev/null || true
+unset LIBGL_ALWAYS_INDIRECT 2>/dev/null || true
+
+# IME: GNOME = ibus + libpinyin (egui/winit XIM commit)
+if [ -z "${AGENTOS_IME_SKIP:-}" ]; then
+  if pgrep -x ibus-daemon >/dev/null 2>&1 || command -v ibus-daemon >/dev/null 2>&1; then
+    export GTK_IM_MODULE=ibus
+    export QT_IM_MODULE=ibus
+    export SDL_IM_MODULE=ibus
+    export XMODIFIERS=@im=ibus
+    export AGENTOS_IME_BACKEND=ibus
+  fi
+fi
+# IME ensure AFTER session bus is up — never block login
+if [ -x /usr/local/bin/agentos-ensure-ime ]; then
+  (
+    sleep 3
+    /usr/local/bin/agentos-ensure-ime >/tmp/agentos-ensure-ime.log 2>&1 || true
+  ) &
+fi
+
 exec /usr/bin/gnome-session --session=agentos-x "$@"
