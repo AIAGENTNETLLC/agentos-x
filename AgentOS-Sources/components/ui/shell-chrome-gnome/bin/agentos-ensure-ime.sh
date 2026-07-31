@@ -177,6 +177,25 @@ EOF
     ibus engine libpinyin 2>/dev/null || ibus engine "libpinyin" 2>/dev/null || true
   fi
 
+  # IME panel visual polish (AgentNet mint / readable CJK)
+  # show: 1 = auto when composing (not always-on clutter)
+  # lookup-table-orientation: 0 = horizontal candidate row (cleaner on desktop)
+  if command -v gsettings >/dev/null 2>&1; then
+    gsettings set org.freedesktop.ibus.panel use-custom-font true 2>/dev/null || true
+    gsettings set org.freedesktop.ibus.panel custom-font 'Noto Sans CJK SC 13' 2>/dev/null \
+      || gsettings set org.freedesktop.ibus.panel custom-font 'Sans 13' 2>/dev/null || true
+    gsettings set org.freedesktop.ibus.panel lookup-table-orientation 0 2>/dev/null || true
+    gsettings set org.freedesktop.ibus.panel show 1 2>/dev/null || true
+    gsettings set org.freedesktop.ibus.panel show-im-name true 2>/dev/null || true
+    gsettings set org.freedesktop.ibus.panel xkb-icon-rgba '#3DF59A' 2>/dev/null || true
+    gsettings set org.freedesktop.ibus.panel follow-input-cursor-when-always-shown true 2>/dev/null || true
+    # libpinyin: larger candidates when schema present
+    if gsettings list-schemas 2>/dev/null | grep -q 'com.github.libpinyin.ibus-libpinyin'; then
+      gsettings set com.github.libpinyin.ibus-libpinyin.init-chinese true 2>/dev/null || true
+      gsettings set com.github.libpinyin.ibus-libpinyin.orientation 0 2>/dev/null || true
+    fi
+  fi
+
   echo "IME_BACKEND=ibus SWITCH=Super+Space (us↔libpinyin)"
   if [ "$have_libpinyin" != "1" ]; then
     echo "IME_NEED_PKG=ibus-libpinyin"
