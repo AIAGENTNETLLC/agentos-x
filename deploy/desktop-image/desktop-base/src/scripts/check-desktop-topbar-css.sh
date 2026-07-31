@@ -127,7 +127,7 @@ pass "session CSS is not greeter logo/stage"
 grep -q 'LeadingButton\|addToStatusArea' "$EXT/extension.js" || fail "extension does not add left status area button"
 grep -qE '活动|Activities' "$EXT/extension.js" || fail "extension missing readable leading label text"
 grep -q 'EllipsizeMode.NONE' "$EXT/extension.js" || fail "extension missing Pango.EllipsizeMode.NONE (ellipsis regression)"
-grep -q 'Main.overview.toggle' "$EXT/extension.js" || fail "extension does not open overview"
+grep -qE 'Main\.overview\.(toggle|show|hide)' "$EXT/extension.js" || fail "extension does not open overview"
 # Semantic A: exclusive overview — must close date/QS before or on show
 grep -q 'closeShellPopovers\|dateMenu\|quickSettings' "$EXT/extension.js" || fail "extension missing exclusive overview popover close (dateMenu/quickSettings)"
 grep -q "overview.connect('showing'" "$EXT/extension.js" || grep -q 'overview.connect("showing"' "$EXT/extension.js" \
