@@ -281,12 +281,16 @@ stage {
   color: #E4E2E1 !important;
 }
 
+/* ========== C2/C3: notification / message cards (AgentOS notify) ==========
+ * Fix squeezed titles (AgentOS1小时前-class), hierarchy, close hit target.
+ */
 .message-list,
 .message-list-sections,
 .datemenu-popover .message-list {
   background-color: transparent !important;
   color: #E4E2E1 !important;
-  spacing: 8px !important;
+  spacing: 10px !important;
+  padding: 4px !important;
 }
 
 .message-list-section,
@@ -296,25 +300,87 @@ stage {
 .weather-button,
 .events-button {
   background-color: rgba(255, 255, 255, 0.06) !important;
-  border-radius: 12px !important;
-  border: 1px solid rgba(255, 255, 255, 0.06) !important;
+  border-radius: 14px !important;
+  border: 1px solid rgba(255, 255, 255, 0.07) !important;
   color: #F5F5F7 !important;
-  padding: 10px 12px !important;
+  padding: 12px 14px !important;
+  spacing: 8px !important;
 }
 
 .message,
 .message-content {
-  background-color: rgba(255, 255, 255, 0.06) !important;
-  border-radius: 12px !important;
+  background-color: rgba(255, 255, 255, 0.07) !important;
+  border-radius: 14px !important;
   color: #F5F5F7 !important;
+  padding: 10px 12px !important;
+  spacing: 8px !important;
+  border: 1px solid rgba(255, 255, 255, 0.05) !important;
+  min-height: 3.2em !important;
+}
+
+/* Source + time: room between glyphs (anti-squeeze) */
+.message .message-title,
+.message-title,
+.message-header .message-title,
+.message .message-source,
+.message-source-bin StLabel,
+.message-header StLabel {
+  font-weight: 600 !important;
+  font-size: 11.5pt !important;
+  color: rgba(245, 245, 247, 0.96) !important;
+  letter-spacing: 0.02em !important;
+  padding: 0 2px !important;
+}
+
+.message .message-secondary-bin,
+.message-secondary-bin,
+.message .message-secondary,
+.message-body,
+.message .message-body,
+.message-content StLabel {
+  font-weight: 400 !important;
+  font-size: 10.5pt !important;
+  color: rgba(228, 226, 225, 0.82) !important;
+  letter-spacing: 0.01em !important;
+}
+
+.message .message-icon-bin,
+.message-icon-bin,
+.message StIcon {
+  icon-size: 22px !important;
+  padding: 2px !important;
+  margin-right: 6px !important;
+}
+
+.message .message-close-button,
+.message-close,
+.message-close-button {
+  min-width: 28px !important;
+  min-height: 28px !important;
+  border-radius: 8px !important;
+  padding: 4px !important;
+  background-color: transparent !important;
+  color: rgba(245, 245, 247, 0.75) !important;
+}
+
+.message .message-close-button:hover,
+.message-close-button:hover {
+  background-color: rgba(255, 255, 255, 0.10) !important;
+  color: #FFFFFF !important;
+}
+
+.message-list-placeholder StIcon {
+  icon-size: 48px !important;
+  color: rgba(228, 226, 225, 0.45) !important;
 }
 
 .media-message,
 .media-message-content,
 .player-owner {
   background-color: rgba(255, 255, 255, 0.06) !important;
-  border-radius: 12px !important;
+  border-radius: 14px !important;
   color: #F5F5F7 !important;
+  padding: 10px 12px !important;
 }
 
 .calendar {
@@ -432,16 +498,16 @@ stage {
   color: rgba(245, 245, 247, 0.90) !important;
 }
 
-/* Even trailing glyphs inside aggregate (network / volume / power as one strip) */
+/* Even trailing glyphs — unified 16px (G1/R4) */
 #panelRight .panel-button StIcon,
 #panelRight .aggregate-menu StIcon,
 #panelRight .aggregate-menu StBoxLayout,
 #panelRight .panel-status-indicators-box,
 #panelRight .panel-status-indicators-box StBoxLayout {
-  icon-size: 15px !important;
+  icon-size: 16px !important;
   color: rgba(245, 245, 247, 0.92) !important;
   icon-shadow: none !important;
-  spacing: 10px !important;
+  spacing: 12px !important;
   background-color: transparent !important;
   box-shadow: none !important;
 }
@@ -471,22 +537,30 @@ stage {
   color: #F5F5F7 !important;
 }
 
+/* ========== R1/G1: QS panel — product tile scale ========== */
 .quick-settings {
-  border-radius: 16px !important;
-  padding: 12px !important;
+  border-radius: 18px !important;
+  padding: 14px !important;
   background-color: rgba(28, 30, 34, 0.97) !important;
   border: 1px solid rgba(255, 255, 255, 0.08) !important;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5) !important;
+  spacing: 12px !important;
+}
+
+.quick-settings-grid {
+  spacing: 10px !important;
 }
 
 .quick-toggle {
-  border-radius: 12px !important;
-  min-height: 3em !important;
+  border-radius: 14px !important;
+  min-height: 3.4em !important;
+  padding: 10px 12px !important;
   background-color: rgba(255, 255, 255, 0.08) !important;
   border: none !important;
   color: #F5F5F7 !important;
   box-shadow: none !important;
   background-gradient-direction: none !important;
+  spacing: 8px !important;
 }
 
 .quick-toggle:hover {
@@ -592,47 +666,56 @@ stage {
 }
 
 .quick-toggle StIcon {
-  icon-size: 16px !important;
+  icon-size: 18px !important;
   color: inherit !important;
+  padding: 0 2px !important;
 }
 
 .quick-toggle-label,
 .quick-toggle .quick-toggle-title {
   font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif !important;
-  font-size: 11pt !important;
+  font-size: 11.5pt !important;
   font-weight: 600 !important;
   color: inherit !important;
+  letter-spacing: 0.01em !important;
 }
 
 .quick-menu-toggle {
   spacing: 0 !important;
-  border-radius: 12px !important;
+  border-radius: 14px !important;
 }
 
 .quick-menu-toggle .quick-toggle {
-  border-radius: 12px 0 0 12px !important;
+  border-radius: 14px 0 0 14px !important;
+  min-height: 3.4em !important;
 }
 
 .quick-menu-toggle .quick-toggle-arrow {
-  border-radius: 0 12px 12px 0 !important;
+  border-radius: 0 14px 14px 0 !important;
   background-color: rgba(255, 255, 255, 0.08) !important;
-  margin-left: -1px !important;
-  min-width: 28px !important;
+  margin-left: 0 !important;
+  min-width: 36px !important;
+  min-height: 3.4em !important;
+  padding: 0 4px !important;
+}
+
+.quick-menu-toggle .quick-toggle-arrow StIcon {
+  icon-size: 14px !important;
 }
 
 /* Volume / brightness continuous mint track */
 .quick-slider,
 .quick-settings-slider {
-  min-height: 2.8em !important;
-  padding: 10px 12px !important;
+  min-height: 3.2em !important;
+  padding: 12px 14px !important;
   border-radius: 14px !important;
   background-color: rgba(255, 255, 255, 0.06) !important;
   border: 1px solid rgba(255, 255, 255, 0.06) !important;
-  spacing: 10px !important;
+  spacing: 12px !important;
 }
 
 .quick-slider StIcon {
-  icon-size: 16px !important;
+  icon-size: 18px !important;
   color: #E4E2E1 !important;
 }
 
@@ -686,6 +769,95 @@ stage {
 .popup-menu-item {
   border-radius: 8px !important;
   color: #E4E2E1 !important;
+}
+
+/* ========== L2/L6/L10: Overview search — primary control (semantic A) ==========
+ * Finished search bar: height, radius, type weight, contrast — not half-done Ubuntu scrap.
+ */
+#overview,
+.overview-controls,
+.controls-manager {
+  spacing: 16px !important;
+}
+
+.search-entry,
+#searchEntry,
+.overview-controls .search-entry,
+.search-statustext + .search-entry {
+  width: 28em !important;
+  min-width: 22em !important;
+  min-height: 2.8em !important;
+  height: 2.8em !important;
+  padding: 10px 18px !important;
+  border-radius: 999px !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  background-color: rgba(28, 30, 34, 0.88) !important;
+  background-gradient-direction: none !important;
+  color: rgba(245, 245, 247, 0.96) !important;
+  font-size: 13pt !important;
+  font-weight: 500 !important;
+  letter-spacing: 0.02em !important;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35) !important;
+  caret-color: #3DF59A !important;
+  selected-color: rgba(61, 245, 154, 0.35) !important;
+  selection-background-color: rgba(61, 245, 154, 0.28) !important;
+}
+
+.search-entry:focus,
+.search-entry:hover,
+#searchEntry:focus {
+  border: 1px solid rgba(61, 245, 154, 0.45) !important;
+  background-color: rgba(32, 34, 38, 0.94) !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.4) !important;
+}
+
+.search-entry StIcon,
+.search-entry .search-entry-icon,
+#searchEntry StIcon {
+  icon-size: 18px !important;
+  color: rgba(228, 226, 225, 0.75) !important;
+  padding: 0 6px !important;
+}
+
+.search-entry:focus StIcon,
+.search-entry:hover StIcon {
+  color: #3DF59A !important;
+}
+
+/* Placeholder / typed text readable */
+.search-entry StLabel,
+.search-statustext {
+  font-size: 13pt !important;
+  color: rgba(228, 226, 225, 0.55) !important;
+  font-weight: 400 !important;
+}
+
+/* Overview dim + grid breathing room */
+#overviewGroup,
+.workspace-thumbnails {
+  spacing: 14px !important;
+}
+
+.window-caption,
+.window-caption StLabel {
+  font-size: 10.5pt !important;
+  font-weight: 500 !important;
+  color: rgba(245, 245, 247, 0.9) !important;
+  background-color: rgba(12, 11, 10, 0.55) !important;
+  border-radius: 8px !important;
+  padding: 4px 10px !important;
+}
+
+/* In-overview panel: slightly clearer leading state (L10) */
+#panel:overview {
+  background-color: rgba(12, 12, 14, 0.78) !important;
+}
+
+#panel:overview .panel-button.agentos-leading-button .agentos-leading-label,
+#panel:overview .agentos-leading-label {
+  color: #FFFFFF !important;
+  font-weight: 700 !important;
 }
 
 .popup-menu-item:hover,

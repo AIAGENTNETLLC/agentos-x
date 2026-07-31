@@ -128,7 +128,15 @@ grep -q 'LeadingButton\|addToStatusArea' "$EXT/extension.js" || fail "extension 
 grep -qE '活动|Activities' "$EXT/extension.js" || fail "extension missing readable leading label text"
 grep -q 'EllipsizeMode.NONE' "$EXT/extension.js" || fail "extension missing Pango.EllipsizeMode.NONE (ellipsis regression)"
 grep -q 'Main.overview.toggle' "$EXT/extension.js" || fail "extension does not open overview"
+# Semantic A: exclusive overview — must close date/QS before or on show
+grep -q 'closeShellPopovers\|dateMenu\|quickSettings' "$EXT/extension.js" || fail "extension missing exclusive overview popover close (dateMenu/quickSettings)"
+grep -q "overview.connect('showing'" "$EXT/extension.js" || grep -q 'overview.connect("showing"' "$EXT/extension.js" \
+  || grep -q "connect('showing'" "$EXT/extension.js" \
+  || fail "extension must close popovers on overview showing"
 grep -q 'agentos-leading-label' "$EXT/stylesheet.css" || fail "extension stylesheet missing agentos-leading-label"
+# Overview search polish present in session CSS
+grep -q 'search-entry' "$CSS" || fail "session CSS missing overview search-entry polish (L2)"
+grep -q 'message-title\|\.message-title' "$CSS" || fail "session CSS missing notification message-title polish (C2)"
 grep -q 'agentos-leading-button' "$CSS" || fail "session CSS missing agentos-leading-button styles"
 if grep -E 'panelActivities|#panelActivities' "$CSS" | grep -E 'opacity:\s*0|max-width:\s*0|width:\s*0' >/dev/null 2>&1; then
   fail "session CSS forces Activities empty (opacity/width 0)"
