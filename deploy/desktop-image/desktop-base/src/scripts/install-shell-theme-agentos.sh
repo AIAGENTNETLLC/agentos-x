@@ -57,12 +57,43 @@ inject_css() {
   } >>"$f"
 }
 
+# Greeter CSS must stay inside the same AgentOS gresource that session install
+# writes to (gdm-theme.gresource → AgentOS/gnome-shell-theme.gresource).
+# install-gdm-theme alone is not enough if this script runs later and overwrites it.
+inject_greeter_css() {
+  local f="$1"
+  local greeter_css="$SRC/gdm/agentos-gdm.css"
+  [ -f "$f" ] || return 0
+  [ -f "$greeter_css" ] || return 0
+  if grep -q 'BEGIN AgentOS greeter overrides' "$f" 2>/dev/null; then
+    awk '
+      /BEGIN AgentOS greeter overrides/ { skip=1; next }
+      /END AgentOS greeter overrides/ { skip=0; next }
+      !skip { print }
+    ' "$f" >"${f}.tmp" && mv "${f}.tmp" "$f"
+  fi
+  {
+    echo ""
+    echo "/* ==== BEGIN AgentOS greeter overrides (install-shell-theme-agentos) ==== */"
+    cat "$greeter_css"
+    echo "/* ==== END AgentOS greeter overrides ==== */"
+  } >>"$f"
+}
+
 # Inject into all shell stylesheets that may load at runtime
 while IFS= read -r -d '' f; do
   case "$f" in
     *.css) inject_css "$f" ;;
   esac
 done < <(find "$WORKDIR/files" -type f -name '*.css' -print0)
+
+# Always re-apply greeter rules into gdm.css (and gdm-*.css if present)
+while IFS= read -r -d '' f; do
+  base="$(basename "$f")"
+  case "$base" in
+    gdm.css|gdm-*.css) inject_greeter_css "$f" ;;
+  esac
+done < <(find "$WORKDIR/files" -type f -name 'gdm*.css' -print0)
 
 # Compile
 (
@@ -106,7 +137,21 @@ if [ "${AGENTOS_REPLACE_SHELL_GRESOURCE:-1}" = "1" ]; then
   # Also append overrides into the thin default gresource path by installing our full pack
   install -m 644 "$WORKDIR/gnome-shell-theme.gresource" \
     "$(R /usr/share/gnome-shell/theme/Yaru/gnome-shell-theme.gresource)"
-  echo "  OK session gresource inject → Yaru + AgentOS (quick settings polish)"
+  # Keep GDM alternative on this same blob so greeter + session rules ship together
+  if [ -z "$ROOTFS" ]; then
+    update-alternatives --install /usr/share/gnome-shell/gdm-theme.gresource \
+      gdm-theme.gresource \
+      /usr/share/gnome-shell/theme/AgentOS/gnome-shell-theme.gresource \
+      50 2>/dev/null || true
+    update-alternatives --set gdm-theme.gresource \
+      /usr/share/gnome-shell/theme/AgentOS/gnome-shell-theme.gresource 2>/dev/null || true
+  fi
+  if gresource extract "$OUT/gnome-shell-theme.gresource" /org/gnome/shell/theme/gdm.css 2>/dev/null \
+    | grep -q 'mark-greeter-stage'; then
+    echo "  OK session+gdm gresource inject → Yaru + AgentOS (quick settings + greeter stage)"
+  else
+    echo "  OK session gresource inject → Yaru + AgentOS (quick settings; greeter stage MISSING — check agentos-gdm.css)" >&2
+  fi
 else
   echo "  OK AgentOS session gresource at $OUT (AGENTOS_REPLACE_SHELL_GRESOURCE=0)"
 fi

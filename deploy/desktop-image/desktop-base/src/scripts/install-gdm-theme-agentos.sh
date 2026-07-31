@@ -124,13 +124,18 @@ else
     50 2>/dev/null || true
 fi
 
-# Verify logo rules present in active gresource
+# Verify greeter stage + logo-bin collapse present in active gresource.
+# Do not match generic "box-shadow: none" (stock/session CSS also has it).
 ACTIVE="$(readlink -f "$(R /usr/share/gnome-shell/gdm-theme.gresource)" 2>/dev/null || true)"
-if [ -n "$ACTIVE" ] && [ -f "$ACTIVE" ]; then
-  if gresource extract "$ACTIVE" /org/gnome/shell/theme/gdm.css 2>/dev/null | grep -q 'box-shadow: none !important'; then
-    echo "  OK gdm-theme.gresource AgentOS (logo box-shadow none injected) active=$ACTIVE"
+VERIFY_CSS="$WORKDIR/verify-gdm.css"
+if [ -n "$ACTIVE" ] && [ -f "$ACTIVE" ] \
+  && gresource extract "$ACTIVE" /org/gnome/shell/theme/gdm.css >"$VERIFY_CSS" 2>/dev/null; then
+  if grep -q 'mark-greeter-stage' "$VERIFY_CSS" \
+    && grep -q 'login-dialog-logo-bin' "$VERIFY_CSS" \
+    && grep -q 'BEGIN AgentOS greeter overrides' "$VERIFY_CSS"; then
+    echo "  OK gdm-theme.gresource AgentOS greeter stage+logo-bin active=$ACTIVE"
   else
-    echo "  WARN gdm-theme active but AgentOS logo rules not found in gdm.css" >&2
+    echo "  WARN gdm-theme active but AgentOS greeter stage rules not found in gdm.css (active=$ACTIVE)" >&2
   fi
 else
   echo "  OK built $OUT_DIR/gnome-shell-theme.gresource (alternatives may need live set)"
