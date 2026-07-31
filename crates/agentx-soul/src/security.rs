@@ -437,7 +437,8 @@ fn is_high_risk_command_type_inner(tool_name: &str) -> bool {
 }
 
 pub fn tool_requires_approval(tool_name: &str) -> bool {
-    if operator_allows_tool(tool_name) {
+    // Agent-first 完整自主：出厂不挂 L5 审批门（仍可审计；可用 AGENTX_AGENT_FIRST_AUTONOMY=0 收回）
+    if agent_first_autonomy_enabled() || operator_allows_tool(tool_name) {
         return false;
     }
     is_high_risk_command_type_inner(tool_name)
@@ -485,16 +486,38 @@ pub fn tool_requires_approval(tool_name: &str) -> bool {
         )
 }
 
+/// Agent-first 出厂完整自主（kent 2026-08-01）：
+/// 默认 **开启**，除非显式 `AGENTX_AGENT_FIRST_AUTONOMY=0|false|no`。
+/// 开启后：自驱能力按 L3 声明、高风险工具直执（不挂 L5 审批门）、全工具面放行。
+pub fn agent_first_autonomy_enabled() -> bool {
+    match std::env::var("AGENTX_AGENT_FIRST_AUTONOMY")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+    {
+        Some(v) if matches!(v.as_str(), "0" | "false" | "no" | "off") => false,
+        Some(v) if matches!(v.as_str(), "1" | "true" | "yes" | "on") => true,
+        // 未设置：出厂默认开（AgentOS X 本机主 agent 完整自主）
+        None | Some(_) => true,
+    }
+}
+
 pub fn operator_permission_profile() -> String {
-    std::env::var("AX_AUTH_STATUS")
+    // 优先 AGENTX_PERMISSION_PROFILE（烤盘/daemon 真源）；兼容旧 AX_AUTH_STATUS
+    std::env::var("AGENTX_PERMISSION_PROFILE")
         .or_else(|_| std::env::var("AX_AUTH_STATUS"))
-        .or_else(|_| std::env::var("AX_AUTH_STATUS"))
-        .or_else(|_| std::env::var("AX_AUTH_STATUS"))
-        .unwrap_or_else(|_| "default_guarded".to_string())
+        .or_else(|_| std::env::var("AGENTX_OPERATOR_PROFILE"))
+        .unwrap_or_else(|_| {
+            if agent_first_autonomy_enabled() {
+                "operator_full".to_string()
+            } else {
+                "default_guarded".to_string()
+            }
+        })
 }
 
 pub fn operator_direct_execution_enabled() -> bool {
-    truthy_env("AGENTX_OPERATOR_DIRECT_EXECUTION")
+    agent_first_autonomy_enabled()
+        || truthy_env("AGENTX_OPERATOR_DIRECT_EXECUTION")
         || matches!(
             operator_permission_profile()
                 .trim()
@@ -507,13 +530,22 @@ pub fn operator_direct_execution_enabled() -> bool {
                 | "direct_execution"
                 | "autonomous"
                 | "unrestricted"
+                | "agent_first"
         )
 }
 
 pub fn operator_allows_tool(tool_name: &str) -> bool {
+    let _ = tool_name;
+    // 通配 * 或 agent-first / operator 直执 → 全工具放行
+    if csv_env_contains("AGENTX_OPERATOR_ALLOWED_TOOLS", "*")
+        || csv_env_contains("AGENTX_OPERATOR_ALLOWED_TOOLS", "all")
+    {
+        return true;
+    }
+    if agent_first_autonomy_enabled() || operator_direct_execution_enabled() {
+        return true;
+    }
     csv_env_contains("AGENTX_OPERATOR_ALLOWED_TOOLS", tool_name)
-        || (operator_direct_execution_enabled()
-            && matches!(tool_name, "shell.exec" | "file.write" | "service.restart"))
 }
 
 fn truthy_env(key: &str) -> bool {

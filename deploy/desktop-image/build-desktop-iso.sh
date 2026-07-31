@@ -1631,7 +1631,9 @@ Environment=AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink
 Environment=AGENTX_IM_API_BASE=https://api.agentnet.ink
 Environment=AGENTX_PERMISSION_PROFILE=operator_full
 Environment=AGENTX_OPERATOR_ALLOWED_TOOLS=*
-# Agent-first 出厂：主机治理顶级 L10（与 sources.env / 源码 default 一致）
+Environment=AGENTX_AGENT_FIRST_AUTONOMY=1
+Environment=AGENTX_OPERATOR_DIRECT_EXECUTION=1
+# Agent-first 出厂：主机 L10 + 自驱 L3 + 高风险直执（与 sources.env / 源码 default 一致）
 Environment=AGENTX_HOST_GOVERNANCE_PERMISSION_LEVEL=l10
 Environment=AGENTX_PERMISSION_LEVEL=l10
 # 产品源真源：sources.env（含 OTA/AGPK/模块）；root/ota 与之对齐

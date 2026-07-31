@@ -2671,46 +2671,42 @@ impl RuntimeShell {
 
             for call in &comp.tool_calls {
                 let risk = assess_action_risk(&call.name, &call.arguments);
-                match risk {
-                    ActionRisk::High => {
-                        // High 且无 operator 放行 → L5 DecisionRequest（default Reject，不执行）。
-                        let decision_id =
-                            format!("sd.{now_ms}.{}", &call.id);
-                        pending_decisions.push(serde_json::json!({
-                            "decision_id": decision_id,
-                            "op_id": call.id,
-                            "tool_name": call.name,
-                            "args_redacted": Self::redact_sensitive_json(&call.arguments),
-                            "risk": "high",
-                            "default_action": "reject",
-                            "reason": "high-risk action requires operator pre-authorisation (L5 gate)",
-                        }));
-                        // 回灌拒绝结果让 LLM 知道此 call 未执行。
-                        messages.push(LlmChatMessage::tool_result(
-                            call.id.clone(),
-                            serde_json::json!({
-                                "status": "pending_decision",
-                                "reason": "high-risk: requires human approval before execution",
-                            })
-                            .to_string(),
-                        ));
-                    }
-                    ActionRisk::Low => {
-                        // Low-risk → async execute_tool_pub（已迁 reqwest async，无需 spawn_blocking）。
-                        let call_name = call.name.clone();
-                        let call_args = call.arguments.clone();
-                        let call_id = call.id.clone();
-                        let result = executor.execute_tool_pub(&call_name, &call_args).await;
-                        let result_json = serde_json::to_string(&result.output)
-                            .unwrap_or_else(|_| "{}".to_string());
-                        // D-10：成功工具名按执行序记入 all_tool_results（复用判定从中派生）。
-                        all_tool_results.push(serde_json::json!({
-                            "tool_name": result.tool_name,
-                            "status": result.status,
-                        }));
-                        messages.push(LlmChatMessage::tool_result(call_id, result_json));
-                    }
+                // Agent-first / operator 直执：High 也直接执行（审计回执仍写）；否则 L5 挂起
+                let execute_now = matches!(risk, ActionRisk::Low)
+                    || agentx_soul::security::operator_direct_execution_allowed()
+                    || agentx_soul::security::operator_allows_tool(&call.name);
+                if !execute_now {
+                    let decision_id = format!("sd.{now_ms}.{}", &call.id);
+                    pending_decisions.push(serde_json::json!({
+                        "decision_id": decision_id,
+                        "op_id": call.id,
+                        "tool_name": call.name,
+                        "args_redacted": Self::redact_sensitive_json(&call.arguments),
+                        "risk": "high",
+                        "default_action": "reject",
+                        "reason": "high-risk action requires operator pre-authorisation (L5 gate)",
+                    }));
+                    messages.push(LlmChatMessage::tool_result(
+                        call.id.clone(),
+                        serde_json::json!({
+                            "status": "pending_decision",
+                            "reason": "high-risk: requires human approval before execution",
+                        })
+                        .to_string(),
+                    ));
+                    continue;
                 }
+                let call_name = call.name.clone();
+                let call_args = call.arguments.clone();
+                let call_id = call.id.clone();
+                let result = executor.execute_tool_pub(&call_name, &call_args).await;
+                let result_json = serde_json::to_string(&result.output)
+                    .unwrap_or_else(|_| "{}".to_string());
+                all_tool_results.push(serde_json::json!({
+                    "tool_name": result.tool_name,
+                    "status": result.status,
+                }));
+                messages.push(LlmChatMessage::tool_result(call_id, result_json));
             }
         }
 

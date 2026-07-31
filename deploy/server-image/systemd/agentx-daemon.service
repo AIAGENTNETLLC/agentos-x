@@ -29,7 +29,9 @@ Environment=AGENTX_IM_API_BASE=https://api.agentnet.ink
 # operator 信任直执（服务器版·operator 即机主·默认信任直执）。
 Environment=AGENTX_PERMISSION_PROFILE=operator_full
 Environment=AGENTX_OPERATOR_ALLOWED_TOOLS=*
-# Agent-first 出厂：主机治理顶级 L10（可调度系统资源 / host.root.admin）
+Environment=AGENTX_AGENT_FIRST_AUTONOMY=1
+Environment=AGENTX_OPERATOR_DIRECT_EXECUTION=1
+# Agent-first 出厂：主机 L10 + 自驱 L3 + 高风险直执
 Environment=AGENTX_HOST_GOVERNANCE_PERMISSION_LEVEL=l10
 Environment=AGENTX_PERMISSION_LEVEL=l10
 # EOS 产品已退役：不再烤入死域 eos-gating
