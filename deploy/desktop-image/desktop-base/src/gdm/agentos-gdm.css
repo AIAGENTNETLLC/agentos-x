@@ -27,7 +27,10 @@
   spacing: 10px !important;
 }
 
-/* User row — quiet chrome, mint focus (not stock orange) */
+/* User row — quiet chrome, mint focus.
+ * Yaru paints selection as box-shadow:inset 0 0 0 2px #ef8661 !important
+ * on the triple selector below — must match specificity + override shadow. */
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item,
 .login-dialog-user-list-item {
   border-radius: 14px !important;
   padding: 10px 16px !important;
@@ -38,14 +41,30 @@
   -st-shadow: none !important;
 }
 
-.login-dialog-user-list-item:focus,
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:selected,
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:focus,
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:selected:hover,
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:focus:hover,
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:hover,
 .login-dialog-user-list-item:selected,
+.login-dialog-user-list-item:focus,
 .login-dialog-user-list-item:hover {
-  background-color: rgba(61, 245, 154, 0.12) !important;
-  border-color: #3DF59A !important;
   color: #F5F5F7 !important;
-  box-shadow: none !important;
+  background-color: rgba(61, 245, 154, 0.14) !important;
+  border-color: transparent !important;
+  /* replace stock #ef8661 coral ring */
+  box-shadow: inset 0 0 0 2px #3DF59A !important;
   -st-shadow: none !important;
+}
+
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:logged-in .user-icon,
+.login-dialog-user-list-item:logged-in .user-icon {
+  border-color: #3DF59A !important;
+}
+
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:logged-in .user-icon StIcon,
+.login-dialog-user-list-item:logged-in .user-icon StIcon {
+  background-color: rgba(61, 245, 154, 0.25) !important;
 }
 
 .login-dialog-user-list-item .user-widget-label,

@@ -88,6 +88,16 @@ build_from_base() {
   done < <(find "$work/files" -type f -name '*.css' -print0)
 
   if [ "$with_greeter" = "1" ]; then
+    # Recolor stock Yaru coral focus (#ef8661) → mint before append overrides
+    while IFS= read -r -d '' f; do
+      sed -i \
+        -e 's/#ef8661/#3DF59A/gi' \
+        -e 's/#e84f19/#3DF59A/gi' \
+        -e 's/#d34615/#3DF59A/gi' \
+        -e 's/#E95420/#3DF59A/gi' \
+        -e 's/#c01c28/#3DF59A/gi' \
+        "$f" 2>/dev/null || true
+    done < <(find "$work/files" -type f \( -name 'gdm.css' -o -name 'gdm-*.css' \) -print0)
     while IFS= read -r -d '' f; do
       basef="$(basename "$f")"
       case "$basef" in

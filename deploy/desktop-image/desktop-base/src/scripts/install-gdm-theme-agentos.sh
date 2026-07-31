@@ -52,6 +52,32 @@ if [ ! -f "$GDM_CSS" ]; then
   exit 0
 fi
 
+# 🔴 Yaru paints login user selection as:
+#   box-shadow: inset 0 0 0 2px #ef8661 !important;
+# with triple-class specificity. Later AgentOS rules still lose if cascade
+# order / theme path differs. Rewrite stock coral/orange tokens to brand mint
+# in the greeter stylesheet itself so live GDM cannot paint orange rings.
+recolor_greeter_stock_orange() {
+  local f="$1"
+  [ -f "$f" ] || return 0
+  # common Yaru / GNOME coral–orange focus tokens on greeter
+  sed -i \
+    -e 's/#ef8661/#3DF59A/gi' \
+    -e 's/#e84f19/#3DF59A/gi' \
+    -e 's/#d34615/#3DF59A/gi' \
+    -e 's/#E95420/#3DF59A/gi' \
+    -e 's/#c01c28/#3DF59A/gi' \
+    -e 's/#8d2f0e/#1A6B4A/gi' \
+    -e 's/#481807/#0C3D2A/gi' \
+    "$f"
+}
+
+recolor_greeter_stock_orange "$GDM_CSS"
+# also recolor any other CSS that may load in greeter theme blob
+while IFS= read -r -d '' f; do
+  recolor_greeter_stock_orange "$f"
+done < <(find "$WORKDIR/org/gnome/shell/theme" -type f -name '*.css' -print0 2>/dev/null || true)
+
 # Always re-inject current AgentOS rules (strip prior block first — one-shot
 # append left stale Inter-font / shadow rules after CSS updates).
 if grep -q 'BEGIN AgentOS greeter overrides' "$GDM_CSS" 2>/dev/null; then
