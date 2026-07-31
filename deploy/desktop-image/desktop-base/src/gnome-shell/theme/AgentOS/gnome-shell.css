@@ -1,234 +1,65 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * AgentOS X · GNOME Shell theme source (derived from GNOME Shell / Yaru patterns)
- * NOT stock Ubuntu theme. Product identity: dark metal + accent.
- * Upstream inspiration: gnome-shell 46 stylesheets (structure only).
- * Modifications: AgentOS palette, hide update-centric affordances via CSS class hooks,
- * reduced Ubuntu orange branding, denser top bar.
+ * AgentOS X · session shell stylesheet (mode: AgentOS/gnome-shell.css)
+ *
+ * Loaded by GNOME_SHELL_SESSION_MODE=agentos. Also injected into
+ * /usr/share/gnome-shell/gnome-shell-theme.gresource (live session map).
+ *
+ * Volume/brightness: St.Slider paints via -barlevel-* on the actor tree;
+ * selectors must reach those nodes (quick-slider descendants), not only
+ * the outer .slider class — otherwise travel fill stays invisible.
  */
 
-/* === AgentOS design tokens === */
 /* Latin-first: CJK-first stage fonts make panel clock "06 : 40" (wide colon metrics). */
 stage {
-  font-family: "Cantarell", "DejaVu Sans", "Noto Sans", "Noto Sans CJK SC", sans-serif;
-  font-size: 11pt;
-  color: #F5F5F7;
+  font-family: "DejaVu Sans Mono", "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif;
 }
 
-/* Panel / top bar — AgentOS field #24272C, not Ubuntu purple/orange */
-#panel {
-  background-color: rgba(36, 39, 44, 0.94);
-  font-family: "Cantarell", "DejaVu Sans", "Noto Sans", "Noto Sans CJK SC", sans-serif;
-  font-weight: 600;
-  height: 2.0em;
-  color: #E8E8ED;
-  border-bottom: 1px solid rgba(61, 245, 154, 0.12);
-  letter-spacing: 0;
-}
-
-#panel:overview,
-#panel.unlock-screen,
-#panel.login-screen {
-  background-color: rgba(13, 14, 16, 0.92);
-}
-
-#panel .panel-button {
-  color: #E8E8ED;
-  -natural-hpadding: 10px;
-}
-
-/* Top-right clock: monospace Latin only so "04:22" stays tight (CJK metrics
- * and missing Inter made it look like "04 ： 22" / unreadable). */
+/* Panel clock: kill CJK stage font inheritance that widens ":" into " : " */
 #panel .clock-display,
 #panel .clock,
-#panel #panelClock,
 #panel .panel-button.clock-display,
 #panel .panel-button .clock-display,
-#panel .panel-button.clock-display StWidget,
-#panel .panel-button.clock-display StBoxLayout,
 #panel .clock-display StLabel,
 #panel .clock StLabel,
-#panel .panel-button.clock-display StLabel,
-#panel .panel-button .clock-display StLabel,
-/* GNOME 46: clock labels nest under generic panel-button; widen match */
-#panel .panel-button.clock-display *,
-#panel .clock-display *,
-#panel .panel-button.clock-display .clock,
-#panel .panel-button.clock-display .clock * {
-  font-family: "DejaVu Sans Mono", "Cantarell", "DejaVu Sans", monospace !important;
-  font-feature-settings: "tnum" 1, "liga" 0, "kern" 0 !important;
+#panel .panel-button.clock-display StLabel {
+  font-family: "DejaVu Sans Mono", "Cantarell", "DejaVu Sans", sans-serif !important;
+  font-feature-settings: "tnum" 1, "liga" 0 !important;
   letter-spacing: 0 !important;
-  letter-spacing: 0px !important;
-  font-kerning: none !important;
   font-variant-numeric: tabular-nums !important;
   font-weight: 600 !important;
   text-shadow: none !important;
 }
 
-/* GNOME 46 clock is StBoxLayout; spacing property (not letter-spacing) separates segments */
-#panel .panel-button.clock-display,
-#panel .panel-button.clock-display .clock,
-#panel .panel-button.clock-display StBoxLayout {
-  spacing: 0 !important;
-}
-
-/* Panel clock: kill CJK stage font inheritance that widens ":" into " : " */
-#panel .panel-button {
-  letter-spacing: 0 !important;
-}
-
-#panel .panel-button:hover {
-  color: #3DF59A;
-}
-
-#panel .panel-button:active,
-#panel .panel-button:overview,
-#panel .panel-button:focus {
-  background-color: rgba(61, 245, 154, 0.14);
-  color: #3DF59A;
-}
-
-/* Overview — AgentOS dark field */
-#overview {
-  spacing: 24px;
-}
-
-.overview-controls {
-  padding-bottom: 32px;
-}
-
-/* App grid icon labels */
-.overview-icon {
-  color: #F5F5F7;
-}
-
-/* Dash (if used) — align AgentOS dock chrome */
-#dash {
-  font-size: 9pt;
-  color: #E8E8ED;
-  background-color: rgba(36, 39, 44, 0.88);
-  padding: 6px;
-  border: 1px solid rgba(161, 161, 166, 0.25);
-  border-radius: 18px;
-}
-
-/* Dialogs */
-.modal-dialog {
-  background-color: #24272C;
-  border: 1px solid rgba(161, 161, 166, 0.35);
-  border-radius: 14px;
-  color: #F5F5F7;
-}
-
-.modal-dialog-linked-button {
-  background-color: #3DF59A;
-  color: #0C0B0A;
-  border-radius: 10px;
-  font-weight: 600;
-}
-
-/* Login / lock — no Ubuntu orange CTA */
-.unlock-dialog-clock {
-  color: #F5F5F7;
-}
-
-/* AgentOS: suppress loud "software updates" banner look if class present */
-.notification-banner.message-list-item.agentos-hide-ubuntu-update {
-  opacity: 0;
-  min-height: 0;
-  height: 0;
-  padding: 0;
-  margin: 0;
-}
-
-
-/* AGENTOS_CLOCK_TIGHT v3 — kill gresource .clock padding/spacing */
-.clock-display-box {
-  spacing: 0 !important;
-}
-.clock-display-box .clock,
-#panel .panel-button.clock-display .clock,
-#panel .panel-button.clock-display .clock StLabel,
-#panel .clock-display .clock {
-  padding-left: 0.35em !important;
-  padding-right: 0.35em !important;
-  letter-spacing: 0 !important;
-  font-family: "DejaVu Sans Mono", "Cantarell", monospace !important;
-  font-feature-settings: "tnum" 1, "liga" 0, "kern" 0 !important;
-  font-weight: 600 !important;
-}
-#panel .panel-button.clock-display {
-  spacing: 0 !important;
-  font-family: "DejaVu Sans Mono", "Cantarell", monospace !important;
-  letter-spacing: 0 !important;
-}
-
-/* ═══════════════════════════════════════════════════════════════════
- * Quick Settings / system menu (top-right power cluster)
- * Inspired by GNOME 46 Quick Settings: uniform tiles, 2-col grid,
- * fixed icon size, consistent padding — AgentOS mint on dark field.
- * ═══════════════════════════════════════════════════════════════════ */
-
-.quick-settings {
-  padding: 16px !important;
-  spacing: 12px !important;
-  border-radius: 18px !important;
-  background-color: rgba(36, 39, 44, 0.98) !important;
-  border: 1px solid rgba(161, 161, 166, 0.28) !important;
-  color: #F5F5F7 !important;
-  min-width: 22em !important;
-}
-
-.quick-settings .icon-button,
-.quick-toggle,
-.quick-menu-toggle,
-.quick-toggle-menu .popup-menu-item {
-  border-radius: 14px !important;
-  min-height: 3.1em !important;
-  min-width: 3.1em !important;
-  padding: 10px 12px !important;
-  spacing: 8px !important;
+#panel {
   background-color: rgba(20, 20, 22, 0.92) !important;
+}
+
+/* ---- Quick settings chrome ---- */
+.quick-settings {
+  border-radius: 18px !important;
+  padding: 12px !important;
+  background-color: rgba(24, 24, 28, 0.98) !important;
+  border: 1px solid rgba(161, 161, 166, 0.22) !important;
+}
+
+.quick-toggle {
+  border-radius: 14px !important;
+  min-height: 3em !important;
+  background-color: rgba(20, 20, 22, 0.95) !important;
+  border: 1px solid rgba(161, 161, 166, 0.2) !important;
   color: #F5F5F7 !important;
-  border: 1px solid rgba(161, 161, 166, 0.18) !important;
-  box-shadow: none !important;
-  -st-shadow: none !important;
-}
-
-.quick-settings .icon-button,
-.quick-toggle .quick-toggle-icon,
-.quick-toggle StIcon,
-.quick-settings StIcon {
-  icon-size: 20px !important;
-  width: 20px !important;
-  height: 20px !important;
-  color: #E8E8ED !important;
-}
-
-.quick-toggle:hover,
-.quick-menu-toggle:hover,
-.quick-settings .icon-button:hover {
-  background-color: rgba(61, 245, 154, 0.14) !important;
-  border-color: rgba(61, 245, 154, 0.35) !important;
-  color: #3DF59A !important;
 }
 
 .quick-toggle:checked,
-.quick-toggle:checked:hover,
-.quick-menu-toggle:checked {
+.quick-toggle:checked:hover {
   background-color: rgba(61, 245, 154, 0.22) !important;
   border-color: #3DF59A !important;
   color: #3DF59A !important;
 }
 
-.quick-toggle:checked StIcon,
-.quick-toggle:checked .quick-toggle-icon {
-  color: #3DF59A !important;
-}
-
-/* Grid: equal columns, even gaps (GNOME quick-settings grid) */
-.quick-settings-grid {
-  spacing-rows: 10px !important;
-  spacing-columns: 10px !important;
+.quick-toggle StIcon {
+  icon-size: 18px !important;
+  color: inherit !important;
 }
 
 .quick-toggle-label,
@@ -240,72 +71,76 @@ stage {
   color: #F5F5F7 !important;
 }
 
-/* Volume / brightness travel: obvious trough + mint fill + large thumb.
- * Without this, left-right drag looks like a mute-only control. */
+/* ---- Volume / brightness travel (must be obvious left↔right) ----
+ * Yu live proof: barlevel props only hit when applied to .quick-slider *
+ * descendants; outer .slider alone left the trough empty at 90% volume.
+ */
 .quick-slider,
-.quick-settings-slider,
-.quick-settings .slider,
-.quick-toggle-menu .slider {
-  min-height: 2.8em !important;
-  padding: 10px 14px !important;
-  border-radius: 14px !important;
-  background-color: rgba(20, 20, 22, 0.95) !important;
-  border: 1px solid rgba(161, 161, 166, 0.22) !important;
-  spacing: 10px !important;
+.quick-settings-slider {
+  min-height: 3.4em !important;
+  padding: 12px 16px !important;
+  border-radius: 16px !important;
+  background-color: rgba(20, 20, 22, 0.98) !important;
+  border: 1px solid rgba(61, 245, 154, 0.35) !important;
+  spacing: 12px !important;
 }
 
-.quick-slider StIcon,
-.quick-settings .slider StIcon {
-  icon-size: 18px !important;
+.quick-slider StIcon {
+  icon-size: 20px !important;
   color: #E8E8ED !important;
 }
 
-/* GNOME St.Slider: bar is level-bar; fill must track value */
-.slider-bin,
+/* St.Slider paint nodes (actor + children) */
+.slider,
 .quick-slider .slider,
-.quick-settings .slider .slider {
-  min-height: 8px !important;
-  height: 8px !important;
-  border-radius: 999px !important;
-  -barlevel-height: 8px !important;
-  -barlevel-background-color: rgba(161, 161, 166, 0.35) !important;
-  -barlevel-active-background-color: #3DF59A !important;
+.quick-slider *,
+.quick-settings .slider,
+.quick-settings-grid .slider,
+.quick-toggle-menu .slider,
+.slider-bin,
+.slider-bin * {
+  -barlevel-height: 16px !important;
+  -barlevel-background-color: #6a6a72 !important;
   -barlevel-border-width: 0 !important;
   -barlevel-border-color: transparent !important;
-  -slider-height: 8px !important;
-  -slider-background-color: rgba(161, 161, 166, 0.35) !important;
-  -slider-active-background-color: #3DF59A !important;
-  -slider-border-width: 0 !important;
-  -slider-handle-radius: 9px !important;
+  -barlevel-active-background-color: #3DF59A !important;
+  -barlevel-active-border-color: transparent !important;
+  -barlevel-overdrive-color: #5CFFB0 !important;
+  -slider-handle-radius: 12px !important;
   -slider-handle-border-width: 2px !important;
   -slider-handle-border-color: #0C0B0A !important;
-  color: #3DF59A !important;
+  color: #FFFFFF !important;
 }
 
-/* Explicit level bar colors (GNOME 46 naming) */
-.level-bar,
-.slider .level-bar {
-  -barlevel-height: 8px !important;
-  -barlevel-background-color: rgba(161, 161, 166, 0.35) !important;
-  -barlevel-active-background-color: #3DF59A !important;
+.slider,
+.quick-slider .slider {
+  height: 2.2em !important;
+  min-height: 2.2em !important;
 }
 
 .quick-slider:hover .slider,
-.quick-settings .slider:hover {
-  -slider-active-background-color: #5CFFB0 !important;
+.quick-slider:hover *,
+.slider:hover {
   -barlevel-active-background-color: #5CFFB0 !important;
+  -barlevel-background-color: #7a7a82 !important;
 }
 
-/* Handle / thumb — must stay large enough to read travel */
+.level-bar,
+.slider .level-bar {
+  -barlevel-height: 16px !important;
+  -barlevel-background-color: #6a6a72 !important;
+  -barlevel-active-background-color: #3DF59A !important;
+}
+
 .slider-handle,
 .slider .handle {
-  background-color: #F5F5F7 !important;
+  background-color: #FFFFFF !important;
   border: 2px solid #3DF59A !important;
   border-radius: 999px !important;
-  width: 18px !important;
-  height: 18px !important;
-  min-width: 18px !important;
-  min-height: 18px !important;
+  width: 22px !important;
+  height: 22px !important;
+  min-width: 22px !important;
+  min-height: 22px !important;
 }
 
 .quick-toggle-menu {
@@ -315,7 +150,6 @@ stage {
   padding: 8px !important;
 }
 
-/* Power / session buttons row under quick toggles */
 .quick-settings .button,
 .quick-toggle-menu .button {
   border-radius: 12px !important;
@@ -327,20 +161,6 @@ stage {
 }
 
 .quick-settings .button:hover {
-  background-color: rgba(61, 245, 154, 0.16) !important;
-  color: #3DF59A !important;
   border-color: #3DF59A !important;
-}
-
-/* System status area icons in panel — same visual weight */
-#panel .panel-button .system-status-icon,
-#panel .panel-status-indicators-box StIcon,
-#panel .panel-button StIcon {
-  icon-size: 16px !important;
-  padding: 0 !important;
-  margin: 0 2px !important;
-}
-
-#panel .panel-status-indicators-box {
-  spacing: 6px !important;
+  color: #3DF59A !important;
 }

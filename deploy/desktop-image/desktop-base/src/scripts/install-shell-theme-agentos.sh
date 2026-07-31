@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Inject AgentOS gnome-shell.css (quick settings polish, panel clock) into
-# the active session gresource used by GNOME Shell.
-# Loose CSS under theme/AgentOS is insufficient when shell loads gresource only.
+# Inject AgentOS gnome-shell.css (quick settings / volume slider polish) into
+# the theme gresource blobs GNOME Shell actually maps at runtime.
+#
+# Live agentos session (lsof) uses:
+#   /usr/share/gnome-shell/gnome-shell-theme.gresource
+# NOT the Yaru path. Yaru pack is still maintained for tools/gdm dual-use.
 set -euo pipefail
 
 ROOTFS="${ROOTFS:-}"
@@ -11,33 +14,6 @@ SELF="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(cd "$SELF/.." && pwd)"
 CSS_SRC="$SRC/gnome-shell/theme/AgentOS/gnome-shell.css"
 [ -f "$CSS_SRC" ] || { echo "install-shell-theme-agentos: missing $CSS_SRC" >&2; exit 1; }
-
-# Prefer Yaru full theme as base (Ubuntu 24.04 Desktop)
-BASE="$(R /usr/share/gnome-shell/theme/Yaru/gnome-shell-theme.gresource)"
-if [ ! -f "$BASE" ]; then
-  BASE="$(R /usr/share/gnome-shell/gnome-shell-theme.gresource)"
-fi
-if [ ! -f "$BASE" ]; then
-  echo "  WARN no gnome-shell theme gresource — skip session inject" >&2
-  exit 0
-fi
-
-WORKDIR="$(mktemp -d /tmp/agentos-shell-theme.XXXXXX)"
-cleanup() { rm -rf "$WORKDIR"; }
-trap cleanup EXIT
-
-mapfile -t RES < <(gresource list "$BASE" 2>/dev/null || true)
-if [ "${#RES[@]}" -eq 0 ]; then
-  echo "  WARN empty gresource list" >&2
-  exit 0
-fi
-
-mkdir -p "$WORKDIR/files"
-for path in "${RES[@]}"; do
-  rel="${path#/org/gnome/shell/theme/}"
-  mkdir -p "$WORKDIR/files/$(dirname "$rel")"
-  gresource extract "$BASE" "$path" >"$WORKDIR/files/$rel" 2>/dev/null || true
-done
 
 inject_css() {
   local f="$1"
@@ -57,9 +33,6 @@ inject_css() {
   } >>"$f"
 }
 
-# Greeter CSS must stay inside the same AgentOS gresource that session install
-# writes to (gdm-theme.gresource → AgentOS/gnome-shell-theme.gresource).
-# install-gdm-theme alone is not enough if this script runs later and overwrites it.
 inject_greeter_css() {
   local f="$1"
   local greeter_css="$SRC/gdm/agentos-gdm.css"
@@ -80,64 +53,88 @@ inject_greeter_css() {
   } >>"$f"
 }
 
-# Inject into all shell stylesheets that may load at runtime
-while IFS= read -r -d '' f; do
-  case "$f" in
-    *.css) inject_css "$f" ;;
-  esac
-done < <(find "$WORKDIR/files" -type f -name '*.css' -print0)
+# Rebuild one gresource from BASE path → OUT file, with session (+ optional greeter) inject.
+build_from_base() {
+  local base="$1"
+  local out_gresource="$2"
+  local with_greeter="${3:-0}"
+  local work
+  work="$(mktemp -d /tmp/agentos-shell-gres.XXXXXX)"
+  # shellcheck disable=SC2064
+  trap "rm -rf '$work'" RETURN
 
-# Always re-apply greeter rules into gdm.css (and gdm-*.css if present)
-while IFS= read -r -d '' f; do
-  base="$(basename "$f")"
-  case "$base" in
-    gdm.css|gdm-*.css) inject_greeter_css "$f" ;;
-  esac
-done < <(find "$WORKDIR/files" -type f -name 'gdm*.css' -print0)
+  if [ ! -f "$base" ]; then
+    echo "  WARN missing base gresource $base" >&2
+    return 1
+  fi
 
-# Compile
-(
-  cd "$WORKDIR/files"
-  {
-    echo '<?xml version="1.0" encoding="UTF-8"?>'
-    echo '<gresources>'
-    echo '  <gresource prefix="/org/gnome/shell/theme">'
-    find . -type f | sed 's|^\./||' | sort | while read -r f; do
-      echo "    <file>$f</file>"
-    done
-    echo '  </gresource>'
-    echo '</gresources>'
-  } >"$WORKDIR/theme.xml"
-  glib-compile-resources --sourcedir="$WORKDIR/files" "$WORKDIR/theme.xml" \
-    --target="$WORKDIR/gnome-shell-theme.gresource"
-)
+  mapfile -t RES < <(gresource list "$base" 2>/dev/null || true)
+  if [ "${#RES[@]}" -eq 0 ]; then
+    echo "  WARN empty gresource list: $base" >&2
+    return 1
+  fi
+
+  mkdir -p "$work/files"
+  for path in "${RES[@]}"; do
+    rel="${path#/org/gnome/shell/theme/}"
+    mkdir -p "$work/files/$(dirname "$rel")"
+    gresource extract "$base" "$path" >"$work/files/$rel" 2>/dev/null || true
+  done
+
+  while IFS= read -r -d '' f; do
+    case "$f" in
+      *.css) inject_css "$f" ;;
+    esac
+  done < <(find "$work/files" -type f -name '*.css' -print0)
+
+  if [ "$with_greeter" = "1" ]; then
+    while IFS= read -r -d '' f; do
+      basef="$(basename "$f")"
+      case "$basef" in
+        gdm.css|gdm-*.css) inject_greeter_css "$f" ;;
+      esac
+    done < <(find "$work/files" -type f -name 'gdm*.css' -print0)
+  fi
+
+  (
+    cd "$work/files"
+    {
+      echo '<?xml version="1.0" encoding="UTF-8"?>'
+      echo '<gresources>'
+      echo '  <gresource prefix="/org/gnome/shell/theme">'
+      find . -type f | sed 's|^\./||' | sort | while read -r f; do
+        echo "    <file>$f</file>"
+      done
+      echo '  </gresource>'
+      echo '</gresources>'
+    } >"$work/theme.xml"
+    glib-compile-resources --sourcedir="$work/files" "$work/theme.xml" \
+      --target="$work/out.gresource"
+  )
+  install -m 644 "$work/out.gresource" "$out_gresource"
+  rm -rf "$work"
+  trap - RETURN
+}
 
 OUT="$(R /usr/share/gnome-shell/theme/AgentOS)"
 mkdir -p "$OUT"
 install -m 644 "$CSS_SRC" "$OUT/gnome-shell.css"
-install -m 644 "$WORKDIR/gnome-shell-theme.gresource" "$OUT/gnome-shell-theme.gresource"
 
-# Point system alternatives / main gresource when AgentOS is product mode
-# Keep Yaru original; install AgentOS gresource as gdm-theme style alternative only if modes use it.
-if [ -f "$(R /usr/share/gnome-shell/modes/agentos.json)" ]; then
-  # agentos mode uses stylesheetName AgentOS/gnome-shell.css — also need gresource for full load
-  install -m 644 "$WORKDIR/gnome-shell-theme.gresource" \
-    "$(R /usr/share/gnome-shell/theme/AgentOS/gnome-shell-theme.gresource)"
-fi
-
-# Replace active session theme gresource carefully: Yaru is default on Ubuntu.
-# Install alongside and update /usr/share/gnome-shell/gnome-shell-theme.gresource
-# only when product flag is set, else leave Yaru and rely on user-theme / mode.
-if [ "${AGENTOS_REPLACE_SHELL_GRESOURCE:-1}" = "1" ]; then
-  # Backup once
-  if [ ! -f "$(R /usr/share/gnome-shell/gnome-shell-theme.gresource.ubuntu-bak)" ]; then
-    cp -a "$(R /usr/share/gnome-shell/gnome-shell-theme.gresource)" \
-      "$(R /usr/share/gnome-shell/gnome-shell-theme.gresource.ubuntu-bak)" 2>/dev/null || true
+# --- Pass A: Yaru + AgentOS (gdm-theme alternative, greeter stage) ---
+YARU="$(R /usr/share/gnome-shell/theme/Yaru/gnome-shell-theme.gresource)"
+if [ -f "$YARU" ]; then
+  # Prefer pristine Yaru if we previously overwrote it — recover from .ubuntu-bak sibling if present
+  YARU_BASE="$YARU"
+  if [ -f "${YARU}.ubuntu-bak" ]; then
+    YARU_BASE="${YARU}.ubuntu-bak"
   fi
-  # Also append overrides into the thin default gresource path by installing our full pack
-  install -m 644 "$WORKDIR/gnome-shell-theme.gresource" \
-    "$(R /usr/share/gnome-shell/theme/Yaru/gnome-shell-theme.gresource)"
-  # Keep GDM alternative on this same blob so greeter + session rules ship together
+  if [ ! -f "${YARU}.ubuntu-bak" ] && [ -f "$YARU" ]; then
+    # backup current only if not already a bak
+    cp -a "$YARU" "${YARU}.ubuntu-bak" 2>/dev/null || true
+    YARU_BASE="${YARU}.ubuntu-bak"
+  fi
+  build_from_base "$YARU_BASE" "$OUT/gnome-shell-theme.gresource" 1
+  install -m 644 "$OUT/gnome-shell-theme.gresource" "$YARU"
   if [ -z "$ROOTFS" ]; then
     update-alternatives --install /usr/share/gnome-shell/gdm-theme.gresource \
       gdm-theme.gresource \
@@ -146,12 +143,43 @@ if [ "${AGENTOS_REPLACE_SHELL_GRESOURCE:-1}" = "1" ]; then
     update-alternatives --set gdm-theme.gresource \
       /usr/share/gnome-shell/theme/AgentOS/gnome-shell-theme.gresource 2>/dev/null || true
   fi
-  if gresource extract "$OUT/gnome-shell-theme.gresource" /org/gnome/shell/theme/gdm.css 2>/dev/null \
-    | grep -q 'mark-greeter-stage'; then
-    echo "  OK session+gdm gresource inject → Yaru + AgentOS (quick settings + greeter stage)"
-  else
-    echo "  OK session gresource inject → Yaru + AgentOS (quick settings; greeter stage MISSING — check agentos-gdm.css)" >&2
+  echo "  OK Yaru+AgentOS gresource (gdm-theme alternative + greeter stage)"
+fi
+
+# --- Pass B: default session gresource (what agentos gnome-shell lsof maps) ---
+DEFAULT="$(R /usr/share/gnome-shell/gnome-shell-theme.gresource)"
+DEFAULT_BAK="$(R /usr/share/gnome-shell/gnome-shell-theme.gresource.ubuntu-bak)"
+if [ "${AGENTOS_REPLACE_SHELL_GRESOURCE:-1}" = "1" ] && [ -f "$DEFAULT" -o -f "$DEFAULT_BAK" ]; then
+  if [ ! -f "$DEFAULT_BAK" ] && [ -f "$DEFAULT" ]; then
+    # Only backup if current still looks like stock (has gnome-shell-dark.css path)
+    if gresource list "$DEFAULT" 2>/dev/null | grep -q '/org/gnome/shell/theme/gnome-shell-dark.css'; then
+      cp -a "$DEFAULT" "$DEFAULT_BAK"
+    fi
+  fi
+  BASE_DEF="$DEFAULT_BAK"
+  if [ ! -f "$BASE_DEF" ]; then
+    # try recover stock structure from current
+    if gresource list "$DEFAULT" 2>/dev/null | grep -q '/org/gnome/shell/theme/gnome-shell-dark.css'; then
+      BASE_DEF="$DEFAULT"
+    else
+      echo "  WARN default gresource has wrong layout and no .ubuntu-bak — skip live inject" >&2
+      BASE_DEF=""
+    fi
+  fi
+  if [ -n "$BASE_DEF" ]; then
+    build_from_base "$BASE_DEF" "$DEFAULT" 0
+    if gresource extract "$DEFAULT" /org/gnome/shell/theme/gnome-shell-dark.css 2>/dev/null \
+      | grep -qE 'barlevel-height: 1[46]px|#3DF59A'; then
+      echo "  OK live session gresource /usr/share/gnome-shell/gnome-shell-theme.gresource (volume mint travel)"
+    else
+      if gresource extract "$DEFAULT" /org/gnome/shell/theme/gnome-shell.css 2>/dev/null \
+        | grep -qE 'barlevel-height: 1[46]px|#3DF59A'; then
+        echo "  OK live session gresource (gnome-shell.css has volume mint travel)"
+      else
+        echo "  WARN live session gresource inject — volume mint travel CSS not found in dark/css" >&2
+      fi
+    fi
   fi
 else
-  echo "  OK AgentOS session gresource at $OUT (AGENTOS_REPLACE_SHELL_GRESOURCE=0)"
+  echo "  OK AgentOS loose CSS at $OUT (AGENTOS_REPLACE_SHELL_GRESOURCE=0 or no default gresource)"
 fi

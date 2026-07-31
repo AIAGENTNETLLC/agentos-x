@@ -11,8 +11,9 @@
 
 #lockDialogGroup {
   background-color: #141416 !important;
+  /* Stage PNG is full viewport height with logo baked in upper third (200px mark). */
   background-image: url("file:///usr/share/agentos-x/desktop-base/brand/mark-greeter-stage-1440.png") !important;
-  background-size: 200px 1440px !important;
+  background-size: 264px 1440px !important;
   background-position: center center !important;
   background-repeat: no-repeat !important;
 }

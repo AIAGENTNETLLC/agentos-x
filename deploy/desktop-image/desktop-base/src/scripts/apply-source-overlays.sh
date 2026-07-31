@@ -99,10 +99,17 @@ if [ -f "$SRC/gdm/Init-Default" ]; then
   echo "  OK /etc/gdm3/Init/Default (xrandr --auto + seed)"
 fi
 # PostSession: re-seed greeter monitors after soft logout (X -noreset skips Init)
+# + TimedLogin paint window so greeter is not pure-black before desktop returns.
 if [ -f "$SRC/gdm/PostSession-Default" ]; then
   mkdir -p "$(R /etc/gdm3/PostSession)"
   install -m 755 "$SRC/gdm/PostSession-Default" "$(R /etc/gdm3/PostSession/Default)"
-  echo "  OK /etc/gdm3/PostSession/Default (connector-match reseed)"
+  echo "  OK /etc/gdm3/PostSession/Default (connector-match reseed + timed paint)"
+fi
+# PreSession: restore AutomaticLogin after TimedLogin paint hands off to session
+if [ -f "$SRC/gdm/PreSession-Default" ]; then
+  mkdir -p "$(R /etc/gdm3/PreSession)"
+  install -m 755 "$SRC/gdm/PreSession-Default" "$(R /etc/gdm3/PreSession/Default)"
+  echo "  OK /etc/gdm3/PreSession/Default (restore AutomaticLogin)"
 fi
 # ── greeter GPU probe stub (black login / logo never paints) ──
 if [ -f "$SRC/scripts/install-greeter-accel-stub.sh" ]; then

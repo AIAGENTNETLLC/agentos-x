@@ -2,37 +2,85 @@
 # AgentOS X · GDM PostSession hook (SOURCE)
 # Installed as /etc/gdm3/PostSession/Default
 #
-# After user session ends (logout / language soft re-login):
-# 1) Re-seed greeter monitors (HDMI-1 / HDMI-A-1 alias, live DRM) *before*
-#    any gdm stop so the next greeter is less likely to pure-black.
-# 2) Clear leftover agentx graphical sessions that block AutomaticLogin.
-# 3) One deferred gdm stop/start so AutomaticLogin can re-fire — but give the
-#    greeter a paint window (seed + settle) so users do not only see black then
-#    desktop. Product appliance may keep AutomaticLogin=true (no password);
-#    black hang is still a product FAIL.
+# After logout / soft re-login:
+# 1) Seed greeter monitors (avoid pure-black framebuffer).
+# 2) Temporarily switch from AutomaticLogin → TimedLogin so the greeter
+#    *paints* a readable login UI for DELAY seconds, then returns to desktop
+#    without inventing a password gate (product appliance still agentx).
+# 3) Cycle gdm once; PreSession/session restore puts AutomaticLogin back.
 #
 # Disable soft cycle: AGENTOS_SOFT_RELOGIN=0
-# Greeter settle seconds before Autologin re-fire window: AGENTOS_GREETER_SETTLE_S (default 2)
+# Greeter paint window (seconds): AGENTOS_GREETER_SETTLE_S (default 5)
 
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 LOG=/var/log/agentos-postsession.log
+GDM_CONF=/etc/gdm3/custom.conf
 echo "$(date -Is) PostSession start user=${USER:-?} display=${DISPLAY:-?}" >>"$LOG" 2>/dev/null || true
 
-# Sync seed first — do not leave greeter on a stale DP-only monitors.xml.
-if [ -x /usr/lib/agentos-x/gdm-greeter-display-seed ]; then
-  /usr/lib/agentos-x/gdm-greeter-display-seed --force >>"$LOG" 2>&1 || true
-fi
+# Prefer both install paths for display seed binary/script.
+run_seed() {
+  if [ -x /usr/lib/agentos-x/gdm-greeter-display-seed ]; then
+    /usr/lib/agentos-x/gdm-greeter-display-seed --force >>"$LOG" 2>&1 || true
+  elif [ -x /usr/local/lib/agentos-x/gdm-greeter-display-seed.sh ]; then
+    /usr/local/lib/agentos-x/gdm-greeter-display-seed.sh --force >>"$LOG" 2>&1 || true
+  elif [ -x /usr/local/sbin/gdm-greeter-display-seed.sh ]; then
+    /usr/local/sbin/gdm-greeter-display-seed.sh --force >>"$LOG" 2>&1 || true
+  fi
+}
+
+run_seed
+
+# Flip gdm daemon to TimedLogin paint window (keeps agentx appliance path).
+# Restored by PreSession-Default after greeter→session transition.
+enable_timed_paint_window() {
+  delay="${AGENTOS_GREETER_SETTLE_S:-5}"
+  # clamp 3..12
+  case "$delay" in
+    ''|*[!0-9]*) delay=5 ;;
+  esac
+  if [ "$delay" -lt 3 ]; then delay=3; fi
+  if [ "$delay" -gt 12 ]; then delay=12; fi
+
+  if [ ! -f "$GDM_CONF" ]; then
+    printf '[daemon]\n' >"$GDM_CONF"
+  fi
+  cp -a "$GDM_CONF" "${GDM_CONF}.bak-soft-relogin" 2>/dev/null || true
+
+  # Ensure keys exist then set values.
+  grep -q '^\[daemon\]' "$GDM_CONF" 2>/dev/null || printf '\n[daemon]\n' >>"$GDM_CONF"
+  for key in AutomaticLoginEnable AutomaticLogin TimedLoginEnable TimedLogin TimedLoginDelay; do
+    if ! grep -q "^${key}=" "$GDM_CONF" 2>/dev/null; then
+      # insert under [daemon]
+      awk -v k="$key" '
+        BEGIN{done=0}
+        /^\[daemon\]/ {print; if(!done){print k"=PLACEHOLDER"; done=1; next}}
+        {print}
+        END{if(!done) print k"=PLACEHOLDER"}
+      ' "$GDM_CONF" >"${GDM_CONF}.tmp" && mv "${GDM_CONF}.tmp" "$GDM_CONF"
+    fi
+  done
+  sed -i \
+    -e 's/^AutomaticLoginEnable=.*/AutomaticLoginEnable=false/' \
+    -e 's/^AutomaticLogin=.*/AutomaticLogin=agentx/' \
+    -e 's/^TimedLoginEnable=.*/TimedLoginEnable=true/' \
+    -e 's/^TimedLogin=.*/TimedLogin=agentx/' \
+    -e "s/^TimedLoginDelay=.*/TimedLoginDelay=${delay}/" \
+    "$GDM_CONF"
+  # flag for PreSession restore
+  echo "$delay" >/run/agentos-greeter-paint.delay 2>/dev/null || true
+  touch /run/agentos-restore-autologin.pending 2>/dev/null || true
+  echo "$(date -Is) timed-paint enabled delay=${delay}s" >>"$LOG" 2>/dev/null || true
+}
 
 if [ "${AGENTOS_SOFT_RELOGIN:-1}" = "1" ]; then
   FLAG=/run/agentos-soft-relogin.pending
   if [ ! -f "$FLAG" ]; then
     touch "$FLAG" 2>/dev/null || true
-    echo "$(date -Is) scheduling soft re-login (paint-first)" >>"$LOG" 2>/dev/null || true
+    enable_timed_paint_window
+    echo "$(date -Is) scheduling soft re-login (timed greeter paint)" >>"$LOG" 2>/dev/null || true
     /bin/sh -c '
       LOG=/var/log/agentos-postsession.log
-      SETTLE="${AGENTOS_GREETER_SETTLE_S:-2}"
-      sleep 1
-      # Drop incomplete agentx graphical sessions that block next AutomaticLogin.
+      sleep 0.5
       for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk "\$3==\"agentx\"{print \$1}"); do
         typ=$(loginctl show-session "$s" -p Type --value 2>/dev/null || true)
         case "$typ" in
@@ -42,25 +90,21 @@ if [ "${AGENTOS_SOFT_RELOGIN:-1}" = "1" ]; then
             ;;
         esac
       done
-      # Soft stop session helpers only (not a thrash loop).
       pkill -u agentx -x gnome-shell 2>/dev/null || true
       pkill -u agentx -x gnome-session-binary 2>/dev/null || true
       pkill -u agentx -x gsd-xsettings 2>/dev/null || true
-      sleep 1
-      # Seed while gdm is still up if possible, then again after stop.
+      sleep 0.5
       if [ -x /usr/lib/agentos-x/gdm-greeter-display-seed ]; then
         /usr/lib/agentos-x/gdm-greeter-display-seed --force >>"$LOG" 2>&1 || true
       fi
       /bin/systemctl stop gdm3 >>"$LOG" 2>&1 || true
-      sleep 1
+      sleep 0.8
       pkill -KILL -u gdm 2>/dev/null || true
-      # Prefer not to leave a dead Xorg holding a black FB when restarting.
       pkill -x Xorg 2>/dev/null || true
-      sleep 1
+      sleep 0.5
       if [ -x /usr/lib/agentos-x/gdm-greeter-display-seed ]; then
         /usr/lib/agentos-x/gdm-greeter-display-seed --force >>"$LOG" 2>&1 || true
       fi
-      # Ensure modesetting stability conf is present (nouveau greeter paint).
       if [ ! -f /etc/X11/xorg.conf.d/20-agentos-modesetting-stable.conf ] \
          && [ -f /usr/share/agentos-x/desktop-base/xorg.conf.d/20-agentos-modesetting-stable.conf ]; then
         mkdir -p /etc/X11/xorg.conf.d
@@ -68,11 +112,8 @@ if [ "${AGENTOS_SOFT_RELOGIN:-1}" = "1" ]; then
           /etc/X11/xorg.conf.d/20-agentos-modesetting-stable.conf 2>>"$LOG" || true
       fi
       /bin/systemctl start gdm3 >>"$LOG" 2>&1 || true
-      # Allow greeter X + shell to paint before Autologin consumes the seat.
-      # (Does not invent a password gate; only shortens pure-black wait.)
-      sleep "$SETTLE"
       rm -f /run/agentos-soft-relogin.pending
-      echo "$(date -Is) soft re-login gdm cycle done settle=${SETTLE}s" >>"$LOG" 2>/dev/null || true
+      echo "$(date -Is) soft re-login gdm cycle done (TimedLogin paint window active)" >>"$LOG" 2>/dev/null || true
     ' >/dev/null 2>&1 &
   else
     echo "$(date -Is) soft re-login already pending" >>"$LOG" 2>/dev/null || true

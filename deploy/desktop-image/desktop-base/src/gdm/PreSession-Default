@@ -1,0 +1,32 @@
+#!/bin/sh
+# AgentOS X · GDM PreSession hook (SOURCE)
+# Installed as /etc/gdm3/PreSession/Default
+#
+# After greeter TimedLogin paint window hands off to agentx session,
+# restore cold-boot AutomaticLogin=agentx and clear TimedLogin so the
+# next power-on still auto-enters the appliance session.
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LOG=/var/log/agentos-presession.log
+GDM_CONF=/etc/gdm3/custom.conf
+echo "$(date -Is) PreSession start user=${USER:-?}" >>"$LOG" 2>/dev/null || true
+
+if [ -f /run/agentos-restore-autologin.pending ] || [ -f /run/agentos-greeter-paint.delay ]; then
+  if [ -f "$GDM_CONF" ]; then
+    sed -i \
+      -e 's/^AutomaticLoginEnable=.*/AutomaticLoginEnable=true/' \
+      -e 's/^AutomaticLogin=.*/AutomaticLogin=agentx/' \
+      -e 's/^TimedLoginEnable=.*/TimedLoginEnable=false/' \
+      -e 's/^TimedLoginDelay=.*/TimedLoginDelay=0/' \
+      "$GDM_CONF" 2>>"$LOG" || true
+    # ensure keys exist even if sed no-op on missing lines
+    grep -q '^AutomaticLoginEnable=true' "$GDM_CONF" 2>/dev/null \
+      || printf 'AutomaticLoginEnable=true\n' >>"$GDM_CONF"
+    grep -q '^AutomaticLogin=agentx' "$GDM_CONF" 2>/dev/null \
+      || printf 'AutomaticLogin=agentx\n' >>"$GDM_CONF"
+    echo "$(date -Is) restored AutomaticLogin=agentx (cleared TimedLogin paint)" >>"$LOG" 2>/dev/null || true
+  fi
+  rm -f /run/agentos-restore-autologin.pending /run/agentos-greeter-paint.delay
+fi
+
+exit 0
