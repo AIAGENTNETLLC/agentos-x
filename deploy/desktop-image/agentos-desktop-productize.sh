@@ -116,6 +116,8 @@ fi
 # Always: product policy (not user appearance)
 gsettings set com.ubuntu.update-notifier no-show-notifications true 2>/dev/null || true
 gsettings set com.ubuntu.update-notifier show-apport-crashes false 2>/dev/null || true
+# Quiet toasts: banners off. Center clock must NOT show permanent mute glyph —
+# that is CSS-hidden in session gnome-shell.css (DND icon ≠ product clock type).
 gsettings set org.gnome.desktop.notifications show-banners false 2>/dev/null || true || true
 
 # Always: top-bar type-first clock (weekday + time; long date only in calendar popover)

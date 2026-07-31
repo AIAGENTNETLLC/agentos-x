@@ -20,32 +20,33 @@ stage {
   -st-accent-fg-color: #0C0B0A;
 }
 
-/* ========== PANEL FILM ========== */
+/* ========== PANEL FILM (quiet product bar — not Ubuntu black slab) ========== */
 #panel {
-  background-color: rgba(12, 11, 10, 0.90) !important;
+  /* macOS-like quiet film: translucent dark glass, not solid death bar */
+  background-color: rgba(18, 18, 20, 0.72) !important;
   background-gradient-direction: none !important;
   box-shadow: none !important;
   -st-shadow: none !important;
   border: none !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
-  height: 32px !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+  height: 28px !important;
   font-weight: 500 !important;
-  color: #E4E2E1 !important;
+  color: rgba(245, 245, 247, 0.92) !important;
 }
 
 #panel .panel-button {
-  -natural-hpadding: 10px !important;
-  -minimum-hpadding: 6px !important;
-  color: rgba(245, 245, 247, 0.92) !important;
-  border-radius: 8px !important;
+  -natural-hpadding: 8px !important;
+  -minimum-hpadding: 5px !important;
+  color: rgba(245, 245, 247, 0.90) !important;
+  border-radius: 6px !important;
   border: none !important;
   box-shadow: none !important;
   -st-shadow: none !important;
   text-shadow: none !important;
   background-color: transparent !important;
   background-gradient-direction: none !important;
-  padding: 2px 8px !important;
-  margin: 2px 1px !important;
+  padding: 1px 7px !important;
+  margin: 2px 0 !important;
 }
 
 #panel .panel-button:hover,
@@ -53,7 +54,7 @@ stage {
 #panel .panel-button:overview,
 #panel .panel-button:focus,
 #panel .panel-button:checked {
-  background-color: rgba(255, 255, 255, 0.10) !important;
+  background-color: rgba(255, 255, 255, 0.08) !important;
   background-gradient-direction: none !important;
   color: #F5F5F7 !important;
   box-shadow: none !important;
@@ -70,48 +71,48 @@ stage {
   padding-left: 8px !important;
 }
 
-/* Extension product button */
+/* Extension product button — macOS left menu type, not lonely GNOME pill */
 #panel .panel-button.agentos-leading-button {
   opacity: 1 !important;
   visibility: visible !important;
-  min-width: 3.8em !important;
+  min-width: 3.2em !important;
   max-width: none !important;
   width: auto !important;
-  padding: 2px 12px !important;
-  margin: 2px 6px 2px 8px !important;
-  border-radius: 8px !important;
+  padding: 0 10px !important;
+  margin: 0 2px 0 6px !important;
+  border-radius: 0 !important;
   background-color: transparent !important;
   background-gradient-direction: none !important;
   box-shadow: none !important;
   border: none !important;
-  color: rgba(245, 245, 247, 0.95) !important;
+  color: rgba(245, 245, 247, 0.94) !important;
 }
 
 #panel .panel-button.agentos-leading-button:hover,
 #panel .panel-button.agentos-leading-button:active,
 #panel .panel-button.agentos-leading-button:overview,
 #panel .panel-button.agentos-leading-button:checked {
-  background-color: rgba(255, 255, 255, 0.12) !important;
-  border-radius: 8px !important;
+  background-color: transparent !important;
+  border-radius: 0 !important;
   color: #FFFFFF !important;
 }
 
 #panel .agentos-leading-box {
   spacing: 0 !important;
-  padding: 0 4px !important;
-  min-width: 2.8em !important;
+  padding: 0 2px !important;
+  min-width: 2.4em !important;
 }
 
 #panel .panel-button .agentos-leading-label,
 #panel .agentos-leading-label {
   font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif !important;
   font-weight: 600 !important;
-  font-size: 12pt !important;
-  letter-spacing: 0.02em !important;
-  color: rgba(245, 245, 247, 0.95) !important;
+  font-size: 13pt !important;
+  letter-spacing: 0.01em !important;
+  color: rgba(245, 245, 247, 0.94) !important;
   text-shadow: none !important;
-  padding: 0 4px !important;
-  min-width: 2.4em !important;
+  padding: 0 2px !important;
+  min-width: 2.2em !important;
   max-width: none !important;
 }
 
@@ -204,9 +205,15 @@ stage {
 }
 
 /* ========== C: CLOCK + CALENDAR ==========
- * Bar shows weekday + time only (gsettings clock-show-date=false).
- * Popover is a finished dual card; today disc = brand mint + dark type.
+ * Bar = pure type (weekday + time). Long date only in popover.
+ * PRODUCT BUG FIX: permanent DND mute bell next to clock reads as "broken",
+ * not quiet — hide status icons inside the center clock button only.
+ * (show-banners=false may still suppress toasts; DND glyph must not pollute type.)
  */
+#panelCenter {
+  spacing: 0 !important;
+}
+
 #panel .clock-display,
 #panel .clock,
 #panel .panel-button.clock-display,
@@ -215,28 +222,44 @@ stage {
 #panel .clock StLabel,
 #panelCenter .panel-button,
 #panelCenter .panel-button StLabel {
-  font-family: "DejaVu Sans", "Cantarell", "Noto Sans CJK SC", sans-serif !important;
+  font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif !important;
   font-feature-settings: "tnum" 1, "liga" 0 !important;
-  letter-spacing: 0.02em !important;
+  letter-spacing: 0.03em !important;
   font-variant-numeric: tabular-nums !important;
   font-weight: 500 !important;
   text-shadow: none !important;
   color: rgba(245, 245, 247, 0.94) !important;
-  font-size: 12pt !important;
+  font-size: 12.5pt !important;
   background-color: transparent !important;
 }
 
 #panel .clock-display StLabel,
 #panel .clock StLabel {
-  font-family: "DejaVu Sans Mono", "DejaVu Sans", "Cantarell", sans-serif !important;
+  font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif !important;
+}
+
+/* Kill permanent mute/DND glyph glued to center clock (macOS clock is type-only) */
+#panelCenter .panel-button .system-status-icon,
+#panel .panel-button.clock-display .system-status-icon,
+#panel .clock-display .system-status-icon,
+#panelCenter .panel-button StIcon {
+  icon-size: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  opacity: 0 !important;
+  border: none !important;
 }
 
 #panelCenter .panel-button:checked,
 #panelCenter .panel-button:active,
 #panel .panel-button.clock-display:checked,
 #panel .panel-button.clock-display:active {
-  background-color: rgba(255, 255, 255, 0.12) !important;
-  border-radius: 999px !important;
+  background-color: rgba(255, 255, 255, 0.10) !important;
+  border-radius: 8px !important;
 }
 
 #panel .panel-button .system-status-icon,
@@ -375,33 +398,39 @@ stage {
   text-shadow: none !important;
 }
 
-/* ========== R: STATUS + QUICK SETTINGS ========== */
+/* ========== R: STATUS STRIP (macOS trailing glyphs — one quiet cluster) ==========
+ * Not scattered sticks. Not a heavy fused dark island (greeter ban still holds).
+ * One soft continuous hit target: even icon weight + tight spacing.
+ */
 #panelRight {
-  spacing: 2px !important;
-  padding-right: 14px !important;
-  padding-left: 6px !important;
+  spacing: 0 !important;
+  padding-right: 10px !important;
+  padding-left: 4px !important;
 }
 
 #panelRight .panel-button,
 #panelRight .aggregate-menu,
 #panelRight .panel-button.aggregate-menu {
-  -natural-hpadding: 8px !important;
-  -minimum-hpadding: 6px !important;
-  padding: 3px 9px !important;
-  margin: 3px 1px !important;
-  border-radius: 999px !important;
+  -natural-hpadding: 10px !important;
+  -minimum-hpadding: 8px !important;
+  padding: 2px 11px !important;
+  margin: 2px 0 !important;
+  border-radius: 8px !important;
   background-color: transparent !important;
   background-gradient-direction: none !important;
   box-shadow: none !important;
   border: none !important;
-  color: rgba(245, 245, 247, 0.92) !important;
+  color: rgba(245, 245, 247, 0.90) !important;
 }
 
+/* Even trailing glyphs inside aggregate (network / volume / power as one strip) */
 #panelRight .panel-button StIcon,
-#panelRight .aggregate-menu StIcon {
-  icon-size: 16px !important;
-  color: rgba(245, 245, 247, 0.94) !important;
+#panelRight .aggregate-menu StIcon,
+#panelRight .aggregate-menu StBoxLayout {
+  icon-size: 15px !important;
+  color: rgba(245, 245, 247, 0.92) !important;
   icon-shadow: none !important;
+  spacing: 9px !important;
 }
 
 #panelRight .panel-button:hover,
@@ -411,8 +440,8 @@ stage {
 #panelRight .aggregate-menu:hover,
 #panelRight .aggregate-menu:active,
 #panelRight .aggregate-menu:checked {
-  background-color: rgba(255, 255, 255, 0.12) !important;
-  border-radius: 999px !important;
+  background-color: rgba(255, 255, 255, 0.10) !important;
+  border-radius: 8px !important;
   color: #F5F5F7 !important;
 }
 

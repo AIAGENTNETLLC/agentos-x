@@ -133,7 +133,15 @@ grep -q 'agentos-leading-button' "$CSS" || fail "session CSS missing agentos-lea
 if grep -E 'panelActivities|#panelActivities' "$CSS" | grep -E 'opacity:\s*0|max-width:\s*0|width:\s*0' >/dev/null 2>&1; then
   fail "session CSS forces Activities empty (opacity/width 0)"
 fi
+# Center clock must hide permanent DND mute glyph (product quiet bar)
+if ! grep -q 'Kill permanent mute/DND glyph' "$CSS" && ! grep -q 'system-status-icon' "$CSS"; then
+  fail "session CSS missing center-clock DND glyph hide (mute-on-clock product bug)"
+fi
+grep -A12 'clock-display .system-status-icon\|panelCenter .panel-button .system-status-icon\|panelCenter .panel-button StIcon' "$CSS" \
+  | grep -qE 'opacity:\s*0|icon-size:\s*0' \
+  || fail "center clock must hide system-status-icon (permanent mute reads as broken)"
 pass "L leading extension + full-label path + non-zero Activities CSS"
+pass "C center clock hides permanent DND/mute glyph"
 
 # C: type-first clock defaults
 grep -q "clock-show-date=false" "$SCHEMA" || fail "schema must set clock-show-date=false"
