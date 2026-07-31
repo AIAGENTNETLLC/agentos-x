@@ -48,29 +48,29 @@ grep -q 'quick-toggle:checked' "$CSS" || fail "QS checked rules missing"
 grep -q 'quick-toggle-arrow' "$CSS" || fail "QS split arrow rules missing"
 grep -q 'barlevel-active-background-color: #3DF59A' "$CSS" || fail "volume mint track missing"
 # libst may drop entire rule-lists if one selector is invalid — :has() must not
-# share a multi-selector block with the primary :checked mint rules.
-if awk '
-  BEGIN { in_block=0; sel="" }
-  {
-    line=$0
-    # strip comments
-    gsub(/\/\*.*\*\//, "", line)
-    if (in_block) {
-      if (index(line, "}")) { in_block=0; sel=""; next }
-      next
-    }
-    sel = sel line
-    if (index(line, "{")) {
-      # selector list is everything before first {
-      split(sel, parts, "{")
-      head=parts[1]
-      if (head ~ /:has\(/ && head ~ /quick-toggle:checked/) { found=1 }
-      in_block=1
-      sel=""
-    }
-  }
-  END { exit found ? 0 : 1 }
-' "$CSS"; then
+# share a multi-selector block with top-level :checked mint rules.
+# (":has(.quick-toggle:checked)" alone is OK — only sibling top-level is bad.)
+if python3 - "$CSS" <<'PY'
+import re, sys
+css = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+bad = False
+for m in re.finditer(r"([^{}]+)\{", css):
+    sel = m.group(1)
+    if ":has(" not in sel:
+        continue
+    stripped = sel
+    while True:
+        n = re.sub(r":has\([^()]*\)", "", stripped)
+        if n == stripped:
+            break
+        stripped = n
+    if re.search(r"quick-toggle:checked|quick-toggle\.checked", stripped):
+        bad = True
+        break
+sys.exit(0 if bad else 1)
+PY
+then
   fail "QS :checked mint rules share a selector-list with :has() (libst can drop whole block)"
 fi
 pass "R panel + QS solid checked + continuous slider + :has isolated"
