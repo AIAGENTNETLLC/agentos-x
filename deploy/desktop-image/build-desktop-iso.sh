@@ -76,6 +76,20 @@ if [ ! -x "${AGENTX_BINARY:-}" ]; then
 fi
 AGENTX_BINARY="${AGENTX_BINARY:-$BUILD_DIR/target/release/agentx}"
 AGENTX_API_BINARY="${AGENTX_API_BINARY:-$BUILD_DIR/target/release/agentx-api}"
+# office-suite-api：兼容误用 OFFICE_SUITE_API_BIN；默认扫 full/ 与常见 release 路径
+if [ -z "${OFFICE_SUITE_API_BINARY:-}" ] && [ -n "${OFFICE_SUITE_API_BIN:-}" ]; then
+  OFFICE_SUITE_API_BINARY="$OFFICE_SUITE_API_BIN"
+fi
+if [ -z "${OFFICE_SUITE_API_BINARY:-}" ] || [ ! -x "${OFFICE_SUITE_API_BINARY:-}" ]; then
+  for _ob in \
+    "$BUILD_DIR/target/release/office-suite-api" \
+    "/srv/agentnet-data/dev/target/full/office-suite-api" \
+    "/srv/agentnet-data/dev/target/agentos-x-ota-1321-full/release/office-suite-api" \
+    "/srv/agentnet-data/dev/caches/cargo-target/release/office-suite-api"
+  do
+    if [ -x "$_ob" ]; then OFFICE_SUITE_API_BINARY="$_ob"; break; fi
+  done
+fi
 OFFICE_SUITE_API_BINARY="${OFFICE_SUITE_API_BINARY:-$BUILD_DIR/target/release/office-suite-api}"
 # IM full client: prefer monorepo tip release (Yu x86_64 data disk), then BUILD_DIR, then preinstall+SOURCE
 # Provenance gate: deploy/gates/assert-im-desktop-binary.sh (ban stale preinstall 36a8a37c…)
@@ -279,8 +293,13 @@ else
   echo "  Desktop requires agentx-api (模型配置等); set AGENTX_API_BINARY= FULL path" >&2
   exit 1
 fi
-if [ -e "$OFFICE_SUITE_API_BINARY" ]; then
+if [ -x "$OFFICE_SUITE_API_BINARY" ]; then
   sudo install -D -m 755 "$OFFICE_SUITE_API_BINARY" "$WORK_DIR/rootfs/usr/local/bin/office-suite-api"
+  echo "  office-suite-api → /usr/local/bin/office-suite-api ($(stat -c%s "$OFFICE_SUITE_API_BINARY" 2>/dev/null || echo ?)B from $OFFICE_SUITE_API_BINARY)"
+else
+  echo "ERR: office-suite-api missing — set OFFICE_SUITE_API_BINARY= FULL path (Desktop preinstall)" >&2
+  echo "  tried OFFICE_SUITE_API_BINARY=${OFFICE_SUITE_API_BINARY:-unset}" >&2
+  exit 1
 fi
 
 echo "=== [3ota] OTA 验签公钥 + 产品源底座（sources.env / apt BASE-ONLY）==="
@@ -1028,18 +1047,27 @@ if [ ! -x "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" ]; then
   exit 1
 fi
 # Resolve native settings ELF (required for product path)
+# When AGENTOS_SETTINGS_BIN unset: pick newest mtime among candidates so stale
+# full/ does not shadow tip IME rebuild under caches/cargo-target/agentos-settings.
 _SETTINGS_ELF="${AGENTOS_SETTINGS_BIN:-}"
 if [ -z "$_SETTINGS_ELF" ] || [ ! -x "$_SETTINGS_ELF" ]; then
+  _SETTINGS_BEST=""
+  _SETTINGS_BEST_MT=0
   for _cand in \
     "$BUILD_DIR/target/release/agentos-settings" \
     "/srv/agentnet-data/dev/target/full/agentos-settings" \
     "/srv/agentnet-data/dev/caches/cargo-target/agentos-settings/release/agentos-settings" \
+    "/srv/agentnet-data/dev/caches/cargo-target/release/agentos-settings" \
     "${CARGO_TARGET_DIR:-}/release/agentos-settings"
   do
     [ -n "$_cand" ] && [ -x "$_cand" ] || continue
-    _SETTINGS_ELF="$_cand"
-    break
+    _mt=$(stat -c %Y "$_cand" 2>/dev/null || stat -f %m "$_cand" 2>/dev/null || echo 0)
+    if [ "$_mt" -gt "$_SETTINGS_BEST_MT" ]; then
+      _SETTINGS_BEST="$_cand"
+      _SETTINGS_BEST_MT="$_mt"
+    fi
   done
+  _SETTINGS_ELF="$_SETTINGS_BEST"
 fi
 if [ -z "$_SETTINGS_ELF" ] || [ ! -x "$_SETTINGS_ELF" ]; then
   echo "ERR: native agentos-settings ELF missing — build on Yu:" >&2
@@ -1048,6 +1076,7 @@ if [ -z "$_SETTINGS_ELF" ] || [ ! -x "$_SETTINGS_ELF" ]; then
   exit 1
 fi
 export AGENTOS_SETTINGS_BIN="$_SETTINGS_ELF"
+echo "  agentos-settings ELF: $_SETTINGS_ELF ($(stat -c%s "$_SETTINGS_ELF" 2>/dev/null || echo ?)B)"
 sudo bash "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" "$WORK_DIR/rootfs"
 
 # fail-closed: product launcher + native binary
@@ -1655,7 +1684,7 @@ StandardError=journal
 WantedBy=multi-user.target
 EOF
 
-if [ -e "$OFFICE_SUITE_API_BINARY" ]; then
+if [ -x "$OFFICE_SUITE_API_BINARY" ] || [ -x "$WORK_DIR/rootfs/usr/local/bin/office-suite-api" ]; then
   sudo tee "$UNIT_DST/office-suite-api.service" >/dev/null <<'EOF'
 [Unit]
 Description=AgentOS X office suite API
@@ -1739,8 +1768,14 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
     || { echo "ERR: [5] enable agentx-daemon.service failed" >&2; exit 1; }
   systemctl enable agentx-autoinstall.service \
     || { echo "ERR: [5] enable agentx-autoinstall.service failed" >&2; exit 1; }
-  # optional product services — log only
-  systemctl enable office-suite-api.service 2>/dev/null || true
+  # office-suite-api：二进制已进盘则 enable 失败必须炸（禁止 || true 吞掉）
+  if [ -x /usr/local/bin/office-suite-api ]; then
+    systemctl enable office-suite-api.service \
+      || { echo "ERR: [5] enable office-suite-api.service failed" >&2; exit 1; }
+  else
+    echo "ERR: [5] office-suite-api binary missing" >&2
+    exit 1
+  fi
   systemctl enable agentx-notify-poll.timer 2>/dev/null || true
   # 不默认 deny-all 防火墙（保证 :22）
   systemctl disable agentx-firewall.service 2>/dev/null || true
@@ -2506,6 +2541,20 @@ if sudo test -x "$ROOTFS/usr/local/bin/agentx-api"; then
   printf "  [OK]   agentx-api binary (service must be enabled for LLM/IPC)\n"
 else
   printf "  [MISS] agentx-api binary absent — Desktop native UI (LLM config) will fail\n"
+  CHECK_OK=0
+fi
+if sudo test -x "$ROOTFS/usr/local/bin/office-suite-api"; then
+  printf "  [OK]   office-suite-api binary (Desktop preinstall)\n"
+else
+  printf "  [MISS] office-suite-api binary absent — Office preinstall service missing\n"
+  CHECK_OK=0
+fi
+if sudo test -f "$ROOTFS/etc/systemd/system/office-suite-api.service" \
+  || sudo test -f "$ROOTFS/lib/systemd/system/office-suite-api.service" \
+  || sudo test -f "$ROOTFS/usr/lib/systemd/system/office-suite-api.service"; then
+  printf "  [OK]   office-suite-api.service unit present\n"
+else
+  printf "  [MISS] office-suite-api.service unit missing\n"
   CHECK_OK=0
 fi
 check "agentos-agentx" "$ROOTFS/usr/local/bin/agentos-agentx"

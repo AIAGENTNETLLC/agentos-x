@@ -654,21 +654,48 @@ if [ -f "$SELF_DIR/desktop-base/package-set.list" ]; then
     warn "package-set: no epiphany/firefox/chromium line (browser may come from AGPK only)"
   fi
 fi
-# office-suite-api binary material (bake [3] copies it)
-_OFFICE="${OFFICE_SUITE_API_BINARY:-}"
+# office-suite-api binary material (bake [3] copies it · fail-closed)
+# 兼容误用 OFFICE_SUITE_API_BIN
+_OFFICE="${OFFICE_SUITE_API_BINARY:-${OFFICE_SUITE_API_BIN:-}}"
 if [ -z "$_OFFICE" ] || [ ! -x "$_OFFICE" ]; then
   for cand in \
     "$BUILD_DIR/target/release/office-suite-api" \
+    "/srv/agentnet-data/dev/target/full/office-suite-api" \
     "/srv/agentnet-data/dev/target/agentos-x-ota-1321-full/release/office-suite-api" \
+    "/srv/agentnet-data/dev/caches/cargo-target/release/office-suite-api" \
     "/srv/agentnet-data/ws/agentos-x/target/release/office-suite-api"
   do
     [ -x "$cand" ] && _OFFICE="$cand" && break
   done
 fi
 if [ -x "$_OFFICE" ]; then
-  ok "office-suite-api binary: $_OFFICE"
+  # export so bake [3] inherits the resolved path (not only preflight-local)
+  export OFFICE_SUITE_API_BINARY="$_OFFICE"
+  ok "office-suite-api binary: $_OFFICE ($(stat -c%s "$_OFFICE" 2>/dev/null || echo ?)B)"
 else
-  bad "office-suite-api binary missing (Desktop preinstall service)"
+  bad "office-suite-api binary missing (Desktop preinstall service; set OFFICE_SUITE_API_BINARY)"
+fi
+# agentos-settings native ELF (product Settings · IME tip must be tip-fresh FULL)
+_SETTINGS="${AGENTOS_SETTINGS_BIN:-}"
+if [ -z "$_SETTINGS" ] || [ ! -x "$_SETTINGS" ]; then
+  _best=""; _best_mt=0
+  for cand in \
+    "$BUILD_DIR/target/release/agentos-settings" \
+    "/srv/agentnet-data/dev/target/full/agentos-settings" \
+    "/srv/agentnet-data/dev/caches/cargo-target/agentos-settings/release/agentos-settings" \
+    "/srv/agentnet-data/dev/caches/cargo-target/release/agentos-settings"
+  do
+    [ -x "$cand" ] || continue
+    _mt=$(stat -c %Y "$cand" 2>/dev/null || echo 0)
+    if [ "$_mt" -gt "$_best_mt" ]; then _best="$cand"; _best_mt="$_mt"; fi
+  done
+  _SETTINGS="$_best"
+fi
+if [ -x "$_SETTINGS" ]; then
+  export AGENTOS_SETTINGS_BIN="$_SETTINGS"
+  ok "agentos-settings ELF: $_SETTINGS ($(stat -c%s "$_SETTINGS" 2>/dev/null || echo ?)B mtime=$(stat -c%y "$_SETTINGS" 2>/dev/null | cut -d. -f1))"
+else
+  bad "agentos-settings ELF missing (cargo build -p agentos-settings → FULL)"
 fi
 # agentx-api already in P2; IM P6; CC P7 — restate as preinstall matrix completeness
 ok "preinstall matrix cross-ref: P2 agentx · P6 IM · P7 CC (see above)"
