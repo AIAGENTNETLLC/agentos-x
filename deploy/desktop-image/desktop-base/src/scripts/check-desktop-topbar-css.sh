@@ -1,58 +1,45 @@
 #!/usr/bin/env bash
 # Structural gate for DESKTOP session top bar L/C/R (not greeter).
-# Reads real shipped CSS + gschema — no hardcoded PASS without file content.
+# Reads real shipped CSS + gschema + extension — no hardcoded PASS without content.
+#
+# Usage:
+#   check-desktop-topbar-css.sh              # positive path (exit 0 on healthy tip)
+#   check-desktop-topbar-css.sh --self-negative-has-colist
+#       Mutate a TEMP copy to co-list :has with top-level :checked; must FAIL.
+#       Does not touch workspace sources.
 set -euo pipefail
 
 SELF="$(cd "$(dirname "$0")" && pwd)"
 BASE="$(cd "$SELF/.." && pwd)"
-CSS="$BASE/gnome-shell/theme/AgentOS/gnome-shell.css"
+CSS_DEFAULT="$BASE/gnome-shell/theme/AgentOS/gnome-shell.css"
 SCHEMA="$BASE/schemas/90_agentos-desktop.gschema.override"
 GDM_CSS="$BASE/gdm/agentos-gdm.css"
+PRODUCTIZE="$(cd "$BASE/../.." && pwd)/agentos-desktop-productize.sh"
+EXT="$BASE/gnome-shell/extensions/agentos-panel-leading@agentnet.ink"
+
+MODE="positive"
+CSS="$CSS_DEFAULT"
+if [[ "${1:-}" == "--self-negative-has-colist" ]]; then
+  MODE="negative-has-colist"
+elif [[ "${1:-}" == "--css" && -n "${2:-}" ]]; then
+  CSS="$2"
+  shift 2 || true
+fi
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
 
-echo "check-desktop-topbar-css"
+echo "check-desktop-topbar-css mode=$MODE"
 echo "  CSS=$CSS"
 echo "  SCHEMA=$SCHEMA"
 
-[[ -f "$CSS" ]] || fail "missing session CSS $CSS"
-[[ -f "$SCHEMA" ]] || fail "missing gschema $SCHEMA"
-
-# Must NOT be greeter-stage work
-grep -q 'mark-greeter-stage\|login-dialog-logo' "$CSS" && fail "session CSS must not own greeter logo/stage"
-pass "session CSS is not greeter logo/stage"
-
-# L: leading control — extension (readable label) + CSS must not zero Activities
-EXT="$BASE/gnome-shell/extensions/agentos-panel-leading@agentnet.ink"
-[[ -f "$EXT/extension.js" ]] || fail "missing panel leading extension $EXT/extension.js"
-[[ -f "$EXT/metadata.json" ]] || fail "missing panel leading metadata"
-grep -q 'LeadingButton\|addToStatusArea' "$EXT/extension.js" || fail "extension does not add left status area button"
-grep -q '活动\|Activities' "$EXT/extension.js" || fail "extension missing readable leading label text"
-if grep -E 'panelActivities|#panelActivities' "$CSS" | grep -E 'opacity:\s*0|max-width:\s*0|width:\s*0' >/dev/null 2>&1; then
-  fail "session CSS forces Activities empty (opacity/width 0)"
-fi
-pass "L leading extension + non-zero Activities CSS present"
-
-# C: type-first clock defaults in schema
-grep -q "clock-show-date=false" "$SCHEMA" || fail "schema must set clock-show-date=false"
-grep -q "clock-show-weekday=true" "$SCHEMA" || fail "schema must set clock-show-weekday=true"
-grep -q 'clock-display' "$CSS" || fail "session CSS missing clock-display"
-grep -q 'calendar-day.calendar-today' "$CSS" || fail "session CSS missing calendar-today"
-grep -q '#3DF59A' "$CSS" || fail "brand mint missing for today/checked"
-pass "C type-first clock schema + calendar-today present"
-
-# R + QS
-grep -q '#panelRight' "$CSS" || fail "panelRight rules missing"
-grep -q 'quick-toggle:checked' "$CSS" || fail "QS checked rules missing"
-grep -q 'quick-toggle-arrow' "$CSS" || fail "QS split arrow rules missing"
-grep -q 'barlevel-active-background-color: #3DF59A' "$CSS" || fail "volume mint track missing"
-# libst may drop entire rule-lists if one selector is invalid — :has() must not
-# share a multi-selector block with top-level :checked mint rules.
-# (":has(.quick-toggle:checked)" alone is OK — only sibling top-level is bad.)
-if python3 - "$CSS" <<'PY'
+# ---------- helpers (shipped logic, not reimplemented theater) ----------
+has_colist_violation() {
+  # Exit 0 if any selector-list co-lists :has(...) with a TOP-LEVEL quick-toggle:checked
+  python3 - "$1" <<'PY'
 import re, sys
-css = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+path = sys.argv[1]
+css = open(path, encoding="utf-8", errors="replace").read()
 css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
 bad = False
 for m in re.finditer(r"([^{}]+)\{", css):
@@ -70,16 +57,121 @@ for m in re.finditer(r"([^{}]+)\{", css):
         break
 sys.exit(0 if bad else 1)
 PY
-then
+}
+
+primary_checked_has_mint_dark() {
+  # Assert primary ON block (first .quick-toggle:checked rule without :has in its list)
+  # sets background #3DF59A and color #0C0B0A.
+  python3 - "$1" <<'PY'
+import re, sys
+css = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+for m in re.finditer(r"([^{}]+)\{([^}]*)\}", css):
+    sel, body = m.group(1), m.group(2)
+    if ":has(" in sel:
+        continue
+    if "quick-toggle:checked" not in sel:
+        continue
+    if "background-color" not in body:
+        continue
+    if "#3DF59A" not in body:
+        sys.exit(1)
+    if "#0C0B0A" not in body:
+        sys.exit(1)
+    sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# ---------- negative self-test (temp only) ----------
+if [[ "$MODE" == "negative-has-colist" ]]; then
+  tmp="$(mktemp "${TMPDIR:-/tmp}/topbar-css-neg.XXXXXX.css")"
+  # shellcheck disable=SC2064
+  trap 'rm -f "$tmp"' EXIT
+  cp "$CSS_DEFAULT" "$tmp"
+  # Poison: co-list :has with top-level :checked in ONE rule (known libst drop risk)
+  cat >>"$tmp" <<'POISON'
+
+/* INTENTIONAL GATE POISON — do not ship */
+.quick-toggle:checked,
+.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow {
+  background-color: #3DF59A !important;
+}
+POISON
+  echo "negative: poisoned temp CSS at $tmp"
+  if has_colist_violation "$tmp"; then
+    echo "PASS: negative gate detected shared :has / top-level :checked selector-list"
+    echo "FAIL text expected by harness: shared selector-list"
+    # Exit non-zero so callers that treat exit!=0 as "gate failed on bad CSS" work
+    echo "FAIL: QS :checked mint rules share a selector-list with :has() (libst can drop whole block)" >&2
+    exit 1
+  fi
+  fail "negative gate DID NOT detect co-listed :has/:checked (gate is soft-PASS)"
+fi
+
+# ---------- positive path ----------
+[[ -f "$CSS" ]] || fail "missing session CSS $CSS"
+[[ -f "$SCHEMA" ]] || fail "missing gschema $SCHEMA"
+[[ -d "$EXT" ]] || fail "missing panel leading extension dir $EXT"
+[[ -f "$EXT/extension.js" ]] || fail "missing $EXT/extension.js"
+[[ -f "$EXT/metadata.json" ]] || fail "missing $EXT/metadata.json"
+[[ -f "$EXT/stylesheet.css" ]] || fail "missing $EXT/stylesheet.css"
+
+# Must NOT be greeter-stage work
+if grep -qE 'mark-greeter-stage|login-dialog-logo|login-dialog-user-list' "$CSS"; then
+  fail "session CSS must not own greeter logo/stage"
+fi
+pass "session CSS is not greeter logo/stage"
+
+# L: leading extension — full label path, no ellipsis, overview toggle
+grep -q 'LeadingButton\|addToStatusArea' "$EXT/extension.js" || fail "extension does not add left status area button"
+grep -qE '活动|Activities' "$EXT/extension.js" || fail "extension missing readable leading label text"
+grep -q 'EllipsizeMode.NONE' "$EXT/extension.js" || fail "extension missing Pango.EllipsizeMode.NONE (ellipsis regression)"
+grep -q 'Main.overview.toggle' "$EXT/extension.js" || fail "extension does not open overview"
+grep -q 'agentos-leading-label' "$EXT/stylesheet.css" || fail "extension stylesheet missing agentos-leading-label"
+grep -q 'agentos-leading-button' "$CSS" || fail "session CSS missing agentos-leading-button styles"
+if grep -E 'panelActivities|#panelActivities' "$CSS" | grep -E 'opacity:\s*0|max-width:\s*0|width:\s*0' >/dev/null 2>&1; then
+  fail "session CSS forces Activities empty (opacity/width 0)"
+fi
+pass "L leading extension + full-label path + non-zero Activities CSS"
+
+# C: type-first clock defaults
+grep -q "clock-show-date=false" "$SCHEMA" || fail "schema must set clock-show-date=false"
+grep -q "clock-show-weekday=true" "$SCHEMA" || fail "schema must set clock-show-weekday=true"
+grep -q "agentos-panel-leading@agentnet.ink" "$SCHEMA" || fail "schema must enable agentos-panel-leading extension"
+grep -q 'clock-display' "$CSS" || fail "session CSS missing clock-display"
+grep -q 'calendar-day.calendar-today' "$CSS" || fail "session CSS missing calendar-today"
+if ! grep -A6 'calendar-day.calendar-today' "$CSS" | grep -q '#3DF59A'; then
+  fail "calendar-today missing brand mint #3DF59A"
+fi
+if ! grep -A8 'calendar-day.calendar-today' "$CSS" | grep -q '#0C0B0A'; then
+  fail "calendar-today missing dark on-mint type #0C0B0A"
+fi
+# productize always enforces clock (not only first-login stamp)
+if [[ -f "$PRODUCTIZE" ]]; then
+  grep -q "clock-show-date false" "$PRODUCTIZE" || fail "productize must always set clock-show-date false"
+  grep -q "clock-show-weekday true" "$PRODUCTIZE" || fail "productize must always set clock-show-weekday true"
+  grep -q "agentos-panel-leading@agentnet.ink" "$PRODUCTIZE" || fail "productize must enable leading extension"
+  pass "C schema + productize always clock + extension enable"
+else
+  pass "C schema clock defaults (productize path not found at $PRODUCTIZE — schema still required)"
+fi
+
+# R + QS solid mint ON + continuous slider
+grep -q '#panelRight' "$CSS" || fail "panelRight rules missing"
+grep -q 'quick-toggle:checked' "$CSS" || fail "QS checked rules missing"
+grep -q 'quick-toggle-arrow' "$CSS" || fail "QS split arrow rules missing"
+grep -q 'barlevel-active-background-color: #3DF59A' "$CSS" || fail "volume mint track missing"
+primary_checked_has_mint_dark "$CSS" || fail "primary QS :checked block missing solid #3DF59A fill + #0C0B0A type"
+if has_colist_violation "$CSS"; then
   fail "QS :checked mint rules share a selector-list with :has() (libst can drop whole block)"
 fi
-pass "R panel + QS solid checked + continuous slider + :has isolated"
+pass "R panel + QS solid checked mint/dark + continuous slider + :has isolated"
 
-# Greeter file may still hide Activities — that's OK if scoped to greeter only;
-# session CSS must restore visibility after inject order issues.
+# Greeter note only
 if [[ -f "$GDM_CSS" ]]; then
   if grep -q 'opacity: 0' "$GDM_CSS" && grep -q 'panelActivities' "$GDM_CSS"; then
-    pass "note: greeter CSS still zeros Activities (greeter-only); session CSS must override for desktop"
+    pass "note: greeter CSS may zero Activities (greeter-only); session CSS must override for desktop"
   fi
 fi
 

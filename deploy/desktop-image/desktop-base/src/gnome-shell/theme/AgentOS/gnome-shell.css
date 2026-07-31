@@ -1,24 +1,28 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * AgentOS X · DESKTOP session shell (after login) — top bar L/C/R
+ * AgentOS X · DESKTOP session shell (after login) — top bar L / C / R
  *
- * Reference: local macOS menu bar — quiet film, type clock, trailing glyphs,
- * finished popovers. NOT greeter/login. NOT mint-pixel theater.
+ * Scope: post-login gnome-shell panel + calendar popover + quick settings.
+ * NOT greeter / GDM logo / login-dialog stage.
  *
- * L: quiet Activities (visible, not empty dead zone)
- * C: weekday + time type; calendar/message popover finished card
- * R: even status glyphs; QS tiles complete + continuous sliders
+ * L — product leading control (extension label 「活动」/Activities; stock dots hidden)
+ * C — type-first clock (weekday + time); long date only inside calendar popover
+ * R — quiet status cluster; QS ON = solid mint + dark type; continuous mint volume
+ *
+ * libst rule: never co-list unsupported :has() with primary :checked mint selectors.
  */
+
+/* Brand tokens (also used as hard strings by check-desktop-topbar-css.sh) */
+/* AGENTOS_MINT=#3DF59A  AGENTOS_ON_FG=#0C0B0A */
 
 stage {
   font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif;
-  /* GNOME 46+ accent tokens — mint brand, dark on-accent type */
   -st-accent-color: #3DF59A;
   -st-accent-fg-color: #0C0B0A;
 }
 
-/* ========== Panel bar ========== */
+/* ========== PANEL FILM ========== */
 #panel {
-  background-color: rgba(12, 11, 10, 0.88) !important;
+  background-color: rgba(12, 11, 10, 0.90) !important;
   background-gradient-direction: none !important;
   box-shadow: none !important;
   -st-shadow: none !important;
@@ -55,16 +59,69 @@ stage {
   box-shadow: none !important;
 }
 
-/* ----- L: Activities / workspace indicator — intentional leading control -----
- * Ubuntu/GNOME 46 often draws only tiny workspace-dots (~0.5em) → looks "empty".
- * Force a quiet macOS-left-style hit target: soft pill + clearly visible dots.
- * NEVER zero-width / opacity 0 (greeter-only hide must not leak here).
+/* ========== L: LEADING ==========
+ * Product path = extension agentos-panel-leading (readable 活动 / Activities).
+ * Stock #panelActivities often renders pinprick workspace-dots — keep non-zero
+ * and un-hidden so fallback still has a hit target if extension is off.
+ * NEVER opacity:0 / width:0 / max-width:0 here (greeter-only hide must not leak).
  */
 #panelLeft {
   spacing: 4px !important;
   padding-left: 8px !important;
 }
 
+/* Extension product button */
+#panel .panel-button.agentos-leading-button {
+  opacity: 1 !important;
+  visibility: visible !important;
+  min-width: 3.8em !important;
+  max-width: none !important;
+  width: auto !important;
+  padding: 2px 12px !important;
+  margin: 2px 6px 2px 8px !important;
+  border-radius: 8px !important;
+  background-color: transparent !important;
+  background-gradient-direction: none !important;
+  box-shadow: none !important;
+  border: none !important;
+  color: rgba(245, 245, 247, 0.95) !important;
+}
+
+#panel .panel-button.agentos-leading-button:hover,
+#panel .panel-button.agentos-leading-button:active,
+#panel .panel-button.agentos-leading-button:overview,
+#panel .panel-button.agentos-leading-button:checked {
+  background-color: rgba(255, 255, 255, 0.12) !important;
+  border-radius: 8px !important;
+  color: #FFFFFF !important;
+}
+
+#panel .agentos-leading-box {
+  spacing: 0 !important;
+  padding: 0 4px !important;
+  min-width: 2.8em !important;
+}
+
+#panel .panel-button .agentos-leading-label,
+#panel .agentos-leading-label {
+  font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif !important;
+  font-weight: 600 !important;
+  font-size: 12pt !important;
+  letter-spacing: 0.02em !important;
+  color: rgba(245, 245, 247, 0.95) !important;
+  text-shadow: none !important;
+  padding: 0 4px !important;
+  min-width: 2.4em !important;
+  max-width: none !important;
+}
+
+#panel .panel-button:hover .agentos-leading-label,
+#panel .panel-button:active .agentos-leading-label,
+#panel .panel-button:overview .agentos-leading-label {
+  color: #FFFFFF !important;
+}
+
+/* Stock Activities fallback (if extension disabled) */
 #panel #panelActivities,
 #panel .panel-button#panelActivities,
 #panel .panel-button.activities,
@@ -102,7 +159,6 @@ stage {
   border-radius: 999px !important;
 }
 
-/* Text label path (if session still uses "Activities" / 活动 string) */
 #panel .panel-button .activities-label,
 #panel #panelActivities .activities-label,
 #panel .activities-label {
@@ -112,10 +168,10 @@ stage {
   font-size: 11pt !important;
   width: auto !important;
   min-width: 0 !important;
+  max-width: none !important;
   padding: 0 2px !important;
 }
 
-/* Dot path (Ubuntu default) — readable leading chrome, not invisible pinpricks */
 #panel .panel-button#panelActivities StBoxLayout {
   padding: 0 4px !important;
   spacing: 7px !important;
@@ -140,7 +196,6 @@ stage {
   background-color: #3DF59A !important;
 }
 
-/* App menu (if present) — same quiet type */
 #panel .panel-button .panel-button-text,
 #panel .app-menu-label {
   color: rgba(245, 245, 247, 0.9) !important;
@@ -148,7 +203,10 @@ stage {
   text-shadow: none !important;
 }
 
-/* ----- C: clock type-first (weekday+time; long date is gsettings) ----- */
+/* ========== C: CLOCK + CALENDAR ==========
+ * Bar shows weekday + time only (gsettings clock-show-date=false).
+ * Popover is a finished dual card; today disc = brand mint + dark type.
+ */
 #panel .clock-display,
 #panel .clock,
 #panel .panel-button.clock-display,
@@ -181,62 +239,11 @@ stage {
   border-radius: 999px !important;
 }
 
-/* Do-not-disturb / bell next to clock: calm icon, not loud */
 #panel .panel-button .system-status-icon,
 #panel StIcon {
   icon-shadow: none !important;
 }
 
-/* ----- R: spaced status glyphs (macOS trailing), not random sticks ----- */
-#panelRight {
-  spacing: 2px !important;
-  padding-right: 14px !important;
-  padding-left: 6px !important;
-}
-
-#panelRight .panel-button,
-#panelRight .aggregate-menu,
-#panelRight .panel-button.aggregate-menu {
-  -natural-hpadding: 8px !important;
-  -minimum-hpadding: 6px !important;
-  padding: 3px 9px !important;
-  margin: 3px 1px !important;
-  border-radius: 999px !important;
-  background-color: transparent !important;
-  background-gradient-direction: none !important;
-  box-shadow: none !important;
-  border: none !important;
-  color: rgba(245, 245, 247, 0.92) !important;
-}
-
-/* Soft group: when multiple status buttons, keep even icon weight */
-#panelRight .panel-button StIcon,
-#panelRight .aggregate-menu StIcon {
-  icon-size: 16px !important;
-  color: rgba(245, 245, 247, 0.94) !important;
-  icon-shadow: none !important;
-}
-
-#panelRight .panel-button:hover,
-#panelRight .panel-button:active,
-#panelRight .panel-button:checked,
-#panelRight .panel-button:focus,
-#panelRight .aggregate-menu:hover,
-#panelRight .aggregate-menu:active,
-#panelRight .aggregate-menu:checked {
-  background-color: rgba(255, 255, 255, 0.12) !important;
-  border-radius: 999px !important;
-  color: #F5F5F7 !important;
-}
-
-#panelRight .panel-button:hover StIcon,
-#panelRight .panel-button:checked StIcon,
-#panelRight .aggregate-menu:hover StIcon,
-#panelRight .aggregate-menu:checked StIcon {
-  color: #F5F5F7 !important;
-}
-
-/* ========== Center popover: calendar + notifications (must be a finished card) ========== */
 .datemenu-popover .popup-menu-content,
 .popup-menu-content {
   border-radius: 16px !important;
@@ -247,7 +254,6 @@ stage {
   color: #E4E2E1 !important;
 }
 
-/* Message list column (DND / notifications) */
 .message-list,
 .message-list-sections,
 .datemenu-popover .message-list {
@@ -276,7 +282,6 @@ stage {
   color: #F5F5F7 !important;
 }
 
-/* Media controls in calendar popup — need a real tile, not floating icons */
 .media-message,
 .media-message-content,
 .player-owner {
@@ -285,7 +290,6 @@ stage {
   color: #F5F5F7 !important;
 }
 
-/* Calendar grid */
 .calendar {
   margin: 4px !important;
   padding: 8px !important;
@@ -355,7 +359,7 @@ stage {
   color: rgba(228, 226, 225, 0.7) !important;
 }
 
-/* Today disc — brand mint + dark type (never Yaru coral) */
+/* Today disc — solid brand mint + dark type (never Yaru coral) */
 .calendar .calendar-day.calendar-today,
 .calendar .calendar-day.calendar-today:hover,
 .calendar .calendar-day.calendar-today:active,
@@ -371,7 +375,54 @@ stage {
   text-shadow: none !important;
 }
 
-/* ========== Right quick settings ========== */
+/* ========== R: STATUS + QUICK SETTINGS ========== */
+#panelRight {
+  spacing: 2px !important;
+  padding-right: 14px !important;
+  padding-left: 6px !important;
+}
+
+#panelRight .panel-button,
+#panelRight .aggregate-menu,
+#panelRight .panel-button.aggregate-menu {
+  -natural-hpadding: 8px !important;
+  -minimum-hpadding: 6px !important;
+  padding: 3px 9px !important;
+  margin: 3px 1px !important;
+  border-radius: 999px !important;
+  background-color: transparent !important;
+  background-gradient-direction: none !important;
+  box-shadow: none !important;
+  border: none !important;
+  color: rgba(245, 245, 247, 0.92) !important;
+}
+
+#panelRight .panel-button StIcon,
+#panelRight .aggregate-menu StIcon {
+  icon-size: 16px !important;
+  color: rgba(245, 245, 247, 0.94) !important;
+  icon-shadow: none !important;
+}
+
+#panelRight .panel-button:hover,
+#panelRight .panel-button:active,
+#panelRight .panel-button:checked,
+#panelRight .panel-button:focus,
+#panelRight .aggregate-menu:hover,
+#panelRight .aggregate-menu:active,
+#panelRight .aggregate-menu:checked {
+  background-color: rgba(255, 255, 255, 0.12) !important;
+  border-radius: 999px !important;
+  color: #F5F5F7 !important;
+}
+
+#panelRight .panel-button:hover StIcon,
+#panelRight .panel-button:checked StIcon,
+#panelRight .aggregate-menu:hover StIcon,
+#panelRight .aggregate-menu:checked StIcon {
+  color: #F5F5F7 !important;
+}
+
 .quick-settings {
   border-radius: 16px !important;
   padding: 12px !important;
@@ -394,10 +445,9 @@ stage {
   background-color: rgba(255, 255, 255, 0.12) !important;
 }
 
-/* ON state: solid mint + dark type (not pale outline-only, not white-on-mint).
- * CRITICAL: do NOT put unsupported :has() in the same rule-list as :checked —
- * libst CSS parser can drop the ENTIRE selector block if one selector fails.
- * Keep :has() in its own optional block below.
+/* --- PRIMARY ON STATE (libst-safe: NO :has in this selector-list) ---
+ * Solid mint fill + dark type/icons. Split-arrow siblings covered via
+ * :checked + adjacent and .checked class. Optional :has block is BELOW.
  */
 .quick-settings .quick-toggle:checked,
 .quick-settings .quick-toggle:checked:hover,
@@ -441,18 +491,6 @@ stage {
   text-shadow: none !important;
 }
 
-/* Optional :has() unify (split chevron) — isolated so parse failure cannot kill :checked */
-.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle,
-.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow,
-.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle,
-.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow {
-  background-color: #3DF59A !important;
-  background-gradient-direction: none !important;
-  color: #0C0B0A !important;
-  border: none !important;
-  box-shadow: none !important;
-}
-
 .quick-settings .quick-toggle:checked StIcon,
 .quick-settings .quick-toggle:checked StLabel,
 .quick-settings .quick-toggle:checked .quick-toggle-label,
@@ -486,20 +524,23 @@ stage {
   -st-icon-style: symbolic !important;
 }
 
-/* Isolated :has() icon/label color — optional only */
+/* --- OPTIONAL :has() chevron unify — ISOLATED BLOCK (may be ignored by libst) --- */
+.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle,
+.quick-settings .quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow,
+.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle,
+.quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow {
+  background-color: #3DF59A !important;
+  background-gradient-direction: none !important;
+  color: #0C0B0A !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
 .quick-settings .quick-menu-toggle:has(.quick-toggle:checked) StIcon,
 .quick-settings .quick-menu-toggle:has(.quick-toggle:checked) StLabel,
 .quick-menu-toggle:has(.quick-toggle:checked) .quick-toggle-arrow StIcon {
   color: #0C0B0A !important;
   icon-shadow: none !important;
-}
-
-/* Leading product button (extension) — type weight matches quiet menu bar */
-#panel .agentos-leading-label {
-  font-weight: 600 !important;
-  font-size: 11.5pt !important;
-  color: rgba(245, 245, 247, 0.94) !important;
-  text-shadow: none !important;
 }
 
 .quick-toggle StIcon {
@@ -515,7 +556,6 @@ stage {
   color: inherit !important;
 }
 
-/* Split toggle join */
 .quick-menu-toggle {
   spacing: 0 !important;
   border-radius: 12px !important;
@@ -594,7 +634,6 @@ stage {
   color: #F5F5F7 !important;
 }
 
-/* Power menu icons row at top of QS */
 .quick-toggle-menu .popup-menu-item,
 .popup-menu-item {
   border-radius: 8px !important;

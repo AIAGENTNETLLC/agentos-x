@@ -1,6 +1,7 @@
 /* Leading control — quiet mature product entry; never ellipsize 「活动」 */
 #panel .panel-button.agentos-leading-button {
-  min-width: 3.6em;
+  min-width: 3.8em !important;
+  max-width: none !important;
   padding: 2px 12px !important;
   margin: 2px 6px 2px 8px !important;
   border-radius: 8px !important;
@@ -25,12 +26,12 @@
   font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif;
   font-weight: 600;
   font-size: 12pt;
-  /* CJK 活动 — keep tight tracking; wide Latin letter-spacing looks broken */
   letter-spacing: 0.02em;
   color: rgba(245, 245, 247, 0.95);
   text-shadow: none;
   padding: 0 4px;
   min-width: 2.4em;
+  max-width: none;
 }
 
 #panel .panel-button:hover .agentos-leading-label,

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Desktop top-bar leading control — product-readable, not pinprick dots.
+ * Desktop top-bar leading control — product-readable full label, not pinprick dots.
  */
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
@@ -16,18 +16,31 @@ function leadingLabelText() {
     return 'Activities';
 }
 
+function forceFullLabel(label) {
+    // Default panel buttons ellipsize to "活…" — ban that path.
+    const ct = label.clutter_text;
+    ct.ellipsize = Pango.EllipsizeMode.NONE;
+    ct.line_wrap = false;
+    ct.set_single_line_mode(true);
+    try {
+        label.clutter_text.set_ellipsize(Pango.EllipsizeMode.NONE);
+    } catch (_e) {
+        /* older clutter */
+    }
+}
+
 const LeadingButton = GObject.registerClass(
 class LeadingButton extends PanelMenu.Button {
     _init() {
-        // dontCreateMenu=true — this is a toggle, not a dropdown
+        // dontCreateMenu=true — overview toggle, not a dropdown
         super._init(0.0, 'AgentOS Leading', true);
-        // Never clip product leading label to "活…"
         this.style_class = `${this.style_class} agentos-leading-button`;
 
         const box = new St.BoxLayout({
             style_class: 'agentos-leading-box',
             y_align: Clutter.ActorAlign.CENTER,
             x_expand: false,
+            y_expand: true,
         });
         this._label = new St.Label({
             text: leadingLabelText(),
@@ -35,9 +48,9 @@ class LeadingButton extends PanelMenu.Button {
             style_class: 'agentos-leading-label',
             x_expand: false,
         });
-        // Critical: default panel buttons ellipsize; force full glyphs
-        this._label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-        this._label.clutter_text.line_wrap = false;
+        forceFullLabel(this._label);
+        // Re-assert after text mutations / theme reloads
+        this._label.connect('notify::text', () => forceFullLabel(this._label));
         box.add_child(this._label);
         this.add_child(box);
 
