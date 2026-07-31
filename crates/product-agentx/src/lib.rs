@@ -49,6 +49,8 @@ pub mod auth_login;
 pub mod human_session;
 /// Desktop 方案③：AGIN→IM 登记/绑定/HMAC 发信 + 深链 + 预装清单（D1–D7）
 pub mod desktop_scheme3;
+/// IM Talk 本机 agent 状态投影（agent-status.json · 无密钥）
+pub mod im_agent_status_projection;
 /// 树根 SESSION_DEVICE：device 注册 + session 静默续期
 pub mod root_session;
 pub mod app_launcher;

@@ -66,6 +66,8 @@ enum Commands {
         manifest: std::path::PathBuf,
     },
     Status,
+    /// Project IM Talk local-agent status JSON (no secrets) for every customer install.
+    ImStatusProject,
     Doctor,
     Config {
         #[command(subcommand)]
@@ -1286,6 +1288,14 @@ async fn run_foreground_daemon_blocking(
     home: PathBuf,
     policy: RestartPolicy,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Reproducible IM Talk path: project local agent status (no secrets) for every customer.
+    match product_agentx::im_agent_status_projection::write_projection(&home) {
+        Ok(path) => tracing::info!(
+            path = %path.display(),
+            "projected agent-status.json for IM Talk probe"
+        ),
+        Err(e) => tracing::warn!(error = %e, "IM agent-status projection failed (non-fatal)"),
+    }
     let mut shell = RuntimeShell::new(home);
     shell
         .run_foreground_daemon(policy)
@@ -2148,6 +2158,21 @@ fn build_market_client(
 
 async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     match cmd {
+        Commands::ImStatusProject => {
+            let path = product_agentx::im_agent_status_projection::write_projection(&home)?;
+            let st = product_agentx::im_agent_status_projection::build_projection(&home);
+            println!(
+                "{}",
+                serde_json::json!({
+                    "path": path.display().to_string(),
+                    "principal_id": st.principal_id,
+                    "running": st.running,
+                    "has_agin": st.has_agin,
+                    "bound": st.bound,
+                    "ready_for_im_chat": st.is_ready_for_im_chat(),
+                })
+            );
+        }
         Commands::RunDaemon { restart_policy } => {
             let policy = parse_restart_policy(&restart_policy);
             run_foreground_daemon_blocking(home.clone(), policy).await?;

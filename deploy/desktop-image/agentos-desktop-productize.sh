@@ -132,6 +132,17 @@ if command -v gnome-extensions >/dev/null 2>&1; then
   gnome-extensions enable agentos-panel-leading@agentnet.ink 2>/dev/null || true
 fi
 
+# Always: project local agent status for IM Talk (reproducible; no secrets)
+# IM probes /opt/agentx/agent-status.json — must not require hand-edit on each machine.
+export AGENTX_HOME="${AGENTX_HOME:-/opt/agentx}"
+if [ -x /usr/local/bin/project-im-agent-status ]; then
+  /usr/local/bin/project-im-agent-status 2>/dev/null || true
+elif [ -x "${AGENTX_HOME}/../share/agentos-x/scripts/project-im-agent-status.sh" ]; then
+  bash "${AGENTX_HOME}/../share/agentos-x/scripts/project-im-agent-status.sh" 2>/dev/null || true
+elif command -v agentx >/dev/null 2>&1; then
+  agentx --home "$AGENTX_HOME" im-status-project 2>/dev/null || true
+fi
+
 mkdir -p "$HOME/.config/autostart"
 for junk in \
   ubuntu-report-on-upgrade.desktop \

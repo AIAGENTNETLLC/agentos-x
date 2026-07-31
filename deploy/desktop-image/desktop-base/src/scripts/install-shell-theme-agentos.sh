@@ -202,6 +202,14 @@ if [ -f "$HINT_SRC" ]; then
   echo "  OK agentos-agentx-hint.desktop (product notify summary)"
 fi
 
+# IM Talk local-agent status projection (every customer; no secrets)
+PROJ_IM="$SRC/scripts/project-im-agent-status.sh"
+if [ -f "$PROJ_IM" ]; then
+  install -d "$(R /usr/local/bin)"
+  install -m 0755 "$PROJ_IM" "$(R /usr/local/bin/project-im-agent-status)"
+  echo "  OK project-im-agent-status (IM Talk agent-status.json)"
+fi
+
 # Desktop top-bar leading control (extension) — same install wave as shell theme
 if [ -x "$SELF/install-panel-leading.sh" ]; then
   "$SELF/install-panel-leading.sh" || echo "  WARN install-panel-leading failed" >&2
