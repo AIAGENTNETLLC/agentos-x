@@ -74,6 +74,7 @@ power-profiles-daemon
 switcheroo-control
 gnome-bluetooth
 cups-pk-helper
+# IME emergency fallback only（出厂主路径 = fcitx5；无 fcitx 或 AGENTOS_IME=ibus 才用）
 ibus
 ibus-gtk3
 ibus-gtk4
@@ -115,10 +116,11 @@ language-pack-zh-hans
 language-pack-gnome-zh-hans
 language-pack-en
 language-pack-gnome-en
-# IME product path — 成熟发行栈内置（禁止手搓候选 UI）
+# IME 出厂主路径 — fcitx5 成熟栈（禁止手搓候选 UI · kent 2026-08-01）
 # 引擎：fcitx5-chinese-addons 拼音 + fcitx5-rime / rime-data-*
 # 皮肤：fcitx5-material-color（成熟 Material 候选框，横排留白）
 # 缺 frontend 时 env 指 fcitx 但应用挂不上 → 中文全死
+# ibus 仅紧急回落，见上方 ibus* 包注释
 fcitx5
 fcitx5-chinese-addons
 fcitx5-frontend-gtk4

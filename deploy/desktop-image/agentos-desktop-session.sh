@@ -100,16 +100,18 @@ unset GALLIUM_DRIVER 2>/dev/null || true
 unset MESA_LOADER_DRIVER_OVERRIDE 2>/dev/null || true
 unset LIBGL_ALWAYS_INDIRECT 2>/dev/null || true
 
-# ── IME: GNOME product path = ibus (session already injects ibus) ──
-# Align XMODIFIERS so egui/winit XIM commit works; never leave fcitx env
-# without a fcitx daemon (candidate-no-commit).
+# ── IME factory = fcitx5；ibus 仅紧急回落 ──
 if [ -z "${AGENTOS_IME_SKIP:-}" ]; then
-  if pgrep -x ibus-daemon >/dev/null 2>&1 || command -v ibus-daemon >/dev/null 2>&1; then
-    export GTK_IM_MODULE=ibus
-    export QT_IM_MODULE=ibus
-    export SDL_IM_MODULE=ibus
-    export XMODIFIERS=@im=ibus
-    export AGENTOS_IME_BACKEND=ibus
+  if [ "${AGENTOS_IME:-}" = "ibus" ] && command -v ibus-daemon >/dev/null 2>&1; then
+    export GTK_IM_MODULE=ibus QT_IM_MODULE=ibus SDL_IM_MODULE=ibus
+    export XMODIFIERS=@im=ibus AGENTOS_IME_BACKEND=ibus
+  elif command -v fcitx5 >/dev/null 2>&1 || command -v fcitx >/dev/null 2>&1 \
+    || pgrep -x fcitx5 >/dev/null 2>&1; then
+    export GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx SDL_IM_MODULE=fcitx
+    export XMODIFIERS=@im=fcitx AGENTOS_IME_BACKEND=fcitx
+  elif command -v ibus-daemon >/dev/null 2>&1 || pgrep -x ibus-daemon >/dev/null 2>&1; then
+    export GTK_IM_MODULE=ibus QT_IM_MODULE=ibus SDL_IM_MODULE=ibus
+    export XMODIFIERS=@im=ibus AGENTOS_IME_BACKEND=ibus
   fi
 fi
 

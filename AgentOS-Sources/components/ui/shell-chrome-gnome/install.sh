@@ -47,36 +47,50 @@ if [ "$(id -u)" -eq 0 ]; then
       /etc/profile.d/agentos-desktop-ime.sh
     echo "OK /etc/profile.d/agentos-desktop-ime.sh"
   fi
-  # GNOME product IME = ibus + libpinyin（与 gnome-session 同轨，可提交进输入框）
-  # 事故：env=fcitx + 会话 ibus → 候选有、选不进。系统默认勿再强写 fcitx。
+  # Factory IME = fcitx5（kent 2026-08-01）；ibus 仅紧急回落（无 fcitx / AGENTOS_IME=ibus）
+  # 铁律：单后端 — ensure-ime 会杀另一侧，禁止双 IM
   mkdir -p /etc/environment.d
   cat > /etc/environment.d/90-agentos-ime.conf <<'EOF'
-# AgentOS X Desktop IME — GNOME path: ibus + libpinyin
-# Override with AGENTOS_IME=fcitx only after full session re-login.
-GTK_IM_MODULE=ibus
-QT_IM_MODULE=ibus
-SDL_IM_MODULE=ibus
-XMODIFIERS=@im=ibus
+# AgentOS X Desktop IME — factory fcitx5
+# Emergency: AGENTOS_IME=ibus + re-login (only if fcitx broken / lab)
+GTK_IM_MODULE=fcitx
+QT_IM_MODULE=fcitx
+SDL_IM_MODULE=fcitx
+XMODIFIERS=@im=fcitx
 EOF
-  echo "OK /etc/environment.d/90-agentos-ime.conf (ibus)"
+  echo "OK /etc/environment.d/90-agentos-ime.conf (fcitx factory)"
   mkdir -p /etc/xdg/autostart
-  # Do NOT autostart fcitx5 by default (dual-IM breaks commit). Hide if present.
-  if [ -f /usr/share/applications/org.fcitx.Fcitx5.desktop ]; then
+  # Factory: enable fcitx5 autostart when package present
+  if [ -x /usr/bin/fcitx5 ] || [ -f /usr/share/applications/org.fcitx.Fcitx5.desktop ]; then
     cat > /etc/xdg/autostart/org.fcitx.Fcitx5.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Fcitx 5
+Exec=/usr/bin/fcitx5 -d
+Icon=fcitx
+Terminal=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-AutoRestart=true
+OnlyShowIn=GNOME;Unity;
+NoDisplay=true
+EOF
+    echo "OK fcitx5 system autostart enabled (factory path)"
+  fi
+  # Hide stock ibus autostart at system level (emergency path re-enables via ensure-ime)
+  cat > /etc/xdg/autostart/ibus-autostart.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=IBus
 Hidden=true
 X-GNOME-Autostart-enabled=false
 EOF
-    echo "OK fcitx5 autostart disabled (ibus product path)"
-  fi
-  # Session ensure on login (ibus-daemon + libpinyin sources + Super+Space)
+  echo "OK ibus system autostart hidden (emergency fallback only)"
+  # Session ensure on login (fcitx factory · Super/Ctrl+Space)
   cat > /etc/xdg/autostart/agentos-ensure-ime.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=AgentOS Ensure IME
-Comment=Align ibus/libpinyin env and Super+Space for Chinese input
+Comment=Factory fcitx5 IME glue; ibus only if no fcitx or AGENTOS_IME=ibus
 Exec=/usr/local/bin/agentos-ensure-ime
 X-GNOME-Autostart-enabled=true
 NoDisplay=true

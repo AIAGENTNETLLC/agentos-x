@@ -2,14 +2,12 @@
 # AgentOS X · 系统层 · 会话输入法收口
 # 归属：shell-chrome-gnome。登录 / productize 调用。
 #
-# 产品决策（2026-08-01 · 成熟栈内置，禁止手搓候选 UI）：
-#   候选框/引擎用发行版已有成熟方案，不自写 theme/CSS。
-#   主路径：fcitx5 + fcitx5-chinese-addons（拼音）
-#           + fcitx5-material-color（成熟候选皮肤，横排留白）
-#           + fcitx5-rime + rime-data-*（可选第二方案：Rime 月宫/简拼）
-#   回落：无 fcitx5 时 ibus + ibus-libpinyin（GNOME 自带）。
+# 产品决策（2026-08-01 · kent：出厂只认 fcitx · ibus 仅紧急回落）：
+#   候选框/引擎用发行版成熟方案，禁止手搓 theme/CSS。
+#   出厂主路径：fcitx5 + chinese-addons 拼音 + material-color（+ 可选 rime）。
+#   紧急回落：仅当无 fcitx5 二进制，或显式 AGENTOS_IME=ibus → ibus + libpinyin。
 #   铁律：禁止双 IM（fcitx UI + ibus IC = 候选有、选不进）。
-#   覆盖：AGENTOS_IME=ibus|fcitx
+#   覆盖：AGENTOS_IME=fcitx|ibus（默认不设 = fcitx 优先）
 #
 # 切换中文：Super+Space | Ctrl+Space
 # IM Talk：Super+Shift+I
@@ -60,13 +58,14 @@ if [ -n "$_gs" ] && [ -r "/proc/$_gs/environ" ]; then
   session_im=$(tr '\0' '\n' <"/proc/$_gs/environ" 2>/dev/null | sed -n 's/^GTK_IM_MODULE=//p' | head -1)
 fi
 
-# Prefer mature fcitx5 stack when present
+# Factory = fcitx when present; ibus only emergency (no fcitx) or AGENTOS_IME=ibus
 backend=none
 case "${AGENTOS_IME:-}" in
   fcitx|fcitx5)
     if [ "$have_fcitx" = "1" ]; then backend=fcitx; elif [ "$have_ibus" = "1" ]; then backend=ibus; fi
     ;;
   ibus)
+    # Explicit emergency / lab: force ibus even if fcitx is installed
     if [ "$have_ibus" = "1" ]; then backend=ibus; elif [ "$have_fcitx" = "1" ]; then backend=fcitx; fi
     ;;
   *)
@@ -79,7 +78,8 @@ esac
 write_env() {
   b="$1"
   cat > "${HOME}/.config/environment.d/90-agentos-ime.conf" <<EOF
-# AgentOS X IME — managed by agentos-ensure-ime (distro stack, not hand-rolled UI)
+# AgentOS X IME — managed by agentos-ensure-ime
+# Factory: fcitx · ibus only emergency fallback (no fcitx or AGENTOS_IME=ibus)
 GTK_IM_MODULE=${b}
 QT_IM_MODULE=${b}
 SDL_IM_MODULE=${b}
@@ -114,7 +114,7 @@ apply_system_shortcuts() {
   fi
 }
 
-# ── ibus fallback (no fcitx5) ──
+# ── ibus emergency fallback only (no fcitx5, or AGENTOS_IME=ibus) ──
 apply_ibus() {
   write_env ibus
   export GTK_IM_MODULE=ibus QT_IM_MODULE=ibus SDL_IM_MODULE=ibus XMODIFIERS=@im=ibus
@@ -125,6 +125,7 @@ apply_ibus() {
     sleep 0.3
   fi
   mkdir -p "${HOME}/.config/autostart"
+  # Emergency path: hide fcitx autostart so dual-IM cannot return
   cat > "${HOME}/.config/autostart/org.fcitx.Fcitx5.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -161,7 +162,7 @@ EOF
   if command -v ibus >/dev/null 2>&1 && [ "$have_libpinyin" = "1" ]; then
     ibus engine libpinyin 2>/dev/null || true
   fi
-  echo "IME_BACKEND=ibus FALLBACK SWITCH=Super+Space (need fcitx5+material-color for product UI)"
+  echo "IME_BACKEND=ibus EMERGENCY_FALLBACK SWITCH=Super+Space (factory path is fcitx5)"
 }
 
 # ── fcitx5 product path: chinese-addons pinyin + Material Color theme (+ optional rime) ──
