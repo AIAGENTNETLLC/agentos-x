@@ -20,16 +20,20 @@ stage {
   -st-accent-fg-color: #0C0B0A;
 }
 
-/* ========== PANEL FILM (quiet product bar — not Ubuntu black slab) ========== */
+/* ========== PANEL FILM (quiet product bar — not Ubuntu black slab) ==========
+ * Params: height≈28px, translucent dark glass (alpha≤0.70), no solid death bar,
+ * no heavy bottom shadow. Wallpaper-tinted blue = residual GNOME limit.
+ */
 #panel {
-  /* macOS-like quiet film: translucent dark glass, not solid death bar */
-  background-color: rgba(18, 18, 20, 0.72) !important;
+  background-color: rgba(22, 22, 24, 0.62) !important;
   background-gradient-direction: none !important;
   box-shadow: none !important;
   -st-shadow: none !important;
   border: none !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04) !important;
   height: 28px !important;
+  min-height: 28px !important;
+  max-height: 30px !important;
   font-weight: 500 !important;
   color: rgba(245, 245, 247, 0.92) !important;
 }
@@ -399,26 +403,31 @@ stage {
 }
 
 /* ========== R: STATUS STRIP (macOS trailing glyphs — one quiet cluster) ==========
- * Not scattered sticks. Not a heavy fused dark island (greeter ban still holds).
- * One soft continuous hit target: even icon weight + tight spacing.
+ * Params: even icon weight, spacing≈10px, idle = transparent (NO fused island),
+ * hover/open only soft 0.10 fill. Not scattered sticks. Not rgba(36,39,44) island.
  */
 #panelRight {
   spacing: 0 !important;
-  padding-right: 10px !important;
+  padding-right: 12px !important;
   padding-left: 4px !important;
 }
 
 #panelRight .panel-button,
 #panelRight .aggregate-menu,
-#panelRight .panel-button.aggregate-menu {
-  -natural-hpadding: 10px !important;
-  -minimum-hpadding: 8px !important;
-  padding: 2px 11px !important;
-  margin: 2px 0 !important;
-  border-radius: 8px !important;
+#panelRight .panel-button.aggregate-menu,
+#panelRight .system-status-area,
+#panelRight .panel-status-indicators-box {
+  -natural-hpadding: 8px !important;
+  -minimum-hpadding: 6px !important;
+  padding: 1px 8px !important;
+  margin: 1px 0 !important;
+  border-radius: 6px !important;
   background-color: transparent !important;
   background-gradient-direction: none !important;
+  background-gradient-start: transparent !important;
+  background-gradient-end: transparent !important;
   box-shadow: none !important;
+  -st-shadow: none !important;
   border: none !important;
   color: rgba(245, 245, 247, 0.90) !important;
 }
@@ -426,22 +435,32 @@ stage {
 /* Even trailing glyphs inside aggregate (network / volume / power as one strip) */
 #panelRight .panel-button StIcon,
 #panelRight .aggregate-menu StIcon,
-#panelRight .aggregate-menu StBoxLayout {
+#panelRight .aggregate-menu StBoxLayout,
+#panelRight .panel-status-indicators-box,
+#panelRight .panel-status-indicators-box StBoxLayout {
   icon-size: 15px !important;
   color: rgba(245, 245, 247, 0.92) !important;
   icon-shadow: none !important;
-  spacing: 9px !important;
+  spacing: 10px !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* Idle: no focus chrome that paints a permanent pill (focus-ring island) */
+#panelRight .panel-button:focus:not(:hover):not(:checked):not(:active),
+#panelRight .aggregate-menu:focus:not(:hover):not(:checked):not(:active) {
+  background-color: transparent !important;
+  box-shadow: none !important;
 }
 
 #panelRight .panel-button:hover,
 #panelRight .panel-button:active,
 #panelRight .panel-button:checked,
-#panelRight .panel-button:focus,
 #panelRight .aggregate-menu:hover,
 #panelRight .aggregate-menu:active,
 #panelRight .aggregate-menu:checked {
   background-color: rgba(255, 255, 255, 0.10) !important;
-  border-radius: 8px !important;
+  border-radius: 6px !important;
   color: #F5F5F7 !important;
 }
 

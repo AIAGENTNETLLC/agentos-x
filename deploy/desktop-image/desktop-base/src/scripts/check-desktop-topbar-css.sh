@@ -174,7 +174,31 @@ primary_checked_has_mint_dark "$CSS" || fail "primary QS :checked block missing 
 if has_colist_violation "$CSS"; then
   fail "QS :checked mint rules share a selector-list with :has() (libst can drop whole block)"
 fi
-pass "R panel + QS solid checked mint/dark + continuous slider + :has isolated"
+# Panel film must be translucent (not solid death bar #000 / alpha≈1)
+if ! grep -E 'background-color:\s*rgba\([0-9]+,\s*[0-9]+,\s*[0-9]+,\s*0\.[0-6][0-9]*\)' "$CSS" | grep -q '#panel\|background-color'; then
+  # require #panel block contains rgba with alpha < 0.75
+  if ! python3 - "$CSS" <<'PY'
+import re, sys
+css=open(sys.argv[1],encoding='utf-8').read()
+m=re.search(r'#panel\s*\{([^}]+)\}', css)
+if not m: sys.exit(1)
+body=m.group(1)
+mm=re.search(r'background-color:\s*rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*(0\.\d+)\s*\)', body)
+if not mm: sys.exit(1)
+a=float(mm.group(1))
+sys.exit(0 if a <= 0.70 else 1)
+PY
+  then
+    fail "panel film must be translucent rgba alpha<=0.70 (not solid death bar)"
+  fi
+fi
+# R idle: no heavy fused island paint token
+if grep -A25 '#panelRight .panel-button' "$CSS" | grep -qE 'rgba\(\s*36\s*,\s*39\s*,\s*44'; then
+  fail "R panelRight must not paint heavy island rgba(36,39,44)"
+fi
+grep -A20 '#panelRight .panel-button' "$CSS" | grep -q 'background-color: transparent' \
+  || fail "R panelRight idle must default transparent (status cluster, not island)"
+pass "R panel + QS solid checked mint/dark + continuous slider + :has isolated + film translucent"
 
 # Greeter note only
 if [[ -f "$GDM_CSS" ]]; then
