@@ -165,27 +165,33 @@
 }
 
 /* ============================================================
- * Top bar L / C / R — mature OS lock-screen logic (macOS/Win-class)
- * Logo/center content below is untouched; this is panel only.
+ * Top bar L / C / R — macOS quiet menu-bar principles (not mint recolor)
+ * Logo/stage lockup below is UNTOUCHED — panel only.
  *
- * Left:   quiet empty (no Activities chrome)
- * Center: clean clock — Latin tabular metrics, no CJK-wide " : "
- * Right:  status icons as one calm group (not scattered sticks)
+ * Sample: local macOS 3440 menubar (glyphs trailing, center breath,
+ * soft whole-control hover — NOT a heavy fused dark island).
+ *
+ * P1 Left:    empty (no Activities)
+ * P2 Center:  type-first clock (weekday + time), soft open state
+ * P3 Right:   even light glyphs, spaced; soft hover; no GAP-pill-island
+ * P4 QS/menu: complete tiles + continuous sliders; solid checked fill
+ * P5 Type:    dark type on mint accent (GAP-type-on-mint)
  * ============================================================ */
 
 #panel {
-  background-color: rgba(12, 11, 10, 0.88) !important;
+  /* Thin quiet film — not a thick black slab */
+  background-color: rgba(12, 11, 10, 0.55) !important;
   background-gradient-direction: none !important;
   box-shadow: none !important;
   -st-shadow: none !important;
   border: none !important;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.04) !important;
-  height: 32px !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+  height: 30px !important;
   font-weight: 500 !important;
   color: #E4E2E1 !important;
 }
 
-/* Kill left-side Activities / app menu personality on greeter */
+/* P1 — kill left-side Activities / app menu personality on greeter */
 #panel #panelActivities,
 #panel .panel-button.activities,
 #panel .panel-button[style-class*="activities"],
@@ -199,37 +205,41 @@
   border: none !important;
 }
 
-#panelLeft,
-#panel .panel-button {
-  -natural-hpadding: 10px !important;
-  -minimum-hpadding: 6px !important;
+#panelLeft {
   spacing: 0 !important;
+  -natural-hpadding: 8px !important;
+  -minimum-hpadding: 4px !important;
 }
 
 #panel .panel-button {
-  color: rgba(228, 226, 225, 0.88) !important;
-  border-radius: 999px !important;
+  -natural-hpadding: 8px !important;
+  -minimum-hpadding: 4px !important;
+  color: rgba(228, 226, 225, 0.9) !important;
+  border-radius: 8px !important;
   border: none !important;
   box-shadow: none !important;
   -st-shadow: none !important;
   text-shadow: none !important;
   background-color: transparent !important;
-  padding: 2px 8px !important;
+  background-gradient-direction: none !important;
+  padding: 2px 7px !important;
   margin: 2px 1px !important;
 }
 
+/* Soft whole-control hover (macOS-like) — never partial wedge */
 #panel .panel-button:hover,
 #panel .panel-button:active,
 #panel .panel-button:overview,
 #panel .panel-button:focus,
 #panel .panel-button:checked {
-  background-color: rgba(255, 255, 255, 0.08) !important;
+  background-color: rgba(255, 255, 255, 0.10) !important;
+  background-gradient-direction: none !important;
   color: #F5F5F7 !important;
   box-shadow: none !important;
   -st-shadow: none !important;
 }
 
-/* Center clock — product lock-screen clock (quiet, readable) */
+/* P2 — Center clock: type-first, not a second status strip */
 .login-dialog-clock,
 .unlock-dialog-clock,
 #panel .clock-display,
@@ -247,79 +257,95 @@
   font-variant-numeric: tabular-nums !important;
   font-weight: 500 !important;
   text-shadow: none !important;
-  color: rgba(245, 245, 247, 0.92) !important;
+  color: rgba(245, 245, 247, 0.94) !important;
   font-size: 12pt !important;
+  background-color: transparent !important;
 }
 
-/* Keep colon tight (CJK stage fonts used to open " : ") */
 #panel .clock-display StLabel,
 #panel .clock StLabel {
   font-family: "DejaVu Sans Mono", "DejaVu Sans", "Cantarell", sans-serif !important;
 }
 
-/* Right status cluster — one visual group (network / volume / power) */
-#panelRight {
-  spacing: 2px !important;
-  padding-right: 10px !important;
-}
-
-#panelRight .panel-button {
-  -natural-hpadding: 8px !important;
-  padding: 3px 9px !important;
-  margin: 3px 0 !important;
-  border-radius: 0 !important;
-  background-color: rgba(36, 39, 44, 0.72) !important;
-}
-
-/* Pill ends for the status group */
-#panelRight .panel-button:first-child {
-  border-radius: 999px 0 0 999px !important;
-  padding-left: 12px !important;
-  margin-left: 4px !important;
-}
-
-#panelRight .panel-button:last-child {
-  border-radius: 0 999px 999px 0 !important;
-  padding-right: 12px !important;
-  margin-right: 4px !important;
-}
-
-/* Single status button alone still a pill */
-#panelRight .panel-button:first-child:last-child {
+/* Clock open: soft pill only (macOS NC-open), not thick chrome */
+#panelCenter .panel-button:checked,
+#panelCenter .panel-button:active,
+#panel .panel-button.clock-display:checked,
+#panel .panel-button.clock-display:active {
+  background-color: rgba(255, 255, 255, 0.12) !important;
   border-radius: 999px !important;
+}
+
+/* ============================================================
+ * P3 — Right status: spaced glyphs, NO heavy fused dark island
+ * (kills GAP-pill-island: was rgba(36,39,44) solid joined pill)
+ * ============================================================ */
+
+#panelRight {
+  spacing: 4px !important;
+  padding-right: 12px !important;
+  padding-left: 4px !important;
+}
+
+/* Each status control is its own quiet hit target — transparent default */
+#panelRight .panel-button,
+#panelRight .panel-button:first-child,
+#panelRight .panel-button:last-child,
+#panelRight .panel-button:first-child:last-child,
+#panelRight .aggregate-menu,
+#panelRight .panel-button.aggregate-menu {
+  -natural-hpadding: 6px !important;
+  -minimum-hpadding: 4px !important;
+  padding: 2px 7px !important;
+  margin: 2px 1px !important;
+  border-radius: 8px !important;
+  background-color: transparent !important;
+  background-gradient-direction: none !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+  border: none !important;
+  color: rgba(245, 245, 247, 0.92) !important;
 }
 
 #panelRight .panel-button:hover,
 #panelRight .panel-button:active,
-#panelRight .panel-button:checked {
-  background-color: rgba(61, 245, 154, 0.14) !important;
-  color: #3DF59A !important;
+#panelRight .panel-button:checked,
+#panelRight .panel-button:focus,
+#panelRight .aggregate-menu:hover,
+#panelRight .aggregate-menu:active,
+#panelRight .aggregate-menu:checked {
+  background-color: rgba(255, 255, 255, 0.12) !important;
+  background-gradient-direction: none !important;
+  color: #F5F5F7 !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
 }
 
-#panelRight .panel-button StIcon {
+#panelRight .panel-button StIcon,
+#panelRight .aggregate-menu StIcon {
   icon-size: 16px !important;
-  color: rgba(245, 245, 247, 0.9) !important;
+  color: rgba(245, 245, 247, 0.92) !important;
+  icon-shadow: none !important;
 }
 
 #panelRight .panel-button:hover StIcon,
-#panelRight .panel-button:active StIcon {
-  color: #3DF59A !important;
+#panelRight .panel-button:active StIcon,
+#panelRight .panel-button:checked StIcon {
+  color: #F5F5F7 !important;
 }
 
-/* Accessibility / a11y entry on greeter — de-emphasize (not a primary product control) */
+/* a11y — de-emphasize, not a primary product control */
 #panelRight .panel-button.a11y,
 #panel .panel-button.a11y,
 #panel #a11y,
 #panel .a11y {
-  opacity: 0.55 !important;
+  opacity: 0.45 !important;
 }
 
 /* ============================================================
- * Top-bar menus (center calendar · right quick settings)
- * Opened from the panel — still "top bar L/C/R", not logo stage.
+ * P4/P5 — Menus from top bar (calendar · quick settings)
  * ============================================================ */
 
-/* Center calendar popup: quiet card; today = mint disc (never Yaru coral) */
 .calendar,
 .datemenu-popover,
 #calendarArea {
@@ -345,7 +371,7 @@
   color: #F5F5F7 !important;
 }
 
-/* Today badge — brand mint + dark type (readable on #3DF59A) */
+/* Today: brand disc + dark type — never Yaru coral (#c54113 family) */
 .calendar .calendar-day.calendar-today,
 .calendar .calendar-day.calendar-today:hover,
 .calendar .calendar-day.calendar-today:active,
@@ -355,64 +381,92 @@
 .calendar .calendar-day.calendar-today:insensitive,
 .calendar .calendar-day.calendar-today:focus:hover,
 .calendar .calendar-day.calendar-today:active:hover,
-.calendar .calendar-day.calendar-today:focus:active {
+.calendar .calendar-day.calendar-today:focus:active,
+.calendar .calendar-day.calendar-today:selected:hover {
   background-color: #3DF59A !important;
+  background-gradient-direction: none !important;
+  background-gradient-start: #3DF59A !important;
+  background-gradient-end: #3DF59A !important;
   color: #0C0B0A !important;
   border-radius: 999px !important;
   box-shadow: none !important;
   -st-shadow: none !important;
   border: none !important;
   font-weight: 700 !important;
+  text-shadow: none !important;
 }
 
-/* Right quick settings — one finished panel (macOS Control Center logic) */
+/* Quick settings panel — finished Control Center–class card */
 .quick-settings {
-  border-radius: 18px !important;
-  padding: 14px !important;
-  background-color: rgba(28, 30, 34, 0.96) !important;
+  border-radius: 16px !important;
+  padding: 12px !important;
+  background-color: rgba(28, 30, 34, 0.97) !important;
   border: 1px solid rgba(255, 255, 255, 0.08) !important;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45) !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5) !important;
 }
 
-/* Volume / brightness track already mint via session inject; keep bar calm */
+/* Continuous sliders (no broken track) */
 .quick-settings .slider,
 .quick-settings-grid .slider,
 .quick-toggle-menu .slider,
-.quick-settings-slider {
+.quick-settings-slider,
+.quick-slider .slider {
   -barlevel-active-background-color: #3DF59A !important;
   -barlevel-background-color: rgba(255, 255, 255, 0.14) !important;
+  -barlevel-height: 4px !important;
   -slider-handle-border-width: 0 !important;
+  -slider-height: 16px !important;
 }
 
-/* Split toggles (有线 / Wi-Fi / 蓝牙): one pill, no green wedge gap */
+/* Split toggles: seamless main+chevron (GAP-split-finish) */
 .quick-menu-toggle {
-  border-radius: 14px !important;
+  border-radius: 12px !important;
   spacing: 0 !important;
   background-color: transparent !important;
 }
 
 .quick-menu-toggle .quick-toggle {
-  border-radius: 14px 0 0 14px !important;
-  background-color: rgba(255, 255, 255, 0.07) !important;
+  border-radius: 12px 0 0 12px !important;
+  background-color: rgba(255, 255, 255, 0.08) !important;
   color: #F5F5F7 !important;
   border: none !important;
   box-shadow: none !important;
   -st-shadow: none !important;
+  background-gradient-direction: none !important;
 }
 
 .quick-menu-toggle .quick-toggle-arrow {
-  border-radius: 0 14px 14px 0 !important;
-  background-color: rgba(255, 255, 255, 0.07) !important;
-  color: rgba(245, 245, 247, 0.85) !important;
+  border-radius: 0 12px 12px 0 !important;
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: rgba(245, 245, 247, 0.9) !important;
   border: none !important;
   box-shadow: none !important;
   -st-shadow: none !important;
-  padding-left: 6px !important;
+  background-gradient-direction: none !important;
+  padding-left: 8px !important;
   padding-right: 10px !important;
   min-width: 28px !important;
+  margin-left: -1px !important; /* kill diagonal seam at join */
 }
 
-/* Active / on: full solid mint across main + chevron (no gradient wedge) */
+/* Unchecked plain tiles */
+.quick-toggle {
+  border-radius: 12px !important;
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  color: #F5F5F7 !important;
+  border: none !important;
+  box-shadow: none !important;
+  background-gradient-direction: none !important;
+}
+
+.quick-toggle:hover {
+  background-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+/*
+ * Checked ON: solid mint fill on MAIN + ARROW + plain tiles.
+ * Dark type on accent (GAP-type-on-mint) — overrides stock #FFFFFF.
+ */
 .quick-settings .quick-toggle:checked,
 .quick-settings .quick-toggle:checked:hover,
 .quick-settings .quick-toggle:checked:active,
@@ -420,9 +474,11 @@
 .quick-settings .quick-menu-toggle .quick-toggle:checked,
 .quick-settings .quick-menu-toggle .quick-toggle:checked:hover,
 .quick-settings .quick-menu-toggle .quick-toggle:checked:active,
+.quick-settings .quick-menu-toggle .quick-toggle:checked:focus,
 .quick-settings .quick-menu-toggle .quick-toggle-arrow:checked,
 .quick-settings .quick-menu-toggle .quick-toggle-arrow:checked:hover,
 .quick-settings .quick-menu-toggle .quick-toggle-arrow:checked:active,
+.quick-settings .quick-menu-toggle .quick-toggle-arrow:checked:focus,
 .quick-toggle:checked,
 .quick-toggle:checked:hover,
 .quick-toggle:checked:active,
@@ -432,7 +488,8 @@
 .quick-menu-toggle .quick-toggle:checked:active,
 .quick-menu-toggle .quick-toggle-arrow:checked,
 .quick-menu-toggle .quick-toggle-arrow:checked:hover,
-.quick-menu-toggle .quick-toggle-arrow:checked:active {
+.quick-menu-toggle .quick-toggle-arrow:checked:active,
+.quick-menu-toggle .quick-toggle-arrow:checked:focus {
   background-color: #3DF59A !important;
   background-gradient-direction: none !important;
   background-gradient-start: #3DF59A !important;
@@ -450,9 +507,12 @@
 .quick-settings .quick-toggle:checked .quick-toggle-title,
 .quick-settings .quick-menu-toggle .quick-toggle:checked StIcon,
 .quick-settings .quick-menu-toggle .quick-toggle:checked StLabel,
+.quick-settings .quick-menu-toggle .quick-toggle:checked .quick-toggle-label,
 .quick-settings .quick-menu-toggle .quick-toggle-arrow:checked StIcon,
 .quick-toggle:checked StIcon,
 .quick-toggle:checked StLabel,
+.quick-toggle:checked .quick-toggle-label,
+.quick-toggle:checked .quick-toggle-title,
 .quick-menu-toggle .quick-toggle:checked StIcon,
 .quick-menu-toggle .quick-toggle:checked StLabel,
 .quick-menu-toggle .quick-toggle-arrow:checked StIcon {
@@ -461,16 +521,39 @@
   text-shadow: none !important;
 }
 
-/* Plain quick tiles (夜灯 / 暗色样式 / 性能模式) */
-.quick-toggle {
-  border-radius: 14px !important;
-  background-color: rgba(255, 255, 255, 0.07) !important;
-  color: #F5F5F7 !important;
-  border: none !important;
+/*
+ * Split-toggle: main may be :checked while arrow is not.
+ * Adjacent sibling forces full solid mint (kills half-tile wedge).
+ */
+.quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow,
+.quick-menu-toggle .quick-toggle:checked:hover + .quick-toggle-arrow,
+.quick-menu-toggle .quick-toggle:checked:active + .quick-toggle-arrow,
+.quick-settings .quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow,
+.quick-settings .quick-menu-toggle .quick-toggle:checked:hover + .quick-toggle-arrow {
+  background-color: #3DF59A !important;
+  background-gradient-direction: none !important;
+  background-gradient-start: #3DF59A !important;
+  background-gradient-end: #3DF59A !important;
+  color: #0C0B0A !important;
   box-shadow: none !important;
+  -st-shadow: none !important;
+  border: none !important;
 }
 
-.quick-toggle:hover {
-  background-color: rgba(255, 255, 255, 0.11) !important;
+.quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow StIcon,
+.quick-settings .quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow StIcon {
+  color: #0C0B0A !important;
+  icon-shadow: none !important;
+}
+
+/* Nuclear type-on-mint: any direct child of checked toggle */
+.quick-settings .quick-toggle:checked > StIcon,
+.quick-settings .quick-toggle:checked > StBoxLayout,
+.quick-settings .quick-toggle:checked > StBoxLayout > StIcon,
+.quick-settings .quick-toggle:checked > StBoxLayout > StLabel,
+.quick-toggle:checked > StIcon,
+.quick-toggle:checked > StBoxLayout > StIcon,
+.quick-toggle:checked > StBoxLayout > StLabel {
+  color: #0C0B0A !important;
 }
 
