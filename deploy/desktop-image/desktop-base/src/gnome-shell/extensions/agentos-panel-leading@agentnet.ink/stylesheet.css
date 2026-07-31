@@ -1,0 +1,28 @@
+/* Leading control — quiet mature product entry (macOS-left energy, not flashy) */
+.agentos-leading-box {
+  spacing: 0;
+  padding: 0 2px;
+}
+
+#panel .panel-button .agentos-leading-label,
+.agentos-leading-label {
+  font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif;
+  font-weight: 600;
+  font-size: 11.5pt;
+  letter-spacing: 0.02em;
+  color: rgba(245, 245, 247, 0.94);
+  text-shadow: none;
+  padding: 0 4px;
+}
+
+#panel .panel-button:hover .agentos-leading-label,
+#panel .panel-button:active .agentos-leading-label,
+#panel .panel-button:overview .agentos-leading-label {
+  color: #F5F5F7;
+}
+
+/* Button chrome from panel: soft pill, never heavy island */
+#panel .panel-button[style-class*="agentos"],
+#panel .panel-button {
+  /* leading button uses default panel-button hover from session theme */
+}

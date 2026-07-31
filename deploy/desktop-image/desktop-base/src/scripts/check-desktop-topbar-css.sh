@@ -23,14 +23,16 @@ echo "  SCHEMA=$SCHEMA"
 grep -q 'mark-greeter-stage\|login-dialog-logo' "$CSS" && fail "session CSS must not own greeter logo/stage"
 pass "session CSS is not greeter logo/stage"
 
-# L: leading Activities intentional — not forced empty
+# L: leading control — extension (readable label) + CSS must not zero Activities
+EXT="$BASE/gnome-shell/extensions/agentos-panel-leading@agentnet.ink"
+[[ -f "$EXT/extension.js" ]] || fail "missing panel leading extension $EXT/extension.js"
+[[ -f "$EXT/metadata.json" ]] || fail "missing panel leading metadata"
+grep -q 'LeadingButton\|addToStatusArea' "$EXT/extension.js" || fail "extension does not add left status area button"
+grep -q '活动\|Activities' "$EXT/extension.js" || fail "extension missing readable leading label text"
 if grep -E 'panelActivities|#panelActivities' "$CSS" | grep -E 'opacity:\s*0|max-width:\s*0|width:\s*0' >/dev/null 2>&1; then
   fail "session CSS forces Activities empty (opacity/width 0)"
 fi
-grep -q 'panelActivities\|#panelActivities' "$CSS" || fail "no Activities/left leading rules"
-grep -q 'workspace-dot' "$CSS" || fail "no workspace-dot sizing for Ubuntu Activities"
-grep -q 'min-width: 3.2em\|min-width: 8px' "$CSS" || fail "left leading hit-target sizing missing"
-pass "L leading Activities/workspace-dot rules present (not zeroed)"
+pass "L leading extension + non-zero Activities CSS present"
 
 # C: type-first clock defaults in schema
 grep -q "clock-show-date=false" "$SCHEMA" || fail "schema must set clock-show-date=false"

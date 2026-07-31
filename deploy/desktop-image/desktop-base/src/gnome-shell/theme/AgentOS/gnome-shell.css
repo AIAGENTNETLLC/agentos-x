@@ -391,15 +391,19 @@ stage {
   background-color: rgba(255, 255, 255, 0.12) !important;
 }
 
-/* ON state: solid mint + dark type (not pale outline-only) */
+/* ON state: solid mint + dark type (not pale outline-only, not white-on-mint) */
 .quick-toggle:checked,
 .quick-toggle:checked:hover,
 .quick-toggle:checked:active,
+.quick-toggle:checked:focus,
 .quick-menu-toggle .quick-toggle:checked,
 .quick-menu-toggle .quick-toggle:checked:hover,
+.quick-menu-toggle .quick-toggle:checked:active,
 .quick-menu-toggle .quick-toggle-arrow:checked,
 .quick-menu-toggle .quick-toggle-arrow:checked:hover,
-.quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow {
+.quick-menu-toggle .quick-toggle-arrow:checked:active,
+.quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow,
+.quick-menu-toggle .quick-toggle:checked:hover + .quick-toggle-arrow {
   background-color: #3DF59A !important;
   background-gradient-direction: none !important;
   background-gradient-start: #3DF59A !important;
@@ -414,12 +418,26 @@ stage {
 .quick-toggle:checked StLabel,
 .quick-toggle:checked .quick-toggle-label,
 .quick-toggle:checked .quick-toggle-title,
+.quick-toggle:checked StBoxLayout,
+.quick-toggle:checked StBoxLayout StLabel,
+.quick-toggle:checked StBoxLayout StIcon,
 .quick-menu-toggle .quick-toggle:checked StIcon,
 .quick-menu-toggle .quick-toggle:checked StLabel,
+.quick-menu-toggle .quick-toggle:checked StBoxLayout StLabel,
+.quick-menu-toggle .quick-toggle:checked StBoxLayout StIcon,
 .quick-menu-toggle .quick-toggle-arrow:checked StIcon,
 .quick-menu-toggle .quick-toggle:checked + .quick-toggle-arrow StIcon {
   color: #0C0B0A !important;
   icon-shadow: none !important;
+  text-shadow: none !important;
+}
+
+/* Leading product button (extension) — type weight matches quiet menu bar */
+#panel .agentos-leading-label {
+  font-weight: 600 !important;
+  font-size: 11.5pt !important;
+  color: rgba(245, 245, 247, 0.94) !important;
+  text-shadow: none !important;
 }
 
 .quick-toggle StIcon {

@@ -1,0 +1,8 @@
+{
+  "uuid": "agentos-panel-leading@agentnet.ink",
+  "name": "AgentOS Panel Leading",
+  "description": "Quiet mature leading control on the desktop top bar (Activities replacement).",
+  "shell-version": ["45", "46", "47"],
+  "url": "https://agentnet.ink",
+  "version": 1
+}

@@ -193,3 +193,10 @@ if [ "${AGENTOS_REPLACE_SHELL_GRESOURCE:-1}" = "1" ] && [ -f "$DEFAULT" -o -f "$
 else
   echo "  OK AgentOS loose CSS at $OUT (AGENTOS_REPLACE_SHELL_GRESOURCE=0 or no default gresource)"
 fi
+
+# Desktop top-bar leading control (extension) — same install wave as shell theme
+if [ -x "$SELF/install-panel-leading.sh" ]; then
+  "$SELF/install-panel-leading.sh" || echo "  WARN install-panel-leading failed" >&2
+elif [ -f "$SELF/install-panel-leading.sh" ]; then
+  bash "$SELF/install-panel-leading.sh" || echo "  WARN install-panel-leading failed" >&2
+fi
