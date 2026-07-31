@@ -39,7 +39,9 @@ use i18n::{
     t, t_layout_name, t_locale_name, t_nav_group, t_page_subtitle, t_page_title,
     ui_lang_from_session, UiLang,
 };
-use linkage::{linkage_status_line, ApplyOutcome};
+use linkage::{
+    clear_action_feedback, linkage_status_line, should_show_failure_banner, ApplyOutcome,
+};
 use search_index::{related_pages, search_settings, SettingsPageId};
 use theme::{ChromeMode, SIDEBAR_W, ACCENT};
 use serde_json::Value;
@@ -727,9 +729,29 @@ impl SettingsApp {
 
     fn jump_to(&mut self, id: SettingsPageId) {
         self.page = Page::from_id(id);
-        self.panels.action_msg.clear();
-        self.panels.action_ok = false;
+        let (msg, ok) = clear_action_feedback();
+        self.panels.action_msg = msg;
+        self.panels.action_ok = ok;
+        // Drop stale probe Err so page switch does not flash previous page errors.
+        self.clear_page_probe_slots();
         self.search_query.clear();
+    }
+
+    /// Clear cached probes so ensure_loaded re-probes the new page cleanly.
+    fn clear_page_probe_slots(&mut self) {
+        self.panels.network = None;
+        self.panels.wifi_list = None;
+        self.panels.bluetooth = None;
+        self.panels.display = None;
+        self.panels.sound = None;
+        self.panels.power = None;
+        self.panels.appearance = None;
+        self.panels.datetime = None;
+        self.panels.locale = None;
+        self.panels.input_method = None;
+        self.panels.keyboard = None;
+        self.panels.pointer = None;
+        self.panels.users = None;
     }
 
     fn ui_related(&mut self, ui: &mut egui::Ui) {
@@ -833,10 +855,8 @@ impl eframe::App for SettingsApp {
                     }
                     let selected = self.page == *p;
                     if theme::nav_item(ui, p.icon(), p.title(lang), selected).clicked() {
-                        self.page = *p;
-                        self.panels.action_msg.clear();
-                        self.panels.action_ok = false;
-                        self.search_query.clear();
+                        // Same path as jump_to: clear sticky failure + probe slots
+                        self.jump_to(p.to_id());
                     }
                 }
 
@@ -895,8 +915,11 @@ impl eframe::App for SettingsApp {
                         self.ui_related(ui);
 
                         // 真联动 = 控件/列表/chrome 状态本身；禁止成功时写「已联动」冒充。
-                        // 仅失败或需诚实说明（如需重新登录）时展示横幅。
-                        if !self.panels.action_msg.is_empty() && !self.panels.action_ok {
+                        // 仅诚实失败时展示底部横幅（成功切换/导航不得残留「未生效」垃圾条）。
+                        if should_show_failure_banner(
+                            &self.panels.action_msg,
+                            self.panels.action_ok,
+                        ) {
                             ui.add_space(14.0);
                             theme::danger_frame().show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());

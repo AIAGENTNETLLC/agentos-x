@@ -58,6 +58,31 @@ pub fn linkage_status_line(outcome: &ApplyOutcome, post_summary: Option<&str>) -
     }
 }
 
+/// Whether the bottom strip should paint a failure banner.
+///
+/// Product rule: sticky garbage is forbidden after successful nav/switch.
+/// Show only honest failures with non-empty text while `action_ok` is false.
+pub fn should_show_failure_banner(action_msg: &str, action_ok: bool) -> bool {
+    if action_ok {
+        return false;
+    }
+    let t = action_msg.trim();
+    if t.is_empty() {
+        return false;
+    }
+    // Soft / informational strings must not look like hard failures.
+    let lower = t.to_ascii_lowercase();
+    if lower.contains("reopen") || lower.contains("重新登录") || lower.contains("re-login") {
+        return false;
+    }
+    true
+}
+
+/// Clear sticky failure state on successful page navigation / refresh.
+pub fn clear_action_feedback() -> (String, bool) {
+    (String::new(), false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +120,22 @@ mod tests {
         let line2 = linkage_status_line(&bad, Some("should-not-appear"));
         assert!(line2.starts_with("失败："));
         assert!(!line2.contains("should-not-appear"));
+    }
+
+    #[test]
+    fn failure_banner_hidden_on_success_or_empty() {
+        assert!(!should_show_failure_banner("失败：x", true));
+        assert!(!should_show_failure_banner("", false));
+        assert!(!should_show_failure_banner("   ", false));
+        assert!(should_show_failure_banner("失败：nmcli 不可用", false));
+        // re-login note is not a sticky failure strip
+        assert!(!should_show_failure_banner("请重新登录以应用语言", false));
+    }
+
+    #[test]
+    fn clear_action_feedback_resets_sticky_state() {
+        let (msg, ok) = clear_action_feedback();
+        assert!(msg.is_empty());
+        assert!(!ok);
     }
 }

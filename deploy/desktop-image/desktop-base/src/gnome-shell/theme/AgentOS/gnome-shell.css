@@ -161,3 +161,127 @@ stage {
   font-family: "DejaVu Sans Mono", "Cantarell", monospace !important;
   letter-spacing: 0 !important;
 }
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Quick Settings / system menu (top-right power cluster)
+ * Inspired by GNOME 46 Quick Settings: uniform tiles, 2-col grid,
+ * fixed icon size, consistent padding — AgentOS mint on dark field.
+ * ═══════════════════════════════════════════════════════════════════ */
+
+.quick-settings {
+  padding: 16px !important;
+  spacing: 12px !important;
+  border-radius: 18px !important;
+  background-color: rgba(36, 39, 44, 0.98) !important;
+  border: 1px solid rgba(161, 161, 166, 0.28) !important;
+  color: #F5F5F7 !important;
+  min-width: 22em !important;
+}
+
+.quick-settings .icon-button,
+.quick-toggle,
+.quick-menu-toggle,
+.quick-toggle-menu .popup-menu-item {
+  border-radius: 14px !important;
+  min-height: 3.1em !important;
+  min-width: 3.1em !important;
+  padding: 10px 12px !important;
+  spacing: 8px !important;
+  background-color: rgba(20, 20, 22, 0.92) !important;
+  color: #F5F5F7 !important;
+  border: 1px solid rgba(161, 161, 166, 0.18) !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+}
+
+.quick-settings .icon-button,
+.quick-toggle .quick-toggle-icon,
+.quick-toggle StIcon,
+.quick-settings StIcon {
+  icon-size: 20px !important;
+  width: 20px !important;
+  height: 20px !important;
+  color: #E8E8ED !important;
+}
+
+.quick-toggle:hover,
+.quick-menu-toggle:hover,
+.quick-settings .icon-button:hover {
+  background-color: rgba(61, 245, 154, 0.14) !important;
+  border-color: rgba(61, 245, 154, 0.35) !important;
+  color: #3DF59A !important;
+}
+
+.quick-toggle:checked,
+.quick-toggle:checked:hover,
+.quick-menu-toggle:checked {
+  background-color: rgba(61, 245, 154, 0.22) !important;
+  border-color: #3DF59A !important;
+  color: #3DF59A !important;
+}
+
+.quick-toggle:checked StIcon,
+.quick-toggle:checked .quick-toggle-icon {
+  color: #3DF59A !important;
+}
+
+/* Grid: equal columns, even gaps (GNOME quick-settings grid) */
+.quick-settings-grid {
+  spacing-rows: 10px !important;
+  spacing-columns: 10px !important;
+}
+
+.quick-toggle-label,
+.quick-toggle .quick-toggle-title,
+.quick-settings StLabel {
+  font-family: "Cantarell", "DejaVu Sans", "Noto Sans CJK SC", sans-serif !important;
+  font-size: 11pt !important;
+  font-weight: 600 !important;
+  color: #F5F5F7 !important;
+}
+
+.quick-slider,
+.quick-settings-slider,
+.quick-settings .slider {
+  min-height: 2.4em !important;
+  padding: 6px 10px !important;
+  border-radius: 12px !important;
+  background-color: rgba(20, 20, 22, 0.92) !important;
+}
+
+.quick-toggle-menu {
+  border-radius: 14px !important;
+  background-color: #24272C !important;
+  border: 1px solid rgba(161, 161, 166, 0.28) !important;
+  padding: 8px !important;
+}
+
+/* Power / session buttons row under quick toggles */
+.quick-settings .button,
+.quick-toggle-menu .button {
+  border-radius: 12px !important;
+  min-height: 2.6em !important;
+  padding: 8px 14px !important;
+  background-color: rgba(20, 20, 22, 0.92) !important;
+  color: #F5F5F7 !important;
+  border: 1px solid rgba(161, 161, 166, 0.2) !important;
+}
+
+.quick-settings .button:hover {
+  background-color: rgba(61, 245, 154, 0.16) !important;
+  color: #3DF59A !important;
+  border-color: #3DF59A !important;
+}
+
+/* System status area icons in panel — same visual weight */
+#panel .panel-button .system-status-icon,
+#panel .panel-status-indicators-box StIcon,
+#panel .panel-button StIcon {
+  icon-size: 16px !important;
+  padding: 0 !important;
+  margin: 0 2px !important;
+}
+
+#panel .panel-status-indicators-box {
+  spacing: 6px !important;
+}

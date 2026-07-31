@@ -268,6 +268,15 @@ else
   echo "  WARN missing install-gdm-theme-agentos.sh" >&2
 fi
 
+# ── 3f) Session shell gresource — quick settings polish / panel ─
+if [ -f "$SRC/scripts/install-shell-theme-agentos.sh" ]; then
+  export ROOTFS="${ROOTFS:-}"
+  bash "$SRC/scripts/install-shell-theme-agentos.sh" || \
+    echo "  WARN install-shell-theme-agentos failed (quick toggles may stay stock)" >&2
+else
+  echo "  WARN missing install-shell-theme-agentos.sh" >&2
+fi
+
 # ── 4) gschema overrides (source) ─────────────────────────────────────
 mkdir -p "$(R /usr/share/glib-2.0/schemas)"
 install -m 644 "$SRC/schemas/90_agentos-desktop.gschema.override" \
