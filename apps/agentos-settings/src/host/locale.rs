@@ -304,8 +304,21 @@ pub fn write_user_locale_env(locale: &str) -> Result<(), HostError> {
         .map_err(|e| HostError::new(format!("无法创建 environment.d：{e}")))?;
     let body = user_locale_env_body(locale);
     let path = dir.join("00-agentos-locale.conf");
-    std::fs::write(&path, body)
+    std::fs::write(&path, &body)
         .map_err(|e| HostError::new(format!("无法写入用户语言配置：{e}")))?;
+    // If Settings ran elevated, env.d must still be owned by the desktop user
+    // or agentos-desktop-session cannot read it on next login.
+    if let Some(user) = desktop_username() {
+        let _ = run_cmd("chown", &["-R", &format!("{user}:{user}"), &dir.to_string_lossy()]);
+    }
+    // Hard verify body on disk (refuse silent partial write).
+    let read_back = std::fs::read_to_string(&path)
+        .map_err(|e| HostError::new(format!("写入后无法读回 environment.d：{e}")))?;
+    if !read_back.contains(&format!("LANG={locale}")) {
+        return Err(HostError::new(format!(
+            "environment.d 读回不含 LANG={locale}"
+        )));
+    }
     Ok(())
 }
 
@@ -483,6 +496,14 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     }
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let _ = run_cmd("localectl", &arg_refs)?;
+    // Full locale.conf (not LANG-only): a partial write leaves LANGUAGE=zh while
+    // LANG=en and re-login Settings stays Chinese / hybrid top bar.
+    let conf_body = format!(
+        "LANG={locale}\nLANGUAGE={language}\nLC_MESSAGES={locale}\nLC_TIME={locale}\nLC_CTYPE={locale}\nLC_NUMERIC={locale}\nLC_MONETARY={locale}\n"
+    );
+    let _ = std::fs::write("/etc/locale.conf", &conf_body);
+    // Ubuntu also reads /etc/default/locale
+    let _ = std::fs::write("/etc/default/locale", &conf_body);
     // User session projection — hard fail if cannot write (was silently dropped).
     write_user_locale_env(&locale)?;
     // GDM / AccountsService — empty Languages= left top bar / greeter language stuck.
@@ -505,7 +526,7 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
             Ok(st) => {
                 last = st.system_locale.clone();
                 if verify_system_locale(&locale, &st.system_locale).is_ok() {
-                    // Also verify user env file was written correctly.
+                    // Verify user env.d
                     if let Some(home) = desktop_user_home() {
                         let conf = home.join(".config/environment.d/00-agentos-locale.conf");
                         if conf.is_file() {
@@ -516,7 +537,16 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
                                     ));
                                 }
                             }
+                        } else {
+                            return Err(HostError::new(
+                                "用户 environment.d 语言文件不存在",
+                            ));
                         }
+                    }
+                    // Verify AccountsService Language matches (GDM re-login source).
+                    // Accept base match: en_US.UTF-8 ↔ en_US / zh_CN.UTF-8 ↔ zh_CN
+                    if let Err(e) = verify_accounts_language(&locale) {
+                        return Err(e);
                     }
                     return Ok(());
                 }
@@ -527,6 +557,66 @@ pub fn set_system_locale(locale: &str) -> Result<(), HostError> {
     }
     Err(HostError::new(format!(
         "系统语言未变为 {locale}（读回 {last}）— 拒绝宣称成功"
+    )))
+}
+
+/// Accounts Language must match the chosen locale base or re-login stays on the old language.
+fn verify_accounts_language(locale: &str) -> Result<(), HostError> {
+    let Some(user) = desktop_username() else {
+        return Ok(()); // cannot check; write path already tried
+    };
+    if which("busctl").is_none() {
+        return Ok(());
+    }
+    let path_out = run_cmd(
+        "busctl",
+        &[
+            "--system",
+            "call",
+            "org.freedesktop.Accounts",
+            "/org/freedesktop/Accounts",
+            "org.freedesktop.Accounts",
+            "FindUserByName",
+            "s",
+            &user,
+        ],
+    )
+    .unwrap_or_default();
+    let obj = path_out
+        .split_whitespace()
+        .find(|t| t.starts_with("/org/freedesktop/Accounts/User"))
+        .or_else(|| {
+            path_out
+                .split('"')
+                .find(|t| t.starts_with("/org/freedesktop/Accounts/User"))
+        })
+        .map(|s| s.trim_matches('"').to_string());
+    let Some(obj) = obj else {
+        return Err(HostError::new(
+            "AccountsService 用户路径未找到 — 语言切换后登录仍可能用旧语言",
+        ));
+    };
+    let prop = run_cmd(
+        "busctl",
+        &[
+            "--system",
+            "get-property",
+            "org.freedesktop.Accounts",
+            &obj,
+            "org.freedesktop.Accounts.User",
+            "Language",
+        ],
+    )
+    .unwrap_or_default();
+    // e.g. s "en_US" or s "zh_CN.UTF-8"
+    let base = locale.split('.').next().unwrap_or(locale);
+    let prop_l = prop.to_ascii_lowercase();
+    let base_l = base.to_ascii_lowercase();
+    if prop_l.contains(&base_l) || prop_l.contains(&locale.to_ascii_lowercase()) {
+        return Ok(());
+    }
+    Err(HostError::new(format!(
+        "AccountsService Language 未变为 {locale}（读回 {prop}）— 重登会仍用旧语言，拒绝宣称成功"
     )))
 }
 
@@ -554,12 +644,15 @@ pub fn normalize_locale_id(locale: &str) -> String {
 /// `agentos-desktop-session` + environment.d.
 pub fn request_session_relogin_for_locale() {
     // Prefer gnome-session-quit (session-aware). Fall back to loginctl.
+    // Delay long enough for localectl + environment.d + Accounts to flush
+    // before the session dies — premature logout left re-login on old zh.
     if which("gnome-session-quit").is_some() {
-        // Detach: give UI a moment to show the success toast.
         let _ = std::process::Command::new("sh")
             .args([
                 "-c",
-                "sleep 1.2; gnome-session-quit --logout --no-prompt 2>/dev/null \
+                "sleep 2.5; \
+                 sync; \
+                 gnome-session-quit --logout --no-prompt 2>/dev/null \
                  || loginctl terminate-session \"${XDG_SESSION_ID:-}\" 2>/dev/null \
                  || true",
             ])
@@ -574,7 +667,9 @@ pub fn request_session_relogin_for_locale() {
             let _ = std::process::Command::new("sh")
                 .args([
                     "-c",
-                    &format!("sleep 1.2; loginctl terminate-session {sid} 2>/dev/null || true"),
+                    &format!(
+                        "sleep 2.5; sync; loginctl terminate-session {sid} 2>/dev/null || true"
+                    ),
                 ])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -584,7 +679,11 @@ pub fn request_session_relogin_for_locale() {
     }
 }
 
-/// Remove conflicting LANG/LC_* from ~/.pam_environment (legacy force-zh).
+/// Remove conflicting LANG/LC_* from ~/.pam_environment entirely.
+///
+/// pam_env `DEFAULT=` lines **override** environment.d and caused hybrid:
+/// system/session zh while pam forced en (or the reverse). Settings language
+/// switch looked OK then re-login still Chinese. Do not rewrite DEFAULT= — delete.
 fn clear_pam_environment_locale_overrides() {
     let Some(home) = desktop_user_home() else {
         return;
@@ -599,18 +698,31 @@ fn clear_pam_environment_locale_overrides() {
     let mut kept = Vec::new();
     for line in raw.lines() {
         let t = line.trim();
-        let upper = t.to_ascii_uppercase();
-        if upper.starts_with("LANG")
-            || upper.starts_with("LANGUAGE")
+        // Match LANG / LANGUAGE / LC_* even with " DEFAULT=" pam syntax
+        let key = t.split_whitespace().next().unwrap_or("");
+        let upper = key.to_ascii_uppercase();
+        if upper == "LANG"
+            || upper == "LANGUAGE"
+            || upper.starts_with("LC_")
+            || upper.starts_with("LANG=")
+            || upper.starts_with("LANGUAGE=")
             || upper.starts_with("LC_")
         {
+            continue;
+        }
+        // Also drop "LANG DEFAULT=..." form
+        if upper.starts_with("LANG") || upper.starts_with("LANGUAGE") || upper.starts_with("LC_") {
             continue;
         }
         if !t.is_empty() {
             kept.push(line.to_string());
         }
     }
-    let _ = std::fs::write(&path, kept.join("\n") + if kept.is_empty() { "" } else { "\n" });
+    if kept.is_empty() {
+        let _ = std::fs::remove_file(&path);
+    } else {
+        let _ = std::fs::write(&path, kept.join("\n") + "\n");
+    }
 }
 
 fn apply_gsettings_region(locale: &str) {

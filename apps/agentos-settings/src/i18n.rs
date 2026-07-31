@@ -50,6 +50,35 @@ pub fn ui_lang_from_session(system_locale: &str, lang_env: &str, language_env: &
     ui_lang_from_locale_tags(&[language_env, lang_env, system_locale])
 }
 
+#[cfg(test)]
+mod detect_hybrid_tests {
+    use super::*;
+
+    #[test]
+    fn session_language_en_wins_over_system_zh() {
+        // Pure EN session after successful switch
+        assert_eq!(
+            ui_lang_from_session("zh_CN.UTF-8", "en_US.UTF-8", "en"),
+            UiLang::En
+        );
+    }
+
+    #[test]
+    fn session_zh_wins_when_env_intent_is_en() {
+        // Live shell is zh — Settings must not flip EN from stale env.d intent
+        assert_eq!(
+            ui_lang_from_session("zh_CN.UTF-8", "zh_CN.UTF-8", "zh_CN:zh:en"),
+            UiLang::Zh
+        );
+    }
+
+    #[test]
+    fn empty_session_falls_to_system() {
+        assert_eq!(ui_lang_from_session("en_US.UTF-8", "", ""), UiLang::En);
+        assert_eq!(ui_lang_from_session("zh_CN.UTF-8", "", ""), UiLang::Zh);
+    }
+}
+
 pub fn t_nav_group(lang: UiLang, group_key: &str) -> &'static str {
     match (lang, group_key) {
         (UiLang::Zh, "system") => "系统",

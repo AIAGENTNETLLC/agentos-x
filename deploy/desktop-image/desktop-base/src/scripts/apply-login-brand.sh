@@ -72,6 +72,15 @@ mkdir -p "$(R /usr/share/agentos-x/desktop-base/brand)" \
 install -m 644 "$MARK512" "$(R /usr/share/agentos-x/desktop-base/brand/mark-flat-512.png)"
 install -m 644 "$MARK512" "$(R /usr/share/agentos-x/desktop-base/brand/mark-clear-512.png)"
 install -m 644 "$MARK_GREETER" "$(R /usr/share/agentos-x/desktop-base/brand/mark-greeter-256.png)"
+# Full-height stage PNGs: GNOME pins logo-bin to dialog bottom in JS; greeter CSS
+# paints brand from #lockDialogGroup using these (logo baked ABOVE mid user row).
+for stage in mark-greeter-stage-1080.png mark-greeter-stage-1200.png \
+             mark-greeter-stage-1440.png mark-greeter-stage-2160.png \
+             mark-greeter-opaque-160.png; do
+  if [ -f "$SRC/brand/$stage" ]; then
+    install -m 644 "$SRC/brand/$stage" "$(R /usr/share/agentos-x/desktop-base/brand/$stage)"
+  fi
+done
 # smaller variants (transparent only)
 for s in 64 128 256; do
   if [ -f "$SRC/brand/mark-clear-${s}.png" ]; then
@@ -95,7 +104,7 @@ cat >"$(R /etc/dconf/db/gdm.d/90-agentos-greeter)" <<EOF
 color-scheme='prefer-dark'
 gtk-theme='Yaru-dark'
 icon-theme='Yaru'
-font-name='Noto Sans CJK SC 11'
+font-name='Cantarell 11'
 
 # Slightly lifted charcoal so white greeter logo + user list stay readable
 [org/gnome/desktop/background]

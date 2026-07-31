@@ -1,20 +1,29 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * AgentOS X · GDM greeter stylesheet source
- * Accent #3DF59A · canvas #0C0B0A · panels #24272C
- * Logo: transparent mark only (see apply-login-brand.sh)
+ * AgentOS X · GDM greeter stylesheet
+ *
+ * GNOME 46 loginDialog.js hard-codes logo-bin to dialog BOTTOM
+ * (_getLogoBinAllocation: y1 = dialogBox.y2 - natHeight). CSS cannot move it.
+ * Product DoD: mint mark ABOVE user list, no plate/dirty fringe.
+ * Solution: hide logo-bin; paint premultiplied stage PNG on #lockDialogGroup
+ * (logo baked high in a full-height transparent canvas).
+ * Verify only with greeter-hold live scrot — never mean/mint counters alone.
  */
 
 #lockDialogGroup {
-  background-color: #0C0B0A;
-  background-image: none;
+  background-color: #141416 !important;
+  background-image: url("file:///usr/share/agentos-x/desktop-base/brand/mark-greeter-stage-1440.png") !important;
+  background-size: 200px 1440px !important;
+  background-position: center center !important;
+  background-repeat: no-repeat !important;
 }
 
 .login-dialog {
-  background-color: transparent;
+  background-color: transparent !important;
+  spacing: 18px !important;
 }
 
 .login-dialog-user-list-view {
-  background-color: transparent;
+  background-color: transparent !important;
 }
 
 .login-dialog-button {
@@ -45,24 +54,58 @@
   caret-color: #3DF59A;
 }
 
-/* Brand logo: full-opacity mint knot, no drop-shadow / no charcoal plate / no AA fringe plate */
+/* Collapse JS-pinned bottom logo-bin — brand is stage PNG only */
+.login-dialog-logo-bin,
+.login-dialog .login-dialog-logo-bin {
+  margin: 0 !important;
+  padding: 0 !important;
+  min-height: 0 !important;
+  height: 0 !important;
+  width: 0 !important;
+  opacity: 0 !important;
+  background: none !important;
+  border: none !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+}
+
+.login-dialog-logo-bin StIcon,
 .login-dialog-logo,
 #loginDialogLogo,
-.logo,
-.login-dialog .logo,
-StWidget.logo {
-  box-shadow: none !important;
-  text-shadow: none !important;
-  -st-shadow: none !important;
-  background-color: transparent !important;
-  background-image: none !important;
-  border: none !important;
-  border-image: none !important;
-  filter: none !important;
-  opacity: 1 !important;
-  padding: 0 !important;
-  margin: 8px auto 12px auto !important;
-  width: 96px !important;
-  height: 96px !important;
+.login-dialog StIcon.logo,
+.login-dialog .login-dialog-logo-bin StIcon,
+.login-dialog StIcon.icon-dropshadow,
+.login-dialog-logo-bin StIcon.icon-dropshadow {
+  opacity: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  icon-size: 0 !important;
   icon-shadow: none !important;
+  box-shadow: none !important;
+  -st-shadow: none !important;
+  background: none !important;
+}
+
+.login-dialog-banner,
+.login-dialog-banner-label {
+  color: #F5F5F7 !important;
+  font-weight: 600 !important;
+  text-shadow: none !important;
+}
+
+.login-dialog-clock,
+.unlock-dialog-clock,
+#panel .clock-display,
+#panel .clock,
+#panel .panel-button.clock-display,
+#panel .panel-button .clock-display,
+#panel .clock-display StLabel,
+#panel .clock StLabel,
+#panel .panel-button.clock-display StLabel {
+  font-family: "DejaVu Sans Mono", "Cantarell", "DejaVu Sans", sans-serif !important;
+  font-feature-settings: "tnum" 1, "liga" 0 !important;
+  letter-spacing: 0 !important;
+  font-variant-numeric: tabular-nums !important;
+  font-weight: 600 !important;
+  text-shadow: none !important;
 }

@@ -90,9 +90,10 @@ fi
 # ── 外观（主题/壁纸/颜色）：仅首次 ──
 if [ ! -f "$APPEARANCE_STAMP" ] || [ "$FORCE_APPEARANCE" = "1" ]; then
   gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' || true
-  gsettings set org.gnome.desktop.interface font-name 'Noto Sans CJK SC 11' || true
+  # Latin-first UI fonts (CJK primary widens panel clock "07 : 09")
+  gsettings set org.gnome.desktop.interface font-name 'Cantarell 11' || true
   gsettings set org.gnome.desktop.interface document-font-name 'Noto Sans CJK SC 11' || true
-  gsettings set org.gnome.desktop.interface monospace-font-name 'Noto Sans Mono CJK SC 11' || true
+  gsettings set org.gnome.desktop.interface monospace-font-name 'DejaVu Sans Mono 11' || true
   gsettings set org.gnome.desktop.interface gtk-theme 'Yaru-dark' || true
   gsettings set org.gnome.desktop.interface icon-theme 'Yaru' || true
   gsettings set org.gnome.desktop.interface clock-show-seconds false || true

@@ -1,15 +1,17 @@
 #!/bin/sh
 # AgentOS X session launcher — forces pure locale chain for gnome-shell.
 #
-# GDM/AccountsService injects LANGUAGE=zh_CN:en_US:en for zh accounts (Ubuntu
-# fallback list). That mid-chain en_US makes the top bar show hybrid
-# "7月31日 Friday" and confuses Settings i18n. Settings writes the product
-# truth to ~/.config/environment.d/00-agentos-locale.conf + localectl; this
-# wrapper applies that truth *before* gnome-session starts the shell.
+# Product truth order (later wins):
+#   1) system /etc/locale.conf + /etc/default/locale
+#   2) user ~/.config/environment.d/00-agentos-locale.conf  (Settings writes this)
+#   3) normalize LANGUAGE chain (never leave hybrid zh_CN:en_US:en)
+#
+# GDM/AccountsService alone is NOT enough: if Accounts=zh while environment.d=en
+# (or the reverse), re-login Settings and top bar disagree. This wrapper always
+# re-applies environment.d for the desktop user before gnome-session starts.
 set -eu
 
 load_kv_file() {
-  # $1 = path of KEY=value lines (no export required in file)
   f="$1"
   [ -f "$f" ] || return 0
   # shellcheck disable=SC2163
@@ -19,7 +21,6 @@ load_kv_file() {
       *=*)
         key=${line%%=*}
         val=${line#*=}
-        # only locale-ish keys
         case "$key" in
           LANG|LANGUAGE|LC_*) export "$key=$val" ;;
         esac
@@ -32,14 +33,14 @@ load_kv_file() {
 load_kv_file /etc/locale.conf
 load_kv_file /etc/default/locale
 
-# 2) user product projection (Settings language switch writes this)
+# 2) user product projection — try HOME then appliance user (GDM may leave HOME empty briefly)
 if [ -n "${HOME:-}" ]; then
   load_kv_file "$HOME/.config/environment.d/00-agentos-locale.conf"
 fi
+# Always also try agentx (AgentOS Desktop appliance default)
+load_kv_file /home/agentx/.config/environment.d/00-agentos-locale.conf
 
 # 3) Normalize LANGUAGE chain (product pure)
-#    zh: never leave en_US in the middle (GDM default)
-#    en: keep simple en
 case "${LANG:-}" in
   zh_CN*|zh_SG*|zh_Hans*)
     export LANG=zh_CN.UTF-8
@@ -53,9 +54,11 @@ case "${LANG:-}" in
   zh_TW*|zh_HK*|zh_Hant*)
     export LANG="${LANG%%.*}.UTF-8"
     export LANGUAGE=zh_TW:zh:en
+    export LC_MESSAGES="${LANG}"
+    export LC_CTYPE="${LANG}"
+    export LC_TIME="${LANG}"
     ;;
   en_US*|en_GB*|en_AU*|en_CA*|en.*)
-    # Prefer full en_US.UTF-8 when already set; otherwise default US
     case "${LANG}" in
       en_*.UTF-8|en_*.utf8) : ;;
       *) export LANG=en_US.UTF-8 ;;
@@ -68,12 +71,11 @@ case "${LANG:-}" in
     export LC_MONETARY="${LANG}"
     ;;
   *)
-    # If LANG empty, fall back to conf defaults already loaded
     :
     ;;
 esac
 
-# Also sanitize if GDM already set a hybrid LANGUAGE despite LANG=zh
+# Kill hybrid LANGUAGE mid-chains that GDM injects (zh_CN:en_US:en → Fri/中文 mix)
 case "${LANGUAGE:-}" in
   *en_US*)
     case "${LANG:-}" in
@@ -89,6 +91,11 @@ case "${LANGUAGE:-}" in
     esac
     ;;
 esac
+
+# Debug breadcrumb (session start — not a secret)
+{
+  echo "agentos-desktop-session LANG=${LANG:-} LANGUAGE=${LANGUAGE:-} LC_TIME=${LC_TIME:-} HOME=${HOME:-}"
+} >>/tmp/agentos-session-locale.log 2>/dev/null || true
 
 export GNOME_SHELL_SESSION_MODE="${GNOME_SHELL_SESSION_MODE:-agentos}"
 exec /usr/bin/gnome-session --session=agentos-x "$@"

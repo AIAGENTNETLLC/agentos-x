@@ -150,6 +150,22 @@ pub fn is_wifi_type(dtype: &str) -> bool {
     t == "wifi" || t == "802-11-wireless"
 }
 
+/// Product device list: hide loopback / p2p noise that crowded out nearby Wi‑Fi.
+pub fn is_product_network_device(d: &NetDevice) -> bool {
+    let name = d.name.to_ascii_lowercase();
+    let dtype = d.dtype.to_ascii_lowercase();
+    if name == "lo" || name.starts_with("lo:") {
+        return false;
+    }
+    if name.starts_with("p2p-") || dtype.contains("p2p") {
+        return false;
+    }
+    if dtype.contains("loopback") {
+        return false;
+    }
+    true
+}
+
 /// NM soft-kill when radio is off (typical `unavailable`, not hardware dead).
 pub fn is_wifi_radio_unusable_state(state: &str) -> bool {
     state.to_ascii_lowercase().contains("unavailable")
@@ -640,5 +656,20 @@ Hidden\\:SSID:10:WEP:
         assert_eq!(aps[1].signal, "40");
         assert!(!aps[1].in_use);
         assert_eq!(aps[2].ssid, "Hidden:SSID");
+    }
+
+    #[test]
+    fn product_devices_hide_lo_and_p2p() {
+        let raw = "\
+wlan0:wifi:disconnected:
+eth0:ethernet:connected:Wired
+lo:loopback:unmanaged:
+p2p-dev-wlan0:wifi-p2p:disconnected:
+";
+        let d = parse_nmcli_device_status(raw);
+        let vis: Vec<_> = d.iter().filter(|x| is_product_network_device(x)).collect();
+        assert_eq!(vis.len(), 2);
+        assert_eq!(vis[0].name, "wlan0");
+        assert_eq!(vis[1].name, "eth0");
     }
 }

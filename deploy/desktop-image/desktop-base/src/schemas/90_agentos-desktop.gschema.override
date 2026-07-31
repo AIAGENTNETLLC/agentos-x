@@ -9,9 +9,11 @@ gtk-theme='Yaru-dark'
 # Yaru inherits hicolor — product agentos-* must be planted in hicolor AND mirrored
 # into Yaru (icon-kit + install-final-dock). Bare hicolor breaks stock panel icons.
 icon-theme='Yaru'
-font-name='Noto Sans CJK SC 11'
+# Latin-first UI font: CJK-primary Noto Sans CJK SC widens Latin panel clock
+# to "07 : 09" (CJK metrics). CJK glyphs still fall back via fontconfig.
+font-name='Cantarell 11'
 document-font-name='Noto Sans CJK SC 11'
-monospace-font-name='Noto Sans Mono CJK SC 11'
+monospace-font-name='DejaVu Sans Mono 11'
 clock-show-weekday=true
 clock-show-date=true
 clock-format='24h'
@@ -19,7 +21,7 @@ enable-hot-corners=false
 
 [org.gnome.desktop.wm.preferences]
 button-layout='close,minimize,maximize:'
-titlebar-font='Noto Sans CJK SC Bold 11'
+titlebar-font='Cantarell Bold 11'
 
 [org.gnome.desktop.background]
 picture-options='none'

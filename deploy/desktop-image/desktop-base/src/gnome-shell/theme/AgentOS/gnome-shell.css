@@ -7,8 +7,9 @@
  */
 
 /* === AgentOS design tokens === */
+/* Latin-first: CJK-first stage fonts make panel clock "06 : 40" (wide colon metrics). */
 stage {
-  font-family: "Noto Sans CJK SC", "Noto Sans", sans-serif;
+  font-family: "Cantarell", "DejaVu Sans", "Noto Sans", "Noto Sans CJK SC", sans-serif;
   font-size: 11pt;
   color: #F5F5F7;
 }
@@ -16,10 +17,12 @@ stage {
 /* Panel / top bar — AgentOS field #24272C, not Ubuntu purple/orange */
 #panel {
   background-color: rgba(36, 39, 44, 0.94);
+  font-family: "Cantarell", "DejaVu Sans", "Noto Sans", "Noto Sans CJK SC", sans-serif;
   font-weight: 600;
   height: 2.0em;
   color: #E8E8ED;
   border-bottom: 1px solid rgba(61, 245, 154, 0.12);
+  letter-spacing: 0;
 }
 
 #panel:overview,
@@ -31,6 +34,46 @@ stage {
 #panel .panel-button {
   color: #E8E8ED;
   -natural-hpadding: 10px;
+}
+
+/* Top-right clock: monospace Latin only so "04:22" stays tight (CJK metrics
+ * and missing Inter made it look like "04 ： 22" / unreadable). */
+#panel .clock-display,
+#panel .clock,
+#panel #panelClock,
+#panel .panel-button.clock-display,
+#panel .panel-button .clock-display,
+#panel .panel-button.clock-display StWidget,
+#panel .panel-button.clock-display StBoxLayout,
+#panel .clock-display StLabel,
+#panel .clock StLabel,
+#panel .panel-button.clock-display StLabel,
+#panel .panel-button .clock-display StLabel,
+/* GNOME 46: clock labels nest under generic panel-button; widen match */
+#panel .panel-button.clock-display *,
+#panel .clock-display *,
+#panel .panel-button.clock-display .clock,
+#panel .panel-button.clock-display .clock * {
+  font-family: "DejaVu Sans Mono", "Cantarell", "DejaVu Sans", monospace !important;
+  font-feature-settings: "tnum" 1, "liga" 0, "kern" 0 !important;
+  letter-spacing: 0 !important;
+  letter-spacing: 0px !important;
+  font-kerning: none !important;
+  font-variant-numeric: tabular-nums !important;
+  font-weight: 600 !important;
+  text-shadow: none !important;
+}
+
+/* GNOME 46 clock is StBoxLayout; spacing property (not letter-spacing) separates segments */
+#panel .panel-button.clock-display,
+#panel .panel-button.clock-display .clock,
+#panel .panel-button.clock-display StBoxLayout {
+  spacing: 0 !important;
+}
+
+/* Panel clock: kill CJK stage font inheritance that widens ":" into " : " */
+#panel .panel-button {
+  letter-spacing: 0 !important;
 }
 
 #panel .panel-button:hover {
@@ -95,4 +138,26 @@ stage {
   height: 0;
   padding: 0;
   margin: 0;
+}
+
+
+/* AGENTOS_CLOCK_TIGHT v3 — kill gresource .clock padding/spacing */
+.clock-display-box {
+  spacing: 0 !important;
+}
+.clock-display-box .clock,
+#panel .panel-button.clock-display .clock,
+#panel .panel-button.clock-display .clock StLabel,
+#panel .clock-display .clock {
+  padding-left: 0.35em !important;
+  padding-right: 0.35em !important;
+  letter-spacing: 0 !important;
+  font-family: "DejaVu Sans Mono", "Cantarell", monospace !important;
+  font-feature-settings: "tnum" 1, "liga" 0, "kern" 0 !important;
+  font-weight: 600 !important;
+}
+#panel .panel-button.clock-display {
+  spacing: 0 !important;
+  font-family: "DejaVu Sans Mono", "Cantarell", monospace !important;
+  letter-spacing: 0 !important;
 }

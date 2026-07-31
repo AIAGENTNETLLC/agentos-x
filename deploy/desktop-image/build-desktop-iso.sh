@@ -1848,9 +1848,9 @@ color-shading-type='solid'
 
 [org/gnome/desktop/interface]
 color-scheme='prefer-dark'
-font-name='Noto Sans CJK SC 11'
-document-font-name='Noto Sans CJK SC 11'
-monospace-font-name='Noto Sans Mono CJK SC 11'
+font-name='Cantarell 11'
+document-font-name='Cantarell 11'
+monospace-font-name='DejaVu Sans Mono 11'
 gtk-theme='Yaru-dark'
 icon-theme='Yaru'
 EOF

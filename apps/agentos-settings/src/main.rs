@@ -17,12 +17,12 @@ mod theme;
 use eframe::egui;
 use host::{
     connection_down, connection_up, curated_locales, curated_timezones, cycle_next_mode,
-    device_display_state, layout_display_name, list_system_locales, locale_display_name,
-    locale_session_note, probe_appearance, probe_bluetooth, probe_datetime, probe_display,
-    probe_input_method, probe_keyboard, probe_locale, probe_network, probe_pointer, probe_power,
-    probe_sound, probe_users, probe_wifi_list, request_password_change, scheme_to_chrome_mode,
-    set_bluetooth_powered, set_color_scheme, set_current_input_source, set_display_mode,
-    set_keyboard_delay, set_keyboard_repeat_interval, set_muted, set_natural_scroll,
+    device_display_state, is_product_network_device, layout_display_name, list_system_locales,
+    locale_display_name, locale_session_note, probe_appearance, probe_bluetooth, probe_datetime,
+    probe_display, probe_input_method, probe_keyboard, probe_locale, probe_network, probe_pointer,
+    probe_power, probe_sound, probe_users, probe_wifi_list, request_password_change,
+    scheme_to_chrome_mode, set_bluetooth_powered, set_color_scheme, set_current_input_source,
+    set_display_mode, set_keyboard_delay, set_keyboard_repeat_interval, set_muted, set_natural_scroll,
     request_session_relogin_for_locale, set_networking_enabled, set_ntp, set_pointer_speed,
     set_system_locale, set_tap_to_click,
     set_timezone, set_volume_pct, set_wifi_enabled, set_x11_layout, suspend_system,
@@ -72,25 +72,31 @@ fn read_user_environment_d_lang() -> (String, String) {
 }
 
 fn detect_ui_lang() -> UiLang {
-    // Precedence for *running* Settings chrome (must match the desktop the user sees):
-    // 1) process LANGUAGE / LANG (gnome-session inheritance)
-    // 2) environment.d product projection (next-login intent, only if process empty)
-    // 3) localectl system locale
-    // Preferring environment.d over process caused hybrid: Settings EN while top bar ZH.
-    let (sys, process_lang) = match probe_locale() {
-        Ok(st) => (st.system_locale, st.lang_env),
-        Err(_) => (String::new(), std::env::var("LANG").unwrap_or_default()),
+    // Running Settings chrome MUST match the desktop the user sees.
+    //
+    // Strict order (hybrid killer):
+    //   1) process LANGUAGE / LANG — what gnome-session actually gave this process
+    //   2) system localectl — product truth on disk
+    //   3) environment.d — next-login intent only when process+system are empty
+    //
+    // Never prefer environment.d while system is zh_CN and shell is zh: that
+    // produced EN Settings on a Chinese top bar (skeptic hybrid).
+    let process_language = std::env::var("LANGUAGE").unwrap_or_default();
+    let process_lang = std::env::var("LANG").unwrap_or_default();
+    let sys = match probe_locale() {
+        Ok(st) => st.system_locale,
+        Err(_) => String::new(),
     };
-    let mut language = std::env::var("LANGUAGE").unwrap_or_default();
-    let mut session_lang = process_lang;
     let (ed_lang, ed_language) = read_user_environment_d_lang();
-    if language.is_empty() && !ed_language.is_empty() {
-        language = ed_language;
+
+    if !process_language.is_empty() || !process_lang.is_empty() {
+        return ui_lang_from_session(&sys, &process_lang, &process_language);
     }
-    if session_lang.is_empty() && !ed_lang.is_empty() {
-        session_lang = ed_lang;
+    if !sys.is_empty() {
+        // No process env: follow system product truth, not a stale env.d intent.
+        return ui_lang_from_session(&sys, &sys, "");
     }
-    ui_lang_from_session(&sys, &session_lang, &language)
+    ui_lang_from_session(&sys, &ed_lang, &ed_language)
 }
 
 fn main() -> eframe::Result<()> {
@@ -1112,11 +1118,13 @@ impl SettingsApp {
                         });
                     }
                 });
+                // Nearby Wi‑Fi first (product): must be above fold — lo/p2p device
+                // rows previously pushed this section out of a 720p window.
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(theme::section_title(t(L, "net_devices")));
+                        ui.label(theme::section_title(t(L, "nearby_wifi")));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if theme::secondary_button(ui, t(L, "scan_wifi")).clicked() {
                                 match wifi_rescan() {
@@ -1134,8 +1142,100 @@ impl SettingsApp {
                             }
                         });
                     });
+                    ui.add_space(8.0);
+                    match &self.panels.wifi_list {
+                        None => {
+                            ui.label(theme::muted(t(L, "wifi_reading")));
+                        }
+                        Some(Err(e)) => {
+                            let prefix = if L == UiLang::En {
+                                "Wi‑Fi list unavailable"
+                            } else {
+                                "无线列表不可用"
+                            };
+                            ui.label(theme::dim(format!("{prefix} · {e}")));
+                        }
+                        Some(Ok(aps)) if aps.is_empty() => {
+                            ui.label(theme::muted(t(L, "wifi_empty")));
+                        }
+                        Some(Ok(aps)) => {
+                            for ap in aps.iter().take(10) {
+                                let title = if ap.ssid.is_empty() {
+                                    "(隐藏 SSID)"
+                                } else {
+                                    ap.ssid.as_str()
+                                };
+                                let sub = if L == UiLang::En {
+                                    format!(
+                                        "Signal {} · {}",
+                                        if ap.signal.is_empty() {
+                                            "?"
+                                        } else {
+                                            ap.signal.as_str()
+                                        },
+                                        if ap.security.is_empty() {
+                                            "Open/unknown"
+                                        } else {
+                                            ap.security.as_str()
+                                        }
+                                    )
+                                } else {
+                                    format!(
+                                        "信号 {} · {}",
+                                        if ap.signal.is_empty() {
+                                            "?"
+                                        } else {
+                                            ap.signal.as_str()
+                                        },
+                                        if ap.security.is_empty() {
+                                            "开放/未知"
+                                        } else {
+                                            ap.security.as_str()
+                                        }
+                                    )
+                                };
+                                theme::card_elevated().show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(title)
+                                                .color(theme::text())
+                                                .size(14.0)
+                                                .strong(),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ap.in_use {
+                                                    theme::status_pill(ui, t(L, "in_use"), true);
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.label(theme::muted(sub));
+                                });
+                                ui.add_space(6.0);
+                            }
+                        }
+                    }
+                });
+                ui.add_space(14.0);
+                theme::card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(theme::section_title(t(L, "net_devices")));
                     ui.add_space(10.0);
-                    for d in &st.devices {
+                    let devices: Vec<_> = st
+                        .devices
+                        .iter()
+                        .filter(|d| is_product_network_device(d))
+                        .collect();
+                    if devices.is_empty() {
+                        ui.label(theme::muted(if L == UiLang::En {
+                            "No network devices"
+                        } else {
+                            "无网络设备"
+                        }));
+                    }
+                    for d in devices {
                         let shown_raw = device_display_state(st.wifi_enabled, d);
                         let shown = if L == UiLang::En {
                             match shown_raw.as_str() {
@@ -1247,88 +1347,6 @@ impl SettingsApp {
                                 },
                             );
                             ui.add_space(6.0);
-                        }
-                    }
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(theme::section_title(t(L, "nearby_wifi")));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::secondary_button(ui, t(L, "rescan")).clicked() {
-                                match wifi_rescan() {
-                                    Ok(()) => {
-                                        self.panels.wifi_list =
-                                            Some(probe_wifi_list().map_err(|e| e.message));
-                                        self.apply_msg(Ok(t(L, "wifi_scan_ok").into()));
-                                    }
-                                    Err(e) => {
-                                        self.panels.wifi_list =
-                                            Some(probe_wifi_list().map_err(|err| err.message));
-                                        self.apply_msg(Err(e.message));
-                                    }
-                                }
-                            }
-                        });
-                    });
-                    ui.add_space(8.0);
-                    match &self.panels.wifi_list {
-                        None => {
-                            ui.label(theme::muted(t(L, "wifi_reading")));
-                        }
-                        Some(Err(e)) => {
-                            let prefix = if L == UiLang::En {
-                                "Wi‑Fi list unavailable"
-                            } else {
-                                "无线列表不可用"
-                            };
-                            ui.label(theme::dim(format!("{prefix} · {e}")));
-                        }
-                        Some(Ok(aps)) if aps.is_empty() => {
-                            ui.label(theme::muted(t(L, "wifi_empty")));
-                        }
-                        Some(Ok(aps)) => {
-                            for ap in aps.iter().take(10) {
-                                let title = if ap.ssid.is_empty() {
-                                    "(隐藏 SSID)"
-                                } else {
-                                    ap.ssid.as_str()
-                                };
-                                let sub = format!(
-                                    "信号 {} · {}",
-                                    if ap.signal.is_empty() {
-                                        "?"
-                                    } else {
-                                        ap.signal.as_str()
-                                    },
-                                    if ap.security.is_empty() {
-                                        "开放/未知"
-                                    } else {
-                                        ap.security.as_str()
-                                    }
-                                );
-                                theme::card_elevated().show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            egui::RichText::new(title)
-                                                .color(theme::text())
-                                                .size(14.0)
-                                                .strong(),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ap.in_use {
-                                                    theme::status_pill(ui, t(L, "in_use"), true);
-                                                }
-                                            },
-                                        );
-                                    });
-                                    ui.label(theme::muted(sub));
-                                });
-                                ui.add_space(6.0);
-                            }
                         }
                     }
                 });
@@ -1933,7 +1951,10 @@ impl SettingsApp {
                                 match set_system_locale(&loc) {
                                     Ok(()) => {
                                         // Settings chrome follows immediately; top bar needs new session.
-                                        self.ui_lang = ui_lang_from_session(&loc, &loc, "");
+                                        let lang_chain =
+                                            host::language_env_for_locale(&loc);
+                                        self.ui_lang =
+                                            ui_lang_from_session(&loc, &loc, &lang_chain);
                                         self.apply_msg(Ok(t(
                                             self.ui_lang,
                                             "lang_applied_reopen",
@@ -1998,7 +2019,9 @@ impl SettingsApp {
                             let loc = self.panels.locale_input.trim().to_string();
                             match set_system_locale(&loc) {
                                 Ok(()) => {
-                                    self.ui_lang = ui_lang_from_session(&loc, &loc, "");
+                                    let lang_chain = host::language_env_for_locale(&loc);
+                                    self.ui_lang =
+                                        ui_lang_from_session(&loc, &loc, &lang_chain);
                                     self.apply_msg(Ok(t(self.ui_lang, "lang_applied_reopen")
                                         .to_string()));
                                     request_session_relogin_for_locale();

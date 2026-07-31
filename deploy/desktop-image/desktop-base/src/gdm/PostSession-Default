@@ -1,0 +1,63 @@
+#!/bin/sh
+# AgentOS X · GDM PostSession hook (SOURCE)
+# Installed as /etc/gdm3/PostSession/Default
+#
+# After user session ends (language soft re-login / gnome-session-quit):
+# 1) Re-seed greeter monitors (HDMI-1 / HDMI-A-1 alias, live DRM).
+# 2) Clear leftover agentx graphical sessions (seat "online" without shell
+#    blocks the next AutomaticLogin — Yu 2026-07-30).
+# 3) One deferred gdm stop/start so AutomaticLogin re-fires.
+#    Product path (one restart per soft logout), not a thrash loop.
+# Disable: AGENTOS_SOFT_RELOGIN=0
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LOG=/var/log/agentos-postsession.log
+echo "$(date -Is) PostSession start user=${USER:-?} display=${DISPLAY:-?}" >>"$LOG" 2>/dev/null || true
+
+if [ -x /usr/lib/agentos-x/gdm-greeter-display-seed ]; then
+  /usr/lib/agentos-x/gdm-greeter-display-seed >>"$LOG" 2>&1 || true
+fi
+
+if [ "${AGENTOS_SOFT_RELOGIN:-1}" = "1" ]; then
+  FLAG=/run/agentos-soft-relogin.pending
+  if [ ! -f "$FLAG" ]; then
+    touch "$FLAG" 2>/dev/null || true
+    echo "$(date -Is) scheduling soft re-login" >>"$LOG" 2>/dev/null || true
+    /bin/sh -c '
+      LOG=/var/log/agentos-postsession.log
+      sleep 2
+      # Drop incomplete agentx graphical sessions that block next AutomaticLogin.
+      for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk "\$3==\"agentx\"{print \$1}"); do
+        typ=$(loginctl show-session "$s" -p Type --value 2>/dev/null || true)
+        case "$typ" in
+          x11|wayland|mir)
+            echo "$(date -Is) terminate agentx session $s type=$typ" >>"$LOG"
+            loginctl terminate-session "$s" 2>>"$LOG" || true
+            ;;
+        esac
+      done
+      # Best-effort: stop lingering shell/session helpers (not agentx-api).
+      pkill -u agentx -x gnome-shell 2>/dev/null || true
+      pkill -u agentx -x gnome-session-binary 2>/dev/null || true
+      pkill -u agentx -x gsd-xsettings 2>/dev/null || true
+      sleep 1
+      if [ -x /usr/lib/agentos-x/gdm-greeter-display-seed ]; then
+        /usr/lib/agentos-x/gdm-greeter-display-seed --force >>"$LOG" 2>&1 || true
+      fi
+      # stop+start cleaner than restart when greeter is wedged on dma_fence
+      /bin/systemctl stop gdm3 >>"$LOG" 2>&1 || true
+      sleep 1
+      pkill -KILL -u gdm 2>/dev/null || true
+      pkill -x Xorg 2>/dev/null || true
+      sleep 1
+      /bin/systemctl start gdm3 >>"$LOG" 2>&1 || true
+      rm -f /run/agentos-soft-relogin.pending
+      echo "$(date -Is) soft re-login gdm cycle done" >>"$LOG" 2>/dev/null || true
+    ' >/dev/null 2>&1 &
+  else
+    echo "$(date -Is) soft re-login already pending" >>"$LOG" 2>/dev/null || true
+  fi
+fi
+
+echo "$(date -Is) PostSession exit" >>"$LOG" 2>/dev/null || true
+exit 0

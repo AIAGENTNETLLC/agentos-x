@@ -97,12 +97,17 @@ fi
 if [ -f "$SRC/gdm/Init-Default" ]; then
   install -m 755 "$SRC/gdm/Init-Default" "$(R /etc/gdm3/Init/Default)"
   echo "  OK /etc/gdm3/Init/Default (xrandr --auto + seed)"
-
+fi
+# PostSession: re-seed greeter monitors after soft logout (X -noreset skips Init)
+if [ -f "$SRC/gdm/PostSession-Default" ]; then
+  mkdir -p "$(R /etc/gdm3/PostSession)"
+  install -m 755 "$SRC/gdm/PostSession-Default" "$(R /etc/gdm3/PostSession/Default)"
+  echo "  OK /etc/gdm3/PostSession/Default (connector-match reseed)"
+fi
 # ── greeter GPU probe stub (black login / logo never paints) ──
 if [ -f "$SRC/scripts/install-greeter-accel-stub.sh" ]; then
   ROOTFS="${ROOTFS:-}" bash "$SRC/scripts/install-greeter-accel-stub.sh"
   echo "  OK greeter check-accelerated hang-safe stub"
-fi
 fi
 # gdm.service drop-in: seed greeter monitors before every greeter start
 if [ -f "$SRC/systemd/gdm-10-agentos-display-seed.conf" ]; then
@@ -111,6 +116,19 @@ if [ -f "$SRC/systemd/gdm-10-agentos-display-seed.conf" ]; then
   echo "  OK gdm.service.d/10-agentos-display-seed.conf"
 fi
 # Note: full greeter CSS in gresource requires gdm rebuild; dconf greeter + CSS archive are source truth for next gresource step
+# greeter software-GL env (nouveau black greeter / dma_fence)
+if [ -f "$SRC/gdm/gdm-environment.d-00-agentos-soft-gl.conf" ]; then
+  mkdir -p "$(R /var/lib/gdm3/.config/environment.d)" "$(R /etc/gdm3)"
+  install -m 644 "$SRC/gdm/gdm-environment.d-00-agentos-soft-gl.conf"     "$(R /var/lib/gdm3/.config/environment.d/00-agentos-soft-gl.conf)"
+  chown -R gdm:gdm "$(R /var/lib/gdm3/.config)" 2>/dev/null || true
+  echo "  OK gdm environment.d soft-GL (greeter llvmpipe)"
+fi
+# Xorg modesetting stability (nouveau greeter dma_fence / black login)
+if [ -f "$SRC/xorg.conf.d/20-agentos-modesetting-stable.conf" ]; then
+  mkdir -p "$(R /etc/X11/xorg.conf.d)"
+  install -m 644 "$SRC/xorg.conf.d/20-agentos-modesetting-stable.conf"     "$(R /etc/X11/xorg.conf.d/20-agentos-modesetting-stable.conf)"
+  echo "  OK xorg modesetting AccelMethod none (greeter paint)"
+fi
 echo "  OK gdm source overlays (greeter display seed + Xorg greeter policy)"
 
 # ── 3) Session source ────────────────────────────────────────────────
@@ -230,6 +248,24 @@ if [ -f "$_POLKIT_SRC/50-agentos-locale.rules" ]; then
   echo "  OK polkit 50-agentos-locale (language switch for sudo/netdev)"
 else
   echo "  WARN missing polkit/50-agentos-locale.rules" >&2
+fi
+
+# ── 3d) xrdb timeout wrap — language soft-logout must re-enter session ─
+# Without this, Xsession can hang forever on xrdb and top bar never follows.
+if [ -f "$SRC/scripts/install-xrdb-timeout-wrap.sh" ]; then
+  export ROOTFS="${ROOTFS:-}"
+  bash "$SRC/scripts/install-xrdb-timeout-wrap.sh"
+else
+  echo "  WARN missing install-xrdb-timeout-wrap.sh" >&2
+fi
+
+# ── 3e) GDM greeter theme gresource — logo CSS must be inside gresource ─
+if [ -f "$SRC/scripts/install-gdm-theme-agentos.sh" ]; then
+  export ROOTFS="${ROOTFS:-}"
+  bash "$SRC/scripts/install-gdm-theme-agentos.sh" || \
+    echo "  WARN install-gdm-theme-agentos failed (greeter CSS may stay stock)" >&2
+else
+  echo "  WARN missing install-gdm-theme-agentos.sh" >&2
 fi
 
 # ── 4) gschema overrides (source) ─────────────────────────────────────
