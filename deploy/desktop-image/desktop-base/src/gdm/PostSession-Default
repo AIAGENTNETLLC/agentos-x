@@ -114,6 +114,40 @@ if [ "${AGENTOS_SOFT_RELOGIN:-1}" = "1" ]; then
       /bin/systemctl start gdm3 >>"$LOG" 2>&1 || true
       rm -f /run/agentos-soft-relogin.pending
       echo "$(date -Is) soft re-login gdm cycle done (TimedLogin paint window active)" >>"$LOG" 2>/dev/null || true
+      # 兜底（宇 2026-08-01 现场）：TimedLogin 卡 greeter 不进会话时，
+      # delay+15s 仍无 agentx 图形会话 → 强制恢复 AutomaticLogin 并再启 gdm。
+      delay_f=$(cat /run/agentos-greeter-paint.delay 2>/dev/null || echo 5)
+      case "$delay_f" in ''|*[!0-9]*) delay_f=5 ;; esac
+      wait_s=$((delay_f + 15))
+      sleep "$wait_s"
+      agentx_graphical=0
+      for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk "\$3==\"agentx\"{print \$1}"); do
+        typ=$(loginctl show-session "$s" -p Type --value 2>/dev/null || true)
+        st=$(loginctl show-session "$s" -p State --value 2>/dev/null || true)
+        case "$typ" in
+          x11|wayland)
+            case "$st" in active|online) agentx_graphical=1 ;; esac
+            ;;
+        esac
+      done
+      if [ "$agentx_graphical" != "1" ]; then
+        echo "$(date -Is) FAILSAFE: no agentx graphical after ${wait_s}s — restore AutomaticLogin + restart gdm" >>"$LOG" 2>/dev/null || true
+        if [ -f /etc/gdm3/custom.conf ]; then
+          sed -i \
+            -e "s/^AutomaticLoginEnable=.*/AutomaticLoginEnable=true/" \
+            -e "s/^AutomaticLogin=.*/AutomaticLogin=agentx/" \
+            -e "s/^TimedLoginEnable=.*/TimedLoginEnable=false/" \
+            -e "s/^TimedLoginDelay=.*/TimedLoginDelay=0/" \
+            /etc/gdm3/custom.conf 2>>"$LOG" || true
+          grep -q "^AutomaticLoginEnable=true" /etc/gdm3/custom.conf 2>/dev/null \
+            || printf "AutomaticLoginEnable=true\nAutomaticLogin=agentx\n" >>/etc/gdm3/custom.conf
+        fi
+        rm -f /run/agentos-restore-autologin.pending /run/agentos-greeter-paint.delay
+        /bin/systemctl restart gdm3 >>"$LOG" 2>&1 || true
+        echo "$(date -Is) FAILSAFE gdm restart done" >>"$LOG" 2>/dev/null || true
+      else
+        echo "$(date -Is) agentx graphical OK after TimedLogin window" >>"$LOG" 2>/dev/null || true
+      fi
     ' >/dev/null 2>&1 &
   else
     echo "$(date -Is) soft re-login already pending" >>"$LOG" 2>/dev/null || true

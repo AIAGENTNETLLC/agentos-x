@@ -25,12 +25,31 @@ unset LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
 unset GALLIUM_DRIVER 2>/dev/null || true
 unset MESA_LOADER_DRIVER_OVERRIDE 2>/dev/null || true
 unset LIBGL_ALWAYS_INDIRECT 2>/dev/null || true
-# GNOME IME = ibus for egui/winit XIM commit
+# IME：跟会话出厂后端，禁止强制 ibus 覆盖 fcitx（双 IM → 候选有选不进/壳不稳）。
+# 优先已有环境；否则看 agentos environment.d / 进程；最后才 ibus 紧急。
 if [ -z "${AGENTOS_IME_SKIP:-}" ]; then
-  export GTK_IM_MODULE="${GTK_IM_MODULE:-ibus}"
-  export QT_IM_MODULE="${QT_IM_MODULE:-ibus}"
-  export SDL_IM_MODULE="${SDL_IM_MODULE:-ibus}"
-  export XMODIFIERS="${XMODIFIERS:-@im=ibus}"
+  _im="${GTK_IM_MODULE:-}"
+  if [ -z "$_im" ] && [ -r "${HOME:-}/.config/environment.d/90-agentos-ime.conf" ]; then
+    _im=$(sed -n 's/^GTK_IM_MODULE=//p' "${HOME}/.config/environment.d/90-agentos-ime.conf" | head -1)
+  fi
+  if [ -z "$_im" ]; then
+    if pgrep -x fcitx5 >/dev/null 2>&1 || pgrep -x fcitx >/dev/null 2>&1; then
+      _im=fcitx
+    elif pgrep -x ibus-daemon >/dev/null 2>&1; then
+      _im=ibus
+    else
+      _im=fcitx
+    fi
+  fi
+  case "$_im" in
+    fcitx|fcitx5) _im=fcitx ;;
+    ibus) _im=ibus ;;
+    *) _im=fcitx ;;
+  esac
+  export GTK_IM_MODULE="$_im"
+  export QT_IM_MODULE="$_im"
+  export SDL_IM_MODULE="$_im"
+  export XMODIFIERS="@im=${_im}"
 fi
 
 for cand in "${_NATIVE_CANDIDATES[@]}"; do

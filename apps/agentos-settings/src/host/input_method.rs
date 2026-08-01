@@ -133,12 +133,9 @@ pub fn verify_current_index(want: usize, observed: Option<usize>) -> Result<(), 
 
 fn probe_fcitx_sources() -> Vec<InputSource> {
     let mut sources = Vec::new();
-    // Prefer fcitx5-remote -o / list; fall back to known factory engines
-    if which("fcitx5-remote").is_some() {
-        // -n current IM name; -o may list — versions differ; also try dbus-ish
-        let cur = run_cmd_loose("fcitx5-remote", &["-n"])
-            .map(|(_, o, _)| o.trim().to_string())
-            .unwrap_or_default();
+    // Prefer fcitx5-remote / dbus; fall back to known factory engines
+    if which("fcitx5-remote").is_some() || which("busctl").is_some() {
+        let cur = fcitx_current_name();
         // Default factory set from ensure-ime
         for id in ["keyboard-us", "pinyin", "rime"] {
             sources.push(InputSource {
@@ -172,10 +169,46 @@ fn probe_fcitx_sources() -> Vec<InputSource> {
     sources
 }
 
-fn fcitx_current_index(sources: &[InputSource]) -> Option<usize> {
-    let cur = run_cmd_loose("fcitx5-remote", &["-n"])
+/// Best-effort current fcitx IM name. `fcitx5-remote -n` often returns empty when
+/// no client has focus; fall back to session dbus Controller1.CurrentInputMethod.
+fn fcitx_current_name() -> String {
+    let remote = run_cmd_loose("fcitx5-remote", &["-n"])
         .map(|(_, o, _)| o.trim().to_string())
         .unwrap_or_default();
+    if !remote.is_empty() && remote != "No input method" {
+        return remote;
+    }
+    // busctl --user call org.fcitx.Fcitx5 /controller org.fcitx.Fcitx.Controller1 CurrentInputMethod
+    // → s "pinyin"
+    if which("busctl").is_some() {
+        if let Ok((_, out, _)) = run_cmd_loose(
+            "busctl",
+            &[
+                "--user",
+                "call",
+                "org.fcitx.Fcitx5",
+                "/controller",
+                "org.fcitx.Fcitx.Controller1",
+                "CurrentInputMethod",
+            ],
+        ) {
+            // parse: s "name"
+            if let Some(q) = out.find('"') {
+                let rest = &out[q + 1..];
+                if let Some(end) = rest.find('"') {
+                    let name = rest[..end].trim().to_string();
+                    if !name.is_empty() {
+                        return name;
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn fcitx_current_index(sources: &[InputSource]) -> Option<usize> {
+    let cur = fcitx_current_name();
     if cur.is_empty() {
         return Some(0);
     }
@@ -318,29 +351,55 @@ pub fn set_current_input_source(index: usize) -> Result<(), HostError> {
 }
 
 fn set_fcitx_engine(id: &str) -> Result<(), HostError> {
+    // 铁律：切换路径禁止调用 agentos-ensure-ime。
+    // ensure-ime 历史实现会对 fcitx5 发 SIGTERM/-r，直接拖死 gnome-shell（宇 2026-08-01 黑屏）。
     if which("fcitx5-remote").is_none() {
-        // try ensure-ime restart rather than crash session
-        if which("agentos-ensure-ime").is_some() {
-            let _ = run_cmd_loose("agentos-ensure-ime", &[]);
-        }
         return Err(HostError::new(
-            "fcitx5-remote 不可用：已尝试 ensure-ime；请注销重登后重试，勿重复狂点",
+            "fcitx5-remote 不可用：会话内禁止 ensure-ime 热启；请 Super+Space 试切或注销重登",
         ));
     }
-    // -s switches IM by name (factory profile: keyboard-us / pinyin / rime)
-    let (code, out, err) = run_cmd_loose("fcitx5-remote", &["-s", id])
-        .map_err(|e| HostError::new(e.to_string()))?;
-    if code != 0 {
-        // fail closed: do not touch gsettings; suggest ensure
-        let _ = run_cmd_loose("agentos-ensure-ime", &[]);
+    if !pgrep_name("fcitx5") && !pgrep_name("fcitx") {
+        return Err(HostError::new(
+            "fcitx5 未运行：拒绝 gsettings 盲切；请注销重登让 ensure-ime 在登录时拉起",
+        ));
+    }
+    // Prefer fcitx5-remote -s; also try dbus SetCurrentIM (same controller).
+    // Never gsettings; never ensure-ime / fcitx restart.
+    let mut switched = false;
+    if which("fcitx5-remote").is_some() {
+        if let Ok((code, _out, _err)) = run_cmd_loose("fcitx5-remote", &["-s", id]) {
+            if code == 0 {
+                switched = true;
+            }
+        }
+    }
+    if !switched && which("busctl").is_some() {
+        if let Ok((code, _out, _err)) = run_cmd_loose(
+            "busctl",
+            &[
+                "--user",
+                "call",
+                "org.fcitx.Fcitx5",
+                "/controller",
+                "org.fcitx.Fcitx.Controller1",
+                "SetCurrentIM",
+                "s",
+                id,
+            ],
+        ) {
+            if code == 0 {
+                switched = true;
+            }
+        }
+    }
+    if !switched {
         return Err(HostError::new(format!(
-            "fcitx 切换到 {id} 失败（已 ensure-ime，未动 gsettings）：{err}{out}"
+            "fcitx 切换到 {id} 失败（未动 gsettings、未重启 fcitx）"
         )));
     }
     thread::sleep(Duration::from_millis(150));
-    let cur = run_cmd_loose("fcitx5-remote", &["-n"])
-        .map(|(_, o, _)| o.trim().to_string())
-        .unwrap_or_default();
+    let cur = fcitx_current_name();
+    // empty cur = no focused client (common); only fail on hard mismatch
     if !cur.is_empty() && cur != id && !cur.contains(id) {
         return Err(HostError::new(format!(
             "fcitx 切换未生效：want={id} got={cur}"

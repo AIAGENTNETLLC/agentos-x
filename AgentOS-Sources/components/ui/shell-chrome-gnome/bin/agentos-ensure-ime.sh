@@ -309,24 +309,37 @@ Hidden=true
 X-GNOME-Autostart-enabled=false
 EOF
 
-  if pgrep -x fcitx5 >/dev/null 2>&1; then
-    if command -v fcitx5-remote >/dev/null 2>&1; then
-      fcitx5-remote -r 2>/dev/null || true
-    else
-      pkill -x fcitx5 2>/dev/null || true
-      sleep 0.3
-    fi
-  fi
+  # 铁律（E-20260801-2 现场）：健康 fcitx5 运行中禁止 -r / pkill。
+  # fcitx5-remote -r = SIGTERM 重启，与 gnome-shell 抢会话 → 黑屏/掉线。
+  # 仅未启动时拉起；FORCE=1 才允许软重启。
   if ! pgrep -x fcitx5 >/dev/null 2>&1; then
     fcitx5 -d >/dev/null 2>&1 || true
     sleep 0.5
+  elif [ "$FORCE" = "1" ] && command -v fcitx5-remote >/dev/null 2>&1; then
+    fcitx5-remote -r 2>/dev/null || true
+    sleep 0.4
   fi
 
   if command -v gsettings >/dev/null 2>&1; then
     gsettings set org.gnome.desktop.interface gtk-im-module 'fcitx' 2>/dev/null || true
+    # 出厂：GNOME sources 只保留 xkb，中文走 fcitx 引擎（禁双 IM）。
+    # 必须同步 current=0，避免 sources 缩短后 current 越界 → shell StDrawingArea -2147483648。
     if [ ! -f "$IME_STAMP" ] || [ "$FORCE" = "1" ]; then
       gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us')]" 2>/dev/null || true
+      gsettings set org.gnome.desktop.input-sources current 0 2>/dev/null || true
+    else
+      # 已 stamp：若 current 越界，仍钳到 0（防历次 ibus→fcitx 残留）
+      _cur=$(gsettings get org.gnome.desktop.input-sources current 2>/dev/null || echo "uint32 0")
+      _n=$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null | tr -cd '(' | wc -c | tr -d ' ')
+      case "$_cur" in
+        *[!0-9]*) _ci=0 ;;
+        *) _ci=$(echo "$_cur" | tr -cd '0-9'); [ -z "$_ci" ] && _ci=0 ;;
+      esac
+      if [ -n "$_n" ] && [ "$_n" -gt 0 ] 2>/dev/null && [ "$_ci" -ge "$_n" ] 2>/dev/null; then
+        gsettings set org.gnome.desktop.input-sources current 0 2>/dev/null || true
+      fi
     fi
+    # Super+Space / Ctrl+Space 归 fcitx（见 profile/config）；GNOME 侧让出
     gsettings set org.gnome.desktop.wm.keybindings switch-input-source "['XF86Keyboard']" 2>/dev/null || true
     gsettings set org.gnome.desktop.wm.keybindings switch-input-source-backward "['<Shift>XF86Keyboard']" 2>/dev/null || true
   fi

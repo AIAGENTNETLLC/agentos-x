@@ -646,12 +646,16 @@ pub fn request_session_relogin_for_locale() {
     // Prefer gnome-session-quit (session-aware). Fall back to loginctl.
     // Delay long enough for localectl + environment.d + Accounts to flush
     // before the session dies — premature logout left re-login on old zh.
+    //
+    // 宇 2026-08-01：PostSession 会把 AutomaticLogin 翻成 TimedLogin 画 greeter；
+    // 若 greeter 卡死用户看到「黑屏」。先落盘兜底标记 + 尽量保证 conf 可恢复。
     if which("gnome-session-quit").is_some() {
         let _ = std::process::Command::new("sh")
             .args([
                 "-c",
                 "sleep 2.5; \
                  sync; \
+                 touch /run/agentos-restore-autologin.pending 2>/dev/null || true; \
                  gnome-session-quit --logout --no-prompt 2>/dev/null \
                  || loginctl terminate-session \"${XDG_SESSION_ID:-}\" 2>/dev/null \
                  || true",
