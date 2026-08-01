@@ -351,30 +351,38 @@ pub fn set_current_input_source(index: usize) -> Result<(), HostError> {
 }
 
 fn set_fcitx_engine(id: &str) -> Result<(), HostError> {
-    // 铁律：切换路径禁止调用 agentos-ensure-ime。
-    // ensure-ime 历史实现会对 fcitx5 发 SIGTERM/-r，直接拖死 gnome-shell（宇 2026-08-01 黑屏）。
-    if which("fcitx5-remote").is_none() {
-        return Err(HostError::new(
-            "fcitx5-remote 不可用：会话内禁止 ensure-ime 热启；请 Super+Space 试切或注销重登",
-        ));
-    }
+    // 铁律：切换路径禁止调用 agentos-ensure-ime（会 SIGTERM fcitx → 黑屏）。
+    // 优先 agentos-ime-set（系统层封装：remote -s + dbus SetCurrentIM + 读回）。
     if !pgrep_name("fcitx5") && !pgrep_name("fcitx") {
         return Err(HostError::new(
-            "fcitx5 未运行：拒绝 gsettings 盲切；请注销重登让 ensure-ime 在登录时拉起",
+            "fcitx5 未运行：请注销重登让 ensure-ime 在登录时拉起（禁止会话内 ensure-ime 热启）",
         ));
     }
-    // Prefer fcitx5-remote -s; also try dbus SetCurrentIM (same controller).
-    // Never gsettings; never ensure-ime / fcitx restart.
+
+    if which("agentos-ime-set").is_some() {
+        let (code, out, err) = run_cmd_loose("agentos-ime-set", &[id])
+            .map_err(|e| HostError::new(e.to_string()))?;
+        if code == 0 {
+            return Ok(());
+        }
+        return Err(HostError::new(format!(
+            "切换到 {id} 失败：{}{}",
+            err.trim(),
+            out.trim()
+        )));
+    }
+
+    // Fallback：直调 fcitx5-remote / busctl（与 agentos-ime-set 同语义）
     let mut switched = false;
     if which("fcitx5-remote").is_some() {
-        if let Ok((code, _out, _err)) = run_cmd_loose("fcitx5-remote", &["-s", id]) {
+        if let Ok((code, _, _)) = run_cmd_loose("fcitx5-remote", &["-s", id]) {
             if code == 0 {
                 switched = true;
             }
         }
     }
-    if !switched && which("busctl").is_some() {
-        if let Ok((code, _out, _err)) = run_cmd_loose(
+    if which("busctl").is_some() {
+        if let Ok((code, _, _)) = run_cmd_loose(
             "busctl",
             &[
                 "--user",
@@ -394,12 +402,11 @@ fn set_fcitx_engine(id: &str) -> Result<(), HostError> {
     }
     if !switched {
         return Err(HostError::new(format!(
-            "fcitx 切换到 {id} 失败（未动 gsettings、未重启 fcitx）"
+            "fcitx 切换到 {id} 失败（无 agentos-ime-set；未动 gsettings）"
         )));
     }
     thread::sleep(Duration::from_millis(150));
     let cur = fcitx_current_name();
-    // empty cur = no focused client (common); only fail on hard mismatch
     if !cur.is_empty() && cur != id && !cur.contains(id) {
         return Err(HostError::new(format!(
             "fcitx 切换未生效：want={id} got={cur}"

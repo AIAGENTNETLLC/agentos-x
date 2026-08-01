@@ -1,0 +1,30 @@
+#!/bin/sh
+# AgentOS X · 切换 fcitx 输入引擎（系统层）
+# 归属：shell-chrome-gnome。由 GNOME custom-keybinding 调用。
+#
+# 根因（宇 2026-08-01 实测）：fcitx5 config 的 Super+space / Ctrl+space
+# TriggerKeys 在 GNOME 46 + X11 上**收不到键**（xdotool 复现全失败）；
+# fcitx5-remote -t / dbus Toggle **有效**。故快捷键必须走 gsd media-keys → 本脚本。
+set -eu
+
+export DISPLAY="${DISPLAY:-:0}"
+# Prefer live gnome-shell DISPLAY when default wrong
+if [ -z "${DISPLAY:-}" ] || [ "$DISPLAY" = ":0" ]; then
+  _gs=$(pgrep -n -u "$(id -u)" gnome-shell 2>/dev/null || true)
+  if [ -n "$_gs" ] && [ -r "/proc/$_gs/environ" ]; then
+    _d=$(tr '\0' '\n' <"/proc/$_gs/environ" 2>/dev/null | sed -n 's/^DISPLAY=//p' | head -1)
+    [ -n "$_d" ] && DISPLAY="$_d"
+  fi
+fi
+export DISPLAY
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+
+if command -v fcitx5-remote >/dev/null 2>&1; then
+  fcitx5-remote -t 2>/dev/null && exit 0
+fi
+if command -v busctl >/dev/null 2>&1; then
+  busctl --user call org.fcitx.Fcitx5 /controller \
+    org.fcitx.Fcitx.Controller1 Toggle >/dev/null 2>&1 && exit 0
+fi
+exit 1

@@ -2075,7 +2075,7 @@ impl SettingsApp {
                     });
                     ui.add_space(8.0);
                     ui.label(theme::dim(
-                        "出厂 fcitx：切换走 fcitx 引擎（失败会提示，不会盲改 gsettings 导致黑屏）。",
+                        "出厂 fcitx：面板切换走 agentos-ime-set（fcitx5-remote/dbus）。快捷键 Super+Space / Ctrl+Space 走系统 gsd→agentos-ime-toggle（fcitx 自带 TriggerKeys 在 GNOME 上无效）。失败会显示下方错误，不会盲改 gsettings。",
                     ));
                     ui.label(theme::muted(format!("后端 {}", st.backend)));
                 });

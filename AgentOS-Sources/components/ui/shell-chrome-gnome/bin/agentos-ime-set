@@ -1,0 +1,54 @@
+#!/bin/sh
+# AgentOS X · 设置 fcitx 引擎（settings / agent）
+# 用法：agentos-ime-set <engine-id>   e.g. pinyin | keyboard-us | rime
+# 禁止 gsettings 盲切；禁止 ensure-ime 热重启。
+set -eu
+
+id="${1:-}"
+if [ -z "$id" ]; then
+  echo "usage: agentos-ime-set <engine-id>" >&2
+  exit 2
+fi
+
+export DISPLAY="${DISPLAY:-:0}"
+_gs=$(pgrep -n -u "$(id -u)" gnome-shell 2>/dev/null || true)
+if [ -n "$_gs" ] && [ -r "/proc/$_gs/environ" ]; then
+  _d=$(tr '\0' '\n' <"/proc/$_gs/environ" 2>/dev/null | sed -n 's/^DISPLAY=//p' | head -1)
+  [ -n "$_d" ] && DISPLAY="$_d"
+fi
+export DISPLAY
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
+
+ok=0
+if command -v fcitx5-remote >/dev/null 2>&1; then
+  if fcitx5-remote -s "$id" 2>/dev/null; then
+    ok=1
+  fi
+fi
+if command -v busctl >/dev/null 2>&1; then
+  if busctl --user call org.fcitx.Fcitx5 /controller \
+    org.fcitx.Fcitx.Controller1 SetCurrentIM s "$id" >/dev/null 2>&1; then
+    ok=1
+  fi
+fi
+
+sleep 0.12
+cur=""
+if command -v fcitx5-remote >/dev/null 2>&1; then
+  cur=$(fcitx5-remote -n 2>/dev/null || true)
+fi
+if [ -z "$cur" ] && command -v busctl >/dev/null 2>&1; then
+  cur=$(busctl --user call org.fcitx.Fcitx5 /controller \
+    org.fcitx.Fcitx.Controller1 CurrentInputMethod 2>/dev/null \
+    | sed -n 's/^s "\(.*\)"$/\1/p')
+fi
+echo "current=${cur:-unknown}"
+if [ "$ok" = "1" ]; then
+  # empty cur = no focused client; still accept if set command succeeded
+  if [ -z "$cur" ] || [ "$cur" = "$id" ] || printf '%s' "$cur" | grep -q "$id"; then
+    exit 0
+  fi
+fi
+echo "FAIL want=$id got=${cur:-empty}" >&2
+exit 1

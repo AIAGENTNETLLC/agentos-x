@@ -112,6 +112,12 @@ apply_system_shortcuts() {
   elif [ -x /usr/share/agentos-x/ui/shell-chrome-gnome/bin/agentos-bind-im-talk-hotkey.sh ]; then
     sh /usr/share/agentos-x/ui/shell-chrome-gnome/bin/agentos-bind-im-talk-hotkey.sh 2>/dev/null || true
   fi
+  # fcitx TriggerKeys 在 GNOME 上不可靠 → gsd custom-keybinding 切输入法
+  if [ -x /usr/local/bin/agentos-bind-ime-hotkey ]; then
+    /usr/local/bin/agentos-bind-ime-hotkey 2>/dev/null || true
+  elif [ -x /usr/share/agentos-x/ui/shell-chrome-gnome/bin/agentos-bind-ime-hotkey.sh ]; then
+    sh /usr/share/agentos-x/ui/shell-chrome-gnome/bin/agentos-bind-ime-hotkey.sh 2>/dev/null || true
+  fi
 }
 
 # ── ibus emergency fallback only (no fcitx5, or AGENTOS_IME=ibus) ──
@@ -225,10 +231,20 @@ EOF
 
 [Behavior]
 ActiveByDefault=False
-ShareInputState=No
+ShareInputState=All
 PreeditInApplication=True
-ShowInputMethodInformation=False
+# 必须 True：否则用户 Super+Space 已切到拼音但零提示，以为「切不了中文」
+ShowInputMethodInformation=True
+ShowInputMethodInformationWhenFocusIn=True
+ShowFirstInputMethodInformation=True
 EOF
+  fi
+  # 已有 config 时也强制打开切换提示（不重写整文件）
+  if [ -f "${HOME}/.config/fcitx5/config" ]; then
+    if grep -q '^ShowInputMethodInformation=False' "${HOME}/.config/fcitx5/config" 2>/dev/null; then
+      sed -i 's/^ShowInputMethodInformation=False/ShowInputMethodInformation=True/' \
+        "${HOME}/.config/fcitx5/config" 2>/dev/null || true
+    fi
   fi
 
   # classicui: ONLY point at distro Material Color theme — zero hand-drawn assets

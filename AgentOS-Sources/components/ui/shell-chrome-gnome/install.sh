@@ -36,10 +36,26 @@ if [ "$(id -u)" -eq 0 ]; then
     install -m 0755 "$ROOT/bin/agentos-bind-im-talk-hotkey.sh" /usr/local/bin/agentos-bind-im-talk-hotkey
     echo "OK agentos-bind-im-talk-hotkey (system global hotkey)"
   fi
+  # IME：fcitx TriggerKeys 在 GNOME 无效 → gsd custom-keybinding → agentos-ime-toggle
+  if [ -f "$ROOT/bin/agentos-ime-toggle" ]; then
+    install -m 0755 "$ROOT/bin/agentos-ime-toggle" "$DEST/bin/agentos-ime-toggle"
+    install -m 0755 "$ROOT/bin/agentos-ime-toggle" /usr/local/bin/agentos-ime-toggle
+    echo "OK agentos-ime-toggle"
+  fi
+  if [ -f "$ROOT/bin/agentos-ime-set" ]; then
+    install -m 0755 "$ROOT/bin/agentos-ime-set" "$DEST/bin/agentos-ime-set"
+    install -m 0755 "$ROOT/bin/agentos-ime-set" /usr/local/bin/agentos-ime-set
+    echo "OK agentos-ime-set"
+  fi
+  if [ -f "$ROOT/bin/agentos-bind-ime-hotkey.sh" ]; then
+    install -m 0755 "$ROOT/bin/agentos-bind-ime-hotkey.sh" "$DEST/bin/agentos-bind-ime-hotkey.sh"
+    install -m 0755 "$ROOT/bin/agentos-bind-ime-hotkey.sh" /usr/local/bin/agentos-bind-ime-hotkey
+    echo "OK agentos-bind-ime-hotkey (Super/Ctrl+Space → toggle)"
+  fi
   if [ -f "$ROOT/bin/agentos-ensure-ime.sh" ]; then
     install -m 0755 "$ROOT/bin/agentos-ensure-ime.sh" "$DEST/bin/agentos-ensure-ime.sh"
     install -m 0755 "$ROOT/bin/agentos-ensure-ime.sh" /usr/local/bin/agentos-ensure-ime
-    echo "OK agentos-ensure-ime (ibus+libpinyin GNOME path)"
+    echo "OK agentos-ensure-ime (fcitx factory · GNOME hotkey bind)"
   fi
   # Desktop session IME env — system layer (SPEC 桌面输入)
   if [ -f "$ROOT/defaults/agentos-desktop-ime.sh" ]; then
