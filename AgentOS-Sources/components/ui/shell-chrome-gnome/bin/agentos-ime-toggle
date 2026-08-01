@@ -1,30 +1,69 @@
 #!/bin/sh
-# AgentOS X · 切换 fcitx 输入引擎（系统层）
-# 归属：shell-chrome-gnome。由 GNOME custom-keybinding 调用。
-#
-# 根因（宇 2026-08-01 实测）：fcitx5 config 的 Super+space / Ctrl+space
-# TriggerKeys 在 GNOME 46 + X11 上**收不到键**（xdotool 复现全失败）；
-# fcitx5-remote -t / dbus Toggle **有效**。故快捷键必须走 gsd media-keys → 本脚本。
+# AgentOS X · 中英输入引擎切换（系统层 · gsd custom-keybinding 调用）
+# 产品语义：keyboard-us ↔ pinyin（不轮询 rime/全表，避免「切一下像坏了」）
+# 会话 env：从 gnome-shell 进程取 DISPLAY/DBUS（gsd 起脚本时常缺 env）
 set -eu
 
-export DISPLAY="${DISPLAY:-:0}"
-# Prefer live gnome-shell DISPLAY when default wrong
-if [ -z "${DISPLAY:-}" ] || [ "$DISPLAY" = ":0" ]; then
-  _gs=$(pgrep -n -u "$(id -u)" gnome-shell 2>/dev/null || true)
-  if [ -n "$_gs" ] && [ -r "/proc/$_gs/environ" ]; then
-    _d=$(tr '\0' '\n' <"/proc/$_gs/environ" 2>/dev/null | sed -n 's/^DISPLAY=//p' | head -1)
-    [ -n "$_d" ] && DISPLAY="$_d"
-  fi
+_uid=$(id -u)
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${_uid}}"
+export PATH="/usr/local/bin:/usr/bin:/bin"
+
+_gs=$(pgrep -n -u "$_uid" gnome-shell 2>/dev/null || true)
+if [ -n "$_gs" ] && [ -r "/proc/$_gs/environ" ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      DISPLAY=*|DBUS_SESSION_BUS_ADDRESS=*|XAUTHORITY=*|XDG_RUNTIME_DIR=*)
+        export "$line"
+        ;;
+    esac
+  done <<EOF
+$(tr '\0' '\n' <"/proc/$_gs/environ" 2>/dev/null | grep -E '^(DISPLAY|DBUS_SESSION_BUS_ADDRESS|XAUTHORITY|XDG_RUNTIME_DIR)=')
+EOF
 fi
-export DISPLAY
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DISPLAY="${DISPLAY:-:0}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
 
+# 读当前引擎
+cur=""
 if command -v fcitx5-remote >/dev/null 2>&1; then
-  fcitx5-remote -t 2>/dev/null && exit 0
+  cur=$(fcitx5-remote -n 2>/dev/null || true)
+fi
+if [ -z "$cur" ] && command -v busctl >/dev/null 2>&1; then
+  cur=$(busctl --user call org.fcitx.Fcitx5 /controller \
+    org.fcitx.Fcitx.Controller1 CurrentInputMethod 2>/dev/null \
+    | sed -n 's/^s "\(.*\)"$/\1/p' || true)
+fi
+
+# 目标：pinyin 则回 us，否则进 pinyin
+if [ "$cur" = "pinyin" ]; then
+  want=keyboard-us
+else
+  want=pinyin
+fi
+
+ok=0
+if command -v fcitx5-remote >/dev/null 2>&1; then
+  fcitx5-remote -s "$want" 2>/dev/null && ok=1
 fi
 if command -v busctl >/dev/null 2>&1; then
   busctl --user call org.fcitx.Fcitx5 /controller \
-    org.fcitx.Fcitx.Controller1 Toggle >/dev/null 2>&1 && exit 0
+    org.fcitx.Fcitx.Controller1 SetCurrentIM s "$want" >/dev/null 2>&1 && ok=1
+fi
+
+# 读回
+got=""
+if command -v fcitx5-remote >/dev/null 2>&1; then
+  got=$(fcitx5-remote -n 2>/dev/null || true)
+fi
+if [ -z "$got" ] && command -v busctl >/dev/null 2>&1; then
+  got=$(busctl --user call org.fcitx.Fcitx5 /controller \
+    org.fcitx.Fcitx.Controller1 CurrentInputMethod 2>/dev/null \
+    | sed -n 's/^s "\(.*\)"$/\1/p' || true)
+fi
+
+if [ "$ok" = "1" ]; then
+  if [ -z "$got" ] || [ "$got" = "$want" ] || printf '%s' "$got" | grep -q "$want"; then
+    exit 0
+  fi
 fi
 exit 1

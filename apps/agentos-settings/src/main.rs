@@ -2075,7 +2075,7 @@ impl SettingsApp {
                     });
                     ui.add_space(8.0);
                     ui.label(theme::dim(
-                        "出厂 fcitx：面板切换走 agentos-ime-set（fcitx5-remote/dbus）。快捷键 Super+Space / Ctrl+Space 走系统 gsd→agentos-ime-toggle（fcitx 自带 TriggerKeys 在 GNOME 上无效）。失败会显示下方错误，不会盲改 gsettings。",
+                        "中英：Super+Space / Ctrl+Space（系统 gsd→agentos-ime-toggle）。面板「切换」→ agentos-ime-set。仅 us↔拼音。失败见下方红字。",
                     ));
                     ui.label(theme::muted(format!("后端 {}", st.backend)));
                 });

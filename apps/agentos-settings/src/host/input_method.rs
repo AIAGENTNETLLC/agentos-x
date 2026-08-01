@@ -136,8 +136,8 @@ fn probe_fcitx_sources() -> Vec<InputSource> {
     // Prefer fcitx5-remote / dbus; fall back to known factory engines
     if which("fcitx5-remote").is_some() || which("busctl").is_some() {
         let cur = fcitx_current_name();
-        // Default factory set from ensure-ime
-        for id in ["keyboard-us", "pinyin", "rime"] {
+        // Factory product engines only (us ↔ pinyin). rime not in default switch list.
+        for id in ["keyboard-us", "pinyin"] {
             sources.push(InputSource {
                 kind: "fcitx".into(),
                 id: id.into(),

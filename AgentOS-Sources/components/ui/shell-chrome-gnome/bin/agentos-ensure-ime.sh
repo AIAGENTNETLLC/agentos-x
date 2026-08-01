@@ -178,32 +178,9 @@ apply_fcitx() {
 
   mkdir -p "${HOME}/.config/fcitx5/conf" "${HOME}/.config/autostart" 2>/dev/null || true
 
-  # Input group: keyboard + pinyin (+ rime if package present)
+  # 产品组：仅 keyboard-us + pinyin（rime 可选包不进默认组，避免 -t 轮询「像坏了」）
   if [ ! -f "${HOME}/.config/fcitx5/profile" ] || [ "$FORCE" = "1" ] || [ ! -f "$IME_STAMP" ]; then
-    if [ "$have_rime" = "1" ]; then
-      cat > "${HOME}/.config/fcitx5/profile" <<'EOF'
-[Groups/0]
-Name=Default
-Default Layout=us
-DefaultIM=pinyin
-
-[Groups/0/Items/0]
-Name=keyboard-us
-Layout=
-
-[Groups/0/Items/1]
-Name=pinyin
-Layout=
-
-[Groups/0/Items/2]
-Name=rime
-Layout=
-
-[GroupOrder]
-0=Default
-EOF
-    else
-      cat > "${HOME}/.config/fcitx5/profile" <<'EOF'
+    cat > "${HOME}/.config/fcitx5/profile" <<'EOF'
 [Groups/0]
 Name=Default
 Default Layout=us
@@ -220,32 +197,21 @@ Layout=
 [GroupOrder]
 0=Default
 EOF
-    fi
   fi
 
-  if [ ! -f "${HOME}/.config/fcitx5/config" ] || [ "$FORCE" = "1" ] || [ ! -f "$IME_STAMP" ]; then
-    cat > "${HOME}/.config/fcitx5/config" <<'EOF'
+  # TriggerKeys 在 GNOME 上不可靠且与 gsd 抢键；中英切换只走 agentos-ime-toggle（gsd）。
+  # 强制写 config（含 FORCE/首登/每次 ensure）：清空 TriggerKeys，打开切换 OSD。
+  cat > "${HOME}/.config/fcitx5/config" <<'EOF'
 [Hotkey/TriggerKeys]
-0=Super+space
-1=Control+space
 
 [Behavior]
 ActiveByDefault=False
 ShareInputState=All
 PreeditInApplication=True
-# 必须 True：否则用户 Super+Space 已切到拼音但零提示，以为「切不了中文」
 ShowInputMethodInformation=True
 ShowInputMethodInformationWhenFocusIn=True
 ShowFirstInputMethodInformation=True
 EOF
-  fi
-  # 已有 config 时也强制打开切换提示（不重写整文件）
-  if [ -f "${HOME}/.config/fcitx5/config" ]; then
-    if grep -q '^ShowInputMethodInformation=False' "${HOME}/.config/fcitx5/config" 2>/dev/null; then
-      sed -i 's/^ShowInputMethodInformation=False/ShowInputMethodInformation=True/' \
-        "${HOME}/.config/fcitx5/config" 2>/dev/null || true
-    fi
-  fi
 
   # classicui: ONLY point at distro Material Color theme — zero hand-drawn assets
   theme=default
@@ -311,7 +277,8 @@ OnlyShowIn=GNOME;Unity;
 NoDisplay=true
 EOF
 
-  # Single backend: kill ibus
+  # Single backend: kill ibus + 清 ibus Super+space 抢键（宇 2026-08-01：
+  # org.freedesktop.ibus.general.hotkey triggers=['<Super>space'] 导致 gsd/用户快捷键不合格）
   if pgrep -x ibus-daemon >/dev/null 2>&1; then
     pkill -x ibus-daemon 2>/dev/null || true
     pkill -x ibus-ui-gtk3 2>/dev/null || true
@@ -324,6 +291,12 @@ Name=IBus
 Hidden=true
 X-GNOME-Autostart-enabled=false
 EOF
+  if command -v gsettings >/dev/null 2>&1; then
+    gsettings set org.freedesktop.ibus.general.hotkey triggers "@as []" 2>/dev/null || true
+    gsettings set org.freedesktop.ibus.general.hotkey trigger "@as []" 2>/dev/null || true
+    gsettings set org.freedesktop.ibus.general preload-engines "@as []" 2>/dev/null || true
+    gsettings set org.freedesktop.ibus.general engines-order "@as []" 2>/dev/null || true
+  fi
 
   # 铁律（E-20260801-2 现场）：健康 fcitx5 运行中禁止 -r / pkill。
   # fcitx5-remote -r = SIGTERM 重启，与 gnome-shell 抢会话 → 黑屏/掉线。
