@@ -843,13 +843,24 @@ fi
 # wmctrl for raise-on-dock-click (IM + others)
 sudo chroot "$WORK_DIR/rootfs" apt-get install -y --no-install-recommends wmctrl xdotool 2>/dev/null || true
 
-echo "=== [3browser] agentos-browser launcher（硬需求）==="
+echo "=== [3browser] agentos-browser launcher（硬需求 · WebKit+nouveau 环境）==="
+# E-20260801-1: webkit env must ship with launcher (no silent white screen)
+if [ ! -f "$SELF_DIR/epiphany-webkit-env.sh" ]; then
+  echo "ERR: missing $SELF_DIR/epiphany-webkit-env.sh (browser white-screen mitigation)" >&2
+  exit 1
+fi
+sudo install -D -m 644 "$SELF_DIR/epiphany-webkit-env.sh" \
+  "$WORK_DIR/rootfs/usr/local/lib/agentos-x/epiphany-webkit-env.sh"
 sudo install -D -m 755 "$SELF_DIR/agentos-browser-launch.sh" \
   "$WORK_DIR/rootfs/usr/local/lib/agentos-x/agentos-browser-launch.sh"
 sudo ln -sfn /usr/local/lib/agentos-x/agentos-browser-launch.sh \
   "$WORK_DIR/rootfs/usr/local/bin/agentos-browser"
 sudo ln -sfn /usr/local/lib/agentos-x/agentos-browser-launch.sh \
   "$WORK_DIR/rootfs/usr/bin/agentos-browser"
+if ! grep -q 'epiphany-webkit-env' "$WORK_DIR/rootfs/usr/local/lib/agentos-x/agentos-browser-launch.sh"; then
+  echo "ERR: agentos-browser-launch.sh must source epiphany-webkit-env" >&2
+  exit 1
+fi
 
 echo "=== [3b] AgentX 一等应用 launcher + desktop（非 COSMIC applet）==="
 sudo install -D -m 755 "$SELF_DIR/agentos-agentx" "$WORK_DIR/rootfs/usr/local/bin/agentos-agentx"
@@ -2794,6 +2805,21 @@ check "SOURCES.md" "$ROOTFS/etc/agentx/SOURCES.md"
 check "agentnet-im-app" "$ROOTFS/usr/bin/agentnet-im-app"
 check "agentnet-im launcher" "$ROOTFS/usr/bin/agentnet-im"
 check "agentos-browser" "$ROOTFS/usr/local/bin/agentos-browser"
+if sudo test -f "$ROOTFS/usr/local/lib/agentos-x/epiphany-webkit-env.sh" \
+  && sudo grep -q 'epiphany-webkit-env\|WEBKIT_DISABLE_COMPOSITING' \
+    "$ROOTFS/usr/local/lib/agentos-x/agentos-browser-launch.sh" 2>/dev/null; then
+  printf '  [OK]   browser WebKit env mitigation (E-20260801-1)\n'
+else
+  printf '  [MISS] browser WebKit env mitigation missing\n'
+  CHECK_OK=0
+fi
+if sudo test -f "$ROOTFS/usr/share/backgrounds/agentos/agentos-default.svg" \
+  || sudo test -f "$ROOTFS/usr/share/backgrounds/agentos-x/wallpaper.png"; then
+  printf '  [OK]   agentos wallpaper asset present (E-20260801-3)\n'
+else
+  printf '  [MISS] agentos wallpaper asset missing\n'
+  CHECK_OK=0
+fi
 check "agentos-talk.desktop" "$ROOTFS/usr/share/applications/agentos-talk.desktop"
 check "agentos-browser.desktop" "$ROOTFS/usr/share/applications/agentos-browser.desktop"
 check "ISO partial" "$ISO_PARTIAL"

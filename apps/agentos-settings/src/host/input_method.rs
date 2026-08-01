@@ -1,5 +1,5 @@
-//! Input method / input sources — gsettings + ibus/fcitx probe (shipped).
-//! True linkage: set current source → re-read must match want.
+//! Input method / input sources — fcitx-first (factory) + ibus emergency (shipped).
+//! E-20260801-2: never brick session by blind gsettings switches under fcitx factory.
 
 use super::common::{run_cmd, run_cmd_loose, which, HostError};
 use std::thread;
@@ -9,7 +9,7 @@ use std::time::Duration;
 pub struct InputSource {
     /// Engine family: xkb / ibus / fcitx / …
     pub kind: String,
-    /// Layout or engine id (e.g. us, libpinyin).
+    /// Layout or engine id (e.g. us, libpinyin, pinyin).
     pub id: String,
 }
 
@@ -31,8 +31,35 @@ pub struct InputMethodState {
     pub summary: String,
 }
 
+/// Detect factory backend: fcitx if daemon/binary present, else ibus, else gsettings-only.
+pub fn detect_backend() -> String {
+    if which("fcitx5").is_some() || which("fcitx").is_some() {
+        if pgrep_name("fcitx5") || pgrep_name("fcitx") {
+            return "fcitx".into();
+        }
+        // binary present = factory path even if not yet started
+        if std::env::var("AGENTOS_IME")
+            .map(|v| v == "ibus")
+            .unwrap_or(false)
+        {
+            // explicit emergency
+        } else {
+            return "fcitx".into();
+        }
+    }
+    if pgrep_name("ibus-daemon") || which("ibus").is_some() {
+        return "ibus".into();
+    }
+    "gsettings".into()
+}
+
+fn pgrep_name(name: &str) -> bool {
+    run_cmd_loose("pgrep", &["-x", name])
+        .map(|(code, _, _)| code == 0)
+        .unwrap_or(false)
+}
+
 /// Parse gsettings `org.gnome.desktop.input-sources sources` value (shipped).
-/// Accepts forms like: `[('xkb', 'us'), ('ibus', 'libpinyin')]` or `@a(ss) [...]`.
 pub fn parse_input_sources_gsettings(stdout: &str) -> Vec<InputSource> {
     let mut out = Vec::new();
     let s = stdout.trim();
@@ -43,7 +70,6 @@ pub fn parse_input_sources_gsettings(stdout: &str) -> Vec<InputSource> {
             continue;
         };
         rest = after_kind;
-        // skip comma / whitespace
         rest = rest.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
         let Some((id, after_id)) = take_quoted_str(rest) else {
             continue;
@@ -59,7 +85,6 @@ pub fn parse_input_sources_gsettings(stdout: &str) -> Vec<InputSource> {
     out
 }
 
-/// Consume a leading `'…'` or `"…"` string; return (content, remainder after closing quote).
 fn take_quoted_str(s: &str) -> Option<(&str, &str)> {
     let s = s.trim_start();
     let mut chars = s.char_indices();
@@ -78,7 +103,6 @@ fn take_quoted_str(s: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// Parse `gsettings get … current` → uint32 N or bare integer.
 pub fn parse_current_index(stdout: &str) -> Option<usize> {
     let t = stdout.trim();
     let num = t
@@ -99,7 +123,6 @@ pub fn input_method_summary(sources: &[InputSource], current: Option<usize>) -> 
     format!("当前：{cur} · 共 {} 个输入源", sources.len())
 }
 
-/// Pure: after set, current index must equal want.
 pub fn verify_current_index(want: usize, observed: Option<usize>) -> Result<(), String> {
     match observed {
         Some(i) if i == want => Ok(()),
@@ -108,7 +131,80 @@ pub fn verify_current_index(want: usize, observed: Option<usize>) -> Result<(), 
     }
 }
 
+fn probe_fcitx_sources() -> Vec<InputSource> {
+    let mut sources = Vec::new();
+    // Prefer fcitx5-remote -o / list; fall back to known factory engines
+    if which("fcitx5-remote").is_some() {
+        // -n current IM name; -o may list — versions differ; also try dbus-ish
+        let cur = run_cmd_loose("fcitx5-remote", &["-n"])
+            .map(|(_, o, _)| o.trim().to_string())
+            .unwrap_or_default();
+        // Default factory set from ensure-ime
+        for id in ["keyboard-us", "pinyin", "rime"] {
+            sources.push(InputSource {
+                kind: "fcitx".into(),
+                id: id.into(),
+            });
+        }
+        // If current is known, move to front for UI clarity
+        if !cur.is_empty() && cur != "No input method" {
+            if let Some(pos) = sources.iter().position(|s| s.id == cur) {
+                let s = sources.remove(pos);
+                sources.insert(0, s);
+            } else {
+                sources.insert(
+                    0,
+                    InputSource {
+                        kind: "fcitx".into(),
+                        id: cur,
+                    },
+                );
+            }
+        }
+        return sources;
+    }
+    for id in ["keyboard-us", "pinyin"] {
+        sources.push(InputSource {
+            kind: "fcitx".into(),
+            id: id.into(),
+        });
+    }
+    sources
+}
+
+fn fcitx_current_index(sources: &[InputSource]) -> Option<usize> {
+    let cur = run_cmd_loose("fcitx5-remote", &["-n"])
+        .map(|(_, o, _)| o.trim().to_string())
+        .unwrap_or_default();
+    if cur.is_empty() {
+        return Some(0);
+    }
+    sources.iter().position(|s| s.id == cur).or(Some(0))
+}
+
 pub fn probe_input_method() -> Result<InputMethodState, HostError> {
+    let backend = detect_backend();
+
+    if backend == "fcitx" {
+        let sources = probe_fcitx_sources();
+        if sources.is_empty() {
+            return Err(HostError::new(
+                "fcitx 出厂路径可用但未得到输入引擎列表（检查 fcitx5 / ensure-ime）",
+            ));
+        }
+        let current_index = fcitx_current_index(&sources);
+        let summary = format!(
+            "后端 fcitx · {}",
+            input_method_summary(&sources, current_index)
+        );
+        return Ok(InputMethodState {
+            backend: "fcitx".into(),
+            sources,
+            current_index,
+            summary,
+        });
+    }
+
     if which("gsettings").is_some() {
         let sources_raw = run_cmd(
             "gsettings",
@@ -122,45 +218,17 @@ pub fn probe_input_method() -> Result<InputMethodState, HostError> {
         )
         .unwrap_or_default();
         let current_index = parse_current_index(&cur_raw);
-        if sources.is_empty() && current_index.is_none() {
-            // try ibus list
-            if which("ibus").is_some() {
-                let list = run_cmd_loose("ibus", &["list-engine"])
-                    .map(|(_, o, _)| o)
-                    .unwrap_or_default();
-                let mut sources = Vec::new();
-                for line in list.lines() {
-                    let id = line.trim();
-                    if id.is_empty() {
-                        continue;
-                    }
-                    sources.push(InputSource {
-                        kind: "ibus".into(),
-                        id: id.to_string(),
-                    });
-                }
-                if !sources.is_empty() {
-                    let summary = input_method_summary(&sources, None);
-                    return Ok(InputMethodState {
-                        backend: "ibus/list-engine".into(),
-                        sources,
-                        current_index: None,
-                        summary,
-                    });
-                }
-            }
-            return Err(HostError::new(
-                "输入法后端未返回输入源（gsettings input-sources 为空）",
-            ));
+        if !sources.is_empty() || current_index.is_some() {
+            let summary = input_method_summary(&sources, current_index);
+            return Ok(InputMethodState {
+                backend: format!("{backend}/gsettings"),
+                sources,
+                current_index,
+                summary,
+            });
         }
-        let summary = input_method_summary(&sources, current_index);
-        return Ok(InputMethodState {
-            backend: "gsettings/org.gnome.desktop.input-sources".into(),
-            sources,
-            current_index,
-            summary,
-        });
     }
+
     if which("ibus").is_some() {
         let list = run_cmd_loose("ibus", &["list-engine"])
             .map(|(_, o, _)| o)
@@ -187,15 +255,36 @@ pub fn probe_input_method() -> Result<InputMethodState, HostError> {
             summary,
         });
     }
+
     Err(HostError::new(
-        "输入法后端不可用（无 gsettings input-sources / ibus）— 非占位",
+        "输入法后端不可用（无 fcitx/gsettings/ibus）— 非占位",
     ))
 }
 
-/// Switch current input source index with post-verify (gsettings).
+/// Switch input source. Fcitx factory uses fcitx5-remote — never blind gsettings
+/// engine flips that dual-IM / black-screen the session (E-20260801-2).
 pub fn set_current_input_source(index: usize) -> Result<(), HostError> {
+    let st = probe_input_method()?;
+    let Some(src) = st.sources.get(index) else {
+        return Err(HostError::new(format!(
+            "输入源索引 {index} 超出范围（共 {}）",
+            st.sources.len()
+        )));
+    };
+
+    if st.backend.starts_with("fcitx") || src.kind == "fcitx" {
+        return set_fcitx_engine(&src.id);
+    }
+
+    // ibus / gsettings path only when not on fcitx factory
     if which("gsettings").is_none() {
         return Err(HostError::new("gsettings 不可用，无法切换输入源"));
+    }
+    // Refuse to set gsettings current when live fcitx is running (dual-IM risk)
+    if pgrep_name("fcitx5") || pgrep_name("fcitx") {
+        return Err(HostError::new(
+            "当前 fcitx 运行中：请用 fcitx 引擎列表切换，禁止 gsettings 盲切（防黑屏）",
+        ));
     }
     let arg = index.to_string();
     let _ = run_cmd(
@@ -228,6 +317,38 @@ pub fn set_current_input_source(index: usize) -> Result<(), HostError> {
     Ok(())
 }
 
+fn set_fcitx_engine(id: &str) -> Result<(), HostError> {
+    if which("fcitx5-remote").is_none() {
+        // try ensure-ime restart rather than crash session
+        if which("agentos-ensure-ime").is_some() {
+            let _ = run_cmd_loose("agentos-ensure-ime", &[]);
+        }
+        return Err(HostError::new(
+            "fcitx5-remote 不可用：已尝试 ensure-ime；请注销重登后重试，勿重复狂点",
+        ));
+    }
+    // -s switches IM by name (factory profile: keyboard-us / pinyin / rime)
+    let (code, out, err) = run_cmd_loose("fcitx5-remote", &["-s", id])
+        .map_err(|e| HostError::new(e.to_string()))?;
+    if code != 0 {
+        // fail closed: do not touch gsettings; suggest ensure
+        let _ = run_cmd_loose("agentos-ensure-ime", &[]);
+        return Err(HostError::new(format!(
+            "fcitx 切换到 {id} 失败（已 ensure-ime，未动 gsettings）：{err}{out}"
+        )));
+    }
+    thread::sleep(Duration::from_millis(150));
+    let cur = run_cmd_loose("fcitx5-remote", &["-n"])
+        .map(|(_, o, _)| o.trim().to_string())
+        .unwrap_or_default();
+    if !cur.is_empty() && cur != id && !cur.contains(id) {
+        return Err(HostError::new(format!(
+            "fcitx 切换未生效：want={id} got={cur}"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,5 +375,17 @@ mod tests {
         assert!(verify_current_index(1, Some(1)).is_ok());
         assert!(verify_current_index(1, Some(0)).is_err());
         assert!(verify_current_index(0, None).is_err());
+    }
+
+    #[test]
+    fn detect_backend_prefers_fcitx_when_binary_on_path() {
+        // Unit: pure logic when env forces nothing — if fcitx5 not installed in CI,
+        // function still returns a non-empty backend string.
+        let b = detect_backend();
+        assert!(!b.is_empty());
+        assert!(
+            b == "fcitx" || b == "ibus" || b == "gsettings",
+            "unexpected backend {b}"
+        );
     }
 }

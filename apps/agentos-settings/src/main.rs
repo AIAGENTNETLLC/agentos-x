@@ -2074,7 +2074,10 @@ impl SettingsApp {
                         });
                     });
                     ui.add_space(8.0);
-                    ui.label(theme::dim("切换后立即生效；失败会显示未生效。"));
+                    ui.label(theme::dim(
+                        "出厂 fcitx：切换走 fcitx 引擎（失败会提示，不会盲改 gsettings 导致黑屏）。",
+                    ));
+                    ui.label(theme::muted(format!("后端 {}", st.backend)));
                 });
                 ui.add_space(14.0);
                 theme::card_frame().show(ui, |ui| {
@@ -2096,11 +2099,14 @@ impl SettingsApp {
                                 if active {
                                     theme::status_pill(ui, "当前", true);
                                 } else if theme::primary_button(ui, "切换", true).clicked() {
+                                    // apply_msg refreshes panel; fail-closed on error
                                     self.apply_msg(
                                         set_current_input_source(idx)
                                             .map(|_| format!("已切换到{title}"))
                                             .map_err(|e| e.message),
                                     );
+                                    // force re-probe after switch
+                                    self.panels.input_method = None;
                                 }
                             });
                             ui.add_space(8.0);

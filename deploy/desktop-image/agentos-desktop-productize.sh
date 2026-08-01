@@ -98,14 +98,38 @@ if [ ! -f "$APPEARANCE_STAMP" ] || [ "$FORCE_APPEARANCE" = "1" ]; then
   gsettings set org.gnome.desktop.interface icon-theme 'Yaru' || true
   gsettings set org.gnome.desktop.interface clock-show-seconds false || true
   gsettings set org.gnome.desktop.wm.preferences button-layout 'close,minimize,maximize:' || true
-  gsettings set org.gnome.desktop.background picture-options 'none' || true
+  # E-20260801-3: factory wallpapers (do NOT default to picture-options=none solid)
   gsettings set org.gnome.desktop.background primary-color '#1D1D1F' || true
   gsettings set org.gnome.desktop.background secondary-color '#1D1D1F' || true
   gsettings set org.gnome.desktop.background color-shading-type 'solid' || true
-  if [ "${AGENTOS_USE_WALLPAPER:-0}" = "1" ] && [ -f /usr/share/backgrounds/agentos-x/wallpaper.png ]; then
-    gsettings set org.gnome.desktop.background picture-uri 'file:///usr/share/backgrounds/agentos-x/wallpaper.png' || true
-    gsettings set org.gnome.desktop.background picture-uri-dark 'file:///usr/share/backgrounds/agentos-x/wallpaper.png' || true
+  _wp_dark=""
+  _wp_light=""
+  if [ -f /usr/share/backgrounds/agentos/agentos-default.svg ]; then
+    _wp_dark=/usr/share/backgrounds/agentos/agentos-default.svg
+  elif [ -f /usr/share/backgrounds/agentos-x/wallpaper.png ]; then
+    _wp_dark=/usr/share/backgrounds/agentos-x/wallpaper.png
+  fi
+  if [ -f /usr/share/backgrounds/agentos/agentos-light.svg ]; then
+    _wp_light=/usr/share/backgrounds/agentos/agentos-light.svg
+  else
+    _wp_light="$_wp_dark"
+  fi
+  if [ -n "$_wp_dark" ]; then
+    gsettings set org.gnome.desktop.background picture-uri "file://${_wp_dark}" || true
+    gsettings set org.gnome.desktop.background picture-uri-dark "file://${_wp_dark}" || true
+    if [ -n "$_wp_light" ]; then
+      gsettings set org.gnome.desktop.background picture-uri "file://${_wp_light}" || true
+      # dark stays agentos-default when dual assets exist
+      [ -f /usr/share/backgrounds/agentos/agentos-default.svg ] && \
+        gsettings set org.gnome.desktop.background picture-uri-dark \
+          'file:///usr/share/backgrounds/agentos/agentos-default.svg' || true
+    fi
     gsettings set org.gnome.desktop.background picture-options 'zoom' || true
+    echo "PRODUCTIZE: wallpaper set → $_wp_dark"
+  else
+    # last resort solid only if no product assets (should not happen on full tip bake)
+    gsettings set org.gnome.desktop.background picture-options 'none' || true
+    echo "PRODUCTIZE: WARN no agentos wallpaper assets — solid fallback"
   fi
   date -Iseconds >"$APPEARANCE_STAMP" 2>/dev/null || touch "$APPEARANCE_STAMP"
   echo "PRODUCTIZE: appearance defaults applied (first login)"
