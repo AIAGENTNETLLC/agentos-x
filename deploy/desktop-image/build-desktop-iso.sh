@@ -844,7 +844,8 @@ fi
 sudo chroot "$WORK_DIR/rootfs" apt-get install -y --no-install-recommends wmctrl xdotool 2>/dev/null || true
 
 echo "=== [3browser] agentos-browser launcher（硬需求 · WebKit+nouveau 环境）==="
-# E-20260801-1: webkit env must ship with launcher (no silent white screen)
+# E-20260801-1 / E-20260802: webkit env must ship; stock org.gnome.Epiphany.desktop
+# launches bare /usr/bin/epiphany (no env) → white screen on reopen. Wrap binary + desktop.
 if [ ! -f "$SELF_DIR/epiphany-webkit-env.sh" ]; then
   echo "ERR: missing $SELF_DIR/epiphany-webkit-env.sh (browser white-screen mitigation)" >&2
   exit 1
@@ -859,6 +860,70 @@ sudo ln -sfn /usr/local/lib/agentos-x/agentos-browser-launch.sh \
   "$WORK_DIR/rootfs/usr/bin/agentos-browser"
 if ! grep -q 'epiphany-webkit-env' "$WORK_DIR/rootfs/usr/local/lib/agentos-x/agentos-browser-launch.sh"; then
   echo "ERR: agentos-browser-launch.sh must source epiphany-webkit-env" >&2
+  exit 1
+fi
+# Divert real epiphany → epiphany.real; install env-loading wrapper as /usr/bin/epiphany
+# so GIO/org.gnome.Epiphany.desktop / 模型配置 OAuth 打开路径也带 WebKit 缓解 env。
+_EPIPHANY_BIN="$WORK_DIR/rootfs/usr/bin/epiphany"
+if sudo test -x "$_EPIPHANY_BIN" && ! sudo test -e "$WORK_DIR/rootfs/usr/bin/epiphany.real"; then
+  # only divert if current epiphany is the real ELF (not already our wrapper)
+  if sudo head -c 4 "$_EPIPHANY_BIN" 2>/dev/null | grep -q $'\x7fELF'; then
+    sudo mv "$_EPIPHANY_BIN" "$WORK_DIR/rootfs/usr/bin/epiphany.real"
+  fi
+fi
+# Always install wrapper as /usr/bin/epiphany when we have (or just created) epiphany.real
+if sudo test -x "$WORK_DIR/rootfs/usr/bin/epiphany.real"; then
+  sudo tee "$_EPIPHANY_BIN" >/dev/null <<'EPWRAP'
+#!/usr/bin/env bash
+# AgentOS X · epiphany wrapper — force WebKit env on every launch path (E-20260802)
+set -euo pipefail
+if [ -f /usr/local/lib/agentos-x/epiphany-webkit-env.sh ]; then
+  # shellcheck disable=SC1091
+  . /usr/local/lib/agentos-x/epiphany-webkit-env.sh
+fi
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS="${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-1}"
+export WEBKIT_DISABLE_COMPOSITING_MODE="${WEBKIT_DISABLE_COMPOSITING_MODE:-1}"
+export WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}"
+export GDK_BACKEND="${GDK_BACKEND:-x11}"
+export GTK_A11Y="${GTK_A11Y:-none}"
+# nouveau / unknown GPU: software path (CPU heavy but paints; avoid white screen)
+if [ "${AGENTOS_WEBKIT_ALLOW_GPU:-0}" != "1" ]; then
+  if [ -r /proc/modules ] && grep -q '^nouveau ' /proc/modules 2>/dev/null; then
+    export LIBGL_ALWAYS_SOFTWARE=1
+    export GALLIUM_DRIVER=llvmpipe
+    export GSK_RENDERER=cairo
+  fi
+fi
+if [ -x /usr/bin/epiphany.real ]; then
+  exec /usr/bin/epiphany.real "$@"
+fi
+# fallbacks if divert not present
+for b in /usr/bin/epiphany-browser /usr/bin/epiphany; do
+  if [ -x "$b" ] && [ "$b" != "/usr/bin/epiphany" ]; then
+    exec "$b" "$@"
+  fi
+done
+echo "ERR: epiphany.real missing" >&2
+exit 127
+EPWRAP
+  sudo chmod 755 "$_EPIPHANY_BIN"
+fi
+# Stock GNOME desktop must not bypass product launcher
+for _desk in \
+  "$WORK_DIR/rootfs/usr/share/applications/org.gnome.Epiphany.desktop" \
+  "$WORK_DIR/rootfs/usr/local/share/applications/org.gnome.Epiphany.desktop"
+do
+  if sudo test -f "$_desk"; then
+    sudo sed -i \
+      -e 's|^Exec=epiphany |Exec=/usr/bin/epiphany |g' \
+      -e 's|^Exec=epiphany$|Exec=/usr/bin/epiphany|g' \
+      "$_desk" 2>/dev/null || true
+  fi
+done
+# Gate: wrapper or agentos-browser must reference webkit env
+if ! sudo grep -q 'WEBKIT_DISABLE_COMPOSITING_MODE\|epiphany-webkit-env' "$_EPIPHANY_BIN" 2>/dev/null \
+  && ! sudo grep -q 'epiphany-webkit-env' "$WORK_DIR/rootfs/usr/local/lib/agentos-x/agentos-browser-launch.sh"; then
+  echo "ERR: browser env mitigation missing after [3browser]" >&2
   exit 1
 fi
 
@@ -1138,6 +1203,8 @@ AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.22}"
 sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx/bin" "$WORK_DIR/rootfs/opt/agentx/web"
 echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/runtime.version" >/dev/null
 echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/version" >/dev/null
+# E-20260802: agentos-updated ProtectSystem=strict needs this path or fails 226/NAMESPACE
+echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/etc/agentos-version" >/dev/null
 sudo install -D -m 755 "$SELF_DIR/agentos-disable-ubuntu-update-surface.sh" \
   "$WORK_DIR/rootfs/usr/local/bin/agentos-disable-ubuntu-update-surface.sh"
 sudo install -D -m 755 "$SELF_DIR/agentos-disable-ubuntu-update-surface.sh" \
@@ -2699,6 +2766,43 @@ if sudo grep -q 'Wants=rauc.service\|After=rauc.service' "$ROOTFS/etc/systemd/sy
   CHECK_OK=0
 else
   printf '  [OK]   agentos-updated.service has no rauc Wants/After\n'
+fi
+# E-20260802-9: /etc/agentos-version MUST exist (or unit uses -/etc/agentos-version).
+# Missing bare path under ProtectSystem=strict → 226/NAMESPACE → 系统更新页死/卡。
+if sudo test -s "$ROOTFS/etc/agentos-version"; then
+  printf '  [OK]   /etc/agentos-version stamp present (%s)\n' "$(sudo cat "$ROOTFS/etc/agentos-version" 2>/dev/null | tr -d '\n')"
+else
+  printf '  [MISS] /etc/agentos-version missing or empty (agentos-updated NAMESPACE)\n'
+  CHECK_OK=0
+fi
+if sudo grep -Eq 'ReadWritePaths=.*-/etc/agentos-version|ReadWritePaths=.*/etc/agentos-version' \
+  "$ROOTFS/etc/systemd/system/agentos-updated.service" 2>/dev/null; then
+  if sudo grep -Eq 'ReadWritePaths=.*-/etc/agentos-version' \
+    "$ROOTFS/etc/systemd/system/agentos-updated.service" 2>/dev/null; then
+    printf '  [OK]   agentos-updated ReadWritePaths uses optional -/etc/agentos-version\n'
+  else
+    printf '  [OK]   agentos-updated ReadWritePaths lists /etc/agentos-version (file must exist)\n'
+  fi
+else
+  printf '  [MISS] agentos-updated.service ReadWritePaths missing agentos-version entry\n'
+  CHECK_OK=0
+fi
+# E-20260802-10: every epiphany launch path must load WebKit env (not only agentos-browser)
+if sudo test -x "$ROOTFS/usr/bin/epiphany.real" \
+  && sudo test -x "$ROOTFS/usr/bin/epiphany" \
+  && sudo grep -q 'WEBKIT_DISABLE_COMPOSITING_MODE\|epiphany-webkit-env' "$ROOTFS/usr/bin/epiphany" 2>/dev/null; then
+  printf '  [OK]   epiphany diverted: epiphany.real + env wrapper\n'
+else
+  printf '  [MISS] epiphany not diverted/wrappered (stock GIO path → white screen)\n'
+  CHECK_OK=0
+fi
+if sudo test -f "$ROOTFS/usr/local/lib/agentos-x/epiphany-webkit-env.sh" \
+  && sudo test -x "$ROOTFS/usr/local/bin/agentos-browser" \
+  && sudo grep -q 'epiphany-webkit-env' "$ROOTFS/usr/local/lib/agentos-x/agentos-browser-launch.sh" 2>/dev/null; then
+  printf '  [OK]   agentos-browser + epiphany-webkit-env.sh present\n'
+else
+  printf '  [MISS] agentos-browser / epiphany-webkit-env incomplete\n'
+  CHECK_OK=0
 fi
 check "setup-btrfs-subvolumes.sh" "$ROOTFS/usr/local/lib/agentos-x/setup-btrfs-subvolumes.sh"
 check "mount-data-subvolumes.sh" "$ROOTFS/usr/local/lib/agentos-x/mount-data-subvolumes.sh"

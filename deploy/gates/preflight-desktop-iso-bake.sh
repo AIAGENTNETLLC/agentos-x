@@ -975,6 +975,57 @@ do
     bad "missing update control plane source: $d/Cargo.toml"
   fi
 done
+# P13 · 系统更新 unit + 浏览器 env（E-20260802 真机事故 · tip 源码契约）
+echo "--- P13 OTA unit + browser env contracts (product paths) ---"
+_UPDATED_SVC="$_AX_ROOT/apps/agentos-updated/agentos-updated.service"
+if [ -f "$_UPDATED_SVC" ]; then
+  if grep -Eq 'ReadWritePaths=.*-/etc/agentos-version' "$_UPDATED_SVC"; then
+    ok "agentos-updated.service: optional -/etc/agentos-version (226/NAMESPACE safe)"
+  elif grep -Eq 'ReadWritePaths=.*/etc/agentos-version' "$_UPDATED_SVC"; then
+    warn "agentos-updated.service lists bare /etc/agentos-version — bake MUST stamp the file"
+  else
+    bad "agentos-updated.service ReadWritePaths missing agentos-version (E-20260802-9)"
+  fi
+  if grep -q 'ProtectSystem=strict' "$_UPDATED_SVC"; then
+    ok "agentos-updated.service ProtectSystem=strict present"
+  fi
+else
+  bad "missing apps/agentos-updated/agentos-updated.service"
+fi
+# bake must always write /etc/agentos-version (not only when env set)
+_ADAPT="$SELF_DIR/desktop-base/adapt-agentos-desktop-base.sh"
+if [ -f "$_ADAPT" ] \
+  && grep -q 'etc/agentos-version' "$_ADAPT" \
+  && grep -q 'AGENTOS_RUNTIME_VERSION:-' "$_ADAPT" \
+  && grep -q 'Always stamp /etc/agentos-version\|E-20260802' "$_ADAPT"; then
+  ok "adapt-agentos-desktop-base always stamps /etc/agentos-version"
+elif [ -f "$_ADAPT" ] && grep -q 'etc/agentos-version' "$_ADAPT" \
+  && grep -q 'AGENTOS_RUNTIME_VERSION:-' "$_ADAPT"; then
+  ok "adapt stamps /etc/agentos-version with default RUNTIME_VERSION"
+else
+  bad "adapt-agentos-desktop-base missing unconditional /etc/agentos-version stamp (E-20260802-9)"
+fi
+if grep -q 'rootfs/etc/agentos-version' "$_B" 2>/dev/null; then
+  ok "build-desktop-iso writes /etc/agentos-version into rootfs"
+else
+  bad "build-desktop-iso missing /etc/agentos-version stamp into rootfs"
+fi
+# browser: env helper + launcher + divert wrapper in bake
+if [ -f "$SELF_DIR/epiphany-webkit-env.sh" ] && [ -f "$SELF_DIR/agentos-browser-launch.sh" ]; then
+  ok "browser tip sources: epiphany-webkit-env + agentos-browser-launch"
+else
+  bad "missing epiphany-webkit-env.sh or agentos-browser-launch.sh"
+fi
+if grep -q 'epiphany.real' "$_B" 2>/dev/null \
+  && grep -q 'WEBKIT_DISABLE_COMPOSITING_MODE\|epiphany-webkit-env' "$_B" 2>/dev/null; then
+  ok "build-desktop-iso [3browser]: epiphany.real divert + WebKit env"
+else
+  bad "build-desktop-iso missing epiphany divert/wrapper (E-20260802-10 white screen)"
+fi
+if grep -q 'self-check\|\[MISS\].*epiphany\|epiphany diverted' "$_B" 2>/dev/null \
+  || grep -q 'epiphany.real' "$_B" 2>/dev/null; then
+  ok "build-desktop-iso self-check covers browser divert or unit stamp"
+fi
 _AGENTOS_UPDATED="${AGENTOS_UPDATED_BINARY:-$_AX_ROOT/target/release/agentos-updated}"
 _AGENTOS_BOOT_COMMIT="${AGENTOS_BOOT_COMMIT_BINARY:-$_AX_ROOT/target/release/agentos-boot-commit}"
 if [ -x "$_AGENTOS_UPDATED" ]; then

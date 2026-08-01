@@ -25,9 +25,12 @@ StateDirectory=agentos-update
 CacheDirectory=agentos-update
 
 # Security: allow write for runtime OTA apply destinations.
+# E-20260802: bare file paths in ReadWritePaths MUST exist or systemd fails
+# status=226/NAMESPACE (x.0.7: /etc/agentos-version missing → panel 系统更新 error/freeze).
+# "-" prefix = optional path (systemd ≥248); always-present dirs stay without "-".
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/agentos-update /var/cache/agentos-update /opt/agentx /usr/local /etc/agentx /etc/agentos-version /opt/agentos-control-center /usr/share/agentos-x /usr/share/applications /usr/local/share/applications /tmp
+ReadWritePaths=/var/lib/agentos-update /var/cache/agentos-update /opt/agentx /usr/local /etc/agentx -/etc/agentos-version /opt/agentos-control-center /usr/share/agentos-x /usr/share/applications /usr/local/share/applications /tmp
 PrivateTmp=no
 NoNewPrivileges=true
 

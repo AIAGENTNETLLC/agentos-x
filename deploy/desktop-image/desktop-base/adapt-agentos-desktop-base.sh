@@ -126,17 +126,17 @@ fi
 # 2b) Edition + system version stamps (read by agentos-updated + boot-commit)
 # /etc/agentx/edition — agentos-updated DeviceProfile.edition 真源（替代硬编码）
 # /etc/agentos-version — rootfs 健康门禁 version stamp（health_gates/rootfs.rs 读取）
-AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-}"
+# Always stamp /etc/agentos-version (agentos-updated ReadWritePaths + health_gates).
+# Empty AGENTOS_RUNTIME_VERSION used to skip the file → unit 226/NAMESPACE on Desktop (E-20260802).
+AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.22}"
 if [ -n "$ROOTFS" ]; then
+  mkdir -p "$ROOTFS/etc/agentx"
   echo "desktop" >"$ROOTFS/etc/agentx/edition"
-  if [ -n "$AGENTOS_RUNTIME_VERSION" ]; then
-    echo "$AGENTOS_RUNTIME_VERSION" >"$ROOTFS/etc/agentos-version"
-  fi
+  echo "$AGENTOS_RUNTIME_VERSION" >"$ROOTFS/etc/agentos-version"
 else
+  mkdir -p /etc/agentx
   echo "desktop" >/etc/agentx/edition
-  if [ -n "$AGENTOS_RUNTIME_VERSION" ]; then
-    echo "$AGENTOS_RUNTIME_VERSION" >/etc/agentos-version
-  fi
+  echo "$AGENTOS_RUNTIME_VERSION" >/etc/agentos-version
 fi
 
 # 3) Manifest + ADAPTATION evidence

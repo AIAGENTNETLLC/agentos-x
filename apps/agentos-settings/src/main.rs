@@ -601,6 +601,7 @@ impl SettingsApp {
         let en = self.ota_en();
         match dbus_get_status() {
             Ok(st) => {
+                self.ota.last_error.clear();
                 let sv = interpret_status_json_lang(&st, en);
                 if let Some(c) = sv.current_version {
                     self.ota.current_version = c;
@@ -782,7 +783,13 @@ impl eframe::App for SettingsApp {
         if let Some(mode) = self.pending_chrome.take() {
             self.apply_chrome(ctx, mode);
         }
-        if self.page == Page::SystemUpdate && self.ota.last_poll.elapsed() > Duration::from_secs(2) {
+        // Back off polling when last call failed (avoid UI stall storm while daemon is down).
+        let ota_poll_every = if self.ota.last_error.is_empty() {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(8)
+        };
+        if self.page == Page::SystemUpdate && self.ota.last_poll.elapsed() > ota_poll_every {
             self.poll_ota_status();
         }
         self.ensure_loaded();
@@ -2433,8 +2440,33 @@ fn dbus_call_raw(method: &str) -> Result<String, String> {
     if host::which("gdbus").is_none() && host::which("busctl").is_none() {
         return Err("系统缺少 gdbus/busctl".into());
     }
+    // E-20260802: agentos-updated crash-loop (226/NAMESPACE) makes bare gdbus block the
+    // UI thread on SystemUpdate page (poll every 2s) → panel freezes. Cap wait at 3s.
+    let use_timeout = host::which("timeout").is_some();
+    let map_fail = |status: std::process::ExitStatus, stderr: &[u8], stdout: &[u8]| -> String {
+        let code = status.code().unwrap_or(-1);
+        if code == 124 {
+            return "系统更新服务无响应（超时）。请检查 agentos-updated 是否运行。".into();
+        }
+        let err = String::from_utf8_lossy(stderr);
+        let out = String::from_utf8_lossy(stdout);
+        if !err.trim().is_empty() {
+            err.trim().to_string()
+        } else if !out.trim().is_empty() {
+            out.trim().to_string()
+        } else {
+            "系统更新服务不可用（agentos-updated 未就绪）".into()
+        }
+    };
+
     if host::which("gdbus").is_some() {
-        let mut cmd = Command::new("gdbus");
+        let mut cmd = if use_timeout {
+            let mut c = Command::new("timeout");
+            c.args(["3", "gdbus"]);
+            c
+        } else {
+            Command::new("gdbus")
+        };
         cmd.args([
             "call",
             "--system",
@@ -2450,17 +2482,18 @@ fn dbus_call_raw(method: &str) -> Result<String, String> {
         }
         let output = cmd.output().map_err(|e| format!("gdbus 执行失败: {e}"))?;
         if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            let out = String::from_utf8_lossy(&output.stdout);
-            return Err(if !err.trim().is_empty() {
-                err.trim().to_string()
-            } else {
-                out.trim().to_string()
-            });
+            return Err(map_fail(output.status, &output.stderr, &output.stdout));
         }
         return Ok(String::from_utf8_lossy(&output.stdout).to_string());
     }
-    let mut cmd = Command::new("busctl");
+
+    let mut cmd = if use_timeout {
+        let mut c = Command::new("timeout");
+        c.args(["3", "busctl"]);
+        c
+    } else {
+        Command::new("busctl")
+    };
     cmd.args([
         "--system",
         "call",
@@ -2474,7 +2507,7 @@ fn dbus_call_raw(method: &str) -> Result<String, String> {
     }
     let output = cmd.output().map_err(|e| format!("busctl 执行失败: {e}"))?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        return Err(map_fail(output.status, &output.stderr, &output.stdout));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }

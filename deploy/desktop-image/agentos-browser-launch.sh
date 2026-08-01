@@ -63,6 +63,8 @@ try_exec() {
   return 1
 }
 
+# Prefer epiphany.real (ELF) over /usr/bin/epiphany wrapper to avoid double-source;
+# env already applied above. Wrapper still covers GIO/org.gnome.Epiphany paths.
 CANDIDATES=(
   "${AGENTOS_BROWSER:-}"
   /usr/bin/epiphany.real
