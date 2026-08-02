@@ -1,12 +1,15 @@
 #!/bin/sh
 # agentos-im-launch — native IM Talk only. FORBIDDEN: HTML shell.
 #
-# 宇 GNOME+X11 / egui: window often stays IsUnMapped until windowmap.
-# Product rules (2026-08-03):
-# - Never block desktop launch for >2s (was 12–24s → 用户点狂点 → 一直弹提示)
-# - Never spam notify-send critical on every click
-# - Prefer map/raise existing process; cold kill only AGENTNET_IM_FORCE_COLD=1
-# - Exit 0 if agentnet-im-app is alive (map continues in background)
+# 2026-08-03 根因链（宇真机）:
+# 1) egui 窗常 IsUnMapped → 看不见
+# 2) 旧脚本 map 失败 12–24s + notify critical → 一直弹提示
+# 3) 过早 xdotool windowmap 在 winit 初始化期会把 agentnet-im-app 打崩 → exit 1
+#
+# 策略:
+# - 先起进程，等 0.4s 再 map
+# - 前台最多 ~2s；后台继续 map
+# - 进程活着就 exit 0；禁止 notify 刷屏（仅缺二进制提示）
 set -u
 
 unset LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
@@ -14,7 +17,6 @@ unset GALLIUM_DRIVER 2>/dev/null || true
 unset MESA_LOADER_DRIVER_OVERRIDE 2>/dev/null || true
 unset LIBGL_ALWAYS_INDIRECT 2>/dev/null || true
 
-# Session DISPLAY from live gnome-shell
 if [ -z "${DISPLAY:-}" ] || [ "${DISPLAY}" = ":0" ]; then
   _gs=$(pgrep -n -u "$(id -u)" gnome-shell 2>/dev/null || true)
   if [ -n "$_gs" ] && [ -r "/proc/$_gs/environ" ]; then
@@ -39,6 +41,8 @@ case "${LC_CTYPE:-}" in *.UTF-8|*.utf8) ;; *) export LC_CTYPE=zh_CN.UTF-8 ;; esa
 export LANG="${LANG:-zh_CN.UTF-8}"
 export LC_CTYPE="${LC_CTYPE:-zh_CN.UTF-8}"
 export LC_ALL="${LC_ALL:-$LANG}"
+export PATH="/usr/bin:/usr/local/bin:${PATH:-}"
+export WINIT_X11_SCALE_FACTOR="${WINIT_X11_SCALE_FACTOR:-1}"
 
 if [ -z "${AGENTNET_IM_SKIP_IME:-}" ]; then
   im=fcitx
@@ -51,7 +55,6 @@ if [ -z "${AGENTNET_IM_SKIP_IME:-}" ]; then
   export GTK_IM_MODULE="$im"
   export QT_IM_MODULE="$im"
   export SDL_IM_MODULE="$im"
-  export AGENTOS_IME_BACKEND="$im"
 fi
 
 FULL=""
@@ -71,82 +74,46 @@ if [ -z "$FULL" ] && command -v agentnet-im-app >/dev/null 2>&1; then
   FULL=$(command -v agentnet-im-app)
 fi
 if [ -z "$FULL" ]; then
-  echo "agentnet-im-app missing; HTML fallback FORBIDDEN" >&2
-  # single failure path allowed to notify
-  if command -v notify-send >/dev/null 2>&1; then
-    notify-send -u normal "IM Talk" "未安装原生客户端 agentnet-im-app" 2>/dev/null || true
-  fi
+  echo "agentnet-im-app missing" >&2
+  command -v notify-send >/dev/null 2>&1 && \
+    notify-send -u normal "IM Talk" "未安装 agentnet-im-app" 2>/dev/null || true
   exit 127
 fi
 
 LOCK="${XDG_RUNTIME_DIR}/agentnet-im.lock"
-export WINIT_X11_SCALE_FACTOR="${WINIT_X11_SCALE_FACTOR:-1}"
-export PATH="/usr/bin:/usr/local/bin:${PATH:-}"
 
 list_ids() {
   {
     xdotool search --name "IM Talk" 2>/dev/null || true
     xdotool search --class agentnet.im 2>/dev/null || true
-    xdotool search --classname agentnet.im 2>/dev/null || true
   } | awk 'NF && !s[$0]++ {print}'
 }
 
-force_map_all() {
+map_once() {
   for id in $(list_ids); do
-    # decimal ids only from xdotool
     xdotool windowmap "$id" 2>/dev/null || true
     xdotool windowactivate "$id" 2>/dev/null || true
     xdotool windowraise "$id" 2>/dev/null || true
-    xdotool windowfocus "$id" 2>/dev/null || true
-    xdotool windowsize "$id" 1100 720 2>/dev/null || true
   done
   wmctrl -a "IM Talk" 2>/dev/null || true
 }
 
-any_viewable() {
-  for id in $(list_ids); do
-    info=$(xwininfo -id "$id" 2>/dev/null) || continue
-    echo "$info" | grep -q "IsViewable" || continue
-    w=$(echo "$info" | awk '/Width:/ {print $2; exit}')
-    h=$(echo "$info" | awk '/Height:/ {print $2; exit}')
-    w=${w:-0}; h=${h:-0}
-    if [ "$w" -ge 200 ] 2>/dev/null && [ "$h" -ge 150 ] 2>/dev/null; then
-      return 0
-    fi
-  done
-  return 1
-}
-
-# Short foreground map (max ~1.5s) — enough for happy path
-quick_map() {
+# Background only — never block desktop; never notify
+bg_map() {
+  # Wait for winit to create the window before first map (anti-crash)
+  sleep 0.5
   n=0
-  while [ "$n" -lt 10 ]; do
-    force_map_all
-    if any_viewable; then
-      return 0
-    fi
-    n=$((n + 1))
-    sleep 0.15
-  done
-  force_map_all
-  any_viewable
-}
-
-# Longer background map (does not block desktop)
-bg_map_loop() {
-  n=0
-  while [ "$n" -lt 40 ]; do
-    force_map_all
-    if any_viewable; then
+  while [ "$n" -lt 30 ]; do
+    if ! pgrep -x agentnet-im-app >/dev/null 2>&1; then
       exit 0
     fi
+    map_once
     n=$((n + 1))
-    sleep 0.2
+    sleep 0.25
   done
   exit 0
 }
 
-# Stale lock
 if [ -f "$LOCK" ]; then
   opid=$(tr -d ' \n' <"$LOCK" 2>/dev/null || true)
   if [ -n "$opid" ] && [ ! -d "/proc/$opid" ]; then
@@ -154,30 +121,36 @@ if [ -f "$LOCK" ]; then
   fi
 fi
 
-# Reuse running process unless force cold
+# Warm: already running → gentle map, exit 0 (no kill, no notify)
 if pgrep -x agentnet-im-app >/dev/null 2>&1; then
   if [ -z "${AGENTNET_IM_FORCE_COLD:-}" ]; then
-    quick_map || true
-    # continue mapping in background; never notify on warm click
-    ( bg_map_loop ) >/dev/null 2>&1 &
+    map_once
+    ( bg_map ) >/dev/null 2>&1 &
     exit 0
   fi
   pkill -x agentnet-im-app 2>/dev/null || true
   rm -f "$LOCK"
-  sleep 0.25
-  pkill -x agentnet-im-app 2>/dev/null || true
-  sleep 0.1
+  sleep 0.3
 fi
 
+# Cold start
 "$FULL" "$@" &
 APP_PID=$!
 echo "$APP_PID" >"$LOCK" 2>/dev/null || true
 
-quick_map || true
-# background map so desktop returns immediately (no StartupNotify hang / spam)
-( bg_map_loop ) >/dev/null 2>&1 &
+# Give winit time before any xdotool (critical — early map kills the process)
+sleep 0.45
+if ! kill -0 "$APP_PID" 2>/dev/null; then
+  # retry once without tools hammering
+  "$FULL" "$@" &
+  APP_PID=$!
+  echo "$APP_PID" >"$LOCK" 2>/dev/null || true
+  sleep 0.5
+fi
 
-# Success = process alive. Do NOT notify-send on map lag (root cause of 一直弹提示).
+map_once
+( bg_map ) >/dev/null 2>&1 &
+
 if kill -0 "$APP_PID" 2>/dev/null || pgrep -x agentnet-im-app >/dev/null 2>&1; then
   exit 0
 fi
