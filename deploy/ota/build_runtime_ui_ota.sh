@@ -434,17 +434,22 @@ mkdir -p "$STAGE/settings-launcher" "$STAGE/tip-vertical/settings" \
 # launcher tree for DESTDIR install on apply
 rsync -a "$SETTINGS_LAUNCHER_DIR/" "$STAGE/settings-launcher/"
 install -m 755 "$SETTINGS_ELF" "$STAGE/settings-launcher/agentos-settings-bin"
-install -m 755 "$SETTINGS_ELF" "$STAGE/tip-vertical/settings/agentos-settings"
-install -m 755 "$SETTINGS_ELF" "$STAGE/bin/agentos-settings"
-install -m 755 "$SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" \
-  "$STAGE/tip-vertical/settings/install-settings-launcher.sh"
+# tip-vertical/settings/agentos-settings MUST be the shell wrapper (not ELF).
+# Older packs put ELF here → install-settings-launcher.sh greps for no-CC message FAIL.
+install -m 755 "$SETTINGS_LAUNCHER_DIR/agentos-settings" \
+  "$STAGE/tip-vertical/settings/agentos-settings"
 install -m 755 "$SETTINGS_LAUNCHER_DIR/agentos-settings" \
   "$STAGE/tip-vertical/settings/agentos-settings-launcher"
+install -m 755 "$SETTINGS_ELF" "$STAGE/tip-vertical/settings/agentos-settings-bin"
+install -m 755 "$SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" \
+  "$STAGE/tip-vertical/settings/install-settings-launcher.sh"
+# bin/agentos-settings in package root is shell wrapper; ELF only as *-bin / lib path
+install -m 755 "$SETTINGS_LAUNCHER_DIR/agentos-settings" "$STAGE/bin/agentos-settings"
 # also under tip-vertical for install script discovery
 mkdir -p "$STAGE/tip-vertical/bin"
 install -m 755 "$SETTINGS_ELF" "$STAGE/tip-vertical/bin/agentos-settings-bin"
 SETTINGS_INCLUDED=1
-echo "OK: native agentos-settings staged ($(stat -c%s "$SETTINGS_ELF" 2>/dev/null || echo ?)) path=$SETTINGS_ELF"
+echo "OK: native agentos-settings staged ELF=$(stat -c%s "$SETTINGS_ELF" 2>/dev/null || echo ?) launcher=shell path=$SETTINGS_ELF"
 
 # pack-time gate: required tip-vertical materials
 for req in \

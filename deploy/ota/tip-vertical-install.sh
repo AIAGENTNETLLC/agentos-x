@@ -172,17 +172,27 @@ echo "tip-vertical: system-update-entry aligned /opt + /usr/share"
 # ── 3b) native AgentOS Settings product entry (fail-closed · 2026-07-30) ──
 _SETTINGS_ELF=""
 _SETTINGS_INSTALL=""
+# Prefer real ELF paths (never shell wrapper named agentos-settings).
 for c in \
-  "$TV/settings/agentos-settings" \
   "$TV/bin/agentos-settings-bin" \
-  "$PKG_ROOT/bin/agentos-settings" \
-  "$PKG_ROOT/settings-launcher/agentos-settings-bin"
+  "$TV/settings/agentos-settings-bin" \
+  "$PKG_ROOT/settings-launcher/agentos-settings-bin" \
+  "$PKG_ROOT/bin/agentos-settings-bin" \
+  "$PKG_ROOT/bin/agentos-settings"
 do
-  if [ -x "$c" ]; then _SETTINGS_ELF="$c"; break; fi
+  [ -x "$c" ] || continue
+  # skip shell scripts
+  if head -1 "$c" 2>/dev/null | grep -qE 'bash|sh'; then
+    continue
+  fi
+  _SETTINGS_ELF="$c"
+  break
 done
+# Prefer package settings-launcher tree (shell wrapper + install script).
+# tip-vertical/settings/agentos-settings may be ELF in older packs — never treat ELF as launcher.
 for c in \
-  "$TV/settings/install-settings-launcher.sh" \
-  "$PKG_ROOT/settings-launcher/install-settings-launcher.sh"
+  "$PKG_ROOT/settings-launcher/install-settings-launcher.sh" \
+  "$TV/settings/install-settings-launcher.sh"
 do
   if [ -x "$c" ]; then _SETTINGS_INSTALL="$c"; break; fi
 done
@@ -191,38 +201,37 @@ if [ -z "$_SETTINGS_ELF" ] || [ ! -x "$_SETTINGS_ELF" ]; then
   exit 1
 fi
 export AGENTOS_SETTINGS_BIN="$_SETTINGS_ELF"
-if [ -n "$_SETTINGS_INSTALL" ]; then
-  # Prefer package launcher tree next to install script
-  _sl_dir="$(cd "$(dirname "$_SETTINGS_INSTALL")" && pwd)"
-  if [ -f "$_sl_dir/agentos-settings" ]; then
-    bash "$_SETTINGS_INSTALL" /
+_install_settings_shell() {
+  # Fail-closed honest launcher (never product-path to GNOME CC).
+  if [ -f "$PKG_ROOT/settings-launcher/agentos-settings" ] \
+    && head -1 "$PKG_ROOT/settings-launcher/agentos-settings" 2>/dev/null | grep -qE 'bash|sh'; then
+    install -D -m 755 "$PKG_ROOT/settings-launcher/agentos-settings" /usr/local/bin/agentos-settings
+  elif [ -f "$TV/settings/agentos-settings-launcher" ]; then
+    install -D -m 755 "$TV/settings/agentos-settings-launcher" /usr/local/bin/agentos-settings
   else
-    # tip-vertical/settings layout: copy launcher from package settings-launcher if present
-    if [ -d "$PKG_ROOT/settings-launcher" ]; then
-      bash "$PKG_ROOT/settings-launcher/install-settings-launcher.sh" /
-    else
-      install -D -m 755 "$_SETTINGS_ELF" /usr/local/lib/agentos-x/agentos-settings
-      install -D -m 755 "$_SETTINGS_ELF" /usr/local/bin/agentos-settings-bin
-      if [ -f "$TV/settings/agentos-settings-launcher" ]; then
-        install -m 755 "$TV/settings/agentos-settings-launcher" /usr/local/bin/agentos-settings
-      else
-        cat >/usr/local/bin/agentos-settings <<'W'
+    cat >/usr/local/bin/agentos-settings <<'W'
 #!/bin/bash
 set -u
 for cand in "${AGENTOS_SETTINGS_BIN:-}" /usr/local/lib/agentos-x/agentos-settings /usr/local/bin/agentos-settings-bin; do
   [ -n "$cand" ] && [ -x "$cand" ] || continue
+  # skip if candidate is this wrapper
+  case "$cand" in /usr/local/bin/agentos-settings) continue ;; esac
   exec "$cand" "$@"
 done
 echo "agentos-settings: native binary missing (not falling back to GNOME Control Center)" >&2
 exit 1
 W
-        chmod 755 /usr/local/bin/agentos-settings
-      fi
-    fi
+    chmod 755 /usr/local/bin/agentos-settings
   fi
-else
   install -D -m 755 "$_SETTINGS_ELF" /usr/local/lib/agentos-x/agentos-settings
   install -D -m 755 "$_SETTINGS_ELF" /usr/local/bin/agentos-settings-bin
+}
+if [ -n "$_SETTINGS_INSTALL" ] && [ -d "$PKG_ROOT/settings-launcher" ]; then
+  # install-settings-launcher.sh requires HERE/agentos-settings to be the shell wrapper
+  bash "$PKG_ROOT/settings-launcher/install-settings-launcher.sh" / \
+    || { echo "tip-vertical: WARN settings-launcher install failed; using fail-closed shell" >&2; _install_settings_shell; }
+else
+  _install_settings_shell
 fi
 if [ ! -x /usr/local/lib/agentos-x/agentos-settings ]; then
   echo "tip-vertical: ERR failed to install native agentos-settings ELF" >&2
