@@ -1,19 +1,20 @@
 #!/bin/sh
 # agentos-im-launch — native IM Talk only. FORBIDDEN: HTML shell.
 #
-# 2026-08-01: egui/winit on GNOME+X11 sometimes creates the window IsUnMapped.
-# Single-instance then "raises" a dead unmapped / black window → user sees 打不开/黑屏.
-# 2026-08-02: default policy = kill stale process and cold-start (raise-only is unreliable
-# for black viewable windows). Set AGENTNET_IM_RAISE_ONLY=1 to restore raise-only.
-set -eu
+# Failure modes on 宇 (GNOME+X11 + egui/winit):
+# 1) Window created but stuck IsUnMapped → user sees "打不开"
+# 2) Bare LC_CTYPE=UTF-8 → xkbcommon compose + xwininfo locale noise
+# 3) Old launcher pkill-first destroyed healthy windows
+#
+# Strategy: start (or reuse) process → poll + xdotool windowmap until IsViewable.
+set -u
 
-# Never inherit greeter soft-GL (llvmpipe pegs one core on egui)
 unset LIBGL_ALWAYS_SOFTWARE 2>/dev/null || true
 unset GALLIUM_DRIVER 2>/dev/null || true
 unset MESA_LOADER_DRIVER_OVERRIDE 2>/dev/null || true
 unset LIBGL_ALWAYS_INDIRECT 2>/dev/null || true
 
-# Session DISPLAY (SSH/hotkey may lack it)
+# Session DISPLAY from live gnome-shell
 if [ -z "${DISPLAY:-}" ] || [ "${DISPLAY}" = ":0" ]; then
   _gs=$(pgrep -n -u "$(id -u)" gnome-shell 2>/dev/null || true)
   if [ -n "$_gs" ] && [ -r "/proc/$_gs/environ" ]; then
@@ -32,34 +33,19 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
   export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
 fi
 
-# Locale for X compose (avoid LC_CTYPE=UTF-8 bare / broken)
-case "${LC_CTYPE:-}" in
-  UTF-8|utf-8|"")
-    export LC_CTYPE=zh_CN.UTF-8
-    ;;
-esac
-case "${LANG:-}" in
-  UTF-8|utf-8|"")
-    export LANG=zh_CN.UTF-8
-    ;;
-esac
-# If LC_CTYPE is bare encoding only (no language tag), fix it
-case "${LC_CTYPE:-}" in
-  *.UTF-8|*.utf8) ;;
-  *)
-    export LC_CTYPE=zh_CN.UTF-8
-    ;;
-esac
+# Locale: bare "UTF-8" breaks compose + xwininfo
+case "${LC_CTYPE:-}" in UTF-8|utf-8|"") export LC_CTYPE=zh_CN.UTF-8 ;; esac
+case "${LANG:-}" in UTF-8|utf-8|"") export LANG=zh_CN.UTF-8 ;; esac
+case "${LC_CTYPE:-}" in *.UTF-8|*.utf8) ;; *) export LC_CTYPE=zh_CN.UTF-8 ;; esac
 export LANG="${LANG:-zh_CN.UTF-8}"
 export LC_CTYPE="${LC_CTYPE:-zh_CN.UTF-8}"
+export LC_ALL="${LC_ALL:-$LANG}"
 
 if [ -z "${AGENTNET_IM_SKIP_IME:-}" ]; then
   im=ibus
-  if pgrep -x ibus-daemon >/dev/null 2>&1; then
-    im=ibus
-  elif pgrep -x fcitx5 >/dev/null 2>&1 || pgrep -x fcitx >/dev/null 2>&1; then
+  if pgrep -x fcitx5 >/dev/null 2>&1 || pgrep -x fcitx >/dev/null 2>&1; then
     im=fcitx
-  elif command -v ibus-daemon >/dev/null 2>&1; then
+  elif pgrep -x ibus-daemon >/dev/null 2>&1 || command -v ibus-daemon >/dev/null 2>&1; then
     im=ibus
   fi
   export XMODIFIERS="@im=${im}"
@@ -85,127 +71,129 @@ done
 if [ -z "$FULL" ] && command -v agentnet-im-app >/dev/null 2>&1; then
   FULL=$(command -v agentnet-im-app)
 fi
-
 if [ -z "$FULL" ]; then
-  MSG="未安装原生 IM 客户端（agentnet-im-app）。\n禁止用 HTML 壳顶替。"
-  if command -v zenity >/dev/null 2>&1; then
-    zenity --error --width=420 --title="IM Talk" --text="$MSG" 2>/dev/null || true
-  fi
   echo "agentnet-im-app missing; HTML fallback FORBIDDEN" >&2
+  if command -v zenity >/dev/null 2>&1; then
+    zenity --error --width=420 --title="IM Talk" --text="未安装原生 IM 客户端（agentnet-im-app）。" 2>/dev/null || true
+  fi
   exit 127
 fi
 
 LOCK="${XDG_RUNTIME_DIR}/agentnet-im.lock"
+export WINIT_X11_SCALE_FACTOR="${WINIT_X11_SCALE_FACTOR:-1}"
 
-map_im_window() {
-  # Returns 0 if a viewable IM Talk window with non-trivial size is active.
-  w=""
-  if command -v xdotool >/dev/null 2>&1; then
-    w=$(xdotool search --name "IM Talk" 2>/dev/null | head -1 || true)
-    if [ -z "$w" ]; then
-      w=$(xdotool search --class "agentnet.im" 2>/dev/null | head -1 || true)
-    fi
-  fi
-  if [ -z "$w" ] && command -v wmctrl >/dev/null 2>&1; then
-    w=$(wmctrl -lx 2>/dev/null | awk '/[Ii][Mm] [Tt]alk|agentnet\.im/ {print $1; exit}')
-  fi
-  [ -n "$w" ] || return 1
-
-  # Force map (winit/egui may leave IsUnMapped or black)
-  if command -v xdotool >/dev/null 2>&1; then
-    xdotool windowmap "$w" 2>/dev/null || true
-    xdotool windowactivate --sync "$w" 2>/dev/null || xdotool windowactivate "$w" 2>/dev/null || true
-    xdotool windowraise "$w" 2>/dev/null || true
-    # Nudge redraw
-    xdotool windowfocus "$w" 2>/dev/null || true
-  fi
-  if command -v wmctrl >/dev/null 2>&1; then
-    wmctrl -ia "$w" 2>/dev/null || wmctrl -a "IM Talk" 2>/dev/null || true
-  fi
-
-  if command -v xwininfo >/dev/null 2>&1; then
-    info=$(xwininfo -id "$w" 2>/dev/null || true)
-    st=$(echo "$info" | grep "Map State" || true)
-    case "$st" in
-      *IsViewable*) ;;
-      *) return 1 ;;
-    esac
-    # Reject 0×0 / tiny zombie windows (black dead surfaces often stay mapped)
-    wpx=$(echo "$info" | awk '/Width:/ {print $2; exit}')
-    hpx=$(echo "$info" | awk '/Height:/ {print $2; exit}')
-    wpx=${wpx:-0}
-    hpx=${hpx:-0}
-    if [ "$wpx" -lt 200 ] 2>/dev/null || [ "$hpx" -lt 150 ] 2>/dev/null; then
-      return 1
-    fi
-  fi
-  return 0
+# List window ids (decimal preferred for xdotool; accept 0x hex)
+list_ids() {
+  {
+    xdotool search --name "IM Talk" 2>/dev/null || true
+    xdotool search --class agentnet.im 2>/dev/null || true
+    xdotool search --classname agentnet.im 2>/dev/null || true
+    # xwininfo sees UnMapped children
+    xwininfo -root -tree 2>/dev/null | awk '
+      /"IM Talk"/ || /agentnet\.im/ {
+        if (match($0, /0x[0-9a-fA-F]+/)) print substr($0, RSTART, RLENGTH)
+      }' || true
+  } | awk 'NF && !s[$0]++ {print}'
 }
 
-wait_map_im() {
-  i=0
-  while [ "$i" -lt 30 ]; do
-    if map_im_window; then
+is_viewable() {
+  id="$1"
+  info=$(xwininfo -id "$id" 2>/dev/null) || return 1
+  echo "$info" | grep -q "Map State: IsViewable" || return 1
+  w=$(echo "$info" | awk '/Width:/ {print $2; exit}')
+  h=$(echo "$info" | awk '/Height:/ {print $2; exit}')
+  w=${w:-0}; h=${h:-0}
+  [ "$w" -ge 200 ] 2>/dev/null && [ "$h" -ge 150 ] 2>/dev/null
+}
+
+force_map() {
+  id="$1"
+  xdotool windowmap "$id" 2>/dev/null || true
+  xdotool windowactivate "$id" 2>/dev/null || true
+  xdotool windowraise "$id" 2>/dev/null || true
+  xdotool windowfocus "$id" 2>/dev/null || true
+  wmctrl -ia "$id" 2>/dev/null || true
+}
+
+# Poll up to ~12s
+ensure_mapped() {
+  n=0
+  while [ "$n" -lt 80 ]; do
+    any=0
+    for id in $(list_ids); do
+      any=1
+      force_map "$id"
+      if is_viewable "$id"; then
+        return 0
+      fi
+    done
+    n=$((n + 1))
+    sleep 0.15
+  done
+  # Last chance: map whatever exists even if size check flaky
+  for id in $(list_ids); do
+    force_map "$id"
+    if is_viewable "$id"; then
       return 0
     fi
-    i=$((i + 1))
-    sleep 0.15
   done
   return 1
 }
 
-# Stale lock cleanup
+# Stale lock
 if [ -f "$LOCK" ]; then
-  opid=$(cat "$LOCK" 2>/dev/null | tr -d ' \n' || true)
+  opid=$(tr -d ' \n' <"$LOCK" 2>/dev/null || true)
   if [ -n "$opid" ] && [ ! -d "/proc/$opid" ]; then
     rm -f "$LOCK"
   fi
 fi
 
-# Already running
+# Reuse running process: map first (default). Force cold only if env set.
 if pgrep -x agentnet-im-app >/dev/null 2>&1; then
-  if [ -n "${AGENTNET_IM_RAISE_ONLY:-}" ]; then
-    if wait_map_im; then
+  if [ -z "${AGENTNET_IM_FORCE_COLD:-}" ]; then
+    if ensure_mapped; then
       exit 0
     fi
   fi
-  # Default: cold restart — black IsViewable windows cannot be raised into life.
   pkill -x agentnet-im-app 2>/dev/null || true
   rm -f "$LOCK"
-  sleep 0.35
-  # Ensure dead
+  sleep 0.4
   pkill -x agentnet-im-app 2>/dev/null || true
   sleep 0.15
 fi
 
-export WINIT_X11_SCALE_FACTOR="${WINIT_X11_SCALE_FACTOR:-1}"
-# Prefer egui default renderer; never force software GL from greeter
 "$FULL" "$@" &
 APP_PID=$!
 echo "$APP_PID" >"$LOCK" 2>/dev/null || true
 
-if wait_map_im; then
-  wait "$APP_PID" 2>/dev/null || true
-  rm -f "$LOCK"
+if ensure_mapped; then
   exit 0
 fi
 
-# Still no good window: kill and one hard retry
+# One cold retry
 pkill -x agentnet-im-app 2>/dev/null || true
 rm -f "$LOCK"
 sleep 0.4
 "$FULL" "$@" &
 APP_PID=$!
 echo "$APP_PID" >"$LOCK" 2>/dev/null || true
-if wait_map_im; then
-  wait "$APP_PID" 2>/dev/null || true
-  rm -f "$LOCK"
+
+if ensure_mapped; then
   exit 0
 fi
 
+# Still unmapped: leave process (user can click again); notify once
 if command -v notify-send >/dev/null 2>&1; then
-  notify-send -u critical "IM Talk" "窗口未能显示（已冷启动重试）。请再点一次或检查 DISPLAY/locale。" 2>/dev/null || true
+  notify-send -u critical "IM Talk" "窗口未能显示。请再点一次 Dock 图标。" 2>/dev/null || true
 fi
-wait "$APP_PID" 2>/dev/null || true
-rm -f "$LOCK"
+# Force-map whatever we have so partial success is usable
+for id in $(list_ids); do force_map "$id"; done
+if pgrep -x agentnet-im-app >/dev/null 2>&1; then
+  # Process lives — treat as soft success if any window got mapped
+  for id in $(list_ids); do
+    if is_viewable "$id"; then
+      exit 0
+    fi
+  done
+fi
 exit 1
