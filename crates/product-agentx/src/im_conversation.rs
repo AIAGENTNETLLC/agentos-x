@@ -1054,11 +1054,22 @@ impl ImConversationClient {
 
 /// Pull human-visible text from autonomy/agentic JSON envelopes (not machine JSON in Talk).
 fn extract_user_visible_reply(raw: &str) -> String {
-    let t = raw.trim();
+    let mut t = raw.trim().to_string();
     if t.is_empty() {
         return String::new();
     }
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(t) {
+    // Model sometimes wraps JSON in ```json ... ``` fences.
+    if t.starts_with("```") {
+        let mut lines: Vec<&str> = t.lines().collect();
+        if !lines.is_empty() && lines[0].starts_with("```") {
+            lines.remove(0);
+        }
+        if !lines.is_empty() && lines[lines.len() - 1].trim().starts_with("```") {
+            lines.pop();
+        }
+        t = lines.join("\n").trim().to_string();
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
         if let Some(s) = v
             .get("reply_text")
             .or_else(|| v.get("final_text"))
@@ -1070,7 +1081,7 @@ fn extract_user_visible_reply(raw: &str) -> String {
             return s.to_string();
         }
     }
-    t.to_string()
+    t
 }
 
 /// 生成一轮 tool_calls 的签名字符串，用于死循环检测。
