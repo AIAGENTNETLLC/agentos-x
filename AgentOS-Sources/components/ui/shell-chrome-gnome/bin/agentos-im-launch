@@ -133,25 +133,40 @@ if pgrep -x agentnet-im-app >/dev/null 2>&1; then
   sleep 0.3
 fi
 
-# Cold start
-"$FULL" "$@" &
-APP_PID=$!
+# Cold start — detach fully so GNOME/desktop closing launcher stdin cannot kill winit
+# (dash job + closed pipe was exiting agentnet-im-app in <0.5s → exit 1 + 弹提示)
+start_app() {
+  # setsid: new session; nohup: ignore HUP; redirect stdio
+  if command -v setsid >/dev/null 2>&1; then
+    setsid -f "$FULL" "$@" </dev/null >/dev/null 2>&1
+  else
+    nohup "$FULL" "$@" </dev/null >/dev/null 2>&1 &
+  fi
+  # resolve pid (setsid -f does not print pid on all distros)
+  sleep 0.15
+  pgrep -n -x agentnet-im-app 2>/dev/null || true
+}
+
+APP_PID=$(start_app "$@")
+if [ -z "$APP_PID" ]; then
+  # fallback bare background
+  "$FULL" "$@" </dev/null >/dev/null 2>&1 &
+  APP_PID=$!
+fi
 echo "$APP_PID" >"$LOCK" 2>/dev/null || true
 
-# Give winit time before any xdotool (critical — early map kills the process)
-sleep 0.45
-if ! kill -0 "$APP_PID" 2>/dev/null; then
-  # retry once without tools hammering
-  "$FULL" "$@" &
-  APP_PID=$!
-  echo "$APP_PID" >"$LOCK" 2>/dev/null || true
-  sleep 0.5
+# Give winit time before any xdotool
+sleep 0.55
+if ! kill -0 "$APP_PID" 2>/dev/null 2>&1 && ! pgrep -x agentnet-im-app >/dev/null 2>&1; then
+  APP_PID=$(start_app "$@")
+  [ -n "$APP_PID" ] && echo "$APP_PID" >"$LOCK" 2>/dev/null || true
+  sleep 0.55
 fi
 
 map_once
 ( bg_map ) >/dev/null 2>&1 &
 
-if kill -0 "$APP_PID" 2>/dev/null || pgrep -x agentnet-im-app >/dev/null 2>&1; then
+if pgrep -x agentnet-im-app >/dev/null 2>&1; then
   exit 0
 fi
 exit 1
