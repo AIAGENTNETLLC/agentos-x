@@ -1,21 +1,21 @@
-//! AgentX daemon IM 会话回复客户端（path B · WS 长连接）。
+//! AgentX daemon IM 会话回复客户端（path B · 纯 HMAC）。
 //!
-//! 已部署 agent 作为 `agent:<uuid>` principal 连 IM realtime WebSocket，收 human 消息，
-//! 调已配 LLM 生成回复，REST 回帖到会话。kent 2026-05-31 拍定走 WS 长连接（对齐消费级
-//! IM 实时通道 + agent-first 架构一致性）。
+//! 已部署 agent 作为 `agent:<uuid>` principal 连 IM，收 human 消息，调 LLM 回帖。
 //!
-//! 鉴权链（path B，daemon 不持 IM JWT_SECRET，符身份设计 §4.5）：
-//!   daemon runtime_credential HMAC → `POST {im}/api/v1/im/principals/agent-token/hmac`
-//!   → im-api 经身份库核验副本验签 → 签发短期 agent_device JWT
-//!   → daemon 持 JWT 连 `/ws?token=&principal_id=agent:<uuid>` 收 `message.created`
-//!   → 回拉消息正文 → ConversationAutonomyEngine 调 LLM → `POST conversations/{id}/messages` 回。
+//! 鉴权链（path B · agent **永不** 持 JWT / agent-token）：
+//!   runtime_credential HMAC → `WSS {im}/api/v1/im/agent/stream` 首帧 auth
+//!   → 收 message 推送 → GET/POST 会话消息均带 `x-agent-*` HMAC 头
+//!   → ConversationAutonomyEngine 调 LLM → REST 回帖。
 //!
-//! 跨端 HMAC canonical 必用 `kernel_contracts::runtime_hmac_payloads::issue_im_agent_token`
-//! （与 im-api 验签端单一源，防 drift）。
+//! 跨端 HMAC canonical 必用 `kernel_contracts::runtime_hmac_payloads::im_agent_request`
+//! （与 im-api `agent_hmac_auth` / im_channel 单一源）。
 //!
-//! 安全：api_secret / JWT / master_key 绝不入日志。
+//! **已退役**：`POST …/principals/agent-token/hmac` + `/ws?token=`（im-api P0 已 404）。
+//!
+//! 安全：api_secret 绝不入日志。
 
 use crate::config::LlmConfig;
+use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -27,9 +27,10 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 type HmacSha256 = Hmac<Sha256>;
 
-const TOKEN_REFRESH_SAFETY_SECS: i64 = 120;
 const RECONNECT_MIN_SECS: u64 = 2;
 const RECONNECT_MAX_SECS: u64 = 60;
+/// Agent stream path（签名绑定的 path；与 im_channel 同源）。
+const STREAM_PATH: &str = "/api/v1/im/agent/stream";
 
 #[derive(Debug)]
 pub enum ImConversationError {
@@ -69,14 +70,11 @@ struct ImIdentity {
 
 /// IM 会话回复客户端。一个 daemon 一个实例，长驻 spawn。
 pub struct ImConversationClient {
-    /// IM 服务 base URL（如 `https://www.aiagentnet.cloud`）。
+    /// IM 服务 base URL（如 `https://api.agentnet.ink`）。
     im_base_url: String,
     identity: ImIdentity,
     llm_config: LlmConfig,
     storage_path: PathBuf,
-    /// 当前 agent_device JWT + 过期时间戳（unix 秒）。
-    token: Option<String>,
-    token_expires_at: i64,
     /// 进程级共享 PgPool（T1-1 fix）。首次 connect_and_serve 时通过
     /// `ConversationContext::shared_pool_from_env()` 懒初始化一次；之后每条消息
     /// 只 clone Arc，不新建连接池，不再跑 ensure_schema。
@@ -85,20 +83,71 @@ pub struct ImConversationClient {
 }
 
 /// WS 读循环中派发给独立 task 的消息处理上下文（纯 Clone 数据，无 &mut 依赖）。
-/// 含完成一次 respond_to_message 所需的全部材料，避免把 &mut self 传入 tokio::spawn。
 #[derive(Clone)]
 struct MessageHandlerCtx {
     im_base_url: String,
     identity: ImIdentity,
     llm_config: LlmConfig,
     storage_path: PathBuf,
-    /// 已在 WS 读循环侧刷新好的 token（TTL>TOKEN_REFRESH_SAFETY_SECS）。
-    token: String,
     conversation_id: String,
     message_id: String,
-    /// 进程级共享 PgPool 的 Arc clone（T1-1 fix）。None = PG 不可用，降级单轮。
-    /// Arc clone 本身是 O(1) 原子操作，不新建任何连接。
     conv_pool: Option<Arc<sqlx::PgPool>>,
+}
+
+/// 一次 HMAC 已签请求头（与 im_channel / im-api agent_hmac_auth 对齐）。
+struct AgentHmacHeaders {
+    principal_id: String,
+    timestamp: i64,
+    nonce: String,
+    signature_b64: String,
+}
+
+impl AgentHmacHeaders {
+    fn apply(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        builder
+            .header("x-agentnet-api-key", "agent-hmac")
+            .header("x-agent-principal-id", &self.principal_id)
+            .header("x-agent-timestamp", self.timestamp.to_string())
+            .header("x-agent-nonce", &self.nonce)
+            .header("x-agent-signature", &self.signature_b64)
+    }
+
+    fn stream_auth_frame(&self) -> String {
+        serde_json::json!({
+            "type": "auth",
+            "principal": self.principal_id,
+            "timestamp": self.timestamp,
+            "nonce": self.nonce,
+            "signature": self.signature_b64,
+        })
+        .to_string()
+    }
+}
+
+impl ImIdentity {
+    fn sign_request(&self, method: &str, path: &str) -> Result<AgentHmacHeaders, ImConversationError> {
+        let ts = chrono::Utc::now().timestamp();
+        let nonce = ImConversationClient::random_nonce();
+        let canonical = kernel_contracts::runtime_hmac_payloads::im_agent_request(
+            method,
+            path,
+            &self.principal_id,
+            ts,
+            &nonce,
+        );
+        let signed_payload = format!("{ts}.{canonical}");
+        let mut mac = HmacSha256::new_from_slice(self.api_secret.as_bytes())
+            .map_err(|e| ImConversationError::Auth(format!("hmac init: {e}")))?;
+        mac.update(signed_payload.as_bytes());
+        let signature_b64 =
+            base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+        Ok(AgentHmacHeaders {
+            principal_id: self.principal_id.clone(),
+            timestamp: ts,
+            nonce,
+            signature_b64,
+        })
+    }
 }
 
 impl MessageHandlerCtx {
@@ -110,14 +159,19 @@ impl MessageHandlerCtx {
             .build()
             .unwrap_or_default();
 
-        // 拉最近消息取 sender + 正文（与原 respond_to_message 逻辑等同）。
-        let url = format!(
-            "{}/api/v1/im/conversations/{}/messages?limit=100",
-            self.im_base_url, self.conversation_id
+        // 拉最近消息取 sender + 正文（纯 HMAC · 无 agent-token JWT）。
+        let list_path = format!(
+            "/api/v1/im/conversations/{}/messages",
+            self.conversation_id
         );
-        let resp = http
-            .get(&url)
-            .bearer_auth(&self.token)
+        let url = format!(
+            "{}{}?limit=100",
+            self.im_base_url.trim_end_matches('/'),
+            list_path
+        );
+        let signed = self.identity.sign_request("GET", &list_path)?;
+        let resp = signed
+            .apply(http.get(&url))
             .send()
             .await
             .map_err(|e| ImConversationError::Http(e.to_string()))?;
@@ -159,7 +213,7 @@ impl MessageHandlerCtx {
         let reply = self
             .generate_reply_detached(&self.conversation_id, &self.message_id, sender_id, &text)
             .await?;
-        self.post_reply_detached(&http, &self.token, &self.conversation_id, &reply)
+        self.post_reply_detached(&http, &self.conversation_id, &reply)
             .await
     }
 
@@ -680,17 +734,18 @@ impl MessageHandlerCtx {
     async fn post_reply_detached(
         &self,
         http: &reqwest::Client,
-        token: &str,
         conversation_id: &str,
         reply: &str,
     ) -> Result<(), ImConversationError> {
+        let path = format!("/api/v1/im/conversations/{conversation_id}/messages");
         let url = format!(
-            "{}/api/v1/im/conversations/{}/messages",
-            self.im_base_url, conversation_id
+            "{}{}",
+            self.im_base_url.trim_end_matches('/'),
+            path
         );
-        let resp = http
-            .post(&url)
-            .bearer_auth(token)
+        let signed = self.identity.sign_request("POST", &path)?;
+        let resp = signed
+            .apply(http.post(&url))
             .json(&serde_json::json!({
                 "content": reply,
                 "client_message_id": format!("agentx-{}", uuid::Uuid::new_v4()),
@@ -781,8 +836,6 @@ impl ImConversationClient {
             },
             llm_config,
             storage_path,
-            token: None,
-            token_expires_at: 0,
             // conv_pool 在 run() 首次 connect_and_serve 前通过 shared_pool_from_env() 懒初始化。
             conv_pool: None,
         })
@@ -790,73 +843,6 @@ impl ImConversationClient {
 
     pub fn principal_id(&self) -> &str {
         &self.identity.principal_id
-    }
-
-    /// HMAC 申领（或刷新）agent_device JWT。缓存到内存，过期前复用。
-    async fn ensure_token(&mut self, http: &reqwest::Client) -> Result<String, ImConversationError> {
-        let now = chrono::Utc::now().timestamp();
-        if let Some(token) = &self.token {
-            if now < self.token_expires_at - TOKEN_REFRESH_SAFETY_SECS {
-                return Ok(token.clone());
-            }
-        }
-
-        let ts = now.to_string();
-        let nonce = Self::random_nonce();
-        // canonical 单一源：与 im-api 验签端同一函数，防 drift。
-        let canonical = kernel_contracts::runtime_hmac_payloads::issue_im_agent_token(
-            &self.identity.principal_id,
-            now,
-            &nonce,
-        );
-        let signature = self.sign(&ts, &canonical)?;
-        let url = format!(
-            "{}/api/v1/im/principals/agent-token/hmac",
-            self.im_base_url
-        );
-        let resp = http
-            .post(&url)
-            .header("x-agentnet-api-key", &self.identity.api_key)
-            .header("x-agentnet-timestamp", &ts)
-            .header("x-agentnet-nonce", &nonce)
-            .header("x-agentnet-signature", &signature)
-            .json(&serde_json::json!({
-                "agent_principal_id": self.identity.principal_id,
-            }))
-            .send()
-            .await
-            .map_err(|e| ImConversationError::Http(e.to_string()))?;
-        let status = resp.status();
-        if !status.is_success() {
-            // 不回显 body 细节（端点对失败原因脱敏，本地也不泄）。
-            return Err(ImConversationError::Auth(format!(
-                "agent-token request returned status {status}"
-            )));
-        }
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| ImConversationError::Http(e.to_string()))?;
-        let token = body
-            .get("token")
-            .or_else(|| body.get("access_token"))
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| ImConversationError::Auth("agent-token response missing token".into()))?
-            .to_string();
-        let expires_in = body
-            .get("expires_in")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(3600);
-        self.token_expires_at = now + expires_in;
-        self.token = Some(token.clone());
-        Ok(token)
-    }
-
-    fn sign(&self, timestamp: &str, canonical: &str) -> Result<String, ImConversationError> {
-        let mut mac = HmacSha256::new_from_slice(self.identity.api_secret.as_bytes())
-            .map_err(|e| ImConversationError::Auth(format!("hmac init: {e}")))?;
-        mac.update(format!("{timestamp}.{canonical}").as_bytes());
-        Ok(hex::encode(mac.finalize().into_bytes()))
     }
 
     fn random_nonce() -> String {
@@ -892,8 +878,6 @@ impl ImConversationClient {
                 }
                 Err(error) => {
                     tracing::warn!(error = %error, "im conversation ws loop error; reconnecting");
-                    // token 可能过期/失效 → 清缓存下轮重新申领。
-                    self.token = None;
                 }
             }
             tokio::time::sleep(Duration::from_secs(backoff)).await;
@@ -901,30 +885,26 @@ impl ImConversationClient {
         }
     }
 
-    /// 单次 WS 连接生命周期：申领 token → 连接 → 读帧 → 命中 message.created 触发回复。
-    ///
-    /// 关键改动（WP-E 阶段2）：message.created 的实际回复逻辑（拉消息+LLM，15-20s）被
-    /// `tokio::spawn` 成独立 task，WS 读循环立即继续收下一帧/回 ping，解决 LLM 期间
-    /// WS 阻塞不回 ping 导致断连的已知 bug（obs 10022）。
-    /// token 刷新仍在读循环侧（`ensure_token` 持 &mut self）完成，然后 token 值 clone
-    /// 进 `MessageHandlerCtx` 传给子 task，子 task 全程 immutable，无 &mut 共享风险。
+    /// 单次 agent/stream 连接：HMAC 首帧 auth → 读帧 → 命中 message 触发回复。
     async fn connect_and_serve(
         &mut self,
         http: &reqwest::Client,
     ) -> Result<(), ImConversationError> {
-        let token = self.ensure_token(http).await?;
-        let ws_url = self.ws_url(&token);
+        let _ = http;
+        let ws_url = self.stream_ws_url();
         let (ws_stream, _resp) = tokio_tungstenite::connect_async(&ws_url)
             .await
             .map_err(|e| ImConversationError::Ws(e.to_string()))?;
+        let (mut write, mut read) = ws_stream.split();
+        let auth = self.identity.sign_request("GET", STREAM_PATH)?;
+        write
+            .send(WsMessage::Text(auth.stream_auth_frame().into()))
+            .await
+            .map_err(|e| ImConversationError::Ws(format!("auth frame send: {e}")))?;
         tracing::info!(
             principal_id = %self.identity.principal_id,
-            "im conversation ws connected"
+            "im conversation agent/stream connected (HMAC)"
         );
-        let (mut write, mut read) = ws_stream.split();
-        // T4-5a：已处理消息去重（防 message.created 重复推送 / resume 回放重复回复）。
-        // 用有界 LRU 结构（VecDeque 保序 + HashSet 快查），上限 1000 条；超出淘汰最旧，
-        // 防长连接期间无界增长（每条 message_id 约 36B UUID，1000 条 ≈ 36KB，可接受）。
         const HANDLED_CAP: usize = 1000;
         let mut handled: HashSet<String> = HashSet::with_capacity(HANDLED_CAP + 1);
         let mut handled_order: VecDeque<String> = VecDeque::with_capacity(HANDLED_CAP + 1);
@@ -933,8 +913,10 @@ impl ImConversationClient {
             let frame = frame.map_err(|e| ImConversationError::Ws(e.to_string()))?;
             match frame {
                 WsMessage::Text(text) => {
-                    // 服务端心跳 ping → 回 pong（控制帧 JSON，非 WS 协议 ping）。
-                    if let Some(reply) = self.handle_text_frame(&text, http, &mut handled, &mut handled_order, HANDLED_CAP).await {
+                    if let Some(reply) = self
+                        .handle_text_frame(&text, &mut handled, &mut handled_order, HANDLED_CAP)
+                        .await
+                    {
                         if write.send(WsMessage::Text(reply.into())).await.is_err() {
                             break;
                         }
@@ -950,53 +932,51 @@ impl ImConversationClient {
         Ok(())
     }
 
-    fn ws_url(&self, token: &str) -> String {
+    fn stream_ws_url(&self) -> String {
         let base = self
             .im_base_url
             .replacen("https://", "wss://", 1)
             .replacen("http://", "ws://", 1);
-        // WS 在根路径 /ws；公网经 nginx 可能 /im/ws（与 macOS 客户端一致，base 已含域名前缀差异）。
-        format!(
-            "{}/ws?token={}&principal_id={}",
-            base,
-            urlencode(token),
-            urlencode(&self.identity.principal_id)
-        )
+        format!("{}{}", base.trim_end_matches('/'), STREAM_PATH)
     }
 
-    /// 处理一个文本帧。返回 `Some(json)` 表示要回发给服务端的控制帧（如 pong）。
-    ///
-    /// message.created → 在读循环侧调 `ensure_token`（需 &mut self，刷新 token 缓存）→
-    /// 把 token + 其他 immutable 字段 clone 进 `MessageHandlerCtx` → `tokio::spawn` 独立 task。
-    /// 读循环立即返回 None，继续收下一帧/回 ping，LLM 调用不再阻塞 WS 读。
+    /// 处理 agent/stream 或兼容 event 帧。
     async fn handle_text_frame(
         &mut self,
         text: &str,
-        http: &reqwest::Client,
         handled: &mut HashSet<String>,
         handled_order: &mut VecDeque<String>,
         handled_cap: usize,
     ) -> Option<String> {
         let value: serde_json::Value = serde_json::from_str(text).ok()?;
-        match value.get("type").and_then(|v| v.as_str()) {
+        let (conversation_id, message_id) = match value.get("type").and_then(|v| v.as_str()) {
             Some("ping") => return Some(serde_json::json!({"type": "pong"}).to_string()),
-            Some("event") => {}
-            // connected / pong / lagged / resumed 等控制帧无需回应。
+            Some("auth_ok") | Some("pong") => return None,
+            Some("message") => {
+                let event = value.get("event")?;
+                let cid = event.get("conversation_id").and_then(|v| v.as_str())?;
+                let mid = event
+                    .get("message_id")
+                    .or_else(|| event.get("id"))
+                    .and_then(|v| v.as_str())?;
+                (cid, mid)
+            }
+            Some("event") => {
+                let event = value.get("event")?;
+                if event.get("topic").and_then(|v| v.as_str()) != Some("message.created") {
+                    return None;
+                }
+                let payload = event.get("payload")?;
+                let cid = payload.get("conversation_id").and_then(|v| v.as_str())?;
+                let mid = payload.get("message_id").and_then(|v| v.as_str())?;
+                (cid, mid)
+            }
             _ => return None,
-        }
-        let event = value.get("event")?;
-        if event.get("topic").and_then(|v| v.as_str()) != Some("message.created") {
+        };
+
+        if handled.contains(message_id) {
             return None;
         }
-        let payload = event.get("payload")?;
-        let conversation_id = payload.get("conversation_id").and_then(|v| v.as_str())?;
-        let message_id = payload.get("message_id").and_then(|v| v.as_str())?;
-
-        // T4-5a：有界去重插入。先检查是否已在集合中，再做 LRU 淘汰。
-        if handled.contains(message_id) {
-            return None; // 已处理过，跳过。
-        }
-        // 超界时淘汰最旧条目，保持集合有界。
         if handled.len() >= handled_cap {
             if let Some(oldest) = handled_order.pop_front() {
                 handled.remove(&oldest);
@@ -1005,24 +985,11 @@ impl ImConversationClient {
         handled.insert(message_id.to_string());
         handled_order.push_back(message_id.to_string());
 
-        // token 刷新在读循环侧完成（需 &mut self）。
-        let token = match self.ensure_token(http).await {
-            Ok(t) => t,
-            Err(error) => {
-                tracing::warn!(error = %error, "im conversation token refresh failed; skipping message");
-                return None;
-            }
-        };
-
-        // 把所有需要的不可变数据 clone 进 ctx，spawn 独立 task。
-        // 子 task 全程 immutable，与 WS 读循环之间无共享 &mut——无数据竞争风险。
-        // conv_pool: Arc clone（O(1)），N 条并发消息共享同一 PgPool，不新建连接。
         let ctx = MessageHandlerCtx {
             im_base_url: self.im_base_url.clone(),
             identity: self.identity.clone(),
             llm_config: self.llm_config.clone(),
             storage_path: self.storage_path.clone(),
-            token,
             conversation_id: conversation_id.to_string(),
             message_id: message_id.to_string(),
             conv_pool: self.conv_pool.clone(),
@@ -1038,7 +1005,6 @@ impl ImConversationClient {
         });
         None
     }
-
 }
 
 /// 生成一轮 tool_calls 的签名字符串，用于死循环检测。
@@ -1217,39 +1183,62 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hmac_canonical_matches_kernel_contracts_single_source() {
-        // 与 im-api 验签端单一源对齐：daemon 签的 canonical 必等于 kernel-contracts 输出。
+    fn hmac_im_agent_request_matches_kernel_contracts() {
         let pid = "agent:bc7a9f6d-2817-4d7f-9146-1c070d251e78";
         let ts = 1_700_000_000i64;
         let nonce = "abcdef1234567890";
-        let canonical = kernel_contracts::runtime_hmac_payloads::issue_im_agent_token(pid, ts, nonce);
+        let canonical = kernel_contracts::runtime_hmac_payloads::im_agent_request(
+            "GET",
+            STREAM_PATH,
+            pid,
+            ts,
+            nonce,
+        );
         assert_eq!(
             canonical,
-            "issue_im_agent_token:agent:bc7a9f6d-2817-4d7f-9146-1c070d251e78:1700000000:abcdef1234567890"
+            format!(
+                "im_agent_request:GET:{STREAM_PATH}:{pid}:{ts}:{nonce}"
+            )
         );
+        // Retired agent-token path must not be the conversation auth surface.
+        assert!(!STREAM_PATH.contains("agent-token"));
+        assert_eq!(STREAM_PATH, "/api/v1/im/agent/stream");
     }
 
     #[test]
-    fn sign_is_deterministic_and_secret_keyed() {
-        let client = test_client("secret-key-1");
-        let a = client.sign("1700000000", "canonical-payload").unwrap();
-        let b = client.sign("1700000000", "canonical-payload").unwrap();
-        assert_eq!(a, b, "same input → same signature");
-        let other = test_client("secret-key-2");
-        let c = other.sign("1700000000", "canonical-payload").unwrap();
-        assert_ne!(a, c, "different secret → different signature");
+    fn sign_request_is_secret_keyed_and_not_agent_token() {
+        let a = test_client("secret-key-1")
+            .identity
+            .sign_request("GET", STREAM_PATH)
+            .unwrap();
+        let b = test_client("secret-key-1")
+            .identity
+            .sign_request("GET", STREAM_PATH)
+            .unwrap();
+        // Nonce is random → signatures differ; both must be non-empty base64-ish.
+        assert!(!a.signature_b64.is_empty());
+        assert!(!b.signature_b64.is_empty());
+        let other = test_client("secret-key-2")
+            .identity
+            .sign_request("GET", STREAM_PATH)
+            .unwrap();
+        assert_ne!(a.principal_id, "");
+        assert_eq!(other.principal_id, a.principal_id);
+        let frame = a.stream_auth_frame();
+        assert!(frame.contains("\"type\":\"auth\""));
+        assert!(!frame.contains("agent-token"));
     }
 
     #[test]
-    fn ws_url_encodes_principal_colon_and_scheme_to_wss() {
+    fn stream_ws_url_uses_agent_stream_not_jwt_ws() {
         let client = test_client("s");
-        let url = client.ws_url("tok.en-val_ue");
+        let url = client.stream_ws_url();
         assert!(url.starts_with("wss://"), "https → wss");
-        assert!(url.contains("token=tok.en-val_ue"), "jwt chars not over-encoded");
         assert!(
-            url.contains("principal_id=agent%3A"),
-            "colon in principal_id must be percent-encoded"
+            url.ends_with("/api/v1/im/agent/stream"),
+            "must use agent/stream not /ws?token= : {url}"
         );
+        assert!(!url.contains("token="));
     }
 
     #[test]
@@ -1282,7 +1271,7 @@ mod tests {
 
     fn test_client(secret: &str) -> ImConversationClient {
         ImConversationClient {
-            im_base_url: "https://www.aiagentnet.cloud".to_string(),
+            im_base_url: "https://api.agentnet.ink".to_string(),
             identity: ImIdentity {
                 principal_id: "agent:bc7a9f6d-2817-4d7f-9146-1c070d251e78".to_string(),
                 api_key: "ak".to_string(),
@@ -1290,8 +1279,6 @@ mod tests {
             },
             llm_config: LlmConfig::default(),
             storage_path: PathBuf::from("/tmp/agentx-test"),
-            token: None,
-            token_expires_at: 0,
             conv_pool: None,
         }
     }

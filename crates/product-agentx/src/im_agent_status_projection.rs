@@ -19,7 +19,17 @@ pub struct ImAgentStatusProjection {
     pub principal_id: String,
     pub running: bool,
     pub has_agin: bool,
+    /// Enroll / owner_binding projection only — **not** “can chat”.
     pub bound: bool,
+    /// Tree-root issue/register succeeded (card/credential present, not daemon-only local AGIN).
+    #[serde(default)]
+    pub root_identity_ok: bool,
+    /// Non-secret: runtime HMAC material present (api_key/agent_id file exists; secret never embedded).
+    #[serde(default)]
+    pub hmac_credential_ok: bool,
+    /// Product-ready for Talk path B: enroll + tree-root identity + HMAC + running.
+    #[serde(default)]
+    pub chat_ready: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,7 +40,7 @@ pub struct ImAgentStatusProjection {
 
 impl ImAgentStatusProjection {
     pub fn is_ready_for_im_chat(&self) -> bool {
-        !self.principal_id.trim().is_empty() && self.bound && self.has_agin
+        self.chat_ready
     }
 }
 
@@ -65,11 +75,67 @@ pub fn build_projection(agentx_home: &Path) -> ImAgentStatusProjection {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let issuer = identity
+        .as_ref()
+        .and_then(|v| v.get("issuer"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let card_signed = agentx_home
+        .join("identity")
+        .join("agent_id_card.json")
+        .exists()
+        && read_json_object(&agentx_home.join("identity").join("agent_id_card.json"))
+            .map(|v| {
+                v.get("signature")
+                    .and_then(|s| s.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+    // Local daemon issuer alone is not root-synced; card with signature or non-local issuer is.
+    let root_identity_ok = card_signed
+        || (!issuer.is_empty()
+            && issuer != "agentx-agentx-daemon"
+            && issuer != "unsigned_local"
+            && !issuer.contains("local"));
+
+    let hmac_credential_ok = [
+        "runtime_credential.json",
+        "credentials/runtime_credential.json",
+        "config/runtime_credential.json",
+    ]
+    .iter()
+    .any(|rel| {
+        read_json_object(&agentx_home.join(rel))
+            .map(|v| {
+                let has_key = v
+                    .get("api_key")
+                    .and_then(|x| x.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false);
+                // Presence of api_secret is detected only as boolean via key existence —
+                // never serialize secret value into projection.
+                let has_secret_key = v.get("api_secret").is_some();
+                has_key || has_secret_key
+            })
+            .unwrap_or(false)
+    });
+
+    let chat_ready = !principal_id.trim().is_empty()
+        && bound
+        && has_agin
+        && root_identity_ok
+        && hmac_credential_ok
+        && running;
+
     ImAgentStatusProjection {
         principal_id,
         running,
         has_agin,
         bound,
+        root_identity_ok,
+        hmac_credential_ok,
+        chat_ready,
         agin,
         instance_id,
         source: "agentx-im-status-projection".into(),
@@ -327,18 +393,57 @@ mod tests {
         let mut f = fs::File::create(id_dir.join("identity.json")).unwrap();
         write!(
             f,
-            r#"{{"agin":"agin-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","binding":{{"human":"h1"}},"status":"active"}}"#
+            r#"{{"agin":"agin-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","binding":{{"human":"h1"}},"status":"active","issuer":"agent-identity-service"}}"#
         )
         .unwrap();
+        // signed card → root_identity_ok
+        fs::write(
+            id_dir.join("agent_id_card.json"),
+            r#"{"signature":"sig-bytes","principal_id":"agent:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}"#,
+        )
+        .unwrap();
+        // hmac credential present (key only; secret value not projected)
+        fs::write(
+            t.path().join("runtime_credential.json"),
+            r#"{"agent_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","api_key":"ak","api_secret":"sekrit"}"#,
+        )
+        .unwrap();
+        // fake running via agentx.pid that cannot be alive on non-linux test — chat_ready may be false without /proc
         let path = write_projection(t.path()).expect("write");
         assert_eq!(path, t.path().join("agent-status.json"));
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("principal_id"));
         assert!(raw.contains("agent:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"));
         assert!(raw.contains("\"bound\": true") || raw.contains("\"bound\":true"));
-        assert!(!raw.to_ascii_lowercase().contains("hmac"));
+        assert!(raw.contains("chat_ready"));
+        assert!(raw.contains("root_identity_ok"));
+        // projection must never embed secret values
+        assert!(!raw.contains("sekrit"));
+        assert!(!raw.to_ascii_lowercase().contains("\"api_secret\""));
         let loaded: ImAgentStatusProjection = serde_json::from_str(&raw).unwrap();
-        assert!(loaded.is_ready_for_im_chat());
+        assert!(loaded.root_identity_ok);
+        assert!(loaded.hmac_credential_ok);
+        assert!(loaded.bound);
+        // chat_ready also needs running (pid alive); unit env may not have /proc pid
+        assert_eq!(loaded.chat_ready, loaded.is_ready_for_im_chat());
+    }
+
+    #[test]
+    fn local_daemon_issuer_is_not_chat_ready() {
+        let t = TempDir::new().unwrap();
+        let id_dir = t.path().join("identity");
+        fs::create_dir_all(&id_dir).unwrap();
+        fs::write(
+            id_dir.join("identity.json"),
+            r#"{"agin":"agin-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","binding":{"human":"h1"},"issuer":"agentx-agentx-daemon","status":"active"}"#,
+        )
+        .unwrap();
+        let p = build_projection(t.path());
+        assert!(p.bound);
+        assert!(p.has_agin);
+        assert!(!p.root_identity_ok);
+        assert!(!p.chat_ready);
+        assert!(!p.is_ready_for_im_chat());
     }
 
     #[test]

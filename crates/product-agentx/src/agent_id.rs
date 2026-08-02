@@ -6,7 +6,8 @@
 //! (AX-1/AX-2)；调 Root issue endpoint + 存 vault 在 `registration.rs` (AX-4)，
 //! RS256 离线验签在 AX-5。
 //!
-//! 契约对齐：WU-da99527e WM-3d34c239 (G1 定稿) `POST /authn/v1/agent-id/issue`。
+//! 契约对齐：`地基/文档/对接契约/ROOT_ISSUE.md`
+//! `POST /api/v1/agent-identity/agent-id/issue`（相对 identity base，**非**旧 `/authn/v1/…` 404 路径）。
 //! 关键约束（lead 裁定 + backend 写死）：
 //! - 幂等主锚 = `board_serial`（不是 runtime uuid）；uuid 只作 AGIN 双边熵，**不进幂等键**。
 //!   重装后 vault 清、uuid 重生，靠 board_serial dedup 命中返回同一 AGIN，不铸孤儿证。
@@ -97,14 +98,19 @@ impl HardwareAnchors {
 }
 
 /// agentx 首启采集的完整自注册材料（用于构造 issue 请求）。
+///
+/// 树根契约字段名是 `runtime_uuid`（见 ROOT_ISSUE §3.1）；本结构体内字段名保留
+/// `agent_runtime_uuid` 语义，序列化时 rename 对齐。
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct AgentIdIssueRequest {
     /// CSPRNG 128bit base64url，首启现取，双边熵之一，禁从指纹派生。
+    #[serde(rename = "runtime_uuid")]
     pub agent_runtime_uuid: String,
     pub hardware_anchors: HardwareAnchors,
     pub runtime_environment: RuntimeEnvironment,
-    /// 仅候选，最终由 Root EOS 裁决。
-    pub client_assurance_candidate: AssuranceCandidate,
+    /// 仅候选，最终由 Root 裁决；树根可忽略未知字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_assurance_candidate: Option<AssuranceCandidate>,
 }
 
 impl AgentIdIssueRequest {
@@ -113,7 +119,7 @@ impl AgentIdIssueRequest {
         let hardware_anchors = HardwareAnchors::collect();
         let runtime_environment = detect_runtime_environment();
         let client_assurance_candidate =
-            assurance_candidate(&hardware_anchors, runtime_environment);
+            Some(assurance_candidate(&hardware_anchors, runtime_environment));
         Self {
             agent_runtime_uuid: generate_agent_runtime_uuid(),
             hardware_anchors,
@@ -186,17 +192,29 @@ impl CardStatus {
     }
 }
 
-/// Root 公钥 JWK（契约 resp `root_public_key`），首启随 issue 响应内嵌下发，
-/// agent 存 vault 后即使断网也能离线验自己的证 + 同期签发的对方证（钉点 3）。
+/// Root 公钥 JWK（契约 resp `root_public_key`），首启随 issue 响应内嵌下发。
+/// RSA（n/e）与 Ed25519 OKP（x/crv）均容忍；缺字段默认空串，避免 issue 成功后反序列化失败降级 unsigned_local。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct RootPublicKeyJwk {
+    #[serde(default)]
     pub kid: String,
+    #[serde(default)]
     pub kty: String,
+    #[serde(default)]
     pub alg: String,
-    #[serde(rename = "use")]
+    #[serde(rename = "use", default)]
     pub use_: String,
+    /// RSA modulus（OKP 路径可空）。
+    #[serde(default)]
     pub n: String,
+    /// RSA exponent（OKP 路径可空）。
+    #[serde(default)]
     pub e: String,
+    /// Ed25519 public key (OKP)。
+    #[serde(default)]
+    pub x: String,
+    #[serde(default)]
+    pub crv: String,
 }
 
 /// `POST /authn/v1/agent-id/issue` 响应（契约 resp 全字段，WM-3d34c239）。
@@ -318,8 +336,13 @@ impl StoredAgentIdCard {
     }
 }
 
-/// Root EOS AGIN 签发 endpoint 路径（契约 WM-3d34c239）。
-pub const AGENT_ID_ISSUE_PATH: &str = "/authn/v1/agent-id/issue";
+/// 树根 AGIN 签发路径（相对 `ROOT_IDENTITY_URL` / identity base）。
+/// 真源：`ROOT_ISSUE.md` · `POST /api/v1/agent-identity/agent-id/issue`。
+/// 旧 `/authn/v1/agent-id/issue` 在现网 identity 前缀下 **404**，禁止回退。
+pub const AGENT_ID_ISSUE_PATH: &str = "/api/v1/agent-identity/agent-id/issue";
+
+/// 树根 register 路径（HMAC 凭据领取）。
+pub const AGENT_ID_REGISTER_PATH: &str = "/api/v1/agent-identity/agents/register";
 
 /// AX-4 首启自注册结果。**领证失败不返回 Err** —— A3「领证失败不阻断出生」。
 #[derive(Debug, Clone)]
@@ -925,11 +948,16 @@ mod tests {
                 cpu_signature: "Apple M3|cores=8".to_string(),
             },
             runtime_environment: RuntimeEnvironment::BareMetal,
-            client_assurance_candidate: AssuranceCandidate::HardwareStrong,
+            client_assurance_candidate: Some(AssuranceCandidate::HardwareStrong),
         };
         let v = serde_json::to_value(&req).unwrap();
-        // 契约 req 顶层键
-        assert!(v.get("agent_runtime_uuid").is_some());
+        // 契约 req 顶层键（runtime_uuid 为树根字段名）
+        assert!(
+            v.get("runtime_uuid").is_some(),
+            "ROOT_ISSUE requires runtime_uuid, got keys: {:?}",
+            v.as_object().map(|o| o.keys().collect::<Vec<_>>())
+        );
+        assert!(v.get("agent_runtime_uuid").is_none());
         assert!(v.get("hardware_anchors").is_some());
         assert!(v.get("runtime_environment").is_some());
         assert!(v.get("client_assurance_candidate").is_some());
@@ -938,6 +966,19 @@ mod tests {
         for k in ["board_serial", "machine_id", "primary_mac", "cpu_signature"] {
             assert!(ha.get(k).is_some(), "missing hardware_anchors.{k}");
         }
+    }
+
+    #[test]
+    fn issue_and_register_paths_match_root_issue_contract() {
+        assert_eq!(
+            AGENT_ID_ISSUE_PATH,
+            "/api/v1/agent-identity/agent-id/issue"
+        );
+        assert_eq!(
+            AGENT_ID_REGISTER_PATH,
+            "/api/v1/agent-identity/agents/register"
+        );
+        assert!(!AGENT_ID_ISSUE_PATH.contains("/authn/v1/agent-id/"));
     }
 
     #[test]
@@ -1132,7 +1173,7 @@ mod tests {
             agent_runtime_uuid: "uuid-offline".to_string(),
             hardware_anchors: HardwareAnchors::default(),
             runtime_environment: RuntimeEnvironment::Unknown,
-            client_assurance_candidate: AssuranceCandidate::UnknownLow,
+            client_assurance_candidate: Some(AssuranceCandidate::UnknownLow),
         };
         let outcome = self_register("http://127.0.0.1:1", &req).await;
         match outcome {
@@ -1187,6 +1228,8 @@ mod tests {
             use_: "sig".to_string(),
             n: BASE64_URL.encode(pk.n().to_bytes_be()),
             e: BASE64_URL.encode(pk.e().to_bytes_be()),
+            x: String::new(),
+            crv: String::new(),
         }
     }
 
@@ -1342,6 +1385,8 @@ mod tests {
             use_: "sig".to_string(),
             n: "AA".to_string(),
             e: "AQAB".to_string(),
+            x: String::new(),
+            crv: String::new(),
         };
         assert!(matches!(
             rsa_public_key_from_jwk(&jwk),

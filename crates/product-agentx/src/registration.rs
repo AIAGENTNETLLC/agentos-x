@@ -1057,12 +1057,13 @@ impl RegistrationFlow {
         host_fingerprint: &str,
         card: kernel_agentid::AgentIdCard,
     ) -> Result<(serde_json::Value, Option<RuntimeCredential>), RegistrationError> {
-        // 🔴 走横切网关对外路径 /authn/v1/agents/register（与 issue 的 /authn/v1/agent-id/issue
-        // 一致·2.0.2 产品不直连树根经网关·网关 proxy_register 纯透传转调树根·shape 不变·
-        // 横切共享平台/代码/authn-gateway/src/main.rs:86）。不用树根内部路径 /api/v1/agent-identity/*。
+        // 树根契约 ROOT_ISSUE：register 与 issue 同挂 identity base 下
+        // `POST /api/v1/agent-identity/agents/register`（现网 `…/identity` + 该 path）。
+        // 旧 `/authn/v1/agents/register` 与 issue 旧 path 一并废弃（404 链）。
         let url = format!(
-            "{}/authn/v1/agents/register",
-            base_url.trim_end_matches('/')
+            "{}{}",
+            base_url.trim_end_matches('/'),
+            crate::agent_id::AGENT_ID_REGISTER_PATH
         );
         // 树根 register 请求体 = 扁平 { canonical, signature }（树根从 canonical 内
         // 提取 principal_id，离线验 Root 签名）。card 已含这两个字段。
