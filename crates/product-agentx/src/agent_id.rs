@@ -370,15 +370,32 @@ fn map_issue_response(
     runtime_environment: RuntimeEnvironment,
 ) -> SelfRegisterOutcome {
     match serde_json::from_str::<AgentIdIssueResponse>(body) {
-        Ok(resp) => SelfRegisterOutcome::Signed(StoredAgentIdCard::from_issue(
-            resp,
-            agent_runtime_uuid.to_string(),
-            runtime_environment,
-        )),
-        Err(e) => SelfRegisterOutcome::UnsignedLocal {
-            agent_runtime_uuid: agent_runtime_uuid.to_string(),
-            reason: format!("issue response parse failed: {e}"),
-        },
+        Ok(resp) => {
+            // principal_id may only live inside canonical on some root builds.
+            let mut card = StoredAgentIdCard::from_issue(
+                resp,
+                agent_runtime_uuid.to_string(),
+                runtime_environment,
+            );
+            if card.principal_id.is_none() {
+                if let Some(ref can) = card.canonical {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(can) {
+                        card.principal_id = v
+                            .get("principal_id")
+                            .and_then(|p| p.as_str())
+                            .map(str::to_string);
+                    }
+                }
+            }
+            SelfRegisterOutcome::Signed(card)
+        }
+        Err(e) => {
+            let snippet: String = body.chars().take(240).collect();
+            SelfRegisterOutcome::UnsignedLocal {
+                agent_runtime_uuid: agent_runtime_uuid.to_string(),
+                reason: format!("issue response parse failed: {e}; body_snippet={snippet}"),
+            }
+        }
     }
 }
 
@@ -634,25 +651,57 @@ pub fn verify_rs256(
 }
 
 /// AX-5：离线验一张 AGIN card 的 Root 签名。完全自包含——card 内嵌 root_public_key
-/// （首启随 resp 下发，钉点3）+ runtime_environment + server_nonce_hash（方案 A），
-/// 重建 canonical 并验签，无需任何外部输入。
+/// （首启随 resp 下发，钉点3）。
+///
+/// 信任源 = card 内嵌 root_public_key（仅适合验「自己存的证」）。
+/// JWKS 必须同时带 RSA(n/e) 与 OKP Ed25519(x/crv) 字段——现网树根已 EdDSA 签卡，
+/// 漏掉 `x`/`crv` 会导致 issue 成功后 `verify` 必失败、daemon 退出码 1 崩溃循环
+/// （宇 2026-08-02 实锤：`AGIN self-verify failed: signature verification failed`）。
 pub fn verify_agent_id_card(card: &StoredAgentIdCard) -> Result<(), VerifyError> {
-    // 委托 shared kernel-agentid（lead G2 反 drift：两端同一验签源，不各写一遍）。
-    // daemon 自验场景：信任源 = card 内嵌 root_public_key（仅适合验"自己存的证"，
-    // 第三方/Customer EOS 必须用独立 Root JWKS 信任源，见 kernel-agentid 安全点）。
-    let jwks = serde_json::json!({"keys": [{
-        "kid": card.root_public_key.kid,
-        "kty": card.root_public_key.kty,
-        "alg": card.root_public_key.alg,
-        "use": card.root_public_key.use_,
-        "n": card.root_public_key.n,
-        "e": card.root_public_key.e,
-    }]});
+    let jwk = root_public_key_to_jwk_value(&card.root_public_key);
+    let jwks = serde_json::json!({ "keys": [jwk] });
     let trusted = kernel_agentid::TrustedJwks::from_jwks_json(&jwks)
         .map_err(|e| VerifyError::JwkDecode(e.to_string()))?;
     kernel_agentid::verify_card(&card.to_kernel_card(), &trusted)
         .map(|_| ())
-        .map_err(|_| VerifyError::SignatureInvalid)
+        .map_err(|e| {
+            tracing::warn!(error = %e, "AGIN card verify_card failed");
+            VerifyError::SignatureInvalid
+        })
+}
+
+/// Build a JWKS key object from stored root_public_key (RSA and/or Ed25519 OKP).
+pub fn root_public_key_to_jwk_value(pk: &RootPublicKeyJwk) -> serde_json::Value {
+    let mut key = serde_json::Map::new();
+    if !pk.kid.is_empty() {
+        key.insert("kid".into(), serde_json::json!(pk.kid));
+    }
+    if !pk.kty.is_empty() {
+        key.insert("kty".into(), serde_json::json!(pk.kty));
+    }
+    if !pk.alg.is_empty() {
+        key.insert("alg".into(), serde_json::json!(pk.alg));
+    }
+    if !pk.use_.is_empty() {
+        key.insert("use".into(), serde_json::json!(pk.use_));
+    }
+    // RSA
+    if !pk.n.is_empty() {
+        key.insert("n".into(), serde_json::json!(pk.n));
+    }
+    if !pk.e.is_empty() {
+        key.insert("e".into(), serde_json::json!(pk.e));
+    }
+    // Ed25519 OKP (tree-root current signer)
+    if !pk.x.is_empty() {
+        key.insert("x".into(), serde_json::json!(pk.x));
+    }
+    if !pk.crv.is_empty() {
+        key.insert("crv".into(), serde_json::json!(pk.crv));
+    } else if pk.kty.eq_ignore_ascii_case("OKP") && !pk.x.is_empty() {
+        key.insert("crv".into(), serde_json::json!("Ed25519"));
+    }
+    serde_json::Value::Object(key)
 }
 
 // ───────────────────────── 平台探测（best-effort，不可得即空）─────────────────────────
@@ -979,6 +1028,33 @@ mod tests {
             "/api/v1/agent-identity/agents/register"
         );
         assert!(!AGENT_ID_ISSUE_PATH.contains("/authn/v1/agent-id/"));
+    }
+
+    #[test]
+    fn root_public_key_jwk_includes_ed25519_x_crv() {
+        let pk = RootPublicKeyJwk {
+            kid: "anlt/v1/identity/agin/sign/v1".into(),
+            kty: "OKP".into(),
+            alg: "EdDSA".into(),
+            use_: "sig".into(),
+            n: String::new(),
+            e: String::new(),
+            x: "asI3rXKaU5tLzS2EI01i25WEe8pIfbnu2Nz0gI8WVnA".into(),
+            crv: "Ed25519".into(),
+        };
+        let v = root_public_key_to_jwk_value(&pk);
+        assert_eq!(v["kty"], "OKP");
+        assert_eq!(v["crv"], "Ed25519");
+        assert_eq!(v["x"], "asI3rXKaU5tLzS2EI01i25WEe8pIfbnu2Nz0gI8WVnA");
+        assert!(v.get("n").is_none(), "empty RSA fields must not appear");
+        // TrustedJwks must accept this shape (Ed25519 path)
+        let jwks = serde_json::json!({ "keys": [v] });
+        let trusted = kernel_agentid::TrustedJwks::from_jwks_json(&jwks)
+            .expect("OKP JWK must parse into TrustedJwks");
+        assert!(
+            trusted.get("anlt/v1/identity/agin/sign/v1").is_some(),
+            "kid must resolve after Ed25519 JWK include"
+        );
     }
 
     #[test]

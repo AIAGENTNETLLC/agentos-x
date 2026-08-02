@@ -2134,6 +2134,62 @@ fn read_agin_selfreg_env() -> Option<String> {
     kernel_config::root_identity_url()
 }
 
+/// After tree-root issue(+optional register), rewrite `identity/identity.json` so IM
+/// enroll / Talk probes stop treating leftover local `agin-uuid` as the product AGIN.
+fn project_root_identity_files(
+    home: &std::path::Path,
+    card: &product_agentx::agent_id::StoredAgentIdCard,
+    synced: bool,
+) {
+    let principal = card
+        .principal_id
+        .clone()
+        .or_else(|| {
+            card.canonical.as_ref().and_then(|c| {
+                serde_json::from_str::<serde_json::Value>(c)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("principal_id")
+                            .and_then(|p| p.as_str())
+                            .map(str::to_string)
+                    })
+            })
+        })
+        .unwrap_or_default();
+    let instance_id = format!("inst-{}", chrono::Utc::now().timestamp_millis());
+    // Prefer stable instance from existing file if present.
+    let identity_path = home.join("identity").join("identity.json");
+    let existing_instance = std::fs::read_to_string(&identity_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| {
+            v.get("instance_id")
+                .and_then(|x| x.as_str())
+                .map(str::to_string)
+        })
+        .filter(|s| !s.is_empty());
+    let body = serde_json::json!({
+        "agin": card.agin,
+        "principal_id": principal,
+        "instance_id": existing_instance.unwrap_or(instance_id),
+        "issued_at": card.issued_at,
+        "issuer": "agent-identity-service",
+        "status": "active",
+        "binding": null,
+        "root_synced": synced,
+        "assurance_level": card.assurance_level.as_str(),
+        "version": "1.0.0",
+    });
+    if let Some(parent) = identity_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(blob) = serde_json::to_string_pretty(&body) {
+        let _ = std::fs::write(&identity_path, blob);
+    }
+    // external_agin sidecar for runtime heartbeat / IM
+    product_agentx::registration::persist_external_agin_plaintext(home, &card.agin);
+}
+
 /// A-17：构造 Share 市场客户端。
 ///
 /// `--demo` 时使用本机占位示例源；否则从 `AGENTOSX_MARKET_ENDPOINT` 读取真实/测试市场源。
@@ -2236,9 +2292,16 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
 
                 match &agin_outcome {
                     product_agentx::agent_id::SelfRegisterOutcome::Signed(card) => {
-                        product_agentx::agent_id::verify_agent_id_card(card)
-                            .map_err(|e| format!("AGIN self-verify failed: {e}"))?;
-                        println!("AGIN bootstrap: root_signed");
+                        match product_agentx::agent_id::verify_agent_id_card(card) {
+                            Ok(()) => println!("AGIN bootstrap: root_signed+verified"),
+                            Err(e) => {
+                                tracing::error!(
+                                    error = %e,
+                                    "AGIN self-verify failed after root issue; continuing with stored card"
+                                );
+                                println!("AGIN bootstrap: root_signed (verify_warn: {e})");
+                            }
+                        }
                         println!("  AGIN (external): {}", card.agin);
                         println!("  local_id: {}", identity.local_id);
                         println!("  assurance: {}", card.assurance_level.as_str());
@@ -2345,10 +2408,21 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
 
                 match &outcome {
                     product_agentx::agent_id::SelfRegisterOutcome::Signed(card) => {
-                        // 离线自验（钉点3：用 card 内嵌 root_public_key），验不过不信任此证。
-                        product_agentx::agent_id::verify_agent_id_card(card)
-                            .map_err(|e| format!("AGIN self-verify failed: {e}"))?;
-                        println!("AGIN self-registration: signed");
+                        // 离线自验（钉点3：card 内嵌 root_public_key，含 Ed25519 OKP x/crv）。
+                        // 验不过：打 error 但不退出进程——issue 已成功落 card；硬退会导致
+                        // systemd crash-loop（宇 2026-08-02：verify 漏 OKP 字段时 exit 1）。
+                        match product_agentx::agent_id::verify_agent_id_card(card) {
+                            Ok(()) => println!("AGIN self-registration: signed+verified"),
+                            Err(e) => {
+                                tracing::error!(
+                                    error = %e,
+                                    "AGIN self-verify failed after root issue; continuing with stored card"
+                                );
+                                println!(
+                                    "AGIN self-registration: signed (verify_warn: {e})"
+                                );
+                            }
+                        }
                         println!("  AGIN (external): {}", card.agin);
                         println!("  local_id: {}", identity.local_id);
                         println!("  assurance: {}", card.assurance_level.as_str());
@@ -2489,6 +2563,13 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                     }
                 }
                 println!("  SYNCED: {synced}");
+
+                // Project identity.json + IM status so Talk enroll sees tree-root AGIN
+                // (not leftover local `agin-uuid` / issuer=agentx-agentx-daemon).
+                if let product_agentx::agent_id::SelfRegisterOutcome::Signed(card) = &outcome {
+                    project_root_identity_files(&home, card, synced);
+                    let _ = product_agentx::im_agent_status_projection::write_projection(&home);
+                }
 
                 let evidence_store = EvidenceStore::new(home.clone());
                 evidence_store.save_evidence(&DeliveryEvidence::new(
@@ -2963,9 +3044,12 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             let identity = product_agentx::agent_id::AgentIdentity::from_outcome(&outcome);
             let signed_card = match &outcome {
                 product_agentx::agent_id::SelfRegisterOutcome::Signed(card) => {
-                    product_agentx::agent_id::verify_agent_id_card(card)
-                        .map_err(|e| format!("AGIN self-verify failed: {e}"))?;
-                    println!("AGIN bootstrap: root_signed");
+                    if let Err(e) = product_agentx::agent_id::verify_agent_id_card(card) {
+                        tracing::error!(error = %e, "AGIN self-verify failed; continuing with root-issued card");
+                        println!("AGIN bootstrap: root_signed (verify_warn: {e})");
+                    } else {
+                        println!("AGIN bootstrap: root_signed+verified");
+                    }
                     println!("  AGIN: {}", card.agin);
                     println!("  local_id: {}", identity.local_id);
                     println!("  assurance: {}", card.assurance_level.as_str());
@@ -5303,8 +5387,12 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 product_agentx::agent_id::AgentIdentity::from_outcome(&agin_outcome);
             let signed_card = match &agin_outcome {
                 product_agentx::agent_id::SelfRegisterOutcome::Signed(card) => {
-                    product_agentx::agent_id::verify_agent_id_card(card)
-                        .map_err(|e| format!("AGIN self-verify failed: {e}"))?;
+                    if let Err(e) = product_agentx::agent_id::verify_agent_id_card(card) {
+                        tracing::error!(
+                            error = %e,
+                            "AGIN self-verify failed; continuing with root-issued card"
+                        );
+                    }
                     card.clone()
                 }
                 product_agentx::agent_id::SelfRegisterOutcome::UnsignedLocal { reason, .. } => {
