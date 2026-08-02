@@ -3,6 +3,29 @@
 use serde_json::Value;
 
 // ──────────────────────────────────────────────────────────────────────────────
+// 敏感词 denylist 单一源（审计 LOW：脱敏 denylist 多处漂移）
+// ──────────────────────────────────────────────────────────────────────────────
+
+/// 脱敏敏感词清单（子串匹配·小写）。新增敏感词只改这一处。
+pub const SENSITIVE_DENYLIST: &[&str] = &[
+    "token",
+    "secret",
+    "api_key",
+    "apikey",
+    "api secret",
+    "password",
+    "credential",
+    "authorization",
+    "bearer",
+];
+
+/// 文本（值/键/任意字符串）是否含敏感词（大小写不敏感子串匹配）。
+pub fn contains_sensitive(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    SENSITIVE_DENYLIST.iter().any(|needle| lower.contains(needle))
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
 // Public wrappers (retained for call-sites that have not yet migrated to
 // assess_action_risk)
 // ──────────────────────────────────────────────────────────────────────────────
@@ -571,7 +594,7 @@ fn csv_env_contains(key: &str, needle: &str) -> bool {
 
 #[cfg(test)]
 mod assess_action_risk_tests {
-    use super::{assess_action_risk, ActionRisk};
+    use super::{assess_action_risk, contains_sensitive, ActionRisk};
     use serde_json::json;
 
     // ── Read-only / query tools are always Low ────────────────────────────────
@@ -1011,4 +1034,22 @@ mod assess_action_risk_tests {
             ActionRisk::Low
         );
     }
+
+    #[test]
+    fn contains_sensitive_covers_full_denylist_incl_password_credential() {
+        for s in [
+            "my PASSWORD is x",
+            "a leaked credential",
+            "Bearer abc.def",
+            "API_KEY=sk-123",
+            "apikey: foo",
+            "Authorization: xxx",
+            "session token",
+            "client secret",
+        ] {
+            assert!(contains_sensitive(s), "应判敏感: {s}");
+        }
+        assert!(!contains_sensitive("hello world, max_output is 100"));
+    }
+
 }

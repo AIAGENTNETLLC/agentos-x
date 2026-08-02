@@ -418,7 +418,8 @@ impl MessageHandlerCtx {
         }
 
         // 加载历史（含可选 summary system 消息 + 原文消息列表）。
-        let history: Vec<LlmChatMessage> = match ctx_opt.as_ref() {
+        // 无 PG 时：从 IM REST 拉最近消息作多轮上下文（否则「什么意思？」会丢上一轮）。
+        let mut history: Vec<LlmChatMessage> = match ctx_opt.as_ref() {
             Some(ctx) => {
                 match ctx.load_history(conversation_id, &self.identity.principal_id).await {
                     Ok(h) => h,
@@ -434,6 +435,29 @@ impl MessageHandlerCtx {
             }
             None => vec![],
         };
+        if history.is_empty() {
+            match self
+                .load_history_from_im_api(conversation_id, message_id)
+                .await
+            {
+                Ok(h) if !h.is_empty() => {
+                    tracing::info!(
+                        conversation_id = %conversation_id,
+                        n = h.len(),
+                        "generate_reply: multi-turn history from IM API (no local PG)"
+                    );
+                    history = h;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        conversation_id = %conversation_id,
+                        error = %e,
+                        "generate_reply: IM API history fallback failed (non-fatal)"
+                    );
+                }
+            }
+        }
 
         // WP-4：注入 conv_pool，让 persona.view / persona.correct 能访问 RelationshipStore。
         // pool 为 None 时两个工具会优雅降级，不阻断对话流程。
@@ -503,11 +527,24 @@ impl MessageHandlerCtx {
                     turn = turn,
                     "agentic loop: identical tool_calls two turns in a row — breaking to avoid loop"
                 );
-                final_reply = if comp.content.trim().is_empty() {
-                    "（工具循环已终止，请稍后重试或换一种提问方式）".to_string()
-                } else {
-                    comp.content.clone()
-                };
+                // Prefer a clear product message over model inventing「工具参数格式不对」.
+                let last_tool_hint = all_tool_results
+                    .last()
+                    .map(|r| {
+                        let s = serde_json::to_string(&r.output).unwrap_or_default();
+                        if s.len() > 180 {
+                            format!("{}…", &s[..180])
+                        } else {
+                            s
+                        }
+                    })
+                    .unwrap_or_else(|| "（无工具输出）".into());
+                final_reply = format!(
+                    "本机系统控制工具未能成功执行（连续相同调用已中止）。\n\
+                     最近工具结果摘要：{last_tool_hint}\n\
+                     说明：写系统/装软件/杀进程等走门控能力；若你只是问「能不能」，\
+                     我可以直接说明权限边界，不必反复调工具。请再说一次具体目标。"
+                );
                 break;
             }
             prev_call_signature = Some(call_sig);
@@ -654,6 +691,7 @@ impl MessageHandlerCtx {
         }
 
         let final_reply = final_reply.trim().to_string();
+        let visible_reply = extract_user_visible_reply(&final_reply);
 
         // 最终 assistant 回复落库（只落 user/assistant 终态文本，工具中间轮不落）。
         if let Some(ref ctx) = ctx_opt {
@@ -662,7 +700,7 @@ impl MessageHandlerCtx {
                     conversation_id,
                     &self.identity.principal_id,
                     "assistant",
-                    &final_reply,
+                    &visible_reply,
                 )
                 .await
             {
@@ -673,6 +711,9 @@ impl MessageHandlerCtx {
                 );
             }
         }
+
+        // Talk 对话写入本机 episodic 记忆（与 self_drive 分轨），便于后续能力/状态查询引用。
+        self.remember_talk_turn(conversation_id, sender_id, text, &visible_reply);
 
         // ── WP-3：蒸馏触发（与 compact 同节奏，复用 Summarization LLM 客户端）──────────
         // 将本轮 transcript（用户消息 + 助理回复）传给 WP-2 persona_observer::observe_and_update，
@@ -739,7 +780,138 @@ impl MessageHandlerCtx {
             }
         }
 
-        Ok(final_reply)
+        Ok(visible_reply)
+    }
+
+    /// When local ConversationContext PG is offline, rebuild multi-turn from IM cloud messages.
+    async fn load_history_from_im_api(
+        &self,
+        conversation_id: &str,
+        current_message_id: &str,
+    ) -> Result<Vec<agentx_soul::model_access::client::LlmChatMessage>, ImConversationError> {
+        use agentx_soul::model_access::client::LlmChatMessage;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap_or_default();
+        let list_path = format!("/api/v1/im/conversations/{conversation_id}/messages");
+        let url = format!(
+            "{}{}?limit=24",
+            self.im_base_url.trim_end_matches('/'),
+            list_path
+        );
+        let signed = self.identity.sign_request("GET", &list_path)?;
+        let resp = signed
+            .apply(http.get(&url))
+            .send()
+            .await
+            .map_err(|e| ImConversationError::Http(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ImConversationError::Http(format!(
+                "history list status {}",
+                resp.status()
+            )));
+        }
+        let raw: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ImConversationError::Http(e.to_string()))?;
+        let arr = raw
+            .as_array()
+            .cloned()
+            .or_else(|| {
+                raw.get("messages")
+                    .and_then(|m| m.as_array())
+                    .cloned()
+            })
+            .or_else(|| raw.get("items").and_then(|m| m.as_array()).cloned())
+            .unwrap_or_default();
+
+        let mut out: Vec<LlmChatMessage> = Vec::new();
+        for m in arr {
+            let mid = m.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            // Exclude the current user turn — generate_reply appends it as the final user msg.
+            if mid == current_message_id {
+                continue;
+            }
+            let sender = m
+                .get("sender_id")
+                .or_else(|| m.get("sender_principal_id"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let text = m
+                .get("content")
+                .and_then(|c| {
+                    c.as_str().map(|s| s.to_string()).or_else(|| {
+                        c.get("text")
+                            .or_else(|| c.get("body"))
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string())
+                    })
+                })
+                .unwrap_or_default();
+            let text = extract_user_visible_reply(&text);
+            if text.trim().is_empty() {
+                continue;
+            }
+            if sender == self.identity.principal_id || sender.starts_with("agent:") {
+                out.push(LlmChatMessage::assistant_with_tool_calls(text, vec![]));
+            } else {
+                out.push(LlmChatMessage::user(text));
+            }
+        }
+        // Keep last 16 turns max for token budget.
+        if out.len() > 16 {
+            out = out.split_off(out.len() - 16);
+        }
+        Ok(out)
+    }
+
+    fn remember_talk_turn(
+        &self,
+        conversation_id: &str,
+        sender_id: &str,
+        user_text: &str,
+        assistant_text: &str,
+    ) {
+        use crate::memory::{MemoryEntry, MemoryManager, MemoryType};
+        let memory_path = self.storage_path.join("memory");
+        let mut memory = MemoryManager::new(memory_path);
+        let _ = memory.load_state();
+        let key = format!(
+            "talk.{}.{}",
+            conversation_id,
+            chrono::Utc::now().timestamp_millis()
+        );
+        let content = format!(
+            "Talk 对话\nuser({sender_id}): {}\nassistant: {}",
+            user_text.chars().take(500).collect::<String>(),
+            assistant_text.chars().take(500).collect::<String>()
+        );
+        let mut entry = MemoryEntry::new(
+            MemoryType::Episodic,
+            &key,
+            &content,
+            &self.identity.principal_id,
+        );
+        entry.tags = vec![
+            "talk".into(),
+            "im".into(),
+            "conversation".into(),
+            conversation_id.to_string(),
+        ];
+        entry
+            .metadata
+            .insert("conversation_id".into(), conversation_id.to_string());
+        entry
+            .metadata
+            .insert("sender_id".into(), sender_id.to_string());
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let _ = handle.spawn(async move {
+                let _ = memory.store(entry).await;
+                let _ = memory.save_state();
+            });
+        }
     }
 
     async fn post_reply_detached(
