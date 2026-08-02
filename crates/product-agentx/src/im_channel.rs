@@ -665,6 +665,34 @@ impl ImChannelClient {
         format!("{base}{STREAM_PATH}")
     }
 
+    fn ws_request_with_hmac(
+        ws_url: &str,
+        signed: &SignedRequest,
+    ) -> Result<tokio_tungstenite::tungstenite::http::Request<()>, ImChannelError> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+        let mut request = ws_url
+            .into_client_request()
+            .map_err(|e| ImChannelError::Ws(format!("ws request build: {e}")))?;
+        let h = request.headers_mut();
+        let set = |h: &mut tokio_tungstenite::tungstenite::http::HeaderMap,
+                   name: &'static str,
+                   val: &str|
+         -> Result<(), ImChannelError> {
+            let n = HeaderName::from_static(name);
+            let v = HeaderValue::from_str(val)
+                .map_err(|e| ImChannelError::Ws(format!("header {name}: {e}")))?;
+            h.insert(n, v);
+            Ok(())
+        };
+        set(h, "x-agentnet-api-key", "agent-hmac")?;
+        set(h, "x-agent-principal-id", &signed.principal_id)?;
+        set(h, "x-agent-timestamp", &signed.timestamp.to_string())?;
+        set(h, "x-agent-nonce", &signed.nonce)?;
+        set(h, "x-agent-signature", &signed.signature)?;
+        Ok(request)
+    }
+
     /// 主循环：连 WS → 首帧 HMAC 握手 → 消费 message 事件（按感知裁决进/不进 REASONING）。
     /// 断线指数退避（1s→30s）重连 + 重连后补历史。长驻，不返回（除非不可恢复）。
     pub async fn run(&mut self) {
@@ -701,16 +729,18 @@ impl ImChannelClient {
         }
     }
 
-    /// 单次 WS 连接生命周期：连接 → 首帧 auth → 等 auth_ok → 读循环（message/ping）。
+    /// 单次 WS 连接生命周期：HTTP upgrade **带 HMAC 头** → 首帧 auth → 读循环。
+    /// im-api 在 upgrade 前验签；裸 URL 连接 → 401（与 im_conversation 同修）。
     async fn connect_and_serve(&mut self, http: &reqwest::Client) -> Result<(), ImChannelError> {
         let ws_url = self.ws_url();
-        let (ws_stream, _resp) = tokio_tungstenite::connect_async(&ws_url)
+        let signed = self.identity.sign_request_headers("GET", STREAM_PATH);
+        let request = Self::ws_request_with_hmac(&ws_url, &signed)?;
+        let (ws_stream, _resp) = tokio_tungstenite::connect_async(request)
             .await
             .map_err(|e| ImChannelError::Ws(e.to_string()))?;
         let (mut write, mut read) = ws_stream.split();
 
         // 首帧：HMAC 自签 auth（签 path=STREAM_PATH·method=GET 对齐 WS 升级握手语义）。
-        let signed = self.identity.sign_request_headers("GET", STREAM_PATH);
         write
             .send(WsMessage::Text(signed.ws_auth_frame().into()))
             .await

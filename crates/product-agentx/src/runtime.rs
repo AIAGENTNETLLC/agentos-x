@@ -3690,34 +3690,49 @@ impl RuntimeShell {
             return;
         };
         // 裁定 c：LLM 配置唯一源 = llm.json sidecar。未配（provider 空/无文件）→ 不启 IM 模块。
-        let Some(llm_config) = LlmConfig::load_from_sidecar(std::path::Path::new(&self.storage_path)) else {
+        let Some(mut llm_config) =
+            LlmConfig::load_from_sidecar(std::path::Path::new(&self.storage_path))
+        else {
             return;
         };
+        // OAuth 配置只有 token 文件、无明文 api_key 时，回帖路径会报 llm_not_configured。
+        // 启动时 materialize（含过期 refresh）把 access_token 填进 api_key。
+        if llm_config.api_key.trim().is_empty() {
+            if let Ok(m) = crate::llm_profiles::materialize_endpoint_for_request(
+                &self.storage_path,
+                &llm_config,
+            ) {
+                llm_config = m;
+            }
+        }
         // no-master-key：唯一源 = 明文 runtime_credential sidecar；vault 回退已删除。
         // 明文缺失 → IM 模块跳过（非致命，daemon 其他功能不受影响）。
         if crate::registration::read_runtime_credential_plaintext(&self.storage_path).is_none() {
             return;
         }
-        // im_base_url：优先 AGENTX_IM_BASE_URL，否则读 config server_url（IM 与 Root 同域）。
-        let im_base_url = std::env::var("IM_API_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                let config_path = self.storage_path.join("config").join("agent.config.json");
-                std::fs::read_to_string(&config_path)
+        // im_base_url：**IM API 面**，禁止用 ROOT_IDENTITY_URL / server_url（identity）。
+        // 宇 2026-08-02 事故：回落 identity → agent 收不到 Talk 消息 → 「对话不了」。
+        // 优先级：AGENTX_IM_API_BASE → IM_API_URL → AGENTX_IM_BASE_URL → 公网默认。
+        let im_base_url = ["AGENTX_IM_API_BASE", "IM_API_URL", "AGENTX_IM_BASE_URL"]
+            .iter()
+            .find_map(|k| {
+                std::env::var(k)
                     .ok()
-                    .and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok())
-                    .and_then(|v| {
-                        v.get("server_url")
-                            .and_then(|s| s.as_str())
-                            .map(str::to_string)
-                    })
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
             })
-            // 规范名 ROOT_IDENTITY_URL（弃用别名 AGENTX_ROOT_AGIN_URL）；canonical-only，无兜底链。
-            .or_else(|| kernel_config::root_identity_url());
-        let Some(im_base_url) = im_base_url.filter(|s| !s.trim().is_empty()) else {
+            .map(|u| {
+                // Strip accidental /identity suffix if mis-copied from ROOT_IDENTITY_URL.
+                let t = u.trim_end_matches('/').to_string();
+                t.strip_suffix("/identity")
+                    .map(|s| s.to_string())
+                    .unwrap_or(t)
+            })
+            .unwrap_or_else(|| "https://api.agentnet.ink".to_string());
+        let im_base_url = im_base_url.trim().to_string();
+        if im_base_url.is_empty() {
             return;
-        };
+        }
         let storage_path = self.storage_path.clone();
         let evidence_path = self
             .storage_path
@@ -3772,19 +3787,39 @@ impl RuntimeShell {
         if agent_config.is_none() {
             return;
         }
-        let Some(llm_config) =
+        let Some(mut llm_config) =
             LlmConfig::load_from_sidecar(std::path::Path::new(&self.storage_path))
         else {
             return;
         };
+        if llm_config.api_key.trim().is_empty() {
+            if let Ok(m) = crate::llm_profiles::materialize_endpoint_for_request(
+                &self.storage_path,
+                &llm_config,
+            ) {
+                llm_config = m;
+            }
+        }
         if crate::registration::read_runtime_credential_plaintext(&self.storage_path).is_none() {
             return;
         }
-        // IM_BASE：契约 v1.0 指定 env AGENTX_IM_BASE_URL（默认 https://www.aiagentnet.cloud）。
-        let im_base_url = std::env::var("AGENTX_IM_BASE_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "https://www.aiagentnet.cloud".to_string());
+        // IM_BASE：与 im_conversation 同源（AGENTX_IM_API_BASE 优先）。
+        // 禁止默认 www 营销站；Talk 消息在 api.agentnet.ink IM API。
+        let im_base_url = ["AGENTX_IM_API_BASE", "AGENTX_IM_BASE_URL", "IM_API_URL"]
+            .iter()
+            .find_map(|k| {
+                std::env::var(k)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .map(|u| {
+                let t = u.trim_end_matches('/').to_string();
+                t.strip_suffix("/identity")
+                    .map(|s| s.to_string())
+                    .unwrap_or(t)
+            })
+            .unwrap_or_else(|| "https://api.agentnet.ink".to_string());
 
         let storage_path = self.storage_path.clone();
         let evidence_path = self

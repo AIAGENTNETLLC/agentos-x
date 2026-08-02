@@ -57,11 +57,30 @@ pub fn build_projection(agentx_home: &Path) -> ImAgentStatusProjection {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let bound = identity
+    let bound_from_identity = identity
         .as_ref()
         .and_then(|v| v.get("binding"))
         .map(|b| !b.is_null())
         .unwrap_or(false);
+    // Talk enroll sidecar (survives AGIN re-register wipe of identity.binding).
+    let bound_from_owner_sidecar = read_json_object(
+        &agentx_home
+            .join("identity")
+            .join("owner_binding.json"),
+    )
+    .map(|v| {
+        v.get("agent_principal_id")
+            .or_else(|| v.get("human_principal_id"))
+            .and_then(|x| x.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+            || v.get("kind")
+                .and_then(|x| x.as_str())
+                .map(|s| s == "human_owner")
+                .unwrap_or(false)
+    })
+    .unwrap_or(false);
+    let bound = bound_from_identity || bound_from_owner_sidecar;
 
     let principal_id = resolve_principal_id(agentx_home, identity.as_ref(), agin.as_deref())
         .unwrap_or_default();

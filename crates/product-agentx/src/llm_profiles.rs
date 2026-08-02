@@ -406,19 +406,23 @@ pub fn materialize_endpoint_for_request(
             if o.issuer.trim().is_empty() || o.client_id.trim().is_empty() {
                 return Err(LlmError::MissingOauthConfig);
             }
-            let tok = load_oauth_token(storage, o).map_err(|_| LlmError::LoginRequired)?;
-            // expired? best-effort check (RFC3339)
-            if let Some(exp) = tok.expires_at.as_deref() {
-                if let Ok(t) = chrono::DateTime::parse_from_rfc3339(exp) {
-                    if t < chrono::Utc::now() {
-                        if tok.refresh_token.as_ref().map(|s| !s.is_empty()).unwrap_or(false) {
-                            // refresh is async HTTP — product API layer may call refresh_oauth first;
-                            // here surface LoginRequired so caller can trigger refresh path.
-                            return Err(LlmError::LoginRequired);
-                        }
-                        return Err(LlmError::LoginRequired);
-                    }
-                }
+            let mut tok = load_oauth_token(storage, o).map_err(|_| LlmError::LoginRequired)?;
+            // expired? best-effort check (RFC3339) + **sync refresh** when refresh_token present.
+            // 宇 2026-08-02：过期只回 LoginRequired → 自驱/Talk 全挂「llm oauth login required」。
+            let expired = tok
+                .expires_at
+                .as_deref()
+                .and_then(|exp| chrono::DateTime::parse_from_rfc3339(exp).ok())
+                .map(|t| t < chrono::Utc::now())
+                .unwrap_or(false);
+            if expired {
+                let rt = tok
+                    .refresh_token
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or(LlmError::LoginRequired)?;
+                tok = refresh_oauth_token_blocking(storage, o, rt)?;
             }
             let mut e = endpoint.clone();
             e.model = normalize_provider_model(&e.base_url, &e.model);
@@ -430,6 +434,62 @@ pub fn materialize_endpoint_for_request(
             Ok(e)
         }
     }
+}
+
+/// OAuth2 refresh_token grant (blocking). Used by materialize when access_token expired.
+fn refresh_oauth_token_blocking(
+    storage: &Path,
+    oauth: &LlmOauthConfig,
+    refresh_token: &str,
+) -> Result<OauthTokenFile, LlmError> {
+    let token_url = resolve_token_endpoint(oauth).ok_or(LlmError::LoginRequired)?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| LlmError::LoginRequired)?;
+    let resp = client
+        .post(&token_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Accept", "application/json")
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", oauth.client_id.as_str()),
+        ])
+        .send()
+        .map_err(|_| LlmError::LoginRequired)?;
+    if !resp.status().is_success() {
+        return Err(LlmError::LoginRequired);
+    }
+    let v: serde_json::Value = resp.json().map_err(|_| LlmError::LoginRequired)?;
+    let access = v
+        .get("access_token")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or(LlmError::LoginRequired)?;
+    let new_refresh = v
+        .get("refresh_token")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| Some(refresh_token.to_string()));
+    let expires_at = v.get("expires_in").and_then(|x| x.as_u64()).map(|secs| {
+        (chrono::Utc::now() + chrono::Duration::seconds(secs as i64)).to_rfc3339()
+    });
+    let tok = OauthTokenFile {
+        issuer: oauth.issuer.clone(),
+        client_id: oauth.client_id.clone(),
+        access_token: access.to_string(),
+        refresh_token: new_refresh,
+        expires_at,
+        token_type: v
+            .get("token_type")
+            .and_then(|x| x.as_str())
+            .unwrap_or("Bearer")
+            .to_string(),
+        updated_at: chrono::Utc::now().to_rfc3339(),
+    };
+    let _ = save_oauth_token(storage, oauth, &tok);
+    Ok(tok)
 }
 
 // ─── Load / save routing ────────────────────────────────────────────────────

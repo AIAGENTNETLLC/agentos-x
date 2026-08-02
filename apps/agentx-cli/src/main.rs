@@ -2159,15 +2159,31 @@ fn project_root_identity_files(
     let instance_id = format!("inst-{}", chrono::Utc::now().timestamp_millis());
     // Prefer stable instance from existing file if present.
     let identity_path = home.join("identity").join("identity.json");
-    let existing_instance = std::fs::read_to_string(&identity_path)
+    let existing = std::fs::read_to_string(&identity_path)
         .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    let existing_instance = existing
+        .as_ref()
         .and_then(|v| {
             v.get("instance_id")
                 .and_then(|x| x.as_str())
                 .map(str::to_string)
         })
         .filter(|s| !s.is_empty());
+    // Preserve Talk enroll owner binding — register rewrite used to wipe binding:null
+    // and force chat_ready=false until manual re-bind (宇 2026-08-02).
+    let preserved_binding = existing
+        .as_ref()
+        .and_then(|v| v.get("binding"))
+        .filter(|b| !b.is_null())
+        .cloned()
+        .or_else(|| {
+            // Sidecar written by IM desktop enroll
+            let p = home.join("identity").join("owner_binding.json");
+            std::fs::read_to_string(p)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+        });
     let body = serde_json::json!({
         "agin": card.agin,
         "principal_id": principal,
@@ -2175,7 +2191,7 @@ fn project_root_identity_files(
         "issued_at": card.issued_at,
         "issuer": "agent-identity-service",
         "status": "active",
-        "binding": null,
+        "binding": preserved_binding.unwrap_or(serde_json::Value::Null),
         "root_synced": synced,
         "assurance_level": card.assurance_level.as_str(),
         "version": "1.0.0",

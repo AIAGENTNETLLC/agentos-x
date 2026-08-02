@@ -326,9 +326,20 @@ impl MessageHandlerCtx {
                 None
             };
 
-        let client = if let Some(routing) =
+        let client = if let Some(mut routing) =
             LlmRoutingConfig::load_from_sidecar(std::path::Path::new(&self.storage_path))
         {
+            // OAuth profiles often have empty api_key; materialize access_token (refresh if expired).
+            for p in routing.profiles.iter_mut() {
+                if p.endpoint.api_key.trim().is_empty() {
+                    if let Ok(m) = crate::llm_profiles::materialize_endpoint_for_request(
+                        &self.storage_path,
+                        &p.endpoint,
+                    ) {
+                        p.endpoint = m;
+                    }
+                }
+            }
             // 先尝试普通路径；若因 api_key 缺失失败且 signer 可用 → 改用 HMAC 网关路径。
             match agentx_soul::model_access::resilient::ResilientLlmClient::for_scenario(
                 &routing, Scenario::Conversation, std::sync::Arc::clone(&network),
@@ -737,6 +748,8 @@ impl MessageHandlerCtx {
         conversation_id: &str,
         reply: &str,
     ) -> Result<(), ImConversationError> {
+        // Autonomy / agentic JSON must not land in Talk as raw machine envelope.
+        let visible = extract_user_visible_reply(reply);
         let path = format!("/api/v1/im/conversations/{conversation_id}/messages");
         let url = format!(
             "{}{}",
@@ -747,7 +760,7 @@ impl MessageHandlerCtx {
         let resp = signed
             .apply(http.post(&url))
             .json(&serde_json::json!({
-                "content": reply,
+                "content": visible,
                 "client_message_id": format!("agentx-{}", uuid::Uuid::new_v4()),
             }))
             .send()
@@ -885,18 +898,22 @@ impl ImConversationClient {
         }
     }
 
-    /// 单次 agent/stream 连接：HMAC 首帧 auth → 读帧 → 命中 message 触发回复。
+    /// 单次 agent/stream 连接：HTTP upgrade **带 HMAC 头** + 首帧 auth → 读帧。
+    ///
+    /// im-api `agent_stream_handler` 要求 **upgrade 前** auth_middleware 验签；
+    /// 裸 `connect_async(url)` → HTTP 401（宇 2026-08-02 对话不了根因）。
     async fn connect_and_serve(
         &mut self,
         http: &reqwest::Client,
     ) -> Result<(), ImConversationError> {
         let _ = http;
         let ws_url = self.stream_ws_url();
-        let (ws_stream, _resp) = tokio_tungstenite::connect_async(&ws_url)
+        let auth = self.identity.sign_request("GET", STREAM_PATH)?;
+        let request = Self::ws_request_with_hmac(&ws_url, &auth)?;
+        let (ws_stream, _resp) = tokio_tungstenite::connect_async(request)
             .await
             .map_err(|e| ImConversationError::Ws(e.to_string()))?;
         let (mut write, mut read) = ws_stream.split();
-        let auth = self.identity.sign_request("GET", STREAM_PATH)?;
         write
             .send(WsMessage::Text(auth.stream_auth_frame().into()))
             .await
@@ -938,6 +955,34 @@ impl ImConversationClient {
             .replacen("https://", "wss://", 1)
             .replacen("http://", "ws://", 1);
         format!("{}{}", base.trim_end_matches('/'), STREAM_PATH)
+    }
+
+    fn ws_request_with_hmac(
+        ws_url: &str,
+        auth: &AgentHmacHeaders,
+    ) -> Result<tokio_tungstenite::tungstenite::http::Request<()>, ImConversationError> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+        let mut request = ws_url
+            .into_client_request()
+            .map_err(|e| ImConversationError::Ws(format!("ws request build: {e}")))?;
+        let h = request.headers_mut();
+        let set = |h: &mut tokio_tungstenite::tungstenite::http::HeaderMap,
+                   name: &'static str,
+                   val: &str|
+         -> Result<(), ImConversationError> {
+            let n = HeaderName::from_static(name);
+            let v = HeaderValue::from_str(val)
+                .map_err(|e| ImConversationError::Ws(format!("header {name}: {e}")))?;
+            h.insert(n, v);
+            Ok(())
+        };
+        set(h, "x-agentnet-api-key", "agent-hmac")?;
+        set(h, "x-agent-principal-id", &auth.principal_id)?;
+        set(h, "x-agent-timestamp", &auth.timestamp.to_string())?;
+        set(h, "x-agent-nonce", &auth.nonce)?;
+        set(h, "x-agent-signature", &auth.signature_b64)?;
+        Ok(request)
     }
 
     /// 处理 agent/stream 或兼容 event 帧。
@@ -1005,6 +1050,27 @@ impl ImConversationClient {
         });
         None
     }
+}
+
+/// Pull human-visible text from autonomy/agentic JSON envelopes (not machine JSON in Talk).
+fn extract_user_visible_reply(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(t) {
+        if let Some(s) = v
+            .get("reply_text")
+            .or_else(|| v.get("final_text"))
+            .or_else(|| v.get("text"))
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return s.to_string();
+        }
+    }
+    t.to_string()
 }
 
 /// 生成一轮 tool_calls 的签名字符串，用于死循环检测。
