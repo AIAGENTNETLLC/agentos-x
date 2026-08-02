@@ -2308,6 +2308,47 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    /// `desktop.open_browser` — 打开**用户可见**的桌面浏览器（agentos-browser / epiphany 等）。
+    ///
+    /// 与 `chrome.*` / `browser.*`（headless CDP 自动化）不同：本工具给**人**开窗，
+    /// 继承登录会话 DISPLAY/XAUTHORITY。
+    ///
+    /// 入参：
+    /// - `url`（可选）：默认 https://www.aiagentnet.cloud/
+    fn desktop_open_browser(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let url = optional_string_arg(args, &["url", "href", "link"])
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "https://www.aiagentnet.cloud/".to_string());
+        // 基本 scheme 限制：仅 http(s) 或 about:blank
+        let trimmed = url.trim();
+        if !(trimmed.starts_with("https://")
+            || trimmed.starts_with("http://")
+            || trimmed == "about:blank")
+        {
+            return failed_tool(
+                "desktop.open_browser",
+                "url 仅允许 http(s):// 或 about:blank",
+            );
+        }
+        match crate::desktop_browser::open_user_browser(trimmed) {
+            Ok(info) => AgentXConversationToolResult {
+                tool_name: "desktop.open_browser".to_string(),
+                status: "completed".to_string(),
+                output: json!({
+                    "ok": true,
+                    "launched": true,
+                    "url": trimmed,
+                    "launcher": info.launcher,
+                    "pid": info.pid,
+                    "display": info.display,
+                }),
+                evidence_refs: vec!["desktop_browser".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("desktop.open_browser", &e),
+        }
+    }
+
     /// `app.launch` — 启动应用（解析 `Exec` 字段码、spawn、不阻塞）。
     ///
     /// 入参：
@@ -7916,6 +7957,7 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "app.list" => self.app_list(args),
             "app.search" => self.app_search(args),
             "app.show" => self.app_show(args),
+            "desktop.open_browser" => self.desktop_open_browser(args),
             "app.launch" => self.app_launch(args),
             "app.desktop_paths" => self.app_desktop_paths(),
             // AGPK first-class lifecycle (Spec v2.1) + command face discovery/invoke (A0 C3–C4)
@@ -8262,10 +8304,16 @@ fn build_im_channel_identity(
 }
 
 fn failed_tool(tool_name: &str, error: &str) -> AgentXConversationToolResult {
+    // 🔴 执行链铁律：output 必须可被 agentic loop 序列化给 LLM。
+    // 旧实现 output=Null → 模型只看到 null → 原样重试 tool_call → identical-loop 假失败。
     AgentXConversationToolResult {
         tool_name: tool_name.to_string(),
         status: "failed".to_string(),
-        output: serde_json::Value::Null,
+        output: serde_json::json!({
+            "ok": false,
+            "error": error,
+            "tool": tool_name,
+        }),
         evidence_refs: vec!["runtime_receipt".to_string()],
         error: Some(error.to_string()),
     }

@@ -19,6 +19,7 @@ pub mod functional_agent;
 pub mod capability_registry;
 pub mod agent_id;
 pub mod browser_state;
+pub mod desktop_browser;
 pub mod chrome_profile;
 pub mod chrome_tools;
 pub mod api;

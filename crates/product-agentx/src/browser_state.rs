@@ -210,27 +210,78 @@ fn find_chromium_binary() -> Result<PathBuf, String> {
         }
     }
 
-    // 3. 系统 PATH 兜底（手动 apt install chromium-browser 的场景）
-    for name in &[
-        "chromium-browser",
-        "chromium",
+    // 3. 系统 PATH / 常见绝对路径（拒绝 Ubuntu chromium-browser snap 过渡 stub）
+    // stub 特征：shell 脚本含 "requires the chromium snap" / "snap install chromium"
+    let candidates: &[&str] = &[
         "google-chrome-stable",
         "google-chrome",
-    ] {
-        if let Ok(output) = std::process::Command::new("which").arg(name).output() {
-            if output.status.success() {
-                let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !path_str.is_empty() {
-                    return Ok(PathBuf::from(path_str));
-                }
+        "chromium",
+        "chromium-browser",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/snap/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ];
+    for name in candidates {
+        let path = if name.starts_with('/') {
+            PathBuf::from(name)
+        } else if let Ok(output) = std::process::Command::new("which").arg(name).output() {
+            if !output.status.success() {
+                continue;
             }
+            let path_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if path_str.is_empty() {
+                continue;
+            }
+            PathBuf::from(path_str)
+        } else {
+            continue;
+        };
+        if is_usable_chromium_binary(&path) {
+            tracing::info!(
+                "browser_state: 使用系统 Chromium binary: {}",
+                path.display()
+            );
+            return Ok(path);
         }
+        tracing::warn!(
+            "browser_state: 跳过无效/stub Chromium 路径: {}",
+            path.display()
+        );
     }
 
     Err(
-        "找不到 headless Chromium binary。\
-        ISO 烤入步骤必须执行 playwright install chromium-headless-shell，\
-        或设置 AGENTX_BROWSER_BINARY 环境变量指向 headless_shell。"
+        "找不到可用 headless Chromium（已拒绝 Ubuntu snap 过渡 stub）。\
+        请：① 烤入 /opt/agentx/browsers 的 playwright chromium-headless-shell；\
+        ② 或 `snap install chromium` / 安装 google-chrome-stable；\
+        ③ 或设置 AGENTX_BROWSER_BINARY 指向真实 ELF。\
+        若只需给人打开桌面浏览器，请用 desktop.open_browser（走 agentos-browser/epiphany）。"
             .to_string(),
     )
+}
+
+/// 拒绝 Ubuntu `/usr/bin/chromium-browser` snap 过渡脚本等假 binary。
+/// 真 CDP 需要可执行 ELF 或可用 snap 入口，不能是「please snap install」的 sh 提示。
+fn is_usable_chromium_binary(path: &std::path::Path) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    // 读文件头：ELF 直接过；脚本则检查是否 snap stub
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    if bytes.len() >= 4 && &bytes[0..4] == b"\x7fELF" {
+        return true;
+    }
+    // 可执行但非 ELF：检查 stub 文案
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    if head.contains("requires the chromium snap")
+        || head.contains("snap install chromium")
+        || head.contains("chromium snap")
+    {
+        return false;
+    }
+    // 其他 wrapper：要求 resolved 最终可 which 且非空路径
+    path.is_file()
 }

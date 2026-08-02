@@ -527,13 +527,22 @@ impl MessageHandlerCtx {
                     turn = turn,
                     "agentic loop: identical tool_calls two turns in a row — breaking to avoid loop"
                 );
-                // Prefer a clear product message over model inventing「工具参数格式不对」.
+                // Prefer error text / output envelope over inventing「工具参数格式不对」.
                 let last_tool_hint = all_tool_results
                     .last()
                     .map(|r| {
+                        if let Some(err) = &r.error {
+                            return if err.len() > 240 {
+                                format!("{}…", &err[..240])
+                            } else {
+                                err.clone()
+                            };
+                        }
                         let s = serde_json::to_string(&r.output).unwrap_or_default();
-                        if s.len() > 180 {
-                            format!("{}…", &s[..180])
+                        if s == "null" || s.is_empty() {
+                            format!("tool={} status={}", r.tool_name, r.status)
+                        } else if s.len() > 240 {
+                            format!("{}…", &s[..240])
                         } else {
                             s
                         }
@@ -541,9 +550,10 @@ impl MessageHandlerCtx {
                     .unwrap_or_else(|| "（无工具输出）".into());
                 final_reply = format!(
                     "本机系统控制工具未能成功执行（连续相同调用已中止）。\n\
-                     最近工具结果摘要：{last_tool_hint}\n\
-                     说明：写系统/装软件/杀进程等走门控能力；若你只是问「能不能」，\
-                     我可以直接说明权限边界，不必反复调工具。请再说一次具体目标。"
+                     最近工具结果：{last_tool_hint}\n\
+                     提示：给人打开桌面浏览器请用 desktop.open_browser；\
+                     chrome.*/browser.* 是 agent 无头自动化（需真实 Chromium，非 snap stub）。\
+                     请再说一次具体目标（例如：打开 https://… / 装软件 xxx）。"
                 );
                 break;
             }
@@ -666,13 +676,37 @@ impl MessageHandlerCtx {
                 }
                 let call_id = call.id.clone();
                 let result = executor.execute_tool_pub(&call_name, &call_args).await;
-                // Surface options markdown to the model for human display.
-                let result_json = if (call_name == "agpk.list_options" || call_name == "agpk.search")
-                    && result.output.get("markdown").is_some()
-                {
-                    serde_json::to_string(&result.output).unwrap_or_else(|_| "{}".to_string())
-                } else {
-                    serde_json::to_string(&result.output).unwrap_or_else(|_| "{}".to_string())
+                tracing::info!(
+                    conversation_id = %conversation_id,
+                    tool = %call_name,
+                    status = %result.status,
+                    error = ?result.error,
+                    "agentic loop: tool executed"
+                );
+                // 🔴 完整 envelope 回喂模型（status+output+error）。
+                // 旧路径只 serde output → failed_tool 的 Null 变成「null」→ 模型盲重试。
+                let result_json = {
+                    let mut env = serde_json::json!({
+                        "tool": result.tool_name,
+                        "status": result.status,
+                        "output": result.output,
+                    });
+                    if let Some(err) = &result.error {
+                        env.as_object_mut()
+                            .map(|o| o.insert("error".into(), serde_json::json!(err)));
+                    }
+                    // agpk options: keep markdown visible in envelope
+                    if (call_name == "agpk.list_options" || call_name == "agpk.search")
+                        && result.output.get("markdown").is_some()
+                    {
+                        if let Some(md) = result.output.get("markdown") {
+                            env.as_object_mut()
+                                .map(|o| o.insert("markdown".into(), md.clone()));
+                        }
+                    }
+                    serde_json::to_string(&env).unwrap_or_else(|_| {
+                        serde_json::to_string(&result.output).unwrap_or_else(|_| "{}".into())
+                    })
                 };
                 messages.push(LlmChatMessage::tool_result(call_id, result_json));
                 all_tool_results.push(result);

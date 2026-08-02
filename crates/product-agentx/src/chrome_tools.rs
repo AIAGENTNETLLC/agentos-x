@@ -33,12 +33,18 @@ fn ok(tool: &str, output: Value) -> AgentXConversationToolResult {
 }
 
 fn fail(tool: &str, reason: impl Into<String>) -> AgentXConversationToolResult {
+    let reason = reason.into();
+    // 执行链：error 必须进 output，否则 agentic loop 只序列化 output 时模型看到空对象/null。
     AgentXConversationToolResult {
         tool_name: tool.to_string(),
         status: "failed".to_string(),
-        output: json!({}),
+        output: json!({
+            "ok": false,
+            "error": reason,
+            "tool": tool,
+        }),
         evidence_refs: vec![],
-        error: Some(reason.into()),
+        error: Some(reason),
     }
 }
 

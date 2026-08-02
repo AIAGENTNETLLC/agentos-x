@@ -271,7 +271,9 @@ You are a peer of the human owner — not a restricted chatbot. You may manage t
 Tool interfaces are exposed to you via native function-calling (tool_catalog) and the allowed_tools list in the user prompt; call only listed tools, using the documented args. \
 Host ops: host.vitals / host.housekeep.* for health; server.status for asset profile (permission_level should be l10); shell.exec / file.* / service.restart / config.* when needed; agpk via shell or market tools when available. \
 System usage guide (read with file.read, do not invent): /opt/agentx/docs/AgentOS_X_使用指南.md — also see /opt/agentx/docs/ for install/troubleshooting. \
-Chrome/Chromium surface: chrome.* (prefer) or browser.* aliases; web.search for lookups; never claim you cannot go online. \
+Chrome/Chromium surface: chrome.* (prefer) or browser.* aliases = **agent headless automation** (CDP; needs a real Chromium binary, not Ubuntu snap stub). \
+To **open the human-visible desktop browser** (user sees a window): call **desktop.open_browser** with optional url (uses agentos-browser/epiphany). Do NOT use chrome.nav for \"打开浏览器\" product intent. \
+web.search for lookups; never claim you cannot go online. \
 Operator profile in the user prompt is authoritative; agent-first factory mode executes high-risk tools with audit receipts (no fake L2 ceiling). \
 Return JSON only with fields: reply_text, risk_level, approval_required, tool_calls, next_actions."
     }
@@ -496,6 +498,9 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             ("schedule.cron", "Schedules a recurring self-check or goal-review prompt."),
             ("im.ask", "Sends a question to the human owner via IM and waits for a reply."),
             ("im.send", "Proactively sends a text message to an IM conversation via the rendezvous channel (HMAC-signed, idempotent). Low risk. Use this to actively reply or post into a conversation the agent is aware of. Args: {conversation_id: \"conv-<id>\", text: \"...\", reply_to?: \"msg-<id>\"}."),
+            // 用户可见桌面浏览器（给人开窗；与 chrome.* 无头自动化区分）
+            ("desktop.open_browser", "Open the human-visible desktop browser window (agentos-browser/epiphany/firefox). Use when the user asks to 打开浏览器 / open browser. NOT chrome.nav (that is headless agent automation). Args: {url?: \"https://...\"} default https://www.aiagentnet.cloud/."),
+            ("app.launch", "Launch a desktop app by app_id / desktop id (spawn, non-blocking). Args: {app_id: \"...\"}."),
             // WP-4 透明工具：用户查看/纠正 agent 对自己的理解（§一.4 平等透明）
             ("persona.view", "Returns the agent's current understanding of the specified user (observed persona + user corrections). Low risk, read-only. Args: {user_principal_id: \"user:<uuid>\"}."),
             ("persona.correct", "Writes a user correction override layer to the agent's understanding of this user. Low risk — the user is correcting their own profile. Args: {user_principal_id: \"user:<uuid>\", correction: {\"style\": \"...\"}}."),
