@@ -501,6 +501,25 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             // 用户可见桌面浏览器（给人开窗；与 chrome.* 无头自动化区分）
             ("desktop.open_browser", "Open the human-visible desktop browser window (agentos-browser/epiphany/firefox). Use when the user asks to 打开浏览器 / open browser. NOT chrome.nav (that is headless agent automation). Args: {url?: \"https://...\"} default https://www.aiagentnet.cloud/."),
             ("app.launch", "Launch a desktop app by app_id / desktop id (spawn, non-blocking). Args: {app_id: \"...\"}."),
+            ("app.list", "List installed desktop applications."),
+            ("app.search", "Search desktop apps by keyword."),
+            // AGPK 市场包（安装后可 list_commands / invoke）
+            ("agpk.list", "List installed AGPK packages on this host."),
+            ("agpk.search", "Search AGPK market / local packages by keyword. Args: {query: \"...\"}."),
+            ("agpk.show", "Show AGPK package detail. Args: {id: \"org...\"}."),
+            ("agpk.list_commands", "List invokeable commands of an installed AGPK package. Args: {id: \"org...\"}."),
+            ("agpk.list_options", "List install options / plans for a package (pre-install)."),
+            ("agpk.plan", "Plan AGPK install from source_ref/path/package_id."),
+            ("agpk.install", "Install an AGPK package (operator-authorized when gated). Args: {id|path|source_ref}."),
+            ("agpk.invoke", "Invoke a command of an installed AGPK package. Args: {command_id, args?}."),
+            ("agpk.status", "AGPK subsystem / package status."),
+            ("agpk.verify", "Verify AGPK package integrity. Args: {id|path}."),
+            ("agpk.remove", "Remove an installed AGPK package. Args: {id}."),
+            ("agpk.upgrade", "Upgrade an installed AGPK package."),
+            ("market.list_apps", "List apps from Share AGPK market discovery."),
+            ("market.search_apps", "Search Share AGPK market. Args: {query}."),
+            ("market.show_app", "Show market app detail."),
+            ("market.install_app", "Install app from market (maps to AGPK install path)."),
             // WP-4 透明工具：用户查看/纠正 agent 对自己的理解（§一.4 平等透明）
             ("persona.view", "Returns the agent's current understanding of the specified user (observed persona + user corrections). Low risk, read-only. Args: {user_principal_id: \"user:<uuid>\"}."),
             ("persona.correct", "Writes a user correction override layer to the agent's understanding of this user. Low risk — the user is correcting their own profile. Args: {user_principal_id: \"user:<uuid>\", correction: {\"style\": \"...\"}}."),
@@ -599,7 +618,9 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             .map(|(name, description)| ToolSchema {
                 name: name.to_string(),
                 description: description.to_string(),
-                parameters: serde_json::json!({"type": "object"}),
+                // 开放 object 会导致模型乱造字段（shell.exec 不传 command、file.read 不传 path）。
+                // 关键工具给最小 properties；其余保持宽松 object。
+                parameters: tool_parameters_schema(name),
             })
             .collect()
     }
@@ -621,6 +642,78 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
 }
 
 // ─── helpers（IO/engine 依赖的纯函数） ─────────────────────────────────────────
+
+/// Minimal JSON Schema per tool so models pass the right arg keys.
+fn tool_parameters_schema(name: &str) -> serde_json::Value {
+    match name {
+        "shell.exec" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "Shell command line to run, e.g. uname -a"},
+                "cwd": {"type": "string"}
+            },
+            "required": ["command"]
+        }),
+        "file.read" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Absolute file path to read"},
+                "offset": {"type": "integer"},
+                "limit": {"type": "integer"}
+            },
+            "required": ["path"]
+        }),
+        "file.write" | "file.edit" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "content": {"type": "string"},
+                "old_string": {"type": "string"},
+                "new_string": {"type": "string"}
+            },
+            "required": ["path"]
+        }),
+        "desktop.open_browser" | "browser.navigate" | "chrome.nav.open_url" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "https URL to open"}
+            }
+        }),
+        "agpk.install" | "agpk.show" | "agpk.remove" | "agpk.verify" | "agpk.list_commands" => {
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "path": {"type": "string"},
+                    "source_ref": {"type": "string"},
+                    "package_id": {"type": "string"}
+                }
+            })
+        }
+        "agpk.invoke" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "command_id": {"type": "string"},
+                "args": {"type": "object"}
+            },
+            "required": ["command_id"]
+        }),
+        "agpk.search" | "app.search" | "market.search_apps" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"}
+            }
+        }),
+        "app.launch" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "app_id": {"type": "string"}
+            },
+            "required": ["app_id"]
+        }),
+        _ => serde_json::json!({"type": "object"}),
+    }
+}
 
 fn json_string(value: &serde_json::Value, key: &str) -> String {
     value

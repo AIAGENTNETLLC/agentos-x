@@ -576,10 +576,16 @@ impl CommandManager {
         let (program, shell_flag) = if cfg!(target_os = "windows") {
             ("cmd".to_string(), "/C")
         } else {
-            (
-                std::env::var("AX_API_STATUS").unwrap_or_else(|_| "/bin/sh".to_string()),
-                "-lc",
-            )
+            // Match tool_executor::shell_exec: real shell path only; -c not -lc.
+            let shell = std::env::var("AGENTX_SHELL")
+                .or_else(|_| std::env::var("SHELL"))
+                .ok()
+                .filter(|s| {
+                    let p = std::path::Path::new(s);
+                    p.is_absolute() && p.is_file()
+                })
+                .unwrap_or_else(|| "/bin/sh".to_string());
+            (shell, "-c")
         };
         let output = self
             .process_control

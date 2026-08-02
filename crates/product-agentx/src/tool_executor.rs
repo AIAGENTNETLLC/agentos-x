@@ -311,8 +311,14 @@ impl SystemAgentXToolExecutor {
     }
 
     async fn shell_exec(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
-        let Some(command) = required_string_arg(args, &["command", "cmd", "script"]) else {
-            return failed_tool("shell.exec", "command is required");
+        let Some(command) = coerce_string_arg(
+            args,
+            &["command", "cmd", "script", "shell", "line", "input", "text"],
+        ) else {
+            return failed_tool(
+                "shell.exec",
+                "command is required (pass {\"command\": \"uname -a\"})",
+            );
         };
         let cwd = optional_string_arg(args, &["cwd", "working_directory"]).map(PathBuf::from);
 
@@ -334,9 +340,18 @@ impl SystemAgentXToolExecutor {
             c.args(["/C", &command]);
             c
         } else {
-            let shell = std::env::var("AX_API_STATUS").unwrap_or_else(|_| "/bin/sh".to_string());
+            // Always /bin/sh -c (NOT -lc): login profile can hang when logind/NSS
+            // is degraded. Never use AX_API_STATUS as shell path (historical bug).
+            let shell = std::env::var("AGENTX_SHELL")
+                .or_else(|_| std::env::var("SHELL"))
+                .ok()
+                .filter(|s| {
+                    let p = std::path::Path::new(s);
+                    p.is_absolute() && p.is_file()
+                })
+                .unwrap_or_else(|| "/bin/sh".to_string());
             let mut c = TokioCommand::new(shell);
-            c.args(["-lc", &command]);
+            c.args(["-c", &command]);
             c
         };
         if let Some(cwd) = &cwd {
@@ -486,8 +501,14 @@ impl SystemAgentXToolExecutor {
     /// file.read：结构化读取文件内容，带行号（比 shell cat 更适合喂模型）。
     /// 支持 offset（起始行，1-based）+ limit（最多读多少行）。只读，risk=low。
     fn file_read(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
-        let Some(path) = required_string_arg(args, &["path", "file_path"]) else {
-            return failed_tool("file.read", "path is required");
+        let Some(path) = coerce_string_arg(
+            args,
+            &["path", "file_path", "file", "filepath", "filename", "name"],
+        ) else {
+            return failed_tool(
+                "file.read",
+                "path is required (pass {\"path\": \"/opt/agentx/runtime.version\"})",
+            );
         };
         let path_buf = PathBuf::from(&path);
         let content = match std::fs::read_to_string(&path_buf) {
@@ -8151,6 +8172,82 @@ fn required_string_arg(args: &serde_json::Value, keys: &[&str]) -> Option<String
     optional_string_arg(args, keys).filter(|value| !value.trim().is_empty())
 }
 
+/// Scalar-only string coerce (never JSON-dump objects — that made shell.exec run `{cmd:…}`).
+fn scalar_string(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(text) => {
+            let t = text.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(text.clone())
+            }
+        }
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Resilient string arg: named keys, nested objects, single-string object, or args array join.
+fn coerce_string_arg(args: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    // 1) Top-level scalar under known keys (do NOT use required_string_arg here —
+    //    coerce_string_value dumps objects to JSON text which is wrong for shell/file).
+    if let Some(obj) = args.as_object() {
+        for k in keys {
+            if let Some(s) = obj.get(*k).and_then(scalar_string) {
+                return Some(s);
+            }
+        }
+        // 2) Nested: {command: {cmd: "..."}} or {path: {file: "..."}}
+        for k in keys {
+            if let Some(inner) = obj.get(*k).and_then(|v| v.as_object()) {
+                for ik in keys {
+                    if let Some(s) = inner.get(*ik).and_then(scalar_string) {
+                        return Some(s);
+                    }
+                }
+                // known text-ish keys inside nested
+                for ik in ["text", "value", "content", "line", "input"] {
+                    if let Some(s) = inner.get(ik).and_then(scalar_string) {
+                        return Some(s);
+                    }
+                }
+                // single scalar string inside nested
+                let strs: Vec<_> = inner.values().filter_map(scalar_string).collect();
+                if strs.len() == 1 {
+                    return Some(strs[0].clone());
+                }
+            }
+        }
+        // 3) {args: ["uname", "-a"]} or {argv: [...]}
+        for arr_key in ["args", "argv", "arguments"] {
+            if let Some(arr) = obj.get(arr_key).and_then(|v| v.as_array()) {
+                let parts: Vec<String> = arr.iter().filter_map(scalar_string).collect();
+                if !parts.is_empty() {
+                    return Some(parts.join(" "));
+                }
+            }
+        }
+        // 4) single scalar string property in whole object (ignore timeout_secs etc numbers if >1 strings)
+        let strs: Vec<_> = obj
+            .iter()
+            .filter(|(k, _)| {
+                !matches!(
+                    k.as_str(),
+                    "timeout_secs" | "timeout_ms" | "cwd" | "working_directory" | "offset" | "limit"
+                )
+            })
+            .filter_map(|(_, v)| scalar_string(v))
+            .collect();
+        if strs.len() == 1 {
+            return Some(strs[0].clone());
+        }
+    }
+    // bare string root
+    scalar_string(args)
+}
+
 /// 从 args 中按多个候选 key 提取 u32（支持 JSON 数字或字符串形式）。
 /// process.* 工具族用：pid/process_id 等。
 fn required_u32_arg(args: &serde_json::Value, keys: &[&str]) -> Option<u32> {
@@ -10718,6 +10815,89 @@ mod new_tool_tests {
             result.error.as_deref().unwrap_or("").contains("timed out"),
             "error must mention timed out, got: {:?}", result.error
         );
+    }
+
+    /// 2026-08-03: LLM sometimes nests/aliases shell command keys → coerce_string_arg.
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn shell_exec_coerces_nested_and_alias_command_keys() {
+        let exec = executor();
+        for args in [
+            json!({"command": "echo shell-ok-1", "timeout_secs": 5}),
+            json!({"cmd": "echo shell-ok-2", "timeout_secs": 5}),
+            json!({"args": ["echo", "shell-ok-3"], "timeout_secs": 5}),
+            json!({"command": {"cmd": "echo shell-ok-4"}, "timeout_secs": 5}),
+        ] {
+            let result = exec.shell_exec(&args).await;
+            assert_eq!(
+                result.status, "completed",
+                "args={args:?} err={:?} out={:?}",
+                result.error, result.output
+            );
+            let out = result.output["stdout"].as_str().unwrap_or("");
+            assert!(
+                out.contains("shell-ok"),
+                "expected stdout shell-ok, got {out:?} for {args:?}"
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn file_read_coerces_alias_path_keys() {
+        let exec = executor();
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("probe.txt");
+        std::fs::write(&p, "file-ok-line\n").unwrap();
+        let path = p.to_string_lossy().to_string();
+        for args in [
+            json!({"path": path}),
+            json!({"file": path}),
+            json!({"file_path": path}),
+            json!({"filepath": path}),
+        ] {
+            let result = exec.file_read(&args);
+            assert_eq!(
+                result.status, "completed",
+                "args={args:?} err={:?}",
+                result.error
+            );
+            let body = result.output.to_string();
+            assert!(
+                body.contains("file-ok-line"),
+                "missing content for {args:?}: {body}"
+            );
+        }
+    }
+
+    /// Execution-chain matrix: catalog-registered tools must not be allowlist-rejected.
+    #[tokio::test]
+    async fn execute_tool_matrix_core_chains_registered() {
+        let exec = executor();
+        let tools = [
+            "host.vitals",
+            "server.status",
+            "shell.exec",
+            "file.read",
+            "desktop.open_browser",
+            "agpk.list",
+            "agpk.list_commands",
+            "agpk.invoke",
+            "agpk.search",
+            "agpk.plan",
+            "agpk.install",
+            "agpk.show",
+            "agpk.verify",
+            "agpk.status",
+        ];
+        for tool in tools {
+            let result = exec.execute_tool(tool, &json!({})).await;
+            let err = result.error.unwrap_or_default();
+            assert!(
+                !err.contains("allowlist") && !err.contains("not in AgentX"),
+                "tool {tool} must be dispatch-registered, got: {err}"
+            );
+        }
     }
 
 }

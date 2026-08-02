@@ -44,9 +44,17 @@ pub fn open_user_browser(url: &str) -> Result<OpenBrowserInfo, String> {
     if let Some(ref db) = session.dbus_session_bus_address {
         cmd.env("DBUS_SESSION_BUS_ADDRESS", db);
     }
-    // 不要把 greeter soft-GL 传给用户浏览器（egui/WebKit 可降级，但用户浏览器应走正常路径）
-    cmd.env_remove("LIBGL_ALWAYS_SOFTWARE");
-    cmd.env_remove("GALLIUM_DRIVER");
+    // 用户可见浏览默认走 GPU 路径（AGENTOS_WEBKIT_ALLOW_GPU=1）。
+    // 工厂 greeter/首次白屏缓解仍默认 soft-GL；交互开窗若强制 llvmpipe 会长期 50–70% CPU 风扇狂转。
+    // 若白屏再 export AGENTOS_WEBKIT_FORCE_LLVMPIPE=1 回退。
+    if std::env::var("AGENTOS_WEBKIT_FORCE_LLVMPIPE").ok().as_deref() != Some("1") {
+        cmd.env("AGENTOS_WEBKIT_ALLOW_GPU", "1");
+        cmd.env_remove("LIBGL_ALWAYS_SOFTWARE");
+        cmd.env_remove("GALLIUM_DRIVER");
+        cmd.env_remove("GSK_RENDERER");
+        cmd.env_remove("MESA_LOADER_DRIVER_OVERRIDE");
+        cmd.env_remove("AGENTOS_WEBKIT_SW_PATH");
+    }
 
     // 脱离 daemon：setsid 风格
     #[cfg(unix)]
