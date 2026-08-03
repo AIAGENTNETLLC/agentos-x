@@ -1,7 +1,7 @@
 //! Appearance — gsettings color-scheme (shipped).
 //! True linkage: set → get must match want.
 
-use super::common::{run_cmd, which, HostError};
+use super::common::{run_cmd, run_cmd_session, which, HostError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorScheme {
@@ -182,7 +182,7 @@ pub fn set_wallpaper(path: &str) -> Result<(), HostError> {
     }
     let uri = format!("file://{path}");
     for key in ["picture-uri", "picture-uri-dark"] {
-        run_cmd(
+        run_cmd_session(
             "gsettings",
             &["set", "org.gnome.desktop.background", key, &uri],
         )?;
@@ -255,7 +255,7 @@ pub fn set_color_scheme(scheme: ColorScheme) -> Result<(), HostError> {
     if which("gsettings").is_none() {
         return Err(HostError::new("gsettings 不可用，无法设置配色"));
     }
-    let _ = run_cmd(
+    let _ = run_cmd_session(
         "gsettings",
         &[
             "set",
@@ -266,7 +266,7 @@ pub fn set_color_scheme(scheme: ColorScheme) -> Result<(), HostError> {
     )?;
     // Keep gtk-theme aligned so product never shows 浅色 + Yaru-dark.
     let gtk = gtk_theme_for_scheme(scheme);
-    let _ = run_cmd(
+    let _ = run_cmd_session(
         "gsettings",
         &["set", "org.gnome.desktop.interface", "gtk-theme", gtk],
     );

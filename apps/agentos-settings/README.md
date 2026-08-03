@@ -46,6 +46,7 @@ poll worker（可阻塞）→ mpsc → update() drain → apply_poll（PartialEq
 4. 枚举用 `combo_row` 不用循环盲按（P5）；二态用 `switch`；pill 只放 2-4 字
 5. 滑块必须拖动守卫（拖中不回写，松手 `kick` 补同步）
 6. egui vendor 含 E-12 IME 补丁，禁换回 crates.io 版；改 vendor 后 touch 源码强制重编
+7. gsettings/dconf **写**必须走 `run_cmd_session`（ssh 裸 env 启动时兜底注入会话总线，生产零开销直通）；读可 `run_cmd`
 
 ## 新页面 9 步（设计文档 §9 完整版）
 

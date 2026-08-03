@@ -79,6 +79,40 @@ pub fn run_cmd_loose(bin: &str, args: &[&str]) -> Result<(i32, String, String), 
     ))
 }
 
+/// 需要注入的会话总线地址：已设置 DBUS_SESSION_BUS_ADDRESS 或无用户总线套接字时为 None。
+/// dconf 写必须走会话总线（读可直接读库文件）；ssh/裸 env 启动时 env 常缺该变量。
+fn session_bus_override() -> Option<String> {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+        return None;
+    }
+    let uid = run_cmd("id", &["-u"]).ok()?.trim().to_string();
+    if uid.is_empty() {
+        return None;
+    }
+    let sock = format!("/run/user/{uid}/bus");
+    Path::new(&sock)
+        .exists()
+        .then(|| format!("unix:path={sock}"))
+}
+
+/// gsettings/dconf 写路径专用：确保带会话总线（生产会话内零开销直通）。
+pub fn run_cmd_session(bin: &str, args: &[&str]) -> Result<String, HostError> {
+    let Some(bus) = session_bus_override() else {
+        return run_cmd(bin, args);
+    };
+    let path = which(bin).ok_or_else(|| HostError::new(format!("未找到命令：{bin}")))?;
+    let output = Command::new(&path)
+        .args(args)
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus)
+        .output()
+        .map_err(|e| HostError::new(format!("{bin} 执行失败：{e}")))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(HostError::new(err.trim().to_string()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,5 +123,12 @@ mod tests {
         let _ = which("sh");
         // nonsense binary must be None
         assert!(which("agentos-settings-tool-that-does-not-exist-xyz").is_none());
+    }
+
+    #[test]
+    fn session_cmd_works_with_or_without_bus_env() {
+        // id -u 与总线无关：有无 DBUS_SESSION_BUS_ADDRESS 都必须成功（宇 ssh 裸 env 回归）
+        let out = run_cmd_session("id", &["-u"]).expect("id -u must run");
+        assert!(!out.trim().is_empty());
     }
 }
