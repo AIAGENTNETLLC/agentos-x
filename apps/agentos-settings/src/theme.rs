@@ -297,7 +297,7 @@ pub fn secondary_button(ui: &mut Ui, label: &str) -> egui::Response {
     resp
 }
 
-pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool) -> egui::Response {
+pub fn nav_item(ui: &mut Ui, icon: crate::ui_icons::Icon, label: &str, selected: bool) -> egui::Response {
     let tok = t();
     let h = 40.0;
     let w = ui.available_width();
@@ -323,15 +323,14 @@ pub fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool) -> egui::R
         }
         let icon_color = if selected { ACCENT } else { tok.text_muted };
         let label_color = if selected { tok.text } else { tok.text_muted };
-        ui.painter().text(
-            egui::pos2(rect.left() + 14.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            icon,
-            egui::FontId::new(15.0, egui::FontFamily::Proportional),
-            icon_color,
+        // 自绘矢量图标（18px，垂直居中于 40px 行高）
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14.0 + 9.0, rect.center().y),
+            Vec2::splat(18.0),
         );
+        crate::ui_icons::paint_at(ui.painter(), icon_rect, icon, icon_color);
         ui.painter().text(
-            egui::pos2(rect.left() + 40.0, rect.center().y),
+            egui::pos2(rect.left() + 44.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
             egui::FontId::new(14.0, egui::FontFamily::Proportional),

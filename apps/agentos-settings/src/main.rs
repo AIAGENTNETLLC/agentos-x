@@ -13,6 +13,7 @@ mod linkage;
 mod ota_logic;
 mod search_index;
 mod theme;
+mod ui_icons;
 
 use eframe::egui;
 use host::{
@@ -210,21 +211,22 @@ impl Page {
         ]
     }
 
-    fn icon(self) -> &'static str {
+    /// 侧栏矢量图标（自绘图标库，零外部资产 — kent 自有化铁律 2026-08-03）。
+    fn icon(self) -> ui_icons::Icon {
         match self {
-            Page::SystemUpdate => "↻",
-            Page::Network => "◈",
-            Page::Bluetooth => "⁕",
-            Page::Display => "▣",
-            Page::Sound => "♪",
-            Page::Power => "⚡",
-            Page::Appearance => "◐",
-            Page::DateTime => "◷",
-            Page::Region => "文",
-            Page::InputMethod => "拼",
-            Page::KeyboardMouse => "⌨",
-            Page::Users => "◎",
-            Page::About => "◆",
+            Page::SystemUpdate => ui_icons::Icon::SystemUpdate,
+            Page::Network => ui_icons::Icon::Wifi,
+            Page::Bluetooth => ui_icons::Icon::Bluetooth,
+            Page::Display => ui_icons::Icon::Display,
+            Page::Sound => ui_icons::Icon::Sound,
+            Page::Power => ui_icons::Icon::Power,
+            Page::Appearance => ui_icons::Icon::Appearance,
+            Page::DateTime => ui_icons::Icon::Clock,
+            Page::Region => ui_icons::Icon::Globe,
+            Page::InputMethod => ui_icons::Icon::InputMethod,
+            Page::KeyboardMouse => ui_icons::Icon::Keyboard,
+            Page::Users => ui_icons::Icon::User,
+            Page::About => ui_icons::Icon::Info,
         }
     }
 
@@ -842,7 +844,7 @@ impl eframe::App for SettingsApp {
                                     } else {
                                         format!("{} · {}", page_title, h.title_zh)
                                     };
-                                    if theme::nav_item(ui, "⌕", &label, false).clicked() {
+                                    if theme::nav_item(ui, ui_icons::Icon::Search, &label, false).clicked() {
                                         self.jump_to(h.page);
                                     }
                                 }
