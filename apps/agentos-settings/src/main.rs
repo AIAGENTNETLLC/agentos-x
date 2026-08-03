@@ -20,27 +20,14 @@ mod ui_kit;
 
 use eframe::egui;
 use host::{
-    curated_locales, curated_timezones,
-    list_system_locales,
-    locale_session_note, probe_appearance,
-    probe_datetime,
-    probe_input_method, probe_keyboard, probe_locale, probe_pointer,
-    probe_power, probe_users,
-    request_password_change,
-    scheme_to_chrome_mode, set_color_scheme, set_current_input_source,
-    set_keyboard_delay, set_keyboard_repeat_interval, set_natural_scroll,
-    request_session_relogin_for_locale, set_ntp, set_pointer_speed,
-    set_system_locale,
-    set_timezone, set_tap_to_click, set_x11_layout, suspend_system,
-    timezone_display_name, AppearanceState, BluetoothState,
-    ChromeMode as HostChromeMode, ColorScheme, DateTimeState, DisplayState, InputMethodState,
+    curated_locales, probe_appearance, probe_locale, scheme_to_chrome_mode, AppearanceState,
+    BluetoothState, ChromeMode as HostChromeMode, DateTimeState, DisplayState, InputMethodState,
     KeyboardState, LocaleState, NetworkState, PointerState, PowerState, SoundState, UsersState,
     WifiAccessPoint,
 };
 use ota_logic::{interpret_check_json_lang, interpret_status_json_lang, pick_version_from_stamps};
 use i18n::{
-    t, t_layout_name, t_locale_name, t_nav_group, t_page_subtitle, t_page_title,
-    ui_lang_from_session, UiLang,
+    t, t_nav_group, t_page_subtitle, t_page_title, ui_lang_from_session, UiLang,
 };
 use linkage::{
     clear_action_feedback, linkage_status_line, should_show_failure_banner, ApplyOutcome,
@@ -51,6 +38,7 @@ use theme::{ChromeMode, SIDEBAR_W};
 use serde_json::Value;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
+use std::time::Instant;
 
 fn read_user_environment_d_lang() -> (String, String) {
     // Product projection written by set_system_locale — survives login better than
@@ -350,6 +338,8 @@ struct PanelCache {
     /// M2 拖动守卫：音量拖动中，轮询回包不回写音量槽（防拖影/跳变）。
     volume_dragging: bool,
     pointer_speed_slider: f32,
+    /// M3 拖动守卫：指针速度拖动中，轮询回包不回写速度槽（同音量纪律）。
+    pointer_dragging: bool,
 }
 
 impl Default for PanelCache {
@@ -377,6 +367,7 @@ impl Default for PanelCache {
             volume_slider: 50.0,
             volume_dragging: false,
             pointer_speed_slider: 0.0,
+            pointer_dragging: false,
         }
     }
 }
@@ -400,9 +391,11 @@ struct SettingsApp {
     repaint: egui::Context,
     ota_job_tx: Sender<OtaJob>,
     ota_job_rx: Receiver<OtaJob>,
+    /// M3：页切换动效锚点（切页瞬间记录，内容区 160ms 淡入 + 微移）。
+    page_anim_start: Option<Instant>,
 }
 
-/// M2 页（总览/更新/网络/蓝牙/显示/声音）由 Poller 供数；其余页 M3 前走 ensure_loaded 旧路。
+/// 全部 13 页由 Poller 供数（M2 六页 + M3 七页），UI 线程零探测（E-9）。
 fn poll_targets(page: Page) -> &'static [PollTarget] {
     match page {
         Page::Overview => &[PollTarget::SysInfo],
@@ -411,7 +404,13 @@ fn poll_targets(page: Page) -> &'static [PollTarget] {
         Page::Bluetooth => &[PollTarget::Bluetooth],
         Page::Display => &[PollTarget::Display],
         Page::Sound => &[PollTarget::Sound],
-        _ => &[],
+        Page::Power => &[PollTarget::Power],
+        Page::Appearance => &[PollTarget::Appearance],
+        Page::DateTime => &[PollTarget::DateTime],
+        Page::Region => &[PollTarget::Region],
+        Page::InputMethod => &[PollTarget::InputMethod],
+        Page::KeyboardMouse => &[PollTarget::Keyboard, PollTarget::Pointer],
+        Page::Users => &[PollTarget::Users],
     }
 }
 
@@ -441,12 +440,8 @@ impl SettingsApp {
             repaint,
             ota_job_tx,
             ota_job_rx,
+            page_anim_start: None,
         }
-    }
-
-    fn sync_ui_lang_from_locale(&mut self) {
-        // Match the *running* session (same rules as detect_ui_lang).
-        self.ui_lang = detect_ui_lang();
     }
 
     fn apply_chrome(&mut self, ctx: &egui::Context, mode: ChromeMode) {
@@ -463,89 +458,6 @@ impl SettingsApp {
             if mode != self.chrome_mode {
                 self.apply_chrome(ctx, mode);
             }
-        }
-    }
-
-
-    /// 同步重探——仅供 M3 未迁页使用；M2 页（poll_targets 非空）由 Poller 供数，禁入此路。
-    fn refresh_page(&mut self) {
-        // keep action_msg for linkage feedback; clear only explicit nav
-        match self.page {
-            Page::Power => {
-                self.panels.power = Some(probe_power().map_err(|e| e.message));
-            }
-            Page::Appearance => {
-                self.panels.appearance = Some(probe_appearance().map_err(|e| e.message));
-            }
-            Page::DateTime => {
-                let r = probe_datetime().map_err(|e| e.message);
-                if let Ok(ref d) = r {
-                    self.panels.timezone_input = d.time_zone.clone();
-                }
-                self.panels.datetime = Some(r);
-            }
-            Page::Region => {
-                let r = probe_locale().map_err(|e| e.message);
-                if let Ok(ref l) = r {
-                    self.panels.locale_input = if l.system_locale.is_empty() {
-                        l.lang_env.clone()
-                    } else {
-                        l.system_locale.clone()
-                    };
-                }
-                self.panels.locale = Some(r);
-                self.panels.locale_choices = list_system_locales();
-            }
-            Page::InputMethod => {
-                self.panels.input_method = Some(probe_input_method().map_err(|e| e.message));
-            }
-            Page::KeyboardMouse => {
-                self.panels.keyboard = Some(probe_keyboard().map_err(|e| e.message));
-                let r = probe_pointer().map_err(|e| e.message);
-                if let Ok(ref p) = r {
-                    if let Some(s) = p.speed {
-                        self.panels.pointer_speed_slider = s;
-                    }
-                }
-                self.panels.pointer = Some(r);
-            }
-            Page::Users => {
-                self.panels.users = Some(probe_users().map_err(|e| e.message));
-            }
-            // M2 页：后台轮询供数，UI 线程零探测（E-9）
-            Page::Overview
-            | Page::SystemUpdate
-            | Page::Network
-            | Page::Bluetooth
-            | Page::Display
-            | Page::Sound => {}
-        }
-    }
-
-    fn ensure_loaded(&mut self) {
-        // M2 页由 Poller 首采供数（worker spawn 即采），无需同步加载。
-        if !poll_targets(self.page).is_empty() {
-            return;
-        }
-        let need = match self.page {
-            Page::Power => self.panels.power.is_none(),
-            Page::Appearance => self.panels.appearance.is_none(),
-            Page::DateTime => self.panels.datetime.is_none(),
-            Page::Region => self.panels.locale.is_none(),
-            Page::InputMethod => self.panels.input_method.is_none(),
-            Page::KeyboardMouse => {
-                self.panels.keyboard.is_none() || self.panels.pointer.is_none()
-            }
-            Page::Users => self.panels.users.is_none(),
-            Page::Overview
-            | Page::SystemUpdate
-            | Page::Network
-            | Page::Bluetooth
-            | Page::Display
-            | Page::Sound => false,
-        };
-        if need {
-            self.refresh_page();
         }
     }
 
@@ -669,7 +581,7 @@ impl SettingsApp {
         }
     }
 
-    /// M2：轮询回包差分落槽——内容相同零写入（画面零变化）；守卫拖动中的音量槽。
+    /// 轮询回包差分落槽（15 目标全量）——内容相同零写入（画面零变化）；守卫拖动中的滑块槽。
     fn apply_poll(&mut self, r: poll::PollResult) {
         match r.payload {
             PollPayload::SysInfo(res) => {
@@ -722,12 +634,79 @@ impl SettingsApp {
                 }
                 Err(e) => self.ota.last_error = e,
             },
-            // M3 页目标本批不激活；防御性忽略
-            _ => {}
+            PollPayload::Power(res) => {
+                if self.panels.power.as_ref() != Some(&res) {
+                    self.panels.power = Some(res);
+                }
+            }
+            PollPayload::Appearance(res) => {
+                if self.panels.appearance.as_ref() != Some(&res) {
+                    self.panels.appearance = Some(res);
+                }
+            }
+            PollPayload::DateTime(res) => {
+                // 时区输入框仅首采灌入：用户编辑中不被轮询回写（防打字被抢）
+                if let Ok(ref d) = res {
+                    if self.panels.timezone_input.is_empty() {
+                        self.panels.timezone_input = d.time_zone.clone();
+                    }
+                }
+                if self.panels.datetime.as_ref() != Some(&res) {
+                    self.panels.datetime = Some(res);
+                }
+            }
+            PollPayload::Region(res, choices) => {
+                if !choices.is_empty() && choices != self.panels.locale_choices {
+                    self.panels.locale_choices = choices;
+                }
+                // locale 输入框同纪律：仅空槽灌入，编辑中不回写
+                if let Ok(ref l) = res {
+                    if self.panels.locale_input.is_empty() {
+                        self.panels.locale_input = if l.system_locale.is_empty() {
+                            l.lang_env.clone()
+                        } else {
+                            l.system_locale.clone()
+                        };
+                    }
+                }
+                if self.panels.locale.as_ref() != Some(&res) {
+                    self.panels.locale = Some(res);
+                }
+            }
+            PollPayload::InputMethod(res) => {
+                if self.panels.input_method.as_ref() != Some(&res) {
+                    self.panels.input_method = Some(res);
+                }
+            }
+            PollPayload::Keyboard(res) => {
+                if self.panels.keyboard.as_ref() != Some(&res) {
+                    self.panels.keyboard = Some(res);
+                }
+            }
+            PollPayload::Pointer(res) => {
+                // 拖动守卫：拖滑块期间整槽不回写（同音量纪律）
+                if self.panels.pointer_dragging {
+                    return;
+                }
+                if self.panels.pointer.as_ref() != Some(&res) {
+                    // 首采/系统侧改速度 → 滑块跟手（用户未在拖）
+                    if let Ok(ref p) = res {
+                        if let Some(s) = p.speed {
+                            self.panels.pointer_speed_slider = s;
+                        }
+                    }
+                    self.panels.pointer = Some(res);
+                }
+            }
+            PollPayload::Users(res) => {
+                if self.panels.users.as_ref() != Some(&res) {
+                    self.panels.users = Some(res);
+                }
+            }
         }
     }
 
-    /// Host control → typed outcome → 即刻重采（M2 页 kick worker；M3 页同步重探）。
+    /// Host control → typed outcome → 即刻重采（13 页全量 kick worker，UI 线程零同步探测）。
     fn apply_outcome(&mut self, outcome: ApplyOutcome) {
         self.panels.action_ok = outcome.is_success();
         // Success: no banner (state is the proof). Failure: show honest error only.
@@ -736,13 +715,8 @@ impl SettingsApp {
         } else {
             self.panels.action_msg = linkage_status_line(&outcome, None);
         }
-        let targets = poll_targets(self.page);
-        if targets.is_empty() {
-            self.refresh_page();
-        } else {
-            for &t in targets {
-                self.poller.kick(t);
-            }
+        for &t in poll_targets(self.page) {
+            self.poller.kick(t);
         }
     }
 
@@ -760,9 +734,11 @@ impl SettingsApp {
         self.search_query.clear();
         // M2：切页即刻换激活目标集（新页 worker spawn 即首采，旧页 worker 自灭）
         self.poller.set_active(poll_targets(self.page));
+        // M3：页切换动效锚点（内容区 160ms 淡入 + 微移，update() 消费）
+        self.page_anim_start = Some(Instant::now());
     }
 
-    /// Clear cached probes so ensure_loaded re-probes the new page cleanly.
+    /// Clear cached probes so the new page's Poller 首采前不闪旧页缓存。
     fn clear_page_probe_slots(&mut self) {
         self.panels.network = None;
         self.panels.wifi_list = None;
@@ -816,7 +792,6 @@ impl eframe::App for SettingsApp {
         while let Ok(job) = self.ota_job_rx.try_recv() {
             self.handle_ota_job(job);
         }
-        self.ensure_loaded();
         // external/host appearance may have changed after probe
         if self.page == Page::Appearance {
             self.sync_chrome_from_appearance(ctx);
@@ -908,9 +883,29 @@ impl eframe::App for SettingsApp {
                 ui_kit::page_header(ui, page_title, page_subtitle, |_| {});
                 ui.add_space(16.0);
 
+                // M3：页切换动效——内容区 160ms 淡入 + 8px 微移（ease-out；页头稳定不动）。
+                // 动画进行时每帧请求重绘；结束即清锚点，静态页零重绘开销。
+                let mut anim_opacity = 1.0_f32;
+                let mut anim_lift = 0.0_f32;
+                if let Some(t0) = self.page_anim_start {
+                    let t = (t0.elapsed().as_secs_f32() / 0.16).min(1.0);
+                    if t >= 1.0 {
+                        self.page_anim_start = None;
+                    } else {
+                        let e = 1.0 - (1.0 - t) * (1.0 - t);
+                        anim_opacity = e;
+                        anim_lift = (1.0 - e) * 8.0;
+                        ui.ctx().request_repaint();
+                    }
+                }
+
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if anim_opacity < 1.0 {
+                            ui.set_opacity(anim_opacity);
+                            ui.add_space(anim_lift);
+                        }
                         match self.page {
                             Page::SystemUpdate => self.ui_system_update(ui),
                             Page::Network => self.ui_network(ui),
@@ -981,697 +976,6 @@ impl SettingsApp {
             });
         });
     }
-
-    fn ui_power(&mut self, ui: &mut egui::Ui) {
-        let L = self.ui_lang;
-        match self.panels.power.clone() {
-            None => self.loading(ui),
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "power_section")));
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(&st.summary).color(theme::text()).size(15.0).strong());
-                    ui.add_space(6.0);
-                    theme::kv_row(ui, t(L, "backend"), &st.backend);
-                    if !st.state.is_empty() {
-                        theme::kv_row(ui, t(L, "status"), &st.state);
-                    }
-                    if let Some(p) = st.percentage {
-                        ui.add_space(12.0);
-                        theme::accent_progress(ui, (p as f32 / 100.0).clamp(0.0, 1.0));
-                        let batt = if L == UiLang::En {
-                            format!("Charge {p}%")
-                        } else {
-                            format!("电量 {p}%")
-                        };
-                        ui.label(theme::dim(batt));
-                    }
-                    if let Some(sec) = st.time_to_empty_sec {
-                        let mins = sec / 60;
-                        let eta = if L == UiLang::En {
-                            if mins >= 60 {
-                                format!("{} h {} min", mins / 60, mins % 60)
-                            } else {
-                                format!("{mins} min")
-                            }
-                        } else if mins >= 60 {
-                            format!("{} 小时 {} 分", mins / 60, mins % 60)
-                        } else {
-                            format!("{mins} 分钟")
-                        };
-                        theme::kv_row(
-                            ui,
-                            if L == UiLang::En { "Time remaining" } else { "预计可用" },
-                            eta,
-                        );
-                    }
-                    if let Some(ob) = st.on_battery {
-                        theme::kv_row(
-                            ui,
-                            if L == UiLang::En { "Power source" } else { "供电" },
-                            if ob { t(L, "battery") } else { t(L, "ac_power") },
-                        );
-                    }
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "power_actions")));
-                    ui.add_space(6.0);
-                    ui.label(theme::muted(if L == UiLang::En {
-                        "Suspend puts the system to sleep (may require auth)"
-                    } else {
-                        "休眠将使系统进入 suspend（可能需要授权）"
-                    }));
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if theme::secondary_button(ui, t(L, "refresh_battery")).clicked() {
-                            self.panels.action_msg.clear();
-                            self.refresh_page();
-                        }
-                        ui.add_space(8.0);
-                        if theme::secondary_button(ui, t(L, "suspend_now")).clicked() {
-                            self.apply_msg(
-                                suspend_system()
-                                    .map(|_| "已请求 suspend".into())
-                                    .map_err(|e| e.message),
-                            );
-                        }
-                    });
-                });
-            }
-        }
-    }
-
-    fn ui_appearance(&mut self, ui: &mut egui::Ui) {
-        let L = self.ui_lang;
-        match self.panels.appearance.clone() {
-            None => self.loading(ui),
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "appearance_section")));
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(&st.summary).color(theme::text()).size(14.0));
-                    ui.add_space(14.0);
-                    ui.label(theme::muted(t(L, "appearance_mode")));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        for scheme in [
-                            ColorScheme::PreferLight,
-                            ColorScheme::Default,
-                            ColorScheme::PreferDark,
-                        ] {
-                            let selected = st.color_scheme == Some(scheme);
-                            let label = match scheme {
-                                ColorScheme::PreferLight => t(L, "light"),
-                                ColorScheme::PreferDark => t(L, "dark"),
-                                ColorScheme::Default => t(L, "default"),
-                            };
-                            let resp = if selected {
-                                theme::primary_button(ui, label, true)
-                            } else {
-                                theme::secondary_button(ui, label)
-                            };
-                            if resp.clicked() {
-                                let mode = match scheme_to_chrome_mode(Some(scheme)) {
-                                    HostChromeMode::Light => ChromeMode::Light,
-                                    HostChromeMode::Dark => ChromeMode::Dark,
-                                };
-                                match set_color_scheme(scheme) {
-                                    Ok(()) => {
-                                        // true linkage: host matched + whole-window chrome follows
-                                        self.pending_chrome = Some(mode);
-                                        self.apply_msg(Ok(format!(
-                                            "{}{}",
-                                            t(L, "appearance_switched"),
-                                            label
-                                        )));
-                                    }
-                                    Err(e) => self.apply_msg(Err(e.message)),
-                                }
-                            }
-                            ui.add_space(6.0);
-                        }
-                    });
-                    ui.add_space(8.0);
-                    ui.label(theme::dim(t(L, "appearance_hint")));
-                });
-            }
-        }
-    }
-
-    fn ui_datetime(&mut self, ui: &mut egui::Ui) {
-        let L = self.ui_lang;
-        match self.panels.datetime.clone() {
-            None => self.loading(ui),
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "datetime_section")));
-                    ui.add_space(8.0);
-                    if !st.local_time.is_empty() {
-                        theme::kv_row(ui, t(L, "local_time"), &st.local_time);
-                    }
-                    if !st.universal_time.is_empty() {
-                        theme::kv_row(ui, t(L, "utc_time"), &st.universal_time);
-                    }
-                    let tz_show = if st.time_zone.is_empty() {
-                        t(L, "unset").to_string()
-                    } else {
-                        format!(
-                            "{}  ·  {}",
-                            timezone_display_name(&st.time_zone),
-                            st.time_zone
-                        )
-                    };
-                    theme::kv_row(ui, t(L, "timezone"), tz_show);
-                    ui.add_space(12.0);
-                    if let Some(n) = st.ntp {
-                        theme::setting_row(
-                            ui,
-                            t(L, "auto_time"),
-                            t(L, "auto_time_hint"),
-                            |ui| {
-                                if n {
-                                    theme::status_pill(ui, t(L, "on"), true);
-                                    ui.add_space(6.0);
-                                    if theme::secondary_button(ui, t(L, "close")).clicked() {
-                                        self.apply_msg(
-                                            set_ntp(false)
-                                                .map(|_| t(L, "ntp_off_ok").to_string())
-                                                .map_err(|e| e.message),
-                                        );
-                                    }
-                                } else {
-                                    theme::status_pill(ui, t(L, "off"), false);
-                                    ui.add_space(6.0);
-                                    if theme::primary_button(ui, t(L, "open"), true).clicked() {
-                                        self.apply_msg(
-                                            set_ntp(true)
-                                                .map(|_| t(L, "ntp_on_ok").to_string())
-                                                .map_err(|e| e.message),
-                                        );
-                                    }
-                                }
-                            },
-                        );
-                    }
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "common_tz")));
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for (tz, chip) in curated_timezones() {
-                            let selected = st.time_zone == *tz;
-                            let resp = if selected {
-                                theme::primary_button(ui, chip, true)
-                            } else {
-                                theme::secondary_button(ui, chip)
-                            };
-                            if resp.clicked() && !selected {
-                                self.panels.timezone_input = tz.to_string();
-                                self.apply_msg(
-                                    set_timezone(tz)
-                                        .map(|_| {
-                                            format!(
-                                                "{}{}",
-                                                t(L, "tz_set_ok"),
-                                                timezone_display_name(tz)
-                                            )
-                                        })
-                                        .map_err(|e| e.message),
-                                );
-                            }
-                            ui.add_space(4.0);
-                        }
-                    });
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "custom_tz")));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.panels.timezone_input)
-                                .desired_width(280.0)
-                                .hint_text("Asia/Shanghai"),
-                        );
-                        ui.add_space(8.0);
-                        if theme::secondary_button(ui, t(L, "apply")).clicked() {
-                            let tz = self.panels.timezone_input.trim().to_string();
-                            self.apply_msg(
-                                set_timezone(&tz)
-                                    .map(|_| {
-                                        format!(
-                                            "{}{}",
-                                            t(L, "tz_set_ok"),
-                                            timezone_display_name(&tz)
-                                        )
-                                    })
-                                    .map_err(|e| e.message),
-                            );
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.label(theme::dim(t(L, "tz_hint")));
-                });
-            }
-        }
-    }
-
-    fn ui_region(&mut self, ui: &mut egui::Ui) {
-        let L = self.ui_lang;
-        match self.panels.locale.clone() {
-            None => self.loading(ui),
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "region_section")));
-                    ui.add_space(8.0);
-                    if !st.system_locale.is_empty() {
-                        theme::kv_row(
-                            ui,
-                            t(L, "system_language"),
-                            format!(
-                                "{}  ·  {}",
-                                t_locale_name(L, &st.system_locale),
-                                st.system_locale
-                            ),
-                        );
-                    }
-                    if !st.lang_env.is_empty() && st.lang_env != st.system_locale {
-                        theme::kv_row(
-                            ui,
-                            t(L, "current_session"),
-                            format!(
-                                "{}  ·  {}",
-                                t_locale_name(L, &st.lang_env),
-                                st.lang_env
-                            ),
-                        );
-                    }
-                    if !st.x11_layout.is_empty() {
-                        theme::kv_row(
-                            ui,
-                            t(L, "keyboard_layout"),
-                            format!(
-                                "{}  ·  {}",
-                                t_layout_name(L, &st.x11_layout),
-                                if st.x11_layout == "(unset)" {
-                                    t(L, "unset").to_string()
-                                } else {
-                                    st.x11_layout.clone()
-                                }
-                            ),
-                        );
-                    }
-                    if let Some(note) = locale_session_note(&st.system_locale, &st.lang_env) {
-                        ui.add_space(10.0);
-                        ui.label(theme::dim(note));
-                    }
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "system_language")));
-                    ui.add_space(6.0);
-                    ui.label(theme::dim(t(L, "need_relogin")));
-                    ui.add_space(10.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let choices: Vec<String> = if self.panels.locale_choices.is_empty() {
-                            curated_locales().iter().map(|s| (*s).to_string()).collect()
-                        } else {
-                            self.panels.locale_choices.iter().take(12).cloned().collect()
-                        };
-                        for loc in choices {
-                            let selected = st.system_locale == loc;
-                            let label = t_locale_name(L, &loc);
-                            let resp = if selected {
-                                theme::primary_button(ui, &label, true)
-                            } else {
-                                theme::secondary_button(ui, &label)
-                            };
-                            if resp.clicked() && !selected {
-                                self.panels.locale_input = loc.clone();
-                                match set_system_locale(&loc) {
-                                    Ok(()) => {
-                                        // Settings chrome follows immediately; top bar needs new session.
-                                        let lang_chain =
-                                            host::language_env_for_locale(&loc);
-                                        self.ui_lang =
-                                            ui_lang_from_session(&loc, &loc, &lang_chain);
-                                        self.apply_msg(Ok(t(
-                                            self.ui_lang,
-                                            "lang_applied_reopen",
-                                        )
-                                        .to_string()));
-                                        // Soft logout so top-right clock/menus follow (autologin returns).
-                                        request_session_relogin_for_locale();
-                                    }
-                                    Err(e) => self.apply_msg(Err(e.message)),
-                                }
-                            }
-                            ui.add_space(4.0);
-                        }
-                    });
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "keyboard_layout")));
-                    ui.add_space(8.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for layout in ["cn", "us", "jp", "kr", "gb"] {
-                            let selected = st.x11_layout == layout
-                                || st.x11_layout.starts_with(&format!("{layout},"));
-                            let label = t_layout_name(L, layout);
-                            let resp = if selected {
-                                theme::primary_button(ui, &label, true)
-                            } else {
-                                theme::secondary_button(ui, &label)
-                            };
-                            if resp.clicked() && !selected {
-                                let msg_label = t_layout_name(L, layout);
-                                self.apply_msg(
-                                    set_x11_layout(layout)
-                                        .map(|_| {
-                                            if L == UiLang::En {
-                                                format!("Keyboard layout set to {msg_label}")
-                                            } else {
-                                                format!("键盘布局已设为{msg_label}")
-                                            }
-                                        })
-                                        .map_err(|e| e.message),
-                                );
-                            }
-                            ui.add_space(4.0);
-                        }
-                    });
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "other_locale_code")));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.panels.locale_input)
-                                .desired_width(280.0)
-                                .hint_text("zh_CN.UTF-8"),
-                        );
-                        ui.add_space(8.0);
-                        if theme::secondary_button(ui, t(self.ui_lang, "apply")).clicked() {
-                            let loc = self.panels.locale_input.trim().to_string();
-                            match set_system_locale(&loc) {
-                                Ok(()) => {
-                                    let lang_chain = host::language_env_for_locale(&loc);
-                                    self.ui_lang =
-                                        ui_lang_from_session(&loc, &loc, &lang_chain);
-                                    self.apply_msg(Ok(t(self.ui_lang, "lang_applied_reopen")
-                                        .to_string()));
-                                    request_session_relogin_for_locale();
-                                }
-                                Err(e) => self.apply_msg(Err(e.message)),
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.label(theme::dim(t(L, "locale_advanced_hint")));
-                });
-            }
-        }
-    }
-
-    fn ui_input_method(&mut self, ui: &mut egui::Ui) {
-        match self.panels.input_method.clone() {
-            None => self.loading(ui),
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(theme::section_title("输入法"));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            theme::status_pill(ui, &st.summary, !st.sources.is_empty());
-                        });
-                    });
-                    ui.add_space(8.0);
-                    ui.label(theme::dim(
-                        "中英：Super+Space / Ctrl+Space（系统 gsd→agentos-ime-toggle）。面板「切换」→ agentos-ime-set。仅 us↔拼音。失败见下方红字。",
-                    ));
-                    ui.label(theme::muted(format!("后端 {}", st.backend)));
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("输入源"));
-                    ui.add_space(10.0);
-                    if st.sources.is_empty() {
-                        ui.label(theme::muted("无已配置输入源"));
-                    } else {
-                        for (idx, src) in st.sources.iter().enumerate() {
-                            let active = st.current_index == Some(idx);
-                            let title = src.label();
-                            let helper = if active {
-                                "当前使用中"
-                            } else {
-                                "点击切换为此输入源"
-                            };
-                            theme::setting_row(ui, &title, helper, |ui| {
-                                if active {
-                                    theme::status_pill(ui, "当前", true);
-                                } else if theme::primary_button(ui, "切换", true).clicked() {
-                                    // apply_msg refreshes panel; fail-closed on error
-                                    self.apply_msg(
-                                        set_current_input_source(idx)
-                                            .map(|_| format!("已切换到{title}"))
-                                            .map_err(|e| e.message),
-                                    );
-                                    // force re-probe after switch
-                                    self.panels.input_method = None;
-                                }
-                            });
-                            ui.add_space(8.0);
-                        }
-                    }
-                });
-            }
-        }
-    }
-
-    fn ui_keyboard_mouse(&mut self, ui: &mut egui::Ui) {
-        // Keyboard card
-        match self.panels.keyboard.clone() {
-            None => self.loading(ui),
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(theme::section_title("键盘"));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            theme::status_pill(ui, &st.summary, true);
-                        });
-                    });
-                    ui.add_space(8.0);
-                    if let Some(i) = st.repeat_interval_ms {
-                        theme::kv_row(ui, "重复间隔", format!("{i} ms"));
-                    }
-                    if let Some(d) = st.delay_ms {
-                        theme::kv_row(ui, "首次延迟", format!("{d} ms"));
-                    }
-                    ui.add_space(12.0);
-                    ui.label(theme::muted("重复间隔预设"));
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for ms in [20u32, 30, 40, 50, 80] {
-                            let selected = st.repeat_interval_ms == Some(ms);
-                            let lab = format!("{ms} ms");
-                            let resp = if selected {
-                                theme::primary_button(ui, &lab, true)
-                            } else {
-                                theme::secondary_button(ui, &lab)
-                            };
-                            if resp.clicked() && !selected {
-                                self.apply_msg(
-                                    set_keyboard_repeat_interval(ms)
-                                        .map(|_| format!("重复间隔 → {ms} ms"))
-                                        .map_err(|e| e.message),
-                                );
-                            }
-                            ui.add_space(4.0);
-                        }
-                    });
-                    ui.add_space(12.0);
-                    ui.label(theme::muted("首次延迟预设"));
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for ms in [200u32, 300, 500, 750, 1000] {
-                            let selected = st.delay_ms == Some(ms);
-                            let lab = format!("{ms} ms");
-                            let resp = if selected {
-                                theme::primary_button(ui, &lab, true)
-                            } else {
-                                theme::secondary_button(ui, &lab)
-                            };
-                            if resp.clicked() && !selected {
-                                self.apply_msg(
-                                    set_keyboard_delay(ms)
-                                        .map(|_| format!("延迟 → {ms} ms"))
-                                        .map_err(|e| e.message),
-                                );
-                            }
-                            ui.add_space(4.0);
-                        }
-                    });
-                });
-            }
-        }
-
-        ui.add_space(14.0);
-
-        match self.panels.pointer.clone() {
-            None => {}
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(theme::section_title("鼠标与触控板"));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            theme::status_pill(ui, &st.summary, true);
-                        });
-                    });
-                    ui.add_space(8.0);
-                    ui.add_space(4.0);
-                    if let Some(n) = st.natural_scroll {
-                        let label = if n { "关闭" } else { "打开" };
-                        theme::setting_row(
-                            ui,
-                            "自然滚动",
-                            "内容方向随手指/滚轮（macOS 风格）",
-                            |ui| {
-                                if theme::primary_button(ui, label, true).clicked() {
-                                    let want = !n;
-                                    self.apply_msg(
-                                        set_natural_scroll(want)
-                                            .map(|_| format!("自然滚动 → {want}"))
-                                            .map_err(|e| e.message),
-                                    );
-                                }
-                            },
-                        );
-                        ui.add_space(8.0);
-                    }
-                    if st.tap_to_click.is_some() {
-                        let t = st.tap_to_click.unwrap();
-                        let label = if t { "关闭" } else { "打开" };
-                        theme::setting_row(ui, "轻触点击", "触控板轻点即点击", |ui| {
-                            if theme::secondary_button(ui, label).clicked() {
-                                let want = !t;
-                                self.apply_msg(
-                                    set_tap_to_click(want)
-                                        .map(|_| format!("轻触点击 → {want}"))
-                                        .map_err(|e| e.message),
-                                );
-                            }
-                        });
-                        ui.add_space(8.0);
-                    }
-                    ui.label(theme::muted("指针速度"));
-                    ui.add_space(4.0);
-                    let resp = ui.add(
-                        egui::Slider::new(&mut self.panels.pointer_speed_slider, -1.0..=1.0)
-                            .show_value(true)
-                            .fixed_decimals(2),
-                    );
-                    if resp.drag_stopped()
-                        || (resp.changed() && !ui.input(|i| i.pointer.any_down()))
-                    {
-                        let v = self.panels.pointer_speed_slider;
-                        self.apply_msg(
-                            set_pointer_speed(v)
-                                .map(|_| format!("指针速度 → {v:.2}"))
-                                .map_err(|e| e.message),
-                        );
-                    }
-                    ui.add_space(6.0);
-                    ui.label(theme::dim("向左更慢，向右更快。"));
-                });
-            }
-        }
-    }
-
-    fn ui_users(&mut self, ui: &mut egui::Ui) {
-        match self.panels.users.clone() {
-            None => self.loading(ui),
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("当前会话"));
-                    ui.add_space(8.0);
-                    theme::kv_row(
-                        ui,
-                        "用户",
-                        format!("{}  (uid {})", st.current_user, st.current_uid),
-                    );
-                    theme::kv_row(ui, "后端", &st.backend);
-                    theme::kv_row(
-                        ui,
-                        "AccountsService",
-                        if st.accounts_service {
-                            "可用"
-                        } else {
-                            "未检测到"
-                        },
-                    );
-                    ui.add_space(12.0);
-                    if theme::secondary_button(ui, "修改密码 (passwd)").clicked() {
-                        self.apply_msg(
-                            request_password_change().map_err(|e| e.message),
-                        );
-                    }
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title("本机登录用户"));
-                    ui.add_space(10.0);
-                    for u in &st.human_users {
-                        theme::card_elevated().show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(&u.name)
-                                        .color(theme::text())
-                                        .size(14.0)
-                                        .strong(),
-                                );
-                                ui.label(theme::muted(format!("uid {}", u.uid)));
-                            });
-                            ui.label(
-                                egui::RichText::new(format!("{}  ·  {}", u.home, u.shell))
-                                    .color(theme::text_muted())
-                                    .size(12.5)
-                                    .family(egui::FontFamily::Monospace),
-                            );
-                        });
-                        ui.add_space(8.0);
-                    }
-                });
-            }
-        }
-    }
-
 }
 
 fn read_host_version() -> String {

@@ -23,6 +23,17 @@ impl InputSource {
     }
 }
 
+/// P3 人性化 key（UI 层翻译，同声音页 sink 纪律）：引擎 id → 语义键。
+/// 未知源返回 "ime_src_other"，UI 回落原始 label（不造空文案）。
+pub fn input_source_key(src: &InputSource) -> &'static str {
+    match (src.kind.as_str(), src.id.as_str()) {
+        ("xkb", "us") => "ime_src_us",
+        ("xkb", "cn") => "ime_src_cn",
+        ("ibus", "libpinyin") | ("ibus", "pinyin") | ("fcitx", "pinyin") => "ime_src_pinyin",
+        _ => "ime_src_other",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputMethodState {
     pub backend: String,
