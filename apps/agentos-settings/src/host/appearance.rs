@@ -168,16 +168,25 @@ fn thumb_cache_dir() -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
-/// 位图直用原路径；SVG 走 ImageMagick 光栅化进缓存（mtime 失效即重铺）。
+/// 位图直用原路径；SVG 光栅化进缓存（优先 rsvg-convert：渐变/透明度渲染正确；
+/// ImageMagick 内置 MSVG 对 url(#渐变) 引用渲染失败会出黑底，仅作回落）。
+/// 指纹含渲染器标识——换渲染器旧缓存自动失效重铺。
 fn ensure_thumb(src: &str) -> Option<std::path::PathBuf> {
     let p = std::path::Path::new(src);
     let ext = p.extension()?.to_str()?.to_ascii_lowercase();
     if matches!(ext.as_str(), "png" | "jpg" | "jpeg") {
         return Some(p.to_path_buf());
     }
-    if ext != "svg" || which("convert").is_none() {
+    if ext != "svg" {
         return None;
     }
+    let (renderer, raster_w) = if which("rsvg-convert").is_some() {
+        ("rsvg", THUMB_W * 2)
+    } else if which("convert").is_some() {
+        ("im", THUMB_W * 2)
+    } else {
+        return None;
+    };
     let meta = std::fs::metadata(p).ok()?;
     let mtime = meta
         .modified()
@@ -185,26 +194,29 @@ fn ensure_thumb(src: &str) -> Option<std::path::PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs() as i64;
-    let cache = thumb_cache_path(&thumb_cache_dir()?, src, meta.len(), mtime);
+    // 渲染器纳入指纹：换渲染器旧缩略图自动失效
+    let key = format!("{src}|{renderer}");
+    let cache = thumb_cache_path(&thumb_cache_dir()?, &key, meta.len(), mtime);
     if cache.exists() {
         return Some(cache);
     }
-    let size = format!("{THUMB_W}x{THUMB_H}");
-    run_cmd(
-        "convert",
-        &[
-            src,
-            "-resize",
-            &format!("{size}^"),
-            "-gravity",
-            "center",
-            "-extent",
-            &size,
-            cache.to_str()?,
-        ],
-    )
-    .ok()?;
-    cache.exists().then_some(cache)
+    let out = cache.to_str()?;
+    let ok = if renderer == "rsvg" {
+        // 保比例出 2x 宽 PNG，cover-fit 由 decode_thumb 统一收尾
+        run_cmd("rsvg-convert", &["-w", &raster_w.to_string(), src, "-o", out]).is_ok()
+    } else {
+        run_cmd(
+            "convert",
+            &[
+                src,
+                "-resize",
+                &format!("{}x{}", raster_w, THUMB_H * 2),
+                out,
+            ],
+        )
+        .is_ok()
+    };
+    (ok && cache.exists()).then_some(cache)
 }
 
 /// 解码 PNG/JPG 为 RGBA8 并 cover-fit 到统一卡面（host/worker 线程调用，UI 零阻塞）。
@@ -324,6 +336,11 @@ pub fn set_wallpaper(path: &str) -> Result<(), HostError> {
             &["set", "org.gnome.desktop.background", key, &uri],
         )?;
     }
+    // picture-options=none 时 GNOME 只画底色不画壁纸（宇机实证黑屏根因）——应用壁纸必须保 zoom
+    run_cmd_session(
+        "gsettings",
+        &["set", "org.gnome.desktop.background", "picture-options", "zoom"],
+    )?;
     let got = run_cmd(
         "gsettings",
         &["get", "org.gnome.desktop.background", "picture-uri"],

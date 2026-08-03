@@ -106,6 +106,9 @@ wl-clipboard
 xclip
 wmctrl
 xdotool
+# 设置·壁纸库 SVG 缩略图光栅化（rsvg-convert；ImageMagick MSVG 渲染渐变失败出黑底）
+# 依赖自携 librsvg2-common（gdk-pixbuf SVG loader，桌面 SVG 壁纸显形前提）
+librsvg2-bin
 
 # fonts / i18n
 fonts-noto-core

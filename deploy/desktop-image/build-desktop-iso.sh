@@ -1960,8 +1960,10 @@ multi-monitor=true
 disable-overview-on-startup=true
 
 [org/gnome/desktop/background]
-# solid dark chrome (FINAL empty home) — not multi-logo collage
-picture-options='none'
+# 出厂即显品牌壁纸（与 90_agentos-desktop.gschema.override 同值，禁双轨）
+picture-uri='file:///usr/share/backgrounds/agentos/agentos-default.svg'
+picture-uri-dark='file:///usr/share/backgrounds/agentos/agentos-default.svg'
+picture-options='zoom'
 primary-color='#1D1D1F'
 secondary-color='#1D1D1F'
 color-shading-type='solid'

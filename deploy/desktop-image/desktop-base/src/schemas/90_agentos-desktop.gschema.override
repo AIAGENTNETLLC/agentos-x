@@ -25,7 +25,11 @@ button-layout='close,minimize,maximize:'
 titlebar-font='Cantarell Bold 11'
 
 [org.gnome.desktop.background]
-picture-options='none'
+# 出厂即显品牌壁纸（壁纸库 F3 落地；none=只画底色不画图，宇机实证黑屏根因 2026-08-04）
+picture-uri='file:///usr/share/backgrounds/agentos/agentos-default.svg'
+picture-uri-dark='file:///usr/share/backgrounds/agentos/agentos-default.svg'
+picture-options='zoom'
+# 图加载失败时回落底色仍是品牌深（诚实降级，不发白）
 primary-color='#1D1D1F'
 secondary-color='#1D1D1F'
 color-shading-type='solid'
