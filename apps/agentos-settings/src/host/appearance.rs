@@ -52,6 +52,8 @@ pub struct AppearanceState {
     pub wallpaper: String,
     /// F2: 可选壁纸（/usr/share/backgrounds 下 png/jpg/svg，已排序）。
     pub wallpapers: Vec<String>,
+    /// F3: 壁纸缩略图（原路径 → RGBA；worker 解码，UI 只上传纹理）。
+    pub thumbs: Vec<(String, ThumbImage)>,
     pub summary: String,
 }
 
@@ -121,6 +123,141 @@ pub fn verify_color_scheme(want: ColorScheme, observed: Option<ColorScheme>) -> 
 pub fn parse_picture_uri(stdout: &str) -> String {
     let t = stdout.trim().trim_matches('\'').trim_matches('"');
     t.strip_prefix("file://").unwrap_or(t).to_string()
+}
+
+// ---------------------------------------------------------------- 壁纸缩略图
+
+/// 缩略图统一尺寸（16:9；卡面渲染 168×94 @2x 余量）。
+pub const THUMB_W: u32 = 336;
+pub const THUMB_H: u32 = 189;
+
+/// 解码后的缩略图像素（UI 线程只负责上传纹理，不解码）。
+/// PartialEq 走 Arc 指针语义：差分落槽零成本（内容同则同一 Arc）。
+#[derive(Clone)]
+pub struct ThumbImage {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: std::sync::Arc<[u8]>,
+}
+
+impl PartialEq for ThumbImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.w == other.w && self.h == other.h && std::sync::Arc::ptr_eq(&self.rgba, &other.rgba)
+    }
+}
+impl Eq for ThumbImage {}
+
+impl std::fmt::Debug for ThumbImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ThumbImage({}x{}, {}B)", self.w, self.h, self.rgba.len())
+    }
+}
+
+/// 缩略图缓存文件派生（纯函数）：路径+长度+mtime 哈希 → ~/.cache 下 png 名。
+pub fn thumb_cache_path(cache_dir: &std::path::Path, src: &str, len: u64, mtime_secs: i64) -> std::path::PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (src, len, mtime_secs).hash(&mut h);
+    cache_dir.join(format!("{:016x}.png", h.finish()))
+}
+
+fn thumb_cache_dir() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
+    let dir = home.join(".cache/agentos-settings/thumbs");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
+/// 位图直用原路径；SVG 走 ImageMagick 光栅化进缓存（mtime 失效即重铺）。
+fn ensure_thumb(src: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::Path::new(src);
+    let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+    if matches!(ext.as_str(), "png" | "jpg" | "jpeg") {
+        return Some(p.to_path_buf());
+    }
+    if ext != "svg" || which("convert").is_none() {
+        return None;
+    }
+    let meta = std::fs::metadata(p).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    let cache = thumb_cache_path(&thumb_cache_dir()?, src, meta.len(), mtime);
+    if cache.exists() {
+        return Some(cache);
+    }
+    let size = format!("{THUMB_W}x{THUMB_H}");
+    run_cmd(
+        "convert",
+        &[
+            src,
+            "-resize",
+            &format!("{size}^"),
+            "-gravity",
+            "center",
+            "-extent",
+            &size,
+            cache.to_str()?,
+        ],
+    )
+    .ok()?;
+    cache.exists().then_some(cache)
+}
+
+/// 解码 PNG/JPG 为 RGBA8 并 cover-fit 到统一卡面（host/worker 线程调用，UI 零阻塞）。
+fn decode_thumb(png_path: &std::path::Path) -> Option<ThumbImage> {
+    use image::imageops::FilterType;
+    let img = image::open(png_path).ok()?.to_rgba8();
+    let (w0, h0) = (img.width() as f32, img.height() as f32);
+    if w0 <= 0.0 || h0 <= 0.0 {
+        return None;
+    }
+    let scale = (THUMB_W as f32 / w0).max(THUMB_H as f32 / h0);
+    let (w1, h1) = (
+        (w0 * scale).ceil().max(THUMB_W as f32) as u32,
+        (h0 * scale).ceil().max(THUMB_H as f32) as u32,
+    );
+    let r = image::imageops::resize(&img, w1, h1, FilterType::Triangle);
+    let (x, y) = ((w1 - THUMB_W) / 2, (h1 - THUMB_H) / 2);
+    let c = image::imageops::crop_imm(&r, x, y, THUMB_W, THUMB_H).to_image();
+    Some(ThumbImage {
+        w: THUMB_W,
+        h: THUMB_H,
+        rgba: c.into_raw().into(),
+    })
+}
+
+/// 进程级缩略图缓存（轮询保活不重解码；键=原壁纸路径）。
+fn thumb_memo() -> &'static std::sync::Mutex<std::collections::HashMap<String, Option<ThumbImage>>> {
+    static M: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Option<ThumbImage>>>,
+    > = std::sync::OnceLock::new();
+    M.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 批量取缩略图：命中进程缓存直接克隆 Arc；未命中 ensure+decode 后入缓存。
+pub fn load_thumbs(paths: &[String]) -> Vec<(String, ThumbImage)> {
+    let mut out = Vec::with_capacity(paths.len());
+    for p in paths {
+        let cached = thumb_memo().lock().ok().and_then(|m| m.get(p).cloned());
+        let t = match cached {
+            Some(t) => t,
+            None => {
+                let t = ensure_thumb(p).and_then(|f| decode_thumb(&f));
+                if let Ok(mut m) = thumb_memo().lock() {
+                    m.insert(p.clone(), t.clone());
+                }
+                t
+            }
+        };
+        if let Some(t) = t {
+            out.push((p.clone(), t));
+        }
+    }
+    out
 }
 
 /// F2: 壁纸人性化名（P3：禁裸文件名上桌；纯函数）。
@@ -212,6 +349,7 @@ pub fn probe_appearance() -> Result<AppearanceState, HostError> {
                     gtk_theme: t.clone(),
                     wallpaper: String::new(),
                     wallpapers: Vec::new(),
+                    thumbs: Vec::new(),
                     summary: appearance_summary(None, &t),
                 });
             }
@@ -241,12 +379,14 @@ pub fn probe_appearance() -> Result<AppearanceState, HostError> {
     .map(|s| parse_picture_uri(&s))
     .unwrap_or_default();
     let wallpapers = list_wallpapers();
+    let thumbs = load_thumbs(&wallpapers);
     Ok(AppearanceState {
         backend: "gsettings/org.gnome.desktop.interface".into(),
         color_scheme,
         gtk_theme: theme,
         wallpaper,
         wallpapers,
+        thumbs,
         summary,
     })
 }
@@ -358,5 +498,29 @@ mod tests {
             wallpaper_display_name("/usr/share/backgrounds/custom/my-photo.jpg"),
             "my-photo"
         );
+    }
+
+    #[test]
+    fn thumb_cache_path_stable_and_sensitive() {
+        let dir = std::path::Path::new("/tmp/x");
+        let a = thumb_cache_path(dir, "/usr/share/backgrounds/a.svg", 100, 111);
+        // 同参同名（缓存命中语义）
+        assert_eq!(a, thumb_cache_path(dir, "/usr/share/backgrounds/a.svg", 100, 111));
+        // mtime / 长度变化 → 失效重铺
+        assert_ne!(a, thumb_cache_path(dir, "/usr/share/backgrounds/a.svg", 100, 112));
+        assert_ne!(a, thumb_cache_path(dir, "/usr/share/backgrounds/a.svg", 101, 111));
+        assert_ne!(a, thumb_cache_path(dir, "/usr/share/backgrounds/b.svg", 100, 111));
+        assert!(a.extension().map(|e| e == "png").unwrap_or(false));
+    }
+
+    #[test]
+    fn thumb_image_eq_is_pointer_semantics() {
+        let buf: std::sync::Arc<[u8]> = vec![1u8, 2, 3, 4].into();
+        let a = ThumbImage { w: 2, h: 1, rgba: buf.clone() };
+        // 同 Arc 克隆相等（差分落槽零成本）
+        assert_eq!(a, ThumbImage { w: 2, h: 1, rgba: buf });
+        // 内容相同但不同 Arc 不等（换图必须触发纹理重传）
+        let b = ThumbImage { w: 2, h: 1, rgba: vec![1u8, 2, 3, 4].into() };
+        assert_ne!(a, b);
     }
 }

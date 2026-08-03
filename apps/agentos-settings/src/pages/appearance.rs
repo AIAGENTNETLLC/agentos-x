@@ -135,6 +135,65 @@ fn scheme_card(
     resp
 }
 
+/// 壁纸库卡：168×94 圆角缩略 + 卡下名称；选中 ACCENT 描边 + 右下 mint 勾徽章。
+fn wallpaper_card(
+    ui: &mut egui::Ui,
+    tex: Option<&egui::TextureHandle>,
+    name: &str,
+    current: bool,
+) -> egui::Response {
+    let tk = theme::tokens_for(theme::current_chrome());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(168.0, 114.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let img_rect = egui::Rect::from_min_size(rect.min, Vec2::new(168.0, 94.0));
+        match tex {
+            Some(t) => {
+                ui.put(
+                    img_rect,
+                    egui::Image::new(egui::load::SizedTexture::new(t.id(), img_rect.size()))
+                        .rounding(10.0),
+                );
+            }
+            None => {
+                // 解码失败占位：不发空卡骗人（P 系诚实纪律）
+                ui.painter().rect_filled(img_rect, 10.0, tk.panel_elevated);
+                ui_icons::paint_at(
+                    ui.painter(),
+                    egui::Rect::from_center_size(img_rect.center(), Vec2::splat(24.0)),
+                    ui_icons::Icon::Appearance,
+                    tk.text_dim,
+                );
+            }
+        }
+        let stroke = if current {
+            Stroke::new(2.0, theme::ACCENT)
+        } else if resp.hovered() {
+            Stroke::new(1.0, tk.border)
+        } else {
+            Stroke::new(1.0, tk.border_soft)
+        };
+        ui.painter().rect_stroke(img_rect, 10.0, stroke);
+        if current {
+            let badge = egui::Rect::from_center_size(
+                img_rect.right_bottom() - Vec2::splat(17.0),
+                Vec2::splat(18.0),
+            );
+            ui.painter().circle_filled(badge.center(), 9.0, theme::ACCENT);
+            ui_icons::paint_at(ui.painter(), badge, ui_icons::Icon::Check, theme::ACCENT_ON);
+        }
+        let name_color = if current { tk.text } else { tk.text_muted };
+        ui.painter().text(
+            egui::pos2(rect.center().x, img_rect.max.y + 12.0),
+            egui::Align2::CENTER_CENTER,
+            name,
+            egui::FontId::proportional(11.0),
+            name_color,
+        );
+    }
+    resp
+}
+
 impl SettingsApp {
     pub(crate) fn ui_appearance(&mut self, ui: &mut egui::Ui) {
         let L = self.ui_lang;
@@ -185,54 +244,55 @@ impl SettingsApp {
                     ui.label(theme::dim(t(L, "appearance_hint")));
                 });
 
-                // F2：壁纸选择（数据随 Appearance 轮询 10s 保活；点击即应用 + 回读校验）
+                // F3：壁纸库（缩略图网格；数据随 Appearance 轮询保活；点击即应用 + 回读校验）
                 ui.add_space(16.0);
                 ui_kit::section_card(ui, Some(t(L, "wallpaper_section")), |ui| {
                     if st.wallpapers.is_empty() {
                         ui.label(theme::muted(t(L, "wallpaper_none")));
                     } else {
-                        let current = st.wallpaper.clone();
-                        for (idx, path) in st.wallpapers.iter().enumerate() {
-                            let name = wallpaper_display_name(path);
-                            let is_cur = !current.is_empty() && *path == current;
-                            let resp = ui_kit::list_row(
-                                ui,
-                                Some(ui_icons::Icon::Appearance),
-                                &name,
-                                None,
-                                |ui| {
-                                    if is_cur {
-                                        let (r, _) = ui.allocate_exact_size(
-                                            Vec2::splat(16.0),
-                                            Sense::hover(),
-                                        );
-                                        ui_icons::paint_at(
-                                            ui.painter(),
-                                            r,
-                                            ui_icons::Icon::Check,
-                                            theme::ACCENT,
-                                        );
-                                    }
-                                },
-                            );
-                            let resp = resp
-                                .interact(Sense::click())
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            if resp.clicked() && !is_cur {
-                                match set_wallpaper(path) {
-                                    Ok(()) => self.apply_msg(Ok(format!(
-                                        "{} · {}",
-                                        t(L, "wallpaper_set"),
-                                        name
-                                    ))),
-                                    Err(e) => self.apply_msg(Err(e.message)),
-                                }
-                            }
-                            if idx + 1 < st.wallpapers.len() {
-                                ui_kit::hairline(ui);
+                        // 缺失纹理一次性上传（worker 已解码，这里仅 GPU 上传，之后逐帧复用）
+                        let ctx = ui.ctx().clone();
+                        for (path, th) in &st.thumbs {
+                            if !self.wp_tex.contains_key(path) {
+                                let img = egui::ColorImage::from_rgba_unmultiplied(
+                                    [th.w as usize, th.h as usize],
+                                    &th.rgba,
+                                );
+                                let tex = ctx.load_texture(
+                                    format!("wp:{path}"),
+                                    img,
+                                    egui::TextureOptions::LINEAR,
+                                );
+                                self.wp_tex.insert(path.clone(), tex);
                             }
                         }
-                        ui.add_space(6.0);
+                        let current = st.wallpaper.clone();
+                        let gap = 12.0;
+                        let cw = 168.0;
+                        let cols = (((ui.available_width() + gap) / (cw + gap)).floor().max(1.0))
+                            as usize;
+                        for chunk in st.wallpapers.chunks(cols.max(1)) {
+                            ui.horizontal(|ui| {
+                                for path in chunk {
+                                    let name = wallpaper_display_name(path);
+                                    let is_cur = !current.is_empty() && *path == current;
+                                    let tex = self.wp_tex.get(path);
+                                    let resp = wallpaper_card(ui, tex, &name, is_cur);
+                                    if resp.clicked() && !is_cur {
+                                        match set_wallpaper(path) {
+                                            Ok(()) => self.apply_msg(Ok(format!(
+                                                "{} · {}",
+                                                t(L, "wallpaper_set"),
+                                                name
+                                            ))),
+                                            Err(e) => self.apply_msg(Err(e.message)),
+                                        }
+                                    }
+                                    ui.add_space(gap);
+                                }
+                            });
+                            ui.add_space(gap);
+                        }
                         ui.label(theme::dim(t(L, "wallpaper_hint")));
                     }
                 });

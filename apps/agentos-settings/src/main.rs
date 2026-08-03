@@ -393,6 +393,8 @@ struct SettingsApp {
     ota_job_rx: Receiver<OtaJob>,
     /// M3：页切换动效锚点（切页瞬间记录，内容区 160ms 淡入 + 微移）。
     page_anim_start: Option<Instant>,
+    /// F3：壁纸纹理缓存（原路径 → GPU 纹理；worker 解码，此处只上传一次复用）。
+    wp_tex: std::collections::HashMap<String, egui::TextureHandle>,
 }
 
 /// 全部 13 页由 Poller 供数（M2 六页 + M3 七页），UI 线程零探测（E-9）。
@@ -441,6 +443,7 @@ impl SettingsApp {
             ota_job_tx,
             ota_job_rx,
             page_anim_start: None,
+            wp_tex: std::collections::HashMap::new(),
         }
     }
 
