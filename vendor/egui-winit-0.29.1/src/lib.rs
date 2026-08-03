@@ -334,6 +334,16 @@ impl State {
                 // TextEdit — "能出候选选不进输入框". Re-enable IME on Linux.
                 // Preedit with empty text / None cursor: clear composition, do not
                 // fully disable so subsequent Commit still works.
+                if std::env::var_os("AGENTNET_IME_TRACE").is_some() {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open("/tmp/ime-e2e/egui-ime-trace.log")
+                        .and_then(|mut f| {
+                            use std::io::Write;
+                            writeln!(f, "{ime:?}")
+                        });
+                }
                 match ime {
                     winit::event::Ime::Enabled => {
                         self.ime_event_enable();

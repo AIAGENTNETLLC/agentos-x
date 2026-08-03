@@ -55,5 +55,12 @@ resolver = "2"
 
 # Linux CJK IME: upstream egui-winit 0.29 drops all Ime events on Linux
 # (emilk/egui#5008) → candidates show, Commit never reaches TextEdit.
+#
+# E-12 (E-20260803-12) 同源：egui 0.29.1 remove_ime_incompatible_events (PR#4509)
+# 在 ime_enabled 全程剥 Backspace/方向键；fcitx XIM 拉丁模式也发 Enabled → 退格被吃。
+# vendor egui 改 ime_composing 门控（与 IM monorepo clients/linux-desktop/vendor
+# 逐字节一致）。UI 栈自有化（2026-08-03 kent 铁律：不依赖上游更新，本仓自维护）。
 [patch.crates-io]
+egui = { path = "vendor/egui-0.29.1" }
+eframe = { path = "vendor/eframe-0.29.1" }
 egui-winit = { path = "vendor/egui-winit-0.29.1" }
