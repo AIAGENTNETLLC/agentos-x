@@ -83,14 +83,16 @@ pub fn t_nav_group(lang: UiLang, group_key: &str) -> &'static str {
     match (lang, group_key) {
         (UiLang::Zh, "system") => "系统",
         (UiLang::En, "system") => "System",
+        (UiLang::Zh, "network") => "网络与连接",
+        (UiLang::En, "network") => "Network & connections",
         (UiLang::Zh, "devices") => "设备",
         (UiLang::En, "devices") => "Devices",
         (UiLang::Zh, "personal") => "个人",
         (UiLang::En, "personal") => "Personal",
-        (UiLang::Zh, "lang_input") => "语言与输入",
-        (UiLang::En, "lang_input") => "Language & input",
-        (UiLang::Zh, "account") => "账户",
-        (UiLang::En, "account") => "Accounts",
+        (UiLang::Zh, "lang_time") => "语言与时间",
+        (UiLang::En, "lang_time") => "Language & time",
+        (UiLang::Zh, "account") => "账户与安全",
+        (UiLang::En, "account") => "Account & security",
         _ => "",
     }
 }
@@ -121,8 +123,8 @@ pub fn t_page_title(lang: UiLang, page_id: &str) -> &'static str {
         (UiLang::En, "keyboard_mouse") => "Keyboard & Mouse",
         (UiLang::Zh, "users") => "用户",
         (UiLang::En, "users") => "Users",
-        (UiLang::Zh, "about") => "关于",
-        (UiLang::En, "about") => "About",
+        (UiLang::Zh, "overview") => "系统总览",
+        (UiLang::En, "overview") => "Overview",
         _ => "",
     }
 }
@@ -153,8 +155,8 @@ pub fn t_page_subtitle(lang: UiLang, page_id: &str) -> &'static str {
         (UiLang::En, "keyboard_mouse") => "Key repeat · pointer · trackpad",
         (UiLang::Zh, "users") => "本机账户",
         (UiLang::En, "users") => "Local accounts",
-        (UiLang::Zh, "about") => "系统标识与版本",
-        (UiLang::En, "about") => "System identity and version",
+        (UiLang::Zh, "overview") => "设备、硬件与系统版本",
+        (UiLang::En, "overview") => "Device, hardware and system version",
         _ => "",
     }
 }
@@ -399,6 +401,27 @@ pub fn t(lang: UiLang, key: &str) -> &'static str {
         (UiLang::En, "about_settings_note") => "Product settings are AgentOS Settings — not a reskin of GNOME/Ubuntu Control Center",
         (UiLang::Zh, "about_brand_note") => "品牌主色 #3DF59A · 画布 #0C0B0A · AgentNet Brand System",
         (UiLang::En, "about_brand_note") => "Brand accent #3DF59A · canvas #0C0B0A · AgentNet Brand System",
+        // Overview page (M1 IA 2.0)
+        (UiLang::Zh, "ov_device_section") => "设备",
+        (UiLang::En, "ov_device_section") => "Device",
+        (UiLang::Zh, "ov_hw_section") => "硬件",
+        (UiLang::En, "ov_hw_section") => "Hardware",
+        (UiLang::Zh, "ov_processor") => "处理器",
+        (UiLang::En, "ov_processor") => "Processor",
+        (UiLang::Zh, "ov_memory") => "内存",
+        (UiLang::En, "ov_memory") => "Memory",
+        (UiLang::Zh, "ov_disk") => "磁盘",
+        (UiLang::En, "ov_disk") => "Storage",
+        (UiLang::Zh, "ov_graphics") => "显卡",
+        (UiLang::En, "ov_graphics") => "Graphics",
+        (UiLang::Zh, "ov_cores_suffix") => " 核",
+        (UiLang::En, "ov_cores_suffix") => " cores",
+        (UiLang::Zh, "ov_unknown") => "未知",
+        (UiLang::En, "ov_unknown") => "Unknown",
+        (UiLang::Zh, "ov_update_entry") => "软件更新",
+        (UiLang::En, "ov_update_entry") => "Software Update",
+        (UiLang::Zh, "ov_update_hint") => "检查并安装签名系统更新",
+        (UiLang::En, "ov_update_hint") => "Check for and install signed system updates",
         _ => "",
     }
 }

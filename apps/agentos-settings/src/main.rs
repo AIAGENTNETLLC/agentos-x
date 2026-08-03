@@ -14,12 +14,13 @@ mod ota_logic;
 mod search_index;
 mod theme;
 mod ui_icons;
+mod ui_kit;
 
 use eframe::egui;
 use host::{
     connection_down, connection_up, curated_locales, curated_timezones, cycle_next_mode,
-    device_display_state, is_product_network_device, layout_display_name, list_system_locales,
-    locale_display_name, locale_session_note, probe_appearance, probe_bluetooth, probe_datetime,
+    device_display_state, is_product_network_device, list_system_locales,
+    locale_session_note, probe_appearance, probe_bluetooth, probe_datetime,
     probe_display, probe_input_method, probe_keyboard, probe_locale, probe_network, probe_pointer,
     probe_power, probe_sound, probe_users, probe_wifi_list, request_password_change,
     scheme_to_chrome_mode, set_bluetooth_powered, set_color_scheme, set_current_input_source,
@@ -107,8 +108,8 @@ fn main() -> eframe::Result<()> {
     let window_title = t(initial_lang, "app_title");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1080.0, 720.0])
-            .with_min_inner_size([860.0, 560.0])
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([960.0, 640.0])
             .with_title(window_title),
         ..Default::default()
     };
@@ -152,9 +153,10 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-/// Sidebar pages = IA include-now set (order locked in ANALYSIS).
+/// Sidebar pages = IA 2.0（M1）：系统总览为默认门面页，分组重排。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
+    Overview,
     SystemUpdate,
     Network,
     Bluetooth,
@@ -167,12 +169,12 @@ enum Page {
     InputMethod,
     KeyboardMouse,
     Users,
-    About,
 }
 
 impl Page {
     fn id(self) -> &'static str {
         match self {
+            Page::Overview => "overview",
             Page::SystemUpdate => "system_update",
             Page::Network => "network",
             Page::Bluetooth => "bluetooth",
@@ -185,7 +187,6 @@ impl Page {
             Page::InputMethod => "input_method",
             Page::KeyboardMouse => "keyboard_mouse",
             Page::Users => "users",
-            Page::About => "about",
         }
     }
 
@@ -195,25 +196,26 @@ impl Page {
 
     fn all() -> &'static [Page] {
         &[
+            Page::Overview,
             Page::SystemUpdate,
             Page::Network,
             Page::Bluetooth,
             Page::Display,
             Page::Sound,
             Page::Power,
+            Page::KeyboardMouse,
             Page::Appearance,
-            Page::DateTime,
             Page::Region,
             Page::InputMethod,
-            Page::KeyboardMouse,
+            Page::DateTime,
             Page::Users,
-            Page::About,
         ]
     }
 
     /// 侧栏矢量图标（自绘图标库，零外部资产 — kent 自有化铁律 2026-08-03）。
     fn icon(self) -> ui_icons::Icon {
         match self {
+            Page::Overview => ui_icons::Icon::Overview,
             Page::SystemUpdate => ui_icons::Icon::SystemUpdate,
             Page::Network => ui_icons::Icon::Wifi,
             Page::Bluetooth => ui_icons::Icon::Bluetooth,
@@ -226,7 +228,6 @@ impl Page {
             Page::InputMethod => ui_icons::Icon::InputMethod,
             Page::KeyboardMouse => ui_icons::Icon::Keyboard,
             Page::Users => ui_icons::Icon::User,
-            Page::About => ui_icons::Icon::Info,
         }
     }
 
@@ -236,10 +237,11 @@ impl Page {
 
     fn nav_group_key(self) -> &'static str {
         match self {
-            Page::SystemUpdate | Page::About => "system",
-            Page::Network | Page::Bluetooth | Page::Display | Page::Sound | Page::Power => "devices",
-            Page::Appearance | Page::DateTime => "personal",
-            Page::Region | Page::InputMethod | Page::KeyboardMouse => "lang_input",
+            Page::Overview | Page::SystemUpdate => "system",
+            Page::Network | Page::Bluetooth => "network",
+            Page::Display | Page::Sound | Page::Power | Page::KeyboardMouse => "devices",
+            Page::Appearance => "personal",
+            Page::Region | Page::InputMethod | Page::DateTime => "lang_time",
             Page::Users => "account",
         }
     }
@@ -250,6 +252,7 @@ impl Page {
 
     fn to_id(self) -> SettingsPageId {
         match self {
+            Page::Overview => SettingsPageId::Overview,
             Page::SystemUpdate => SettingsPageId::SystemUpdate,
             Page::Network => SettingsPageId::Network,
             Page::Bluetooth => SettingsPageId::Bluetooth,
@@ -262,12 +265,12 @@ impl Page {
             Page::InputMethod => SettingsPageId::InputMethod,
             Page::KeyboardMouse => SettingsPageId::KeyboardMouse,
             Page::Users => SettingsPageId::Users,
-            Page::About => SettingsPageId::About,
         }
     }
 
     fn from_id(id: SettingsPageId) -> Self {
         match id {
+            SettingsPageId::Overview => Page::Overview,
             SettingsPageId::SystemUpdate => Page::SystemUpdate,
             SettingsPageId::Network => Page::Network,
             SettingsPageId::Bluetooth => Page::Bluetooth,
@@ -280,7 +283,6 @@ impl Page {
             SettingsPageId::InputMethod => Page::InputMethod,
             SettingsPageId::KeyboardMouse => Page::KeyboardMouse,
             SettingsPageId::Users => Page::Users,
-            SettingsPageId::About => Page::About,
         }
     }
 }
@@ -330,6 +332,7 @@ struct PanelCache {
     keyboard: Option<Result<KeyboardState, String>>,
     pointer: Option<Result<PointerState, String>>,
     users: Option<Result<UsersState, String>>,
+    sysinfo: Option<Result<host::SysInfo, String>>,
     action_msg: String,
     action_ok: bool,
     timezone_input: String,
@@ -355,6 +358,7 @@ impl Default for PanelCache {
             keyboard: None,
             pointer: None,
             users: None,
+            sysinfo: None,
             action_msg: String::new(),
             action_ok: false,
             timezone_input: String::new(),
@@ -389,7 +393,7 @@ impl SettingsApp {
             HostChromeMode::Dark => ChromeMode::Dark,
         };
         Self {
-            page: Page::SystemUpdate,
+            page: Page::Overview,
             ota: OtaUi::default(),
             host_version: read_host_version(),
             hostname: read_hostname(),
@@ -486,10 +490,11 @@ impl SettingsApp {
             Page::Users => {
                 self.panels.users = Some(probe_users().map_err(|e| e.message));
             }
-            Page::About => {
+            Page::Overview => {
                 self.host_version = read_host_version();
                 self.hostname = read_hostname();
                 self.kernel = read_kernel();
+                self.panels.sysinfo = Some(host::probe_sysinfo().map_err(|e| e.message));
             }
             Page::SystemUpdate => {
                 self.poll_ota_status();
@@ -512,7 +517,8 @@ impl SettingsApp {
                 self.panels.keyboard.is_none() || self.panels.pointer.is_none()
             }
             Page::Users => self.panels.users.is_none(),
-            Page::About | Page::SystemUpdate => false,
+            Page::Overview => self.panels.sysinfo.is_none(),
+            Page::SystemUpdate => false,
         };
         if need {
             self.refresh_page();
@@ -725,7 +731,7 @@ impl SettingsApp {
                 .as_ref()
                 .and_then(|r| r.as_ref().ok())
                 .map(|s| s.summary.clone()),
-            Page::About => Some(format!("{} · {}", self.hostname, self.host_version)),
+            Page::Overview => Some(format!("{} · {}", self.hostname, self.host_version)),
             Page::SystemUpdate => Some(self.ota.status_line.clone()),
         }
     }
@@ -817,13 +823,8 @@ impl eframe::App for SettingsApp {
                 let lang = self.ui_lang;
                 theme::brand_mark(ui, t(lang, "brand_sub"));
                 ui.add_space(12.0);
-                // P1: persistent search (Win11 / macOS / GNOME)
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search_query)
-                        .desired_width(ui.available_width())
-                        .hint_text(t(lang, "search_hint"))
-                        .frame(true),
-                );
+                // P1: persistent search (Win11 / macOS / GNOME) — ui_kit 组件化
+                ui_kit::search_field(ui, &mut self.search_query, t(lang, "search_hint"));
                 if !self.search_query.trim().is_empty() {
                     ui.add_space(6.0);
                     let hits = search_settings(&self.search_query);
@@ -885,19 +886,16 @@ impl eframe::App for SettingsApp {
             )
             .show(ctx, |ui| {
                 let lang = self.ui_lang;
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(theme::title_text(self.page.title(lang)));
-                        ui.label(theme::muted(self.page.subtitle(lang)));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::secondary_button(ui, t(lang, "refresh")).clicked() {
-                            self.panels.action_msg.clear();
-                            self.panels.action_ok = false;
-                            self.refresh_page();
-                            self.sync_ui_lang_from_locale();
-                        }
-                    });
+                let page_title = self.page.title(lang);
+                let page_subtitle = self.page.subtitle(lang);
+                let refresh_label = t(lang, "refresh");
+                ui_kit::page_header(ui, page_title, page_subtitle, |ui| {
+                    if theme::secondary_button(ui, refresh_label).clicked() {
+                        self.panels.action_msg.clear();
+                        self.panels.action_ok = false;
+                        self.refresh_page();
+                        self.sync_ui_lang_from_locale();
+                    }
                 });
                 ui.add_space(16.0);
 
@@ -917,7 +915,7 @@ impl eframe::App for SettingsApp {
                             Page::InputMethod => self.ui_input_method(ui),
                             Page::KeyboardMouse => self.ui_keyboard_mouse(ui),
                             Page::Users => self.ui_users(ui),
-                            Page::About => self.ui_about(ui),
+                            Page::Overview => self.ui_overview(ui),
                         }
 
                         // related deep-links
@@ -2330,48 +2328,108 @@ impl SettingsApp {
         }
     }
 
-    fn ui_about(&mut self, ui: &mut egui::Ui) {
+    /// 系统总览（IA 2.0 门面页）：设备 glyph + 名称 + 28px 版本大数 + 硬件表 + 更新入口卡。
+    fn ui_overview(&mut self, ui: &mut egui::Ui) {
         let L = self.ui_lang;
-        theme::card_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+        let unknown = t(L, "ov_unknown");
+        let (cpu, cores, mem, disk, gpu) = match &self.panels.sysinfo {
+            Some(Ok(s)) => (
+                if s.cpu_model.is_empty() { unknown.to_string() } else { s.cpu_model.clone() },
+                s.cpu_cores.clone(),
+                if s.mem_total.is_empty() { unknown.to_string() } else { s.mem_total.clone() },
+                if s.disk_total.is_empty() { unknown.to_string() } else { s.disk_total.clone() },
+                if s.gpu_model.is_empty() { unknown.to_string() } else { s.gpu_model.clone() },
+            ),
+            Some(Err(_)) | None => (
+                unknown.to_string(),
+                String::new(),
+                unknown.to_string(),
+                unknown.to_string(),
+                unknown.to_string(),
+            ),
+        };
+        let cpu_display = if cores.is_empty() {
+            cpu
+        } else {
+            format!("{cpu} · {cores}{}", t(L, "ov_cores_suffix"))
+        };
+        let hostname = self.hostname.clone();
+        let version = self.host_version.clone();
+        let kernel = self.kernel.clone();
+
+        // Hero：设备 glyph + 设备名 + 品牌 + 28px 版本大数
+        ui_kit::section_card(ui, None, |ui| {
             ui.horizontal(|ui| {
-                // large brand block
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, egui::Rounding::same(14.0), theme::tokens_for(self.chrome_mode).field);
-                ui.painter().rect_stroke(
-                    rect,
-                    egui::Rounding::same(14.0),
-                    egui::Stroke::new(1.0, theme::tokens_for(self.chrome_mode).border),
-                );
-                let c = rect.center();
-                ui.painter()
-                    .circle_stroke(c, 12.0, egui::Stroke::new(2.5, ACCENT));
-                ui.painter()
-                    .circle_filled(egui::pos2(c.x + 3.0, c.y - 2.0), 3.5, ACCENT);
-                ui.add_space(14.0);
+                ui_kit::device_glyph(ui, 96.0);
+                ui.add_space(18.0);
                 ui.vertical(|ui| {
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.label(
-                        egui::RichText::new("AgentOS X")
+                        egui::RichText::new(&hostname)
                             .color(theme::text())
-                            .size(22.0)
+                            .size(20.0)
                             .strong(),
                     );
-                    ui.label(theme::muted(t(L, "about_tagline")));
+                    ui.add_space(2.0);
+                    ui.label(theme::muted("AgentOS X"));
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(&version)
+                            .color(ACCENT)
+                            .size(28.0)
+                            .strong(),
+                    );
                 });
             });
-            ui.add_space(18.0);
-            theme::kv_row(ui, t(L, "hostname"), &self.hostname);
-            ui.add_space(6.0);
-            theme::kv_row(ui, t(L, "sys_version"), &self.host_version);
-            ui.add_space(6.0);
-            theme::kv_row(ui, t(L, "kernel"), &self.kernel);
-            ui.add_space(16.0);
-            ui.label(theme::dim(t(L, "about_settings_note")));
-            ui.add_space(4.0);
-            ui.label(theme::dim(t(L, "about_brand_note")));
         });
+        ui.add_space(16.0);
+
+        // 硬件表（list_row + 发丝分隔）
+        ui_kit::section_card(ui, Some(t(L, "ov_hw_section")), |ui| {
+            let rows: [(ui_icons::Icon, &str, String); 5] = [
+                (ui_icons::Icon::Chip, t(L, "ov_processor"), cpu_display),
+                (ui_icons::Icon::Memory, t(L, "ov_memory"), mem),
+                (ui_icons::Icon::Disk, t(L, "ov_disk"), disk),
+                (ui_icons::Icon::Display, t(L, "ov_graphics"), gpu),
+                (ui_icons::Icon::Info, t(L, "kernel"), kernel),
+            ];
+            let last = rows.len() - 1;
+            for (i, (icon, label, value)) in rows.into_iter().enumerate() {
+                ui_kit::list_row(ui, Some(icon), label, None, |ui| {
+                    ui.label(egui::RichText::new(value).color(theme::text()).size(13.0));
+                });
+                if i != last {
+                    ui_kit::hairline(ui);
+                }
+            }
+        });
+        ui.add_space(16.0);
+
+        // 软件更新入口卡（整行可点 → 跳系统更新页）
+        ui_kit::section_card(ui, None, |ui| {
+            let row = ui_kit::list_row(
+                ui,
+                Some(ui_icons::Icon::SystemUpdate),
+                t(L, "ov_update_entry"),
+                Some(t(L, "ov_update_hint")),
+                |ui| {
+                    ui_icons::paint(ui, ui_icons::Icon::ChevronRight, 16.0, theme::text_muted());
+                },
+            );
+            let click = ui.interact(
+                row.rect,
+                ui.id().with("ov_update_entry"),
+                egui::Sense::click(),
+            );
+            if click.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if click.clicked() {
+                self.jump_to(SettingsPageId::SystemUpdate);
+            }
+        });
+        ui.add_space(10.0);
+        ui.label(theme::dim(t(L, "about_settings_note")));
     }
 }
 
@@ -2529,23 +2587,24 @@ mod include_now_tests {
 
     #[test]
     fn include_now_sidebar_ids_match_ia() {
+        // IA 2.0（M1）：总览门面页居首，分组 系统/网络与连接/设备/个人/语言与时间/账户与安全
         let ids: Vec<&str> = Page::all().iter().map(|p| p.id()).collect();
         assert_eq!(
             ids,
             vec![
+                "overview",
                 "system_update",
                 "network",
                 "bluetooth",
                 "display",
                 "sound",
                 "power",
+                "keyboard_mouse",
                 "appearance",
-                "datetime",
                 "region",
                 "input_method",
-                "keyboard_mouse",
+                "datetime",
                 "users",
-                "about",
             ]
         );
         assert_eq!(Page::all().len(), 13);
@@ -2561,8 +2620,12 @@ mod include_now_tests {
         assert_eq!(Page::DateTime.title(UiLang::En), "Date & Time");
         assert_eq!(Page::Region.title(UiLang::Zh), "语言与区域");
         assert_eq!(Page::Region.title(UiLang::En), "Language & Region");
-        assert_eq!(Page::InputMethod.nav_group(UiLang::Zh), "语言与输入");
-        assert_eq!(Page::InputMethod.nav_group(UiLang::En), "Language & input");
-        assert_eq!(Page::KeyboardMouse.nav_group(UiLang::En), "Language & input");
+        assert_eq!(Page::Overview.title(UiLang::Zh), "系统总览");
+        assert_eq!(Page::Overview.title(UiLang::En), "Overview");
+        assert_eq!(Page::InputMethod.nav_group(UiLang::Zh), "语言与时间");
+        assert_eq!(Page::InputMethod.nav_group(UiLang::En), "Language & time");
+        assert_eq!(Page::Network.nav_group(UiLang::Zh), "网络与连接");
+        assert_eq!(Page::Users.nav_group(UiLang::Zh), "账户与安全");
+        assert_eq!(Page::KeyboardMouse.nav_group(UiLang::En), "Devices");
     }
 }

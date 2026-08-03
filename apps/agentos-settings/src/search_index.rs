@@ -16,7 +16,7 @@ pub enum SettingsPageId {
     InputMethod,
     KeyboardMouse,
     Users,
-    About,
+    Overview,
 }
 
 impl SettingsPageId {
@@ -34,7 +34,7 @@ impl SettingsPageId {
             Self::InputMethod => "input_method",
             Self::KeyboardMouse => "keyboard_mouse",
             Self::Users => "users",
-            Self::About => "about",
+            Self::Overview => "overview",
         }
     }
 
@@ -52,12 +52,13 @@ impl SettingsPageId {
             Self::InputMethod => "输入法",
             Self::KeyboardMouse => "键盘与鼠标",
             Self::Users => "用户",
-            Self::About => "关于",
+            Self::Overview => "系统总览",
         }
     }
 
     pub fn all() -> &'static [SettingsPageId] {
         &[
+            Self::Overview,
             Self::SystemUpdate,
             Self::Network,
             Self::Bluetooth,
@@ -70,7 +71,6 @@ impl SettingsPageId {
             Self::InputMethod,
             Self::KeyboardMouse,
             Self::Users,
-            Self::About,
         ]
     }
 }
@@ -233,10 +233,13 @@ pub fn search_corpus() -> &'static [SearchEntry] {
             keywords: &["用户", "账户", "密码", "passwd", "登录"],
         },
         SearchEntry {
-            page: SettingsPageId::About,
+            page: SettingsPageId::Overview,
             control_id: "",
-            title_zh: "关于",
-            keywords: &["关于", "主机名", "内核", "版本", "hostname"],
+            title_zh: "系统总览",
+            keywords: &[
+                "关于", "系统总览", "主机名", "内核", "版本", "hostname", "about",
+                "overview", "硬件", "CPU", "内存", "磁盘", "显卡", "GPU", "设备名",
+            ],
         },
     ]
 }
@@ -299,14 +302,14 @@ pub fn resolve_page(query: &str) -> Option<SettingsPageId> {
 
 pub fn related_pages(page: SettingsPageId) -> &'static [SettingsPageId] {
     match page {
-        SettingsPageId::SystemUpdate => &[SettingsPageId::About, SettingsPageId::Power],
-        SettingsPageId::Network => &[SettingsPageId::Bluetooth, SettingsPageId::About],
+        SettingsPageId::SystemUpdate => &[SettingsPageId::Overview, SettingsPageId::Power],
+        SettingsPageId::Network => &[SettingsPageId::Bluetooth, SettingsPageId::Overview],
         SettingsPageId::Bluetooth => &[SettingsPageId::Network, SettingsPageId::Sound],
         SettingsPageId::Display => &[SettingsPageId::Power, SettingsPageId::Appearance],
         SettingsPageId::Sound => &[SettingsPageId::Bluetooth, SettingsPageId::Display],
         SettingsPageId::Power => &[SettingsPageId::Display, SettingsPageId::SystemUpdate],
         SettingsPageId::Appearance => &[SettingsPageId::Display, SettingsPageId::Region],
-        SettingsPageId::DateTime => &[SettingsPageId::Region, SettingsPageId::About],
+        SettingsPageId::DateTime => &[SettingsPageId::Region, SettingsPageId::Overview],
         SettingsPageId::Region => &[
             SettingsPageId::InputMethod,
             SettingsPageId::KeyboardMouse,
@@ -314,8 +317,8 @@ pub fn related_pages(page: SettingsPageId) -> &'static [SettingsPageId] {
         ],
         SettingsPageId::InputMethod => &[SettingsPageId::Region, SettingsPageId::KeyboardMouse],
         SettingsPageId::KeyboardMouse => &[SettingsPageId::InputMethod, SettingsPageId::Region],
-        SettingsPageId::Users => &[SettingsPageId::About, SettingsPageId::Region],
-        SettingsPageId::About => &[SettingsPageId::SystemUpdate, SettingsPageId::Users],
+        SettingsPageId::Users => &[SettingsPageId::Overview, SettingsPageId::Region],
+        SettingsPageId::Overview => &[SettingsPageId::SystemUpdate, SettingsPageId::Users],
     }
 }
 
@@ -352,7 +355,8 @@ mod tests {
         assert_eq!(resolve_page("音量"), Some(SettingsPageId::Sound));
         assert_eq!(resolve_page("深色"), Some(SettingsPageId::Appearance));
         assert_eq!(resolve_page("密码"), Some(SettingsPageId::Users));
-        assert_eq!(resolve_page("主机名"), Some(SettingsPageId::About));
+        assert_eq!(resolve_page("主机名"), Some(SettingsPageId::Overview));
+        assert_eq!(resolve_page("关于"), Some(SettingsPageId::Overview));
         assert_eq!(resolve_page("输入法"), Some(SettingsPageId::InputMethod));
         assert_eq!(resolve_page("拼音"), Some(SettingsPageId::InputMethod));
         assert_eq!(resolve_page("自然滚动"), Some(SettingsPageId::KeyboardMouse));

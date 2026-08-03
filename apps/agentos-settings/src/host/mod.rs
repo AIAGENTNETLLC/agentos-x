@@ -12,6 +12,7 @@ mod network;
 mod peripherals;
 mod power;
 mod sound;
+mod sysinfo;
 mod users;
 
 pub use appearance::*;
@@ -25,4 +26,5 @@ pub use network::*;
 pub use peripherals::*;
 pub use power::*;
 pub use sound::*;
+pub use sysinfo::*;
 pub use users::*;

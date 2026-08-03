@@ -10,6 +10,26 @@ pub const DANGER: Color32 = Color32::from_rgb(0xEF, 0x6F, 0x2E);
 pub const WARN: Color32 = Color32::from_rgb(0xEF, 0x6F, 0x2E);
 pub const SIDEBAR_W: f32 = 248.0;
 
+// ---- AgentOS 设计语言 v1 · 字号阶梯（tokens 2.0）----
+pub const FS_AUX: f32 = 11.0; // 辅助小字
+pub const FS_BODY: f32 = 13.0; // 正文
+pub const FS_ROW_TITLE: f32 = 15.0; // 行/节标题
+pub const FS_PAGE_TITLE: f32 = 20.0; // 页标题
+pub const FS_HERO: f32 = 28.0; // 门面大数（总览页版本号）
+
+// ---- 间距 4 基数栅格 ----
+pub const SP1: f32 = 4.0;
+pub const SP2: f32 = 8.0;
+pub const SP3: f32 = 12.0;
+pub const SP4: f32 = 16.0;
+pub const SP6: f32 = 24.0;
+pub const SP8: f32 = 32.0;
+
+// ---- 圆角阶梯：行 6 / 卡 12 / 窗 16 ----
+pub const R_ROW: f32 = 6.0;
+pub const R_CARD: f32 = 12.0;
+pub const R_WINDOW: f32 = 16.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChromeMode {
     Dark,
@@ -29,6 +49,9 @@ pub struct Tokens {
     pub text_muted: Color32,
     pub text_dim: Color32,
     pub danger_soft: Color32,
+    pub success_soft: Color32,
+    pub warn_soft: Color32,
+    pub info_soft: Color32,
 }
 
 /// Pure palette selection (testable).
@@ -46,6 +69,9 @@ pub fn tokens_for(mode: ChromeMode) -> Tokens {
             text_muted: Color32::from_rgb(0x86, 0x86, 0x8B),
             text_dim: Color32::from_rgb(0x5C, 0x5C, 0x60),
             danger_soft: Color32::from_rgb(0x3A, 0x22, 0x18),
+            success_soft: Color32::from_rgb(0x14, 0x33, 0x26),
+            warn_soft: Color32::from_rgb(0x3A, 0x2E, 0x14),
+            info_soft: Color32::from_rgb(0x1C, 0x2A, 0x3A),
         },
         ChromeMode::Light => Tokens {
             canvas: Color32::from_rgb(0xF5, 0xF5, 0xF7),
@@ -59,6 +85,9 @@ pub fn tokens_for(mode: ChromeMode) -> Tokens {
             text_muted: Color32::from_rgb(0x6E, 0x6E, 0x73),
             text_dim: Color32::from_rgb(0x86, 0x86, 0x8B),
             danger_soft: Color32::from_rgb(0xFD, 0xE8, 0xDC),
+            success_soft: Color32::from_rgb(0xDC, 0xF7, 0xE8),
+            warn_soft: Color32::from_rgb(0xFB, 0xF0, 0xDA),
+            info_soft: Color32::from_rgb(0xE0, 0xEC, 0xF8),
         },
     }
 }
