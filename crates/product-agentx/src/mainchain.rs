@@ -6,7 +6,8 @@
 //! - `consistent`：上述可见性矩阵无自相矛盾
 
 use crate::human_session::{
-    load_session, HumanSession, ProductVisibility, SessionPublicView, SessionRole,
+    load_session_with_im_fallback as load_session, HumanSession, ProductVisibility,
+    SessionPublicView, SessionRole,
 };
 use crate::registration::RegistrationFlow;
 use serde::Serialize;

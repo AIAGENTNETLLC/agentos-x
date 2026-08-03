@@ -1772,7 +1772,9 @@ Type=simple
 User=agentx
 Group=agentx
 Environment=AGENTX_HOME=/opt/agentx
-Environment=OFFICE_SUITE_API_BIND=127.0.0.1:18200
+# E-13 端口收敛：binary 只读 OFFICE_SUITE_API_BIND_ADDR（旧写法 OFFICE_SUITE_API_BIND 是无效死配置），
+# 统一 18090 = binary 默认 = agentx office_bridge 默认（office_mount.rs），三处一致。
+Environment=OFFICE_SUITE_API_BIND_ADDR=127.0.0.1:18090
 ExecStart=/usr/local/bin/office-suite-api
 Restart=on-failure
 [Install]

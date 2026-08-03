@@ -14,8 +14,10 @@ Type=simple
 User=agentx
 Group=agentx
 Environment=AGENTX_HOME=/opt/agentx
-Environment=OFFICE_SUITE_API_BIND=127.0.0.1:18200
-Environment=OFFICE_SUITE_API_BIND_ADDR=127.0.0.1:18200
+# E-13 端口收敛：统一 18090 = binary 默认 = agentx office_bridge 默认（office_mount.rs）。
+# 旧 18200 与 client 默认 18090 错位会导致 server 变体 dispatch 连接拒；OFFICE_SUITE_API_BIND
+# （无 _ADDR）是 binary 不读的死配置，删除。
+Environment=OFFICE_SUITE_API_BIND_ADDR=127.0.0.1:18090
 # DATABASE_URL 由 agentx-daemon 管理的嵌入式 PG unix socket 提供；
 # 若使用独立 localsvc-pg 实例则改为 postgresql://127.0.0.1:15432/office。
 Environment=DATABASE_URL=postgresql://agentx@/agentx_office?host=/opt/agentx/run/pg

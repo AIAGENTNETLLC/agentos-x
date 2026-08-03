@@ -7,7 +7,8 @@
 
 use crate::firstboot_apply::{FirstbootApplier, LocaleInput, NetworkInput, TimezoneInput};
 use crate::human_session::{
-    load_session, product_id_allowed, product_id_usable, SessionPublicView, SessionRole,
+    load_session_with_im_fallback as load_session, product_id_allowed, product_id_usable,
+    SessionPublicView, SessionRole,
 };
 use crate::runtime::NetworkHealthChecker;
 use serde::{Deserialize, Serialize};

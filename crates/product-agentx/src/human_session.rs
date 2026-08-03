@@ -76,6 +76,11 @@ pub struct HumanSession {
     /// 本机：Office 是否已开权（树根权益拉取成功 / 次要：license·flag）。
     #[serde(default)]
     pub office_unlocked: bool,
+    /// 会话来源：None = 显式 `agentx login`；`Some("im-desktop")` = 从 Talk(IM 桌面)
+    /// 登录态派生（E-13 单脑修复）。派生会话随 Talk 登出回落 Guest、随 credentials 刷新重派生；
+    /// 显式 login 会话永不被 IM 侧状态降级。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived_from: Option<String>,
 }
 
 impl HumanSession {
@@ -91,6 +96,7 @@ impl HumanSession {
             access_token: None,
             updated_at: Utc::now(),
             office_unlocked: false,
+            derived_from: None,
         }
     }
 
@@ -188,6 +194,185 @@ pub fn switch_to_guest(home: &Path) -> Result<HumanSession, HumanSessionError> {
     let s = HumanSession::guest();
     save_session(home, &s)?;
     Ok(s)
+}
+
+// ---- E-13 单脑：Talk(IM 桌面)登录态 → agentx 人会话派生 ----
+//
+// 脑裂根因：Talk 登录只写 `~/.config/agentnet/im-desktop/credentials.json`，而 agentx
+// 各读取方只看 `$AGENTX_HOME/human_session.json`（缺→Guest）→ office.dispatch 把已登
+// 主账号的用户当访客硬拒，还错文案让用户「再登主账号」。
+//
+// 修复 = 读取侧派生（单一写者仍是 IM 桌面，不引入跨进程写竞态）：
+// 「这人是谁」的读取方统一走 `load_session_with_im_fallback`；`load_session` 保持纯文件
+// 语义（突变/内部路径不受影响）。
+
+/// IM 桌面（Talk）credentials 默认路径：`$HOME/.config/agentnet/im-desktop/credentials.json`。
+/// 运维/调试可用 env `AGENTX_IM_CREDENTIALS_PATH` 覆盖。
+///
+/// 测试构建（cfg(test)）下不读 `$HOME` 默认路径——单测必须确定：真实 HOME 里若恰好有
+/// Talk credentials（如在 agentx 用户环境跑测试），不得污染「默认即 Guest」的断言。
+/// 测试请用 [`load_session_with_im_fallback_in`] 显式传路径。
+pub fn im_credentials_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("AGENTX_IM_CREDENTIALS_PATH") {
+        let p = PathBuf::from(p);
+        if !p.as_os_str().is_empty() {
+            return Some(p);
+        }
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|h| h.join(".config/agentnet/im-desktop/credentials.json"))
+    }
+    #[cfg(test)]
+    {
+        None
+    }
+}
+
+/// 派生标记值（`HumanSession::derived_from`）。
+pub const DERIVED_FROM_IM_DESKTOP: &str = "im-desktop";
+
+/// IM 桌面 StoredSession 只读镜像（字段与 monorepo `im-desktop-core/src/session.rs` 对齐；
+/// 多余字段忽略；role 序列化为 snake_case "main"/"guest"）。
+#[derive(Debug, Deserialize)]
+struct ImCredentialsMirror {
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    principal_id: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    operator_session_token: Option<String>,
+}
+
+impl ImCredentialsMirror {
+    fn non_empty(s: &Option<String>) -> bool {
+        s.as_deref().map(str::trim).is_some_and(|t| !t.is_empty())
+    }
+
+    /// 可派生主账号 = role=main 且 principal_id 非空（票可缺：派生后仅身份生效，
+    /// 外呼 401 由刷新路径处理；无票时 office 探测自然走离线次要源）。
+    fn is_derivable_main(&self) -> bool {
+        self.role.as_deref() == Some("main") && Self::non_empty(&self.principal_id)
+    }
+}
+
+/// 读 IM credentials（不存在/解析失败 → None，按未登录处理）。
+fn read_im_credentials(path: &Path) -> Option<ImCredentialsMirror> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn file_mtime(p: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// 「这人是谁」统一读取入口（E-13）：先读 `human_session.json`，再按 IM(Talk) 登录态调和。
+///
+/// 规则：
+/// 1. 文件 Main 且**非派生**（显式 `agentx login`）→ 原样返回，IM 侧状态永不降级它。
+/// 2. 文件 Main 且派生自 Talk：
+///    - Talk 仍是 main：credentials 比文件新 → 重派生（跟随 Talk 票刷新）；否则原样返回。
+///    - Talk 已登出/非 main/缺文件 → 回落 Guest（登出同步）。
+/// 3. 文件缺失或 Guest：Talk 有 main → 派生；否则原样（Guest）返回。
+///
+/// 派生 = 合成 Main 会话落盘（0600·`derived_from=im-desktop`）→ 复用
+/// [`refresh_office_unlock`] 做开权探测（best-effort，树根不可达不破派生）。
+/// `creds_override` 仅供测试显式传路径（避免改进程级 env 与并行测试互踩）；
+/// 生产调用用 [`load_session_with_im_fallback`]。
+pub fn load_session_with_im_fallback_in(
+    home: &Path,
+    creds_override: Option<&Path>,
+) -> Result<HumanSession, HumanSessionError> {
+    let file_sess = load_session(home)?;
+    let derived = file_sess.derived_from.as_deref() == Some(DERIVED_FROM_IM_DESKTOP);
+
+    // 规则 1：显式 login 的 Main 原样返回。
+    if file_sess.role == SessionRole::Main && !derived {
+        return Ok(file_sess);
+    }
+
+    let creds_path = creds_override
+        .map(PathBuf::from)
+        .or_else(im_credentials_path);
+    let creds = creds_path.as_deref().and_then(read_im_credentials);
+    let creds_main = creds.as_ref().is_some_and(ImCredentialsMirror::is_derivable_main);
+
+    // 规则 2：派生的 Main。
+    if file_sess.role == SessionRole::Main && derived {
+        if creds_main {
+            let newer = match (
+                creds_path.as_deref().and_then(file_mtime),
+                file_mtime(&session_path(home)),
+            ) {
+                (Some(c), Some(f)) => c > f,
+                // mtime 不可得：信任已落盘的派生会话（票刷新由下次可比较时再跟）。
+                _ => false,
+            };
+            if newer {
+                return derive_session_from_im(home, creds.as_ref().expect("creds_main"));
+            }
+            return Ok(file_sess);
+        }
+        // Talk 已登出 → 同步回落 Guest。
+        return switch_to_guest(home);
+    }
+
+    // 规则 3：文件缺失/Guest → 尝试派生。
+    if creds_main {
+        return derive_session_from_im(home, creds.as_ref().expect("creds_main"));
+    }
+    Ok(file_sess)
+}
+
+/// 生产入口：见 [`load_session_with_im_fallback_in`]。
+pub fn load_session_with_im_fallback(home: &Path) -> Result<HumanSession, HumanSessionError> {
+    load_session_with_im_fallback_in(home, None)
+}
+
+/// 从 Talk credentials 合成 Main 会话并落盘（0600），随后 best-effort 开权探测。
+fn derive_session_from_im(
+    home: &Path,
+    creds: &ImCredentialsMirror,
+) -> Result<HumanSession, HumanSessionError> {
+    let operator = creds
+        .operator_session_token
+        .clone()
+        .filter(|s| !s.trim().is_empty());
+    let account_id = operator
+        .as_deref()
+        .and_then(account_id_from_operator_jwt);
+    let access_token = creds
+        .access_token
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| operator.clone());
+    let session = HumanSession {
+        role: SessionRole::Main,
+        principal_id: creds.principal_id.clone(),
+        account_id,
+        email: creds.email.clone(),
+        session_id: creds.session_id.clone(),
+        refresh_token: creds.refresh_token.clone(),
+        operator_session_token: operator,
+        access_token,
+        updated_at: Utc::now(),
+        office_unlocked: false,
+        derived_from: Some(DERIVED_FROM_IM_DESKTOP.to_string()),
+    };
+    save_session(home, &session)?;
+    // 开权探测（与 login_main_with_im 同尾段；内部走纯 load_session，无递归）。
+    let session = refresh_office_unlock(home).unwrap_or(session);
+    Ok(session)
 }
 
 /// 解析 IM API base（无尾斜杠）。
@@ -597,6 +782,7 @@ pub fn login_main_with_im(
         access_token: access,
         updated_at: Utc::now(),
         office_unlocked: false,
+        derived_from: None,
     };
     save_session(home, &session)?;
     // 登录后：resolve account_id + GET root-commercial/facts
@@ -606,7 +792,8 @@ pub fn login_main_with_im(
 
 /// 静默续期树根 session access，写回 human_session.access_token。
 pub fn renew_session_access(home: &Path) -> Result<HumanSession, HumanSessionError> {
-    let mut s = load_session(home)?;
+    // E-13：统一走 IM 派生加载（Talk 已登即 Main），续期对象与「这人是谁」单脑一致。
+    let mut s = load_session_with_im_fallback(home)?;
     if s.role != SessionRole::Main {
         return Err(HumanSessionError::NotMain);
     }
@@ -669,7 +856,8 @@ pub fn set_office_unlocked(
     home: &Path,
     unlocked: bool,
 ) -> Result<HumanSession, HumanSessionError> {
-    let mut s = load_session(home)?;
+    // E-13：统一走 IM 派生加载（Talk 已登即 Main）。
+    let mut s = load_session_with_im_fallback(home)?;
     if s.role != SessionRole::Main {
         return Err(HumanSessionError::NotMain);
     }
@@ -753,11 +941,18 @@ mod tests {
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn tmp_home() -> PathBuf {
+        // 并行测试防撞：macOS 时钟粒度 ~1µs，同进程并发用例可能拿到同一 as_nanos，
+        // 导致 A 用例 remove_dir_all 拆掉 B 用例的家目录（NotFound  flake）。加进程内序号兜底。
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
         let n = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let p = std::env::temp_dir().join(format!("agentx-hsess-{n}"));
+        let p = std::env::temp_dir().join(format!(
+            "agentx-hsess-{n}-{}",
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = fs::create_dir_all(&p);
         p
     }
@@ -819,6 +1014,140 @@ mod tests {
         }
         switch_to_guest(&home).unwrap();
         assert_eq!(load_session(&home).unwrap().role, SessionRole::Guest);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    // ---- E-13 单脑：Talk(IM 桌面)登录态派生 ----
+
+    /// 写一份 IM 桌面 credentials 镜像（字段对齐 im-desktop-core StoredSession）。
+    fn write_im_creds(dir: &Path, role: &str, principal_id: &str, email: &str) -> PathBuf {
+        let p = dir.join(format!("im-creds-{role}-{}.json", principal_id.replace(':', "_")));
+        let body = serde_json::json!({
+            "role": role,
+            "principal_id": principal_id,
+            "email": email,
+            "access_token": "",
+            "refresh_token": "",
+            "session_id": "im-sess-1",
+            "operator_session_token": "",
+            "operator_expires_at": null,
+        });
+        fs::write(&p, serde_json::to_string_pretty(&body).unwrap()).unwrap();
+        p
+    }
+
+    #[test]
+    fn im_fallback_derives_main_when_session_missing() {
+        let home = tmp_home();
+        let creds = write_im_creds(&home, "main", "human:talk-1", "talk@example.com");
+        // 无 human_session.json + Talk main credentials → 派生 Main 并落盘。
+        // （无 operator/access 票 → 权益探测离线走次要源 → office 锁态）
+        let s = load_session_with_im_fallback_in(&home, Some(&creds)).unwrap();
+        assert_eq!(s.role, SessionRole::Main);
+        assert_eq!(s.principal_id.as_deref(), Some("human:talk-1"));
+        assert_eq!(s.email.as_deref(), Some("talk@example.com"));
+        assert_eq!(s.derived_from.as_deref(), Some(DERIVED_FROM_IM_DESKTOP));
+        assert!(!s.office_unlocked);
+        let on_disk = load_session(&home).unwrap();
+        assert_eq!(on_disk.role, SessionRole::Main);
+        assert_eq!(
+            on_disk.derived_from.as_deref(),
+            Some(DERIVED_FROM_IM_DESKTOP)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(session_path(&home)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn im_fallback_guest_when_creds_missing_or_guest() {
+        let home = tmp_home();
+        // credentials 文件不存在 → Guest，且不落盘。
+        let missing = home.join("no-such-creds.json");
+        let s = load_session_with_im_fallback_in(&home, Some(&missing)).unwrap();
+        assert_eq!(s.role, SessionRole::Guest);
+        assert!(!session_path(&home).exists());
+        // credentials 是 guest（Talk 未登录态）→ 不派生。
+        let guest_creds = write_im_creds(&home, "guest", "", "");
+        let s2 = load_session_with_im_fallback_in(&home, Some(&guest_creds)).unwrap();
+        assert_eq!(s2.role, SessionRole::Guest);
+        assert!(!session_path(&home).exists());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn im_fallback_keeps_explicit_login_main() {
+        let home = tmp_home();
+        // 显式 `agentx login` 的 Main（无派生标记）。
+        let mut explicit = HumanSession::guest();
+        explicit.role = SessionRole::Main;
+        explicit.principal_id = Some("human:explicit".into());
+        save_session(&home, &explicit).unwrap();
+        // Talk 是另一个账号 → 显式 login 不被覆盖。
+        let creds = write_im_creds(&home, "main", "human:talk-other", "other@e.c");
+        let s = load_session_with_im_fallback_in(&home, Some(&creds)).unwrap();
+        assert_eq!(s.principal_id.as_deref(), Some("human:explicit"));
+        assert!(s.derived_from.is_none());
+        // Talk 登出 → 显式会话也不被降级。
+        let guest_creds = write_im_creds(&home, "guest", "", "");
+        let s2 = load_session_with_im_fallback_in(&home, Some(&guest_creds)).unwrap();
+        assert_eq!(s2.role, SessionRole::Main);
+        assert_eq!(s2.principal_id.as_deref(), Some("human:explicit"));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn im_fallback_reverts_guest_when_talk_logged_out() {
+        let home = tmp_home();
+        let creds = write_im_creds(&home, "main", "human:talk-1", "t@e.c");
+        let s = load_session_with_im_fallback_in(&home, Some(&creds)).unwrap();
+        assert_eq!(s.role, SessionRole::Main);
+        // Talk 登出（IM 桌面 clear 语义 = 覆写 guest credentials）→ 派生会话同步回落。
+        let guest_creds = write_im_creds(&home, "guest", "", "");
+        let s2 = load_session_with_im_fallback_in(&home, Some(&guest_creds)).unwrap();
+        assert_eq!(s2.role, SessionRole::Guest);
+        assert_eq!(load_session(&home).unwrap().role, SessionRole::Guest);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn im_fallback_rederives_when_creds_newer() {
+        let home = tmp_home();
+        let creds = write_im_creds(&home, "main", "human:talk-1", "old@e.c");
+        let s = load_session_with_im_fallback_in(&home, Some(&creds)).unwrap();
+        assert_eq!(s.email.as_deref(), Some("old@e.c"));
+        // Talk 侧刷新票/资料（重写 credentials → mtime 变新）→ 重派生跟随。
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let creds2 = write_im_creds(&home, "main", "human:talk-1", "new@e.c");
+        let s2 = load_session_with_im_fallback_in(&home, Some(&creds2)).unwrap();
+        assert_eq!(s2.email.as_deref(), Some("new@e.c"));
+        assert_eq!(
+            s2.derived_from.as_deref(),
+            Some(DERIVED_FROM_IM_DESKTOP)
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn im_fallback_ignores_malformed_credentials() {
+        let home = tmp_home();
+        let bad = home.join("broken-creds.json");
+        fs::write(&bad, "{not json").unwrap();
+        let s = load_session_with_im_fallback_in(&home, Some(&bad)).unwrap();
+        assert_eq!(s.role, SessionRole::Guest);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn im_fallback_default_guest_unaffected_without_override() {
+        // 生产 wrapper：无 credentials（测试构建不读真实 HOME）→ 纯文件语义。
+        let home = tmp_home();
+        let s = load_session_with_im_fallback(&home).unwrap();
+        assert_eq!(s.role, SessionRole::Guest);
         let _ = fs::remove_dir_all(&home);
     }
 

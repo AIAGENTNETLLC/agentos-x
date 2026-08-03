@@ -475,7 +475,7 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             ("sleep", "Pauses execution for the given number of seconds."),
             ("todo.write", "Persists a list of todos to the agent's local store."),
             ("notebook.read", "Reads a Jupyter notebook and returns cell sources and outputs."),
-            ("tool.search", "Searches the available tool registry by keyword."),
+            ("tool.search", "Searches available tools by keyword. Args MUST include {query: \"...\"} e.g. query=office or query=shell. For 本机办公套件 use query=office then office.dispatch."),
             ("brief", "Produces a structured brief with topic and bullet-points."),
             ("lsp.diagnostics", "Returns LSP diagnostics for a source file."),
             ("agent.send", "Sends a message payload to a named agent."),
@@ -698,11 +698,24 @@ fn tool_parameters_schema(name: &str) -> serde_json::Value {
             },
             "required": ["command_id"]
         }),
-        "agpk.search" | "app.search" | "market.search_apps" => serde_json::json!({
+        "agpk.search" | "app.search" | "market.search_apps" | "tool.search"
+        | "web.search" | "hw.search" | "package.search" => serde_json::json!({
             "type": "object",
             "properties": {
-                "query": {"type": "string"}
-            }
+                "query": {"type": "string", "description": "Keyword to search, e.g. office / shell / file"}
+            },
+            "required": ["query"]
+        }),
+        "office.dispatch" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "capability_id": {
+                    "type": "string",
+                    "description": "e.g. office.docs.document.create / office.approval.submit / office.calendar.event.schedule"
+                },
+                "args": {"type": "object"}
+            },
+            "required": ["capability_id"]
         }),
         "app.launch" => serde_json::json!({
             "type": "object",

@@ -5686,11 +5686,14 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
             println!("{}", serde_json::to_string_pretty(&v)?);
         }
         Commands::Whoami => {
-            let s = product_agentx::human_session::load_session(&home)?;
+            // E-13 单脑：whoami 反映 Talk 登录态（派生加载）。
+            let s = product_agentx::human_session::load_session_with_im_fallback(&home)?;
             let v = product_agentx::human_session::SessionPublicView::from(&s);
             println!("{}", serde_json::to_string_pretty(&v)?);
         }
         Commands::OfficeRefresh => {
+            // E-13：先派生（Talk 已登则合成 Main 落盘），再走既有权益探测。
+            let _ = product_agentx::human_session::load_session_with_im_fallback(&home);
             match product_agentx::human_session::refresh_office_unlock(&home) {
                 Ok(s) => {
                     let v = product_agentx::human_session::SessionPublicView::from(&s);

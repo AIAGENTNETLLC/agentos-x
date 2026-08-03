@@ -285,11 +285,11 @@ impl AgpkService {
         let home = std::env::var("AGENTX_HOME")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| self.store.root().parent().unwrap_or(self.store.root()).to_path_buf());
-        if let Ok(sess) = crate::human_session::load_session(&home) {
+        if let Ok(sess) = crate::human_session::load_session_with_im_fallback(&home) {
             if sess.role != crate::human_session::SessionRole::Main {
                 return Err(AgpkError::new(
                     AgpkErrorCode::ApprovalRequired,
-                    "agpk install requires main account session (agentx login); guest cannot install packages",
+                    "agpk install requires main account session (sign in via Talk or `agentx login`); guest cannot install packages",
                 ));
             }
         }

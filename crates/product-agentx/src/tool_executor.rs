@@ -5779,10 +5779,26 @@ impl SystemAgentXToolExecutor {
             "gesture.list",
             "gesture.recognize",
             "gesture.to_intent",
+            // Office suite bridge (WP-F1) — must be discoverable via tool.search
+            "office.dispatch",
+            "desktop.open_browser",
+            "agpk.list",
+            "agpk.list_commands",
+            "agpk.invoke",
+            "agpk.search",
+            "agpk.install",
         ];
 
-        let Some(query) = required_string_arg(args, &["query"]) else {
-            return failed_tool("tool.search", "query is required");
+        // 2026-08-03: LLM often omits/aliases `query` → coerce; empty query used to
+        // return opaque "query is required" and agent invented browser tips (office Q 驴唇不对马嘴).
+        let Some(query) = coerce_string_arg(
+            args,
+            &["query", "q", "keyword", "search", "term", "text", "name", "tool"],
+        ) else {
+            return failed_tool(
+                "tool.search",
+                "query is required (pass {\"query\": \"office\"} or {\"query\": \"shell\"})",
+            );
         };
         let needle = query.to_lowercase();
         let limit = limit_arg(args, 10, KNOWN_TOOLS.len());
@@ -7351,13 +7367,16 @@ impl SystemAgentXToolExecutor {
         let Some(capability_id) = required_string_arg(args, &["capability_id", "capability"]) else {
             return failed_tool("office.dispatch", "capability_id is required");
         };
-        // 人会话门禁：访客找不到 Office；主账号未开权 = 可见锁态不可用
-        match crate::human_session::load_session(&self.storage_path) {
+        // 人会话门禁：访客找不到 Office；主账号未开权 = 可见锁态不可用。
+        // E-13 单脑：走 IM(Talk) 派生加载——Talk 已登主账号即为本机 Main，不再误判 guest。
+        match crate::human_session::load_session_with_im_fallback(&self.storage_path) {
             Ok(sess) => {
                 if !crate::human_session::product_id_allowed(&sess, &capability_id) {
+                    // 派生后仍是 Guest = Talk 与 agentx 都未登主账号（真访客）；
+                    // 文案不得再让已登 Talk 的用户「去登主账号」（脑裂期错文案）。
                     return failed_tool(
                         "office.dispatch",
-                        "office not available in guest session (sign in as main account)",
+                        "office not available: no main session on this machine (sign in via Talk or `agentx login`)",
                     );
                 }
                 if !crate::human_session::product_id_usable(&sess, &capability_id) {
