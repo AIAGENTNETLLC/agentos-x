@@ -54,6 +54,32 @@ pub fn paint(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) -> egui::
     resp
 }
 
+/// M2：分档信号格（Wi-Fi 列表行）。level 0-4，低档描边色、达标档实色。
+pub fn paint_signal(
+    ui: &mut egui::Ui,
+    level: u8,
+    size: f32,
+    color_on: Color32,
+    color_off: Color32,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let s = rect.width() / 24.0;
+        let o = rect.min;
+        let pt = |x: f32, y: f32| Pos2::new(o.x + x * s, o.y + y * s);
+        for (i, (x, h)) in [(5.0_f32, 4.0_f32), (9.7, 7.0), (14.4, 10.0), (19.1, 13.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let c = if (i as u8) < level { color_on } else { color_off };
+            let r = egui::Rect::from_min_max(pt(x - 1.5, 19.5 - h), pt(x + 1.5, 19.5));
+            ui.painter()
+                .add(Shape::rect_filled(r, egui::Rounding::same(1.0 * s), c));
+        }
+    }
+    resp
+}
+
 /// 在给定 rect 内绘制（24 网格等比映射）。
 pub fn paint_at(p: &egui::Painter, rect: egui::Rect, icon: Icon, color: Color32) {
     let s = rect.width() / 24.0;

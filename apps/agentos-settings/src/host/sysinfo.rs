@@ -3,7 +3,8 @@
 
 use super::common::{run_cmd_loose, HostError};
 
-#[derive(Debug, Clone, Default)]
+// M2: PartialEq for poll diff-render (equal probe → no cache write → no repaint).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SysInfo {
     pub cpu_model: String,
     pub cpu_cores: String,

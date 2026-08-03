@@ -8,6 +8,8 @@ pub struct DisplayOutput {
     pub connected: bool,
     pub primary: bool,
     pub current_mode: String,
+    /// M2: 当前刷新率（`60.00*` 行内 `*` 档；无则空串不显示）。
+    pub rate: String,
     pub modes: Vec<String>,
 }
 
@@ -57,6 +59,7 @@ pub fn parse_xrandr_query(stdout: &str) -> Vec<DisplayOutput> {
                 connected,
                 primary,
                 current_mode,
+                rate: String::new(),
                 modes: Vec::new(),
             });
         } else if let Some(ref mut o) = cur {
@@ -76,8 +79,19 @@ pub fn parse_xrandr_query(stdout: &str) -> Vec<DisplayOutput> {
                 if !o.modes.iter().any(|m| m == mode) {
                     o.modes.push(mode.to_string());
                 }
-                if t.contains('*') && o.current_mode.is_empty() {
-                    o.current_mode = mode.to_string();
+                if t.contains('*') {
+                    if o.current_mode.is_empty() {
+                        o.current_mode = mode.to_string();
+                    }
+                    // 当前档刷新率：带 `*` 的速率 token（剥 * + ）
+                    if o.rate.is_empty() {
+                        for tok in t.split_whitespace().skip(1) {
+                            if tok.contains('*') {
+                                o.rate = tok.trim_matches(['*', '+']).to_string();
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -105,6 +119,38 @@ pub fn display_summary(outputs: &[DisplayOutput]) -> String {
             })
             .collect::<Vec<_>>()
             .join(" · ")
+    }
+}
+
+/// M2 P3-c: connector token → i18n key（eDP-1/HDMI-1 裸名不当主标题）。
+pub fn output_name_key(name: &str) -> &'static str {
+    let n = name.to_ascii_uppercase();
+    if n.starts_with("EDP") || n.starts_with("LVDS") {
+        "out_internal"
+    } else if n.starts_with("HDMI")
+        || n.starts_with("DP")
+        || n.starts_with("DISPLAYPORT")
+        || n.starts_with("VGA")
+        || n.starts_with("DVI")
+        || n.starts_with("USB-C")
+    {
+        "out_external"
+    } else {
+        "out_unknown"
+    }
+}
+
+/// M2: 刷新率显示整形（`60.00`→`60`，`59.94`→`59.94`，空→空）。
+pub fn fmt_rate_hz(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let trimmed = t.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() {
+        t.to_string()
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -140,6 +186,7 @@ pub fn probe_display() -> Result<DisplayState, HostError> {
                 connected: true,
                 primary: false,
                 current_mode: String::new(),
+                rate: String::new(),
                 modes: vec![],
             });
         }
@@ -226,6 +273,7 @@ HDMI-1 disconnected (normal left inverted right x axis y axis)
         assert!(outs[0].connected);
         assert!(outs[0].primary);
         assert_eq!(outs[0].current_mode, "1920x1080");
+        assert_eq!(outs[0].rate, "60.00");
         assert!(outs[0].modes.contains(&"1680x1050".into()));
         assert!(!outs[1].connected);
         let s = display_summary(&outs);
@@ -233,5 +281,24 @@ HDMI-1 disconnected (normal left inverted right x axis y axis)
         assert!(s.contains("1920x1080"));
         assert!(verify_output_mode(&outs, "eDP-1", "1920x1080").is_ok());
         assert!(verify_output_mode(&outs, "eDP-1", "1280x720").is_err());
+    }
+
+    #[test]
+    fn output_name_key_classifies_connectors() {
+        assert_eq!(output_name_key("eDP-1"), "out_internal");
+        assert_eq!(output_name_key("LVDS-1"), "out_internal");
+        assert_eq!(output_name_key("HDMI-1"), "out_external");
+        assert_eq!(output_name_key("HDMI-A-2"), "out_external");
+        assert_eq!(output_name_key("DP-1"), "out_external");
+        assert_eq!(output_name_key("VGA-1"), "out_external");
+        assert_eq!(output_name_key("Virtual-1"), "out_unknown");
+    }
+
+    #[test]
+    fn fmt_rate_hz_trims_zeros() {
+        assert_eq!(fmt_rate_hz("60.00"), "60");
+        assert_eq!(fmt_rate_hz("59.94"), "59.94");
+        assert_eq!(fmt_rate_hz("144.00"), "144");
+        assert_eq!(fmt_rate_hz(""), "");
     }
 }

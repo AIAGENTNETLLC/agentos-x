@@ -171,6 +171,45 @@ pub fn is_wifi_radio_unusable_state(state: &str) -> bool {
     state.to_ascii_lowercase().contains("unavailable")
 }
 
+/// M2 P4-a: 头部短状态（长 summary 移副题行，不再塞 pill 互压）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetShort {
+    /// 网络总开关关闭
+    Disabled,
+    /// 任一产品设备已连接
+    Online,
+    /// 开但无连接
+    Offline,
+}
+
+pub fn net_short_status(st: &NetworkState) -> NetShort {
+    if st.networking_enabled == Some(false) {
+        return NetShort::Disabled;
+    }
+    let online = st
+        .devices
+        .iter()
+        .filter(|d| is_product_network_device(d))
+        .any(|d| device_display_state(st.wifi_enabled, d) == "已连接");
+    if online {
+        NetShort::Online
+    } else {
+        NetShort::Offline
+    }
+}
+
+/// M2: nmcli 信号强度 0-100 → 信号格 0-4（SignalBars 图标填充档）。
+pub fn signal_level(signal: &str) -> u8 {
+    let v: u32 = signal.trim().parse().unwrap_or(0);
+    match v {
+        80..=100 => 4,
+        60..=79 => 3,
+        40..=59 => 2,
+        1..=39 => 1,
+        _ => 0,
+    }
+}
+
 /// Pure bidirectional device ⇔ radio consistency (true linkage gate).
 /// - radio off: no wifi iface may appear connected
 /// - radio on: no wifi iface may remain in radio-off unusable (`unavailable`)
@@ -671,5 +710,48 @@ p2p-dev-wlan0:wifi-p2p:disconnected:
         assert_eq!(vis.len(), 2);
         assert_eq!(vis[0].name, "wlan0");
         assert_eq!(vis[1].name, "eth0");
+    }
+
+    #[test]
+    fn net_short_status_covers_three_states() {
+        let mk = |net: Option<bool>, wifi: Option<bool>, devs: &str| NetworkState {
+            backend: "nm".into(),
+            wifi_enabled: wifi,
+            networking_enabled: net,
+            devices: parse_nmcli_device_status(devs),
+            connections: Vec::new(),
+            summary: String::new(),
+        };
+        // 总开关关闭 → Disabled（即使有设备连着）
+        let st = mk(Some(false), Some(true), "eth0:ethernet:connected:Wired\n");
+        assert_eq!(net_short_status(&st), NetShort::Disabled);
+        // 有产品设备已连接 → Online；lo/p2p 不算
+        let st = mk(
+            Some(true),
+            Some(true),
+            "eth0:ethernet:connected:Wired\nlo:loopback:unmanaged:\n",
+        );
+        assert_eq!(net_short_status(&st), NetShort::Online);
+        let st = mk(Some(true), Some(true), "lo:loopback:unmanaged:\n");
+        assert_eq!(net_short_status(&st), NetShort::Offline);
+        // wifi 关闭 + 有线断开 → Offline
+        let st = mk(
+            Some(true),
+            Some(false),
+            "wlp5s0:wifi:unavailable:\neth0:ethernet:disconnected:\n",
+        );
+        assert_eq!(net_short_status(&st), NetShort::Offline);
+    }
+
+    #[test]
+    fn signal_level_buckets() {
+        assert_eq!(signal_level("100"), 4);
+        assert_eq!(signal_level("80"), 4);
+        assert_eq!(signal_level("79"), 3);
+        assert_eq!(signal_level("40"), 2);
+        assert_eq!(signal_level("1"), 1);
+        assert_eq!(signal_level("0"), 0);
+        assert_eq!(signal_level(""), 0);
+        assert_eq!(signal_level("abc"), 0);
     }
 }

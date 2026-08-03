@@ -11,6 +11,8 @@ mod host;
 mod i18n;
 mod linkage;
 mod ota_logic;
+mod pages;
+mod poll;
 mod search_index;
 mod theme;
 mod ui_icons;
@@ -18,25 +20,24 @@ mod ui_kit;
 
 use eframe::egui;
 use host::{
-    connection_down, connection_up, curated_locales, curated_timezones, cycle_next_mode,
-    device_display_state, is_product_network_device, list_system_locales,
-    locale_session_note, probe_appearance, probe_bluetooth, probe_datetime,
-    probe_display, probe_input_method, probe_keyboard, probe_locale, probe_network, probe_pointer,
-    probe_power, probe_sound, probe_users, probe_wifi_list, request_password_change,
-    scheme_to_chrome_mode, set_bluetooth_powered, set_color_scheme, set_current_input_source,
-    set_display_mode, set_keyboard_delay, set_keyboard_repeat_interval, set_muted, set_natural_scroll,
-    request_session_relogin_for_locale, set_networking_enabled, set_ntp, set_pointer_speed,
-    set_system_locale, set_tap_to_click,
-    set_timezone, set_volume_pct, set_wifi_enabled, set_x11_layout, suspend_system,
-    timezone_display_name, wifi_rescan, AppearanceState, BluetoothState,
+    curated_locales, curated_timezones,
+    list_system_locales,
+    locale_session_note, probe_appearance,
+    probe_datetime,
+    probe_input_method, probe_keyboard, probe_locale, probe_pointer,
+    probe_power, probe_users,
+    request_password_change,
+    scheme_to_chrome_mode, set_color_scheme, set_current_input_source,
+    set_keyboard_delay, set_keyboard_repeat_interval, set_natural_scroll,
+    request_session_relogin_for_locale, set_ntp, set_pointer_speed,
+    set_system_locale,
+    set_timezone, set_tap_to_click, set_x11_layout, suspend_system,
+    timezone_display_name, AppearanceState, BluetoothState,
     ChromeMode as HostChromeMode, ColorScheme, DateTimeState, DisplayState, InputMethodState,
     KeyboardState, LocaleState, NetworkState, PointerState, PowerState, SoundState, UsersState,
     WifiAccessPoint,
 };
-use ota_logic::{
-    extract_gdbus_string, interpret_check_json_lang, interpret_status_json_lang,
-    pick_version_from_stamps,
-};
+use ota_logic::{interpret_check_json_lang, interpret_status_json_lang, pick_version_from_stamps};
 use i18n::{
     t, t_layout_name, t_locale_name, t_nav_group, t_page_subtitle, t_page_title,
     ui_lang_from_session, UiLang,
@@ -44,11 +45,12 @@ use i18n::{
 use linkage::{
     clear_action_feedback, linkage_status_line, should_show_failure_banner, ApplyOutcome,
 };
+use poll::{PollPayload, PollTarget, Poller};
 use search_index::{related_pages, search_settings, SettingsPageId};
-use theme::{ChromeMode, SIDEBAR_W, ACCENT};
+use theme::{ChromeMode, SIDEBAR_W};
 use serde_json::Value;
-use std::process::Command;
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread;
 
 fn read_user_environment_d_lang() -> (String, String) {
     // Product projection written by set_system_locale — survives login better than
@@ -142,7 +144,7 @@ fn main() -> eframe::Result<()> {
                 }
             }
             cc.egui_ctx.set_fonts(fonts);
-            let app = SettingsApp::new();
+            let app = SettingsApp::new(cc.egui_ctx.clone());
             let mode = match app.chrome_mode {
                 ChromeMode::Light => ChromeMode::Light,
                 ChromeMode::Dark => ChromeMode::Dark,
@@ -297,7 +299,8 @@ struct OtaUi {
     last_error: String,
     update_available: bool,
     progress: f32,
-    last_poll: Instant,
+    /// M2 差分渲染：原始 status JSON 串比对，相同则不触任何字段写。
+    last_raw: String,
 }
 
 impl Default for OtaUi {
@@ -312,9 +315,15 @@ impl Default for OtaUi {
             last_error: String::new(),
             update_available: false,
             progress: 0.0,
-            last_poll: Instant::now() - Duration::from_secs(10),
+            last_raw: String::new(),
         }
     }
+}
+
+/// M2：OTA 主动作（检查/下载）在 ad-hoc 线程跑，结果回本通道（E-9：UI 线程零 gdbus）。
+enum OtaJob {
+    Check(Result<Value, String>),
+    Download(Result<(), String>),
 }
 
 struct PanelCache {
@@ -338,6 +347,8 @@ struct PanelCache {
     timezone_input: String,
     locale_input: String,
     volume_slider: f32,
+    /// M2 拖动守卫：音量拖动中，轮询回包不回写音量槽（防拖影/跳变）。
+    volume_dragging: bool,
     pointer_speed_slider: f32,
 }
 
@@ -364,6 +375,7 @@ impl Default for PanelCache {
             timezone_input: String::new(),
             locale_input: String::new(),
             volume_slider: 50.0,
+            volume_dragging: false,
             pointer_speed_slider: 0.0,
         }
     }
@@ -382,16 +394,38 @@ struct SettingsApp {
     pending_chrome: Option<ChromeMode>,
     /// Product UI language — follows system locale (zh/en).
     ui_lang: UiLang,
+    /// M2：后台轮询调度器（worker 线程探测，UI 线程零阻塞，E-9）。
+    poller: Poller,
+    /// 唤醒句柄（OTA ad-hoc 线程回包后请求一帧）。
+    repaint: egui::Context,
+    ota_job_tx: Sender<OtaJob>,
+    ota_job_rx: Receiver<OtaJob>,
+}
+
+/// M2 页（总览/更新/网络/蓝牙/显示/声音）由 Poller 供数；其余页 M3 前走 ensure_loaded 旧路。
+fn poll_targets(page: Page) -> &'static [PollTarget] {
+    match page {
+        Page::Overview => &[PollTarget::SysInfo],
+        Page::SystemUpdate => &[PollTarget::Ota],
+        Page::Network => &[PollTarget::Network, PollTarget::WifiList],
+        Page::Bluetooth => &[PollTarget::Bluetooth],
+        Page::Display => &[PollTarget::Display],
+        Page::Sound => &[PollTarget::Sound],
+        _ => &[],
+    }
 }
 
 impl SettingsApp {
-    fn new() -> Self {
+    fn new(repaint: egui::Context) -> Self {
         let scheme = probe_appearance().ok().and_then(|a| a.color_scheme);
         let host_mode = scheme_to_chrome_mode(scheme);
         let chrome_mode = match host_mode {
             HostChromeMode::Light => ChromeMode::Light,
             HostChromeMode::Dark => ChromeMode::Dark,
         };
+        let (ota_job_tx, ota_job_rx) = channel();
+        let mut poller = Poller::new(repaint.clone());
+        poller.set_active(poll_targets(Page::Overview));
         Self {
             page: Page::Overview,
             ota: OtaUi::default(),
@@ -403,6 +437,10 @@ impl SettingsApp {
             chrome_mode,
             pending_chrome: None,
             ui_lang: detect_ui_lang(),
+            poller,
+            repaint,
+            ota_job_tx,
+            ota_job_rx,
         }
     }
 
@@ -429,26 +467,10 @@ impl SettingsApp {
     }
 
 
+    /// 同步重探——仅供 M3 未迁页使用；M2 页（poll_targets 非空）由 Poller 供数，禁入此路。
     fn refresh_page(&mut self) {
         // keep action_msg for linkage feedback; clear only explicit nav
         match self.page {
-            Page::Network => {
-                self.panels.network = Some(probe_network().map_err(|e| e.message));
-                self.panels.wifi_list = Some(probe_wifi_list().map_err(|e| e.message));
-            }
-            Page::Bluetooth => {
-                self.panels.bluetooth = Some(probe_bluetooth().map_err(|e| e.message));
-            }
-            Page::Display => {
-                self.panels.display = Some(probe_display().map_err(|e| e.message));
-            }
-            Page::Sound => {
-                let r = probe_sound().map_err(|e| e.message);
-                if let Ok(ref s) = r {
-                    self.panels.volume_slider = s.volume_pct as f32;
-                }
-                self.panels.sound = Some(r);
-            }
             Page::Power => {
                 self.panels.power = Some(probe_power().map_err(|e| e.message));
             }
@@ -490,24 +512,22 @@ impl SettingsApp {
             Page::Users => {
                 self.panels.users = Some(probe_users().map_err(|e| e.message));
             }
-            Page::Overview => {
-                self.host_version = read_host_version();
-                self.hostname = read_hostname();
-                self.kernel = read_kernel();
-                self.panels.sysinfo = Some(host::probe_sysinfo().map_err(|e| e.message));
-            }
-            Page::SystemUpdate => {
-                self.poll_ota_status();
-            }
+            // M2 页：后台轮询供数，UI 线程零探测（E-9）
+            Page::Overview
+            | Page::SystemUpdate
+            | Page::Network
+            | Page::Bluetooth
+            | Page::Display
+            | Page::Sound => {}
         }
     }
 
     fn ensure_loaded(&mut self) {
+        // M2 页由 Poller 首采供数（worker spawn 即采），无需同步加载。
+        if !poll_targets(self.page).is_empty() {
+            return;
+        }
         let need = match self.page {
-            Page::Network => self.panels.network.is_none(),
-            Page::Bluetooth => self.panels.bluetooth.is_none(),
-            Page::Display => self.panels.display.is_none(),
-            Page::Sound => self.panels.sound.is_none(),
             Page::Power => self.panels.power.is_none(),
             Page::Appearance => self.panels.appearance.is_none(),
             Page::DateTime => self.panels.datetime.is_none(),
@@ -517,8 +537,12 @@ impl SettingsApp {
                 self.panels.keyboard.is_none() || self.panels.pointer.is_none()
             }
             Page::Users => self.panels.users.is_none(),
-            Page::Overview => self.panels.sysinfo.is_none(),
-            Page::SystemUpdate => false,
+            Page::Overview
+            | Page::SystemUpdate
+            | Page::Network
+            | Page::Bluetooth
+            | Page::Display
+            | Page::Sound => false,
         };
         if need {
             self.refresh_page();
@@ -529,46 +553,33 @@ impl SettingsApp {
         self.ui_lang == UiLang::En
     }
 
+    /// M2：检查更新 → ad-hoc 线程（gdbus 有 3s 超时纪律，但 UI 线程一律不等）。
     fn ota_check(&mut self) {
-        self.ota.busy = true;
+        if self.ota.busy {
+            return;
+        }
         let en = self.ota_en();
+        self.ota.busy = true;
         self.ota.status_line = if en {
             "Checking for updates…".into()
         } else {
             "正在检查更新…".into()
         };
         self.ota.last_error.clear();
-        match dbus_check() {
-            Ok(info) => {
-                let view = interpret_check_json_lang(&info, en);
-                self.ota.update_available = view.update_available;
-                self.ota.target_version = view.target_version;
-                self.ota.size_label = view.size_label;
-                self.ota.notes = view.notes;
-                self.ota.status_line = view.status_line;
-                if let Ok(st) = dbus_get_status() {
-                    let sv = interpret_status_json_lang(&st, en);
-                    if let Some(c) = sv.current_version {
-                        self.ota.current_version = c.clone();
-                        self.host_version = c;
-                    }
-                }
-            }
-            Err(e) => {
-                self.ota.update_available = false;
-                self.ota.last_error = e.clone();
-                self.ota.status_line = if en {
-                    format!("Check failed: {e}")
-                } else {
-                    format!("检查失败：{e}")
-                };
-            }
-        }
-        self.ota.busy = false;
+        let tx = self.ota_job_tx.clone();
+        let ctx = self.repaint.clone();
+        thread::spawn(move || {
+            let r = host::dbus_check();
+            let _ = tx.send(OtaJob::Check(r));
+            ctx.request_repaint();
+        });
     }
 
     fn ota_apply(&mut self) {
         let en = self.ota_en();
+        if self.ota.busy {
+            return;
+        }
         if !self.ota.update_available {
             self.ota.status_line = if en {
                 "No installable update".into()
@@ -584,16 +595,47 @@ impl SettingsApp {
             "正在下载并安装更新…".into()
         };
         self.ota.last_error.clear();
-        match dbus_download() {
-            Ok(()) => {
+        let tx = self.ota_job_tx.clone();
+        let ctx = self.repaint.clone();
+        thread::spawn(move || {
+            let r = host::dbus_download();
+            let _ = tx.send(OtaJob::Download(r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// OTA 动作回包（update() 开头 drain）。
+    fn handle_ota_job(&mut self, job: OtaJob) {
+        let en = self.ota_en();
+        match job {
+            OtaJob::Check(Ok(info)) => {
+                let view = interpret_check_json_lang(&info, en);
+                self.ota.update_available = view.update_available;
+                self.ota.target_version = view.target_version;
+                self.ota.size_label = view.size_label;
+                self.ota.notes = view.notes;
+                self.ota.status_line = view.status_line;
+                // 状态即刻对齐（后台 2s 轮询之外的第一时间真值）
+                self.poller.kick(PollTarget::Ota);
+            }
+            OtaJob::Check(Err(e)) => {
+                self.ota.update_available = false;
+                self.ota.last_error = e.clone();
+                self.ota.status_line = if en {
+                    format!("Check failed: {e}")
+                } else {
+                    format!("检查失败：{e}")
+                };
+            }
+            OtaJob::Download(Ok(())) => {
                 self.ota.status_line = if en {
                     "Update submitted; refreshing status…".into()
                 } else {
                     "更新已提交，正在刷新状态…".into()
                 };
-                self.poll_ota_status();
+                self.poller.kick(PollTarget::Ota);
             }
-            Err(e) => {
+            OtaJob::Download(Err(e)) => {
                 self.ota.last_error = e.clone();
                 self.ota.status_line = if en {
                     format!("Update failed: {e}")
@@ -605,39 +647,88 @@ impl SettingsApp {
         self.ota.busy = false;
     }
 
-    fn poll_ota_status(&mut self) {
+    /// M2：Poller::Ota 回包 → 已解析 Value（差分比对在 apply_poll 完成）。
+    fn apply_ota_status(&mut self, st: &Value) {
         let en = self.ota_en();
-        match dbus_get_status() {
-            Ok(st) => {
-                self.ota.last_error.clear();
-                let sv = interpret_status_json_lang(&st, en);
-                if let Some(c) = sv.current_version {
-                    self.ota.current_version = c;
-                }
-                if let Some(t) = sv.target_version {
-                    self.ota.target_version = t;
-                }
-                self.ota.progress = sv.progress;
-                let idle_ready = sv.status_line == "就绪" || sv.status_line == "Ready";
-                if !(idle_ready && !self.ota.status_line.is_empty()) {
-                    self.ota.status_line = sv.status_line;
-                }
-                if sv.update_available {
-                    self.ota.update_available = true;
-                }
-            }
-            Err(e) => {
-                self.ota.last_error = e;
-            }
+        self.ota.last_error.clear();
+        let sv = interpret_status_json_lang(st, en);
+        if let Some(c) = sv.current_version {
+            self.ota.current_version = c.clone();
+            self.host_version = c;
         }
-        self.ota.last_poll = Instant::now();
+        if let Some(t) = sv.target_version {
+            self.ota.target_version = t;
+        }
+        self.ota.progress = sv.progress;
+        let idle_ready = sv.status_line == "就绪" || sv.status_line == "Ready";
+        if !(idle_ready && !self.ota.status_line.is_empty()) {
+            self.ota.status_line = sv.status_line;
+        }
+        if sv.update_available {
+            self.ota.update_available = true;
+        }
     }
 
-    /// Host control → typed outcome → re-probe on success (mature OS linkage).
+    /// M2：轮询回包差分落槽——内容相同零写入（画面零变化）；守卫拖动中的音量槽。
+    fn apply_poll(&mut self, r: poll::PollResult) {
+        match r.payload {
+            PollPayload::SysInfo(res) => {
+                if self.panels.sysinfo.as_ref() != Some(&res) {
+                    self.panels.sysinfo = Some(res);
+                }
+            }
+            PollPayload::Network(res) => {
+                if self.panels.network.as_ref() != Some(&res) {
+                    self.panels.network = Some(res);
+                }
+            }
+            PollPayload::WifiList(res) => {
+                if self.panels.wifi_list.as_ref() != Some(&res) {
+                    self.panels.wifi_list = Some(res);
+                }
+            }
+            PollPayload::Bluetooth(res) => {
+                if self.panels.bluetooth.as_ref() != Some(&res) {
+                    self.panels.bluetooth = Some(res);
+                }
+            }
+            PollPayload::Display(res) => {
+                if self.panels.display.as_ref() != Some(&res) {
+                    self.panels.display = Some(res);
+                }
+            }
+            PollPayload::Sound(res) => {
+                // 拖动守卫：拖滑块期间整槽不回写（松手 apply 后 kick 会立即补真值）
+                if self.panels.volume_dragging {
+                    return;
+                }
+                if self.panels.sound.as_ref() != Some(&res) {
+                    // 首采/系统侧改音量 → 滑块跟手（用户未在拖）
+                    if let Ok(ref s) = res {
+                        self.panels.volume_slider = s.volume_pct as f32;
+                    }
+                    self.panels.sound = Some(res);
+                }
+            }
+            PollPayload::Ota(res) => match res {
+                Ok(raw) => {
+                    if raw != self.ota.last_raw {
+                        self.ota.last_raw = raw;
+                        match serde_json::from_str::<Value>(&self.ota.last_raw) {
+                            Ok(v) => self.apply_ota_status(&v),
+                            Err(e) => self.ota.last_error = format!("JSON 解析失败: {e}"),
+                        }
+                    }
+                }
+                Err(e) => self.ota.last_error = e,
+            },
+            // M3 页目标本批不激活；防御性忽略
+            _ => {}
+        }
+    }
+
+    /// Host control → typed outcome → 即刻重采（M2 页 kick worker；M3 页同步重探）。
     fn apply_outcome(&mut self, outcome: ApplyOutcome) {
-        // Always re-probe after attempt so widgets snap to host truth (esp. failed volume).
-        self.refresh_page();
-        let summary = self.page_summary();
         self.panels.action_ok = outcome.is_success();
         // Success: no banner (state is the proof). Failure: show honest error only.
         if outcome.is_success() {
@@ -645,95 +736,18 @@ impl SettingsApp {
         } else {
             self.panels.action_msg = linkage_status_line(&outcome, None);
         }
-        let _ = summary;
+        let targets = poll_targets(self.page);
+        if targets.is_empty() {
+            self.refresh_page();
+        } else {
+            for &t in targets {
+                self.poller.kick(t);
+            }
+        }
     }
 
     fn apply_msg(&mut self, r: Result<String, String>) {
         self.apply_outcome(ApplyOutcome::from_result(r));
-    }
-
-    fn page_summary(&self) -> Option<String> {
-        match self.page {
-            Page::Network => self
-                .panels
-                .network
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map(|s| s.summary.clone()),
-            Page::Bluetooth => self
-                .panels
-                .bluetooth
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map(|s| s.summary.clone()),
-            Page::Display => self
-                .panels
-                .display
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map(|s| s.summary.clone()),
-            Page::Sound => self
-                .panels
-                .sound
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map(|s| s.summary.clone()),
-            Page::Power => self
-                .panels
-                .power
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map(|s| s.summary.clone()),
-            Page::Appearance => self
-                .panels
-                .appearance
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map(|s| s.summary.clone()),
-            Page::DateTime => self
-                .panels
-                .datetime
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map(|s| s.summary.clone()),
-            Page::Region => self
-                .panels
-                .locale
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map(|s| s.summary.clone()),
-            Page::InputMethod => self
-                .panels
-                .input_method
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map(|s| s.summary.clone()),
-            Page::KeyboardMouse => {
-                let k = self
-                    .panels
-                    .keyboard
-                    .as_ref()
-                    .and_then(|r| r.as_ref().ok())
-                    .map(|s| s.summary.as_str())
-                    .unwrap_or("?");
-                let p = self
-                    .panels
-                    .pointer
-                    .as_ref()
-                    .and_then(|r| r.as_ref().ok())
-                    .map(|s| s.summary.as_str())
-                    .unwrap_or("?");
-                Some(format!("{k} · {p}"))
-            }
-            Page::Users => self
-                .panels
-                .users
-                .as_ref()
-                .and_then(|r| r.as_ref().ok())
-                .map(|s| s.summary.clone()),
-            Page::Overview => Some(format!("{} · {}", self.hostname, self.host_version)),
-            Page::SystemUpdate => Some(self.ota.status_line.clone()),
-        }
     }
 
     fn jump_to(&mut self, id: SettingsPageId) {
@@ -744,6 +758,8 @@ impl SettingsApp {
         // Drop stale probe Err so page switch does not flash previous page errors.
         self.clear_page_probe_slots();
         self.search_query.clear();
+        // M2：切页即刻换激活目标集（新页 worker spawn 即首采，旧页 worker 自灭）
+        self.poller.set_active(poll_targets(self.page));
     }
 
     /// Clear cached probes so ensure_loaded re-probes the new page cleanly.
@@ -791,14 +807,14 @@ impl eframe::App for SettingsApp {
         if let Some(mode) = self.pending_chrome.take() {
             self.apply_chrome(ctx, mode);
         }
-        // Back off polling when last call failed (avoid UI stall storm while daemon is down).
-        let ota_poll_every = if self.ota.last_error.is_empty() {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_secs(8)
-        };
-        if self.page == Page::SystemUpdate && self.ota.last_poll.elapsed() > ota_poll_every {
-            self.poll_ota_status();
+        // M2：后台轮询回包（worker 已 request_repaint；差分落槽，内容没变则画面零变化）
+        let results = self.poller.drain();
+        for r in results {
+            self.apply_poll(r);
+        }
+        // M2：OTA 主动作线程回包（E-9：UI 线程从未碰 gdbus）
+        while let Ok(job) = self.ota_job_rx.try_recv() {
+            self.handle_ota_job(job);
         }
         self.ensure_loaded();
         // external/host appearance may have changed after probe
@@ -888,15 +904,8 @@ impl eframe::App for SettingsApp {
                 let lang = self.ui_lang;
                 let page_title = self.page.title(lang);
                 let page_subtitle = self.page.subtitle(lang);
-                let refresh_label = t(lang, "refresh");
-                ui_kit::page_header(ui, page_title, page_subtitle, |ui| {
-                    if theme::secondary_button(ui, refresh_label).clicked() {
-                        self.panels.action_msg.clear();
-                        self.panels.action_ok = false;
-                        self.refresh_page();
-                        self.sync_ui_lang_from_locale();
-                    }
-                });
+                // M2：刷新按钮全灭——数据由后台轮询保持常活，页头不再挂动作
+                ui_kit::page_header(ui, page_title, page_subtitle, |_| {});
                 ui.add_space(16.0);
 
                 egui::ScrollArea::vertical()
@@ -971,671 +980,6 @@ impl SettingsApp {
                 ui.label(theme::muted(t(L, "loading_status")));
             });
         });
-    }
-
-    fn ui_system_update(&mut self, ui: &mut egui::Ui) {
-        let lang = self.ui_lang;
-        theme::card_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(theme::section_title(t(lang, "sys_version")));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.ota.update_available {
-                        theme::status_pill(ui, t(lang, "update_available"), true);
-                    } else {
-                        theme::status_pill(ui, t(lang, "up_to_date"), true);
-                    }
-                });
-            });
-            ui.add_space(12.0);
-            theme::kv_row(ui, t(lang, "current_ver"), &self.ota.current_version);
-            if !self.ota.target_version.is_empty() {
-                ui.add_space(6.0);
-                theme::kv_row(
-                    ui,
-                    t(lang, "target_ver"),
-                    if self.ota.size_label.is_empty() {
-                        self.ota.target_version.clone()
-                    } else {
-                        format!("{} · {}", self.ota.target_version, self.ota.size_label)
-                    },
-                );
-            }
-            if !self.ota.notes.is_empty() {
-                ui.add_space(12.0);
-                ui.label(theme::section_title(if lang == UiLang::En {
-                    "Release notes"
-                } else {
-                    "发行说明"
-                }));
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(&self.ota.notes).color(theme::text_muted()).size(13.5));
-            }
-        });
-
-        ui.add_space(14.0);
-        theme::card_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(theme::section_title(t(lang, "actions")));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if theme::secondary_button(ui, t(lang, "check_update")).clicked() && !self.ota.busy {
-                    self.ota_check();
-                }
-                ui.add_space(8.0);
-                if theme::primary_button(
-                    ui,
-                    t(lang, "apply_update"),
-                    !self.ota.busy && self.ota.update_available,
-                )
-                .clicked()
-                {
-                    self.ota_apply();
-                }
-            });
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new(&self.ota.status_line).color(theme::text()).size(14.0));
-            if self.ota.progress > 0.0 && self.ota.progress < 1.0 {
-                ui.add_space(8.0);
-                theme::accent_progress(ui, self.ota.progress);
-                ui.label(theme::dim(format!("{:.0}%", self.ota.progress * 100.0)));
-            }
-            if !self.ota.last_error.is_empty() {
-                ui.add_space(10.0);
-                ui.label(
-                    egui::RichText::new(&self.ota.last_error)
-                        .color(theme::DANGER)
-                        .size(13.0),
-                );
-            }
-            ui.add_space(12.0);
-            ui.label(theme::dim(if lang == UiLang::En {
-                "Signed OTA via agentos-updated · not apt / Ubuntu Software Updater"
-            } else {
-                "由 agentos-updated 执行签名 OTA · 不走 apt / Ubuntu 软件更新"
-            }));
-        });
-    }
-
-    fn ui_network(&mut self, ui: &mut egui::Ui) {
-        let L = self.ui_lang;
-        match self.panels.network.clone() {
-            None => self.loading(ui),
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(theme::section_title(t(L, "net_status")));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            theme::status_pill(ui, &st.summary, true);
-                        });
-                    });
-                    ui.add_space(12.0);
-                    if let Some(w) = st.wifi_enabled {
-                        theme::setting_row(ui, t(L, "wifi_row"), t(L, "wifi_hint"), |ui| {
-                            if w {
-                                theme::status_pill(ui, t(L, "on"), true);
-                                ui.add_space(6.0);
-                                if theme::secondary_button(ui, t(L, "close")).clicked() {
-                                    self.apply_msg(
-                                        set_wifi_enabled(false)
-                                            .map(|_| {
-                                                if L == UiLang::En {
-                                                    "Wi‑Fi turned off".into()
-                                                } else {
-                                                    "已关闭 Wi‑Fi".into()
-                                                }
-                                            })
-                                            .map_err(|e| e.message),
-                                    );
-                                }
-                            } else {
-                                theme::status_pill(ui, t(L, "off"), false);
-                                ui.add_space(6.0);
-                                if theme::primary_button(ui, t(L, "open"), true).clicked() {
-                                    self.apply_msg(
-                                        set_wifi_enabled(true)
-                                            .map(|_| {
-                                                if L == UiLang::En {
-                                                    "Wi‑Fi turned on".into()
-                                                } else {
-                                                    "已打开 Wi‑Fi".into()
-                                                }
-                                            })
-                                            .map_err(|e| e.message),
-                                    );
-                                }
-                            }
-                        });
-                        ui.add_space(8.0);
-                    }
-                    if let Some(n) = st.networking_enabled {
-                        theme::setting_row(ui, t(L, "net_master"), t(L, "net_master_hint"), |ui| {
-                            if n {
-                                theme::status_pill(ui, t(L, "on"), true);
-                                ui.add_space(6.0);
-                                if theme::secondary_button(ui, t(L, "close")).clicked() {
-                                    self.apply_msg(
-                                        set_networking_enabled(false)
-                                            .map(|_| {
-                                                if L == UiLang::En {
-                                                    "Networking off".into()
-                                                } else {
-                                                    "已关闭全部网络".into()
-                                                }
-                                            })
-                                            .map_err(|e| e.message),
-                                    );
-                                }
-                            } else {
-                                theme::status_pill(ui, t(L, "off"), false);
-                                ui.add_space(6.0);
-                                if theme::primary_button(ui, t(L, "open"), true).clicked() {
-                                    self.apply_msg(
-                                        set_networking_enabled(true)
-                                            .map(|_| {
-                                                if L == UiLang::En {
-                                                    "Networking on".into()
-                                                } else {
-                                                    "已打开网络".into()
-                                                }
-                                            })
-                                            .map_err(|e| e.message),
-                                    );
-                                }
-                            }
-                        });
-                    }
-                });
-                // Nearby Wi‑Fi first (product): must be above fold — lo/p2p device
-                // rows previously pushed this section out of a 720p window.
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(theme::section_title(t(L, "nearby_wifi")));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::secondary_button(ui, t(L, "scan_wifi")).clicked() {
-                                match wifi_rescan() {
-                                    Ok(()) => {
-                                        self.panels.wifi_list =
-                                            Some(probe_wifi_list().map_err(|e| e.message));
-                                        self.apply_msg(Ok(t(L, "wifi_scan_ok").into()));
-                                    }
-                                    Err(e) => {
-                                        self.panels.wifi_list =
-                                            Some(probe_wifi_list().map_err(|err| err.message));
-                                        self.apply_msg(Err(e.message));
-                                    }
-                                }
-                            }
-                        });
-                    });
-                    ui.add_space(8.0);
-                    match &self.panels.wifi_list {
-                        None => {
-                            ui.label(theme::muted(t(L, "wifi_reading")));
-                        }
-                        Some(Err(e)) => {
-                            let prefix = if L == UiLang::En {
-                                "Wi‑Fi list unavailable"
-                            } else {
-                                "无线列表不可用"
-                            };
-                            ui.label(theme::dim(format!("{prefix} · {e}")));
-                        }
-                        Some(Ok(aps)) if aps.is_empty() => {
-                            ui.label(theme::muted(t(L, "wifi_empty")));
-                        }
-                        Some(Ok(aps)) => {
-                            for ap in aps.iter().take(10) {
-                                let title = if ap.ssid.is_empty() {
-                                    "(隐藏 SSID)"
-                                } else {
-                                    ap.ssid.as_str()
-                                };
-                                let sub = if L == UiLang::En {
-                                    format!(
-                                        "Signal {} · {}",
-                                        if ap.signal.is_empty() {
-                                            "?"
-                                        } else {
-                                            ap.signal.as_str()
-                                        },
-                                        if ap.security.is_empty() {
-                                            "Open/unknown"
-                                        } else {
-                                            ap.security.as_str()
-                                        }
-                                    )
-                                } else {
-                                    format!(
-                                        "信号 {} · {}",
-                                        if ap.signal.is_empty() {
-                                            "?"
-                                        } else {
-                                            ap.signal.as_str()
-                                        },
-                                        if ap.security.is_empty() {
-                                            "开放/未知"
-                                        } else {
-                                            ap.security.as_str()
-                                        }
-                                    )
-                                };
-                                theme::card_elevated().show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            egui::RichText::new(title)
-                                                .color(theme::text())
-                                                .size(14.0)
-                                                .strong(),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ap.in_use {
-                                                    theme::status_pill(ui, t(L, "in_use"), true);
-                                                }
-                                            },
-                                        );
-                                    });
-                                    ui.label(theme::muted(sub));
-                                });
-                                ui.add_space(6.0);
-                            }
-                        }
-                    }
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "net_devices")));
-                    ui.add_space(10.0);
-                    let devices: Vec<_> = st
-                        .devices
-                        .iter()
-                        .filter(|d| is_product_network_device(d))
-                        .collect();
-                    if devices.is_empty() {
-                        ui.label(theme::muted(if L == UiLang::En {
-                            "No network devices"
-                        } else {
-                            "无网络设备"
-                        }));
-                    }
-                    for d in devices {
-                        let shown_raw = device_display_state(st.wifi_enabled, d);
-                        let shown = if L == UiLang::En {
-                            match shown_raw.as_str() {
-                                "已连接" => t(L, "connected").to_string(),
-                                "未连接" => t(L, "disconnected").to_string(),
-                                "无线已关闭" => "Wi‑Fi off".into(),
-                                "接口未就绪（无法扫描）" => "Not ready (cannot scan)".into(),
-                                other => other.to_string(),
-                            }
-                        } else {
-                            shown_raw.clone()
-                        };
-                        let dtype_label = if d.dtype.eq_ignore_ascii_case("wifi")
-                            || d.dtype == "802-11-wireless"
-                        {
-                            t(L, "wireless")
-                        } else if d.dtype.eq_ignore_ascii_case("ethernet") {
-                            t(L, "wired")
-                        } else if d.dtype.eq_ignore_ascii_case("loopback") {
-                            t(L, "loopback")
-                        } else {
-                            d.dtype.as_str()
-                        };
-                        theme::card_elevated().show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(&d.name)
-                                        .color(theme::ACCENT)
-                                        .size(14.0)
-                                        .family(egui::FontFamily::Monospace),
-                                );
-                                ui.label(theme::muted(dtype_label));
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let ok = shown_raw == "已连接";
-                                        theme::status_pill(ui, &shown, ok);
-                                    },
-                                );
-                            });
-                            if !d.connection.is_empty() && d.connection != "--" {
-                                ui.add_space(4.0);
-                                let conn_l = if L == UiLang::En { "Link" } else { "连接" };
-                                ui.label(theme::muted(format!("{conn_l} · {}", d.connection)));
-                            }
-                        });
-                        ui.add_space(8.0);
-                    }
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "saved_connections")));
-                    ui.add_space(8.0);
-                    if st.connections.is_empty() {
-                        ui.label(theme::muted(t(L, "no_saved_nets")));
-                    } else {
-                        for c in st.connections.iter().take(12) {
-                            let name = c.name.clone();
-                            let active = !c.device.is_empty() && c.device != "--";
-                            let kind = if c.ctype.contains("wireless") || c.ctype == "802-11-wireless"
-                            {
-                                t(L, "wireless")
-                            } else if c.ctype.contains("ethernet") {
-                                t(L, "wired")
-                            } else {
-                                c.ctype.as_str()
-                            };
-                            let inactive = t(L, "inactive");
-                            theme::setting_row(
-                                ui,
-                                &name,
-                                &format!(
-                                    "{} · {}",
-                                    kind,
-                                    if active { c.device.as_str() } else { inactive }
-                                ),
-                                |ui| {
-                                    if active {
-                                        if theme::secondary_button(ui, t(L, "disconnect")).clicked()
-                                        {
-                                            self.apply_msg(
-                                                connection_down(&name)
-                                                    .map(|_| {
-                                                        if L == UiLang::En {
-                                                            format!("Disconnected {name}")
-                                                        } else {
-                                                            format!("已断开 {name}")
-                                                        }
-                                                    })
-                                                    .map_err(|e| e.message),
-                                            );
-                                        }
-                                    } else if theme::primary_button(ui, t(L, "connect"), true)
-                                        .clicked()
-                                    {
-                                        self.apply_msg(
-                                            connection_up(&name)
-                                                .map(|_| {
-                                                    if L == UiLang::En {
-                                                        format!("Connected {name}")
-                                                    } else {
-                                                        format!("已连接 {name}")
-                                                    }
-                                                })
-                                                .map_err(|e| e.message),
-                                        );
-                                    }
-                                },
-                            );
-                            ui.add_space(6.0);
-                        }
-                    }
-                });
-            }
-        }
-    }
-
-    fn ui_bluetooth(&mut self, ui: &mut egui::Ui) {
-        let L = self.ui_lang;
-        match self.panels.bluetooth.clone() {
-            None => self.loading(ui),
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(theme::section_title(t(L, "bluetooth_section")));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            theme::status_pill(ui, &st.summary, st.powered == Some(true));
-                        });
-                    });
-                    ui.add_space(8.0);
-                    theme::kv_row(ui, t(L, "backend"), &st.backend);
-                    ui.add_space(12.0);
-                    match st.powered {
-                        Some(p) => {
-                            let label = if p { t(L, "close") } else { t(L, "open") };
-                            theme::setting_row(ui, t(L, "bt_power"), t(L, "bt_power_hint"), |ui| {
-                                if theme::primary_button(ui, label, true).clicked() {
-                                    let want = !p;
-                                    self.apply_msg(
-                                        set_bluetooth_powered(want)
-                                            .map(|_| {
-                                                if L == UiLang::En {
-                                                    format!("Bluetooth power → {want}")
-                                                } else {
-                                                    format!("蓝牙电源 → {want}")
-                                                }
-                                            })
-                                            .map_err(|e| e.message),
-                                    );
-                                }
-                            });
-                        }
-                        None => self.show_err(
-                            ui,
-                            if L == UiLang::En {
-                                "Bluetooth power unknown (backend did not return Powered)"
-                            } else {
-                                "蓝牙电源状态未知，无法提供开关（后端未返回 Powered）"
-                            },
-                        ),
-                    }
-                });
-                ui.add_space(14.0);
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "bt_paired")));
-                    ui.add_space(10.0);
-                    if st.devices.is_empty() {
-                        ui.label(theme::muted(t(L, "bt_none")));
-                    } else {
-                        for d in &st.devices {
-                            theme::card_elevated().show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(&d.name).color(theme::text()).size(14.0).strong(),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            theme::status_pill(
-                                                ui,
-                                                if d.connected {
-                                                    t(L, "connected")
-                                                } else {
-                                                    t(L, "paired")
-                                                },
-                                                d.connected,
-                                            );
-                                        },
-                                    );
-                                });
-                                ui.label(
-                                    egui::RichText::new(&d.address)
-                                        .color(theme::text_muted())
-                                        .size(12.5)
-                                        .family(egui::FontFamily::Monospace),
-                                );
-                            });
-                            ui.add_space(8.0);
-                        }
-                    }
-                });
-            }
-        }
-    }
-
-    fn ui_display(&mut self, ui: &mut egui::Ui) {
-        let L = self.ui_lang;
-        match self.panels.display.clone() {
-            None => self.loading(ui),
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.label(theme::section_title(t(L, "display_section")));
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(&st.summary).color(theme::text()).size(14.0));
-                    ui.add_space(4.0);
-                    theme::kv_row(ui, t(L, "backend"), &st.backend);
-                    ui.add_space(12.0);
-                    if theme::primary_button(ui, t(L, "next_resolution"), true).clicked() {
-                        self.apply_msg(
-                            cycle_next_mode(&st).map_err(|e| e.message),
-                        );
-                    }
-                    ui.add_space(6.0);
-                    ui.label(theme::dim(t(L, "display_hint")));
-                    if let Some(o) = st.outputs.iter().find(|o| o.connected && o.primary).or_else(|| st.outputs.iter().find(|o| o.connected)) {
-                        ui.add_space(10.0);
-                        let quick = if L == UiLang::En { "Quick pick" } else { "快速选择" };
-                        ui.label(theme::muted(format!("{quick} · {}", o.name)));
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for m in o.modes.iter().take(6) {
-                                let selected = *m == o.current_mode;
-                                let lab = m.as_str();
-                                let resp = if selected {
-                                    theme::primary_button(ui, lab, true)
-                                } else {
-                                    theme::secondary_button(ui, lab)
-                                };
-                                if resp.clicked() && !selected {
-                                    let out_name = o.name.clone();
-                                    let mode = m.clone();
-                                    self.apply_msg(
-                                        set_display_mode(&out_name, &mode)
-                                            .map(|_| format!("{out_name} → {mode}"))
-                                            .map_err(|e| e.message),
-                                    );
-                                }
-                                ui.add_space(4.0);
-                            }
-                        });
-                    }
-                });
-                ui.add_space(14.0);
-                for o in &st.outputs {
-                    theme::card_frame().show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(&o.name)
-                                    .color(ACCENT)
-                                    .size(15.0)
-                                    .strong()
-                                    .family(egui::FontFamily::Monospace),
-                            );
-                            if o.primary {
-                                theme::status_pill(ui, t(L, "primary_display"), true);
-                            }
-                            theme::status_pill(
-                                ui,
-                                if o.connected { t(L, "connected") } else { t(L, "disconnected") },
-                                o.connected,
-                            );
-                        });
-                        if !o.current_mode.is_empty() {
-                            ui.add_space(8.0);
-                            theme::kv_row(ui, t(L, "current_mode"), &o.current_mode);
-                        }
-                        if !o.modes.is_empty() {
-                            ui.add_space(8.0);
-                            let avail = if L == UiLang::En { "Available" } else { "可用" };
-                            ui.label(theme::muted(format!("{avail} · {}", o.modes.join("  ·  "))));
-                        }
-                    });
-                    ui.add_space(10.0);
-                }
-            }
-        }
-    }
-
-    fn ui_sound(&mut self, ui: &mut egui::Ui) {
-        let L = self.ui_lang;
-        match self.panels.sound.clone() {
-            None => self.loading(ui),
-            Some(Err(e)) => self.show_err(ui, &e),
-            Some(Ok(st)) => {
-                theme::card_frame().show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(theme::section_title(t(L, "sound_out")));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            theme::status_pill(
-                                ui,
-                                if st.muted { t(L, "muted") } else { t(L, "playing") },
-                                !st.muted,
-                            );
-                        });
-                    });
-                    ui.add_space(8.0);
-                    theme::kv_row(ui, t(L, "backend"), &st.backend);
-                    theme::kv_row(ui, t(L, "output_device"), &st.sink_name);
-                    ui.add_space(14.0);
-                    ui.label(theme::muted(t(L, "volume")));
-                    ui.add_space(4.0);
-                    let resp = ui.add(
-                        egui::Slider::new(&mut self.panels.volume_slider, 0.0..=150.0)
-                            .show_value(true)
-                            .suffix("%"),
-                    );
-                    if resp.drag_stopped()
-                        || (resp.changed() && !ui.input(|i| i.pointer.any_down()))
-                    {
-                        let v = self.panels.volume_slider.round() as u32;
-                        self.apply_msg(
-                            set_volume_pct(v)
-                                .map(|_| format!("{} → {v}%", t(L, "volume")))
-                                .map_err(|e| e.message),
-                        );
-                    }
-                    ui.add_space(12.0);
-                    let mute_label = if st.muted { t(L, "unmute") } else { t(L, "muted") };
-                    if theme::secondary_button(ui, mute_label).clicked() {
-                        let want = !st.muted;
-                        self.apply_msg(
-                            set_muted(want)
-                                .map(|_| format!("{} → {want}", t(L, "muted")))
-                                .map_err(|e| e.message),
-                        );
-                    }
-                    ui.add_space(14.0);
-                    ui.label(theme::muted(t(L, "quick_volume")));
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for pct in [0u32, 25, 50, 75, 100] {
-                            let selected = (st.volume_pct as i32 - pct as i32).unsigned_abs() <= 2;
-                            let lab = format!("{pct}%");
-                            let resp = if selected {
-                                theme::primary_button(ui, &lab, true)
-                            } else {
-                                theme::secondary_button(ui, &lab)
-                            };
-                            if resp.clicked() {
-                                self.panels.volume_slider = pct as f32;
-                                self.apply_msg(
-                                    set_volume_pct(pct)
-                                        .map(|_| format!("音量 → {pct}%"))
-                                        .map_err(|e| e.message),
-                                );
-                            }
-                            ui.add_space(4.0);
-                        }
-                    });
-                });
-            }
-        }
     }
 
     fn ui_power(&mut self, ui: &mut egui::Ui) {
@@ -2328,109 +1672,6 @@ impl SettingsApp {
         }
     }
 
-    /// 系统总览（IA 2.0 门面页）：设备 glyph + 名称 + 28px 版本大数 + 硬件表 + 更新入口卡。
-    fn ui_overview(&mut self, ui: &mut egui::Ui) {
-        let L = self.ui_lang;
-        let unknown = t(L, "ov_unknown");
-        let (cpu, cores, mem, disk, gpu) = match &self.panels.sysinfo {
-            Some(Ok(s)) => (
-                if s.cpu_model.is_empty() { unknown.to_string() } else { s.cpu_model.clone() },
-                s.cpu_cores.clone(),
-                if s.mem_total.is_empty() { unknown.to_string() } else { s.mem_total.clone() },
-                if s.disk_total.is_empty() { unknown.to_string() } else { s.disk_total.clone() },
-                if s.gpu_model.is_empty() { unknown.to_string() } else { s.gpu_model.clone() },
-            ),
-            Some(Err(_)) | None => (
-                unknown.to_string(),
-                String::new(),
-                unknown.to_string(),
-                unknown.to_string(),
-                unknown.to_string(),
-            ),
-        };
-        let cpu_display = if cores.is_empty() {
-            cpu
-        } else {
-            format!("{cpu} · {cores}{}", t(L, "ov_cores_suffix"))
-        };
-        let hostname = self.hostname.clone();
-        let version = self.host_version.clone();
-        let kernel = self.kernel.clone();
-
-        // Hero：设备 glyph + 设备名 + 品牌 + 28px 版本大数
-        ui_kit::section_card(ui, None, |ui| {
-            ui.horizontal(|ui| {
-                ui_kit::device_glyph(ui, 96.0);
-                ui.add_space(18.0);
-                ui.vertical(|ui| {
-                    ui.add_space(8.0);
-                    ui.label(
-                        egui::RichText::new(&hostname)
-                            .color(theme::text())
-                            .size(20.0)
-                            .strong(),
-                    );
-                    ui.add_space(2.0);
-                    ui.label(theme::muted("AgentOS X"));
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(&version)
-                            .color(ACCENT)
-                            .size(28.0)
-                            .strong(),
-                    );
-                });
-            });
-        });
-        ui.add_space(16.0);
-
-        // 硬件表（list_row + 发丝分隔）
-        ui_kit::section_card(ui, Some(t(L, "ov_hw_section")), |ui| {
-            let rows: [(ui_icons::Icon, &str, String); 5] = [
-                (ui_icons::Icon::Chip, t(L, "ov_processor"), cpu_display),
-                (ui_icons::Icon::Memory, t(L, "ov_memory"), mem),
-                (ui_icons::Icon::Disk, t(L, "ov_disk"), disk),
-                (ui_icons::Icon::Display, t(L, "ov_graphics"), gpu),
-                (ui_icons::Icon::Info, t(L, "kernel"), kernel),
-            ];
-            let last = rows.len() - 1;
-            for (i, (icon, label, value)) in rows.into_iter().enumerate() {
-                ui_kit::list_row(ui, Some(icon), label, None, |ui| {
-                    ui.label(egui::RichText::new(value).color(theme::text()).size(13.0));
-                });
-                if i != last {
-                    ui_kit::hairline(ui);
-                }
-            }
-        });
-        ui.add_space(16.0);
-
-        // 软件更新入口卡（整行可点 → 跳系统更新页）
-        ui_kit::section_card(ui, None, |ui| {
-            let row = ui_kit::list_row(
-                ui,
-                Some(ui_icons::Icon::SystemUpdate),
-                t(L, "ov_update_entry"),
-                Some(t(L, "ov_update_hint")),
-                |ui| {
-                    ui_icons::paint(ui, ui_icons::Icon::ChevronRight, 16.0, theme::text_muted());
-                },
-            );
-            let click = ui.interact(
-                row.rect,
-                ui.id().with("ov_update_entry"),
-                egui::Sense::click(),
-            );
-            if click.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if click.clicked() {
-                self.jump_to(SettingsPageId::SystemUpdate);
-            }
-        });
-        ui.add_space(10.0);
-        ui.label(theme::dim(t(L, "about_settings_note")));
-    }
 }
 
 fn read_host_version() -> String {
@@ -2470,115 +1711,6 @@ fn read_kernel() -> String {
     host::run_cmd("uname", &["-sr"])
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "unknown".into())
-}
-
-fn dbus_check() -> Result<Value, String> {
-    dbus_call_string("Check")
-}
-
-fn dbus_download() -> Result<(), String> {
-    let _ = dbus_call_raw("Download")?;
-    Ok(())
-}
-
-fn dbus_get_status() -> Result<Value, String> {
-    dbus_call_string("GetStatus")
-}
-
-fn dbus_call_string(method: &str) -> Result<Value, String> {
-    let out = dbus_call_raw(method)?;
-    let json_str = extract_gdbus_string(&out).ok_or_else(|| {
-        format!(
-            "无法解析 D-Bus 响应（agentos-updated 是否在运行？）: {}",
-            truncate(&out, 160)
-        )
-    })?;
-    serde_json::from_str(&json_str).map_err(|e| format!("JSON 解析失败: {e}"))
-}
-
-fn dbus_call_raw(method: &str) -> Result<String, String> {
-    if host::which("gdbus").is_none() && host::which("busctl").is_none() {
-        return Err("系统缺少 gdbus/busctl".into());
-    }
-    // E-20260802: agentos-updated crash-loop (226/NAMESPACE) makes bare gdbus block the
-    // UI thread on SystemUpdate page (poll every 2s) → panel freezes. Cap wait at 3s.
-    let use_timeout = host::which("timeout").is_some();
-    let map_fail = |status: std::process::ExitStatus, stderr: &[u8], stdout: &[u8]| -> String {
-        let code = status.code().unwrap_or(-1);
-        if code == 124 {
-            return "系统更新服务无响应（超时）。请检查 agentos-updated 是否运行。".into();
-        }
-        let err = String::from_utf8_lossy(stderr);
-        let out = String::from_utf8_lossy(stdout);
-        if !err.trim().is_empty() {
-            err.trim().to_string()
-        } else if !out.trim().is_empty() {
-            out.trim().to_string()
-        } else {
-            "系统更新服务不可用（agentos-updated 未就绪）".into()
-        }
-    };
-
-    if host::which("gdbus").is_some() {
-        let mut cmd = if use_timeout {
-            let mut c = Command::new("timeout");
-            c.args(["3", "gdbus"]);
-            c
-        } else {
-            Command::new("gdbus")
-        };
-        cmd.args([
-            "call",
-            "--system",
-            "--dest",
-            "cloud.aiagentnet.UpdateManager",
-            "--object-path",
-            "/cloud/aiagentnet/UpdateManager",
-            "--method",
-            &format!("cloud.aiagentnet.UpdateManager.{method}"),
-        ]);
-        if method == "Check" || method == "Download" || method == "Install" {
-            cmd.arg("");
-        }
-        let output = cmd.output().map_err(|e| format!("gdbus 执行失败: {e}"))?;
-        if !output.status.success() {
-            return Err(map_fail(output.status, &output.stderr, &output.stdout));
-        }
-        return Ok(String::from_utf8_lossy(&output.stdout).to_string());
-    }
-
-    let mut cmd = if use_timeout {
-        let mut c = Command::new("timeout");
-        c.args(["3", "busctl"]);
-        c
-    } else {
-        Command::new("busctl")
-    };
-    cmd.args([
-        "--system",
-        "call",
-        "cloud.aiagentnet.UpdateManager",
-        "/cloud/aiagentnet/UpdateManager",
-        "cloud.aiagentnet.UpdateManager",
-        method,
-    ]);
-    if method == "Check" || method == "Download" || method == "Install" {
-        cmd.args(["s", ""]);
-    }
-    let output = cmd.output().map_err(|e| format!("busctl 执行失败: {e}"))?;
-    if !output.status.success() {
-        return Err(map_fail(output.status, &output.stderr, &output.stdout));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
-}
-
-fn truncate(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        let t: String = s.chars().take(n).collect();
-        format!("{t}…")
-    }
 }
 
 #[cfg(test)]
