@@ -1,45 +1,71 @@
-# agentos-settings
+# AgentOS Settings
 
-AgentOS X **原生系统设置**（产品入口）。
+AgentOS X 原生系统设置面板（Rust + egui 0.29.1 vendored）。**不是** gnome-control-center 分叉。
 
-- **不是** GNOME/Ubuntu Control Center，**不是** fork 改造线。
-- 决策：`delivery/DECISION_AgentOS_X_原生设置面板_弃用UbuntuCC改造_2026-07-30.md`
-- SPEC：`delivery/SPEC_AgentOS_X_原生设置面板_2026-07-30.md`
-- 跨 OS IA：`delivery/ANALYSIS_AgentOS_X_设置面板_跨OS信息架构_2026-07-30.md`
+- 二进制：`/usr/local/lib/agentos-x/agentos-settings`（桌面入口 agentos-settings.desktop）
+- 设计体系唯一真理：[`docs/design/AGENTOS_X_Settings_UI设计体系_2026-08-04.md`](../../docs/design/AGENTOS_X_Settings_UI设计体系_2026-08-04.md) — 改 UI 前必读
+- 决策背景：delivery/DECISION_AgentOS_X_原生设置面板_弃用UbuntuCC改造_2026-07-30.md
 
-## include-now 侧栏（均有 host 适配，非占位）
-
-| 页 | 后端 | 至少一处控制 |
-|----|------|--------------|
-| 系统更新 | UpdateManager D-Bus | 检查 / 立即更新 |
-| 网络 | nmcli | Wi‑Fi / networking 开关 |
-| 蓝牙 | bluetoothctl / rfkill | 电源开关 |
-| 显示 | xrandr / wlr-randr | 下一分辨率 |
-| 声音 | pactl / wpctl | 音量 / 静音 |
-| 电源 | UPower / sysfs | suspend |
-| 外观 | gsettings | 浅色/默认/深色 |
-| 日期与时间 | timedatectl | NTP / 时区 |
-| 语言与区域 | localectl | set-locale |
-| 用户 | getent/passwd | passwd |
-| 关于 | version 戳 · uname | 刷新 |
-
-后端缺失时展示诚实错误，不打开 Ubuntu 设置。
-
-## 构建（宇 · 数据盘）
+## 30 秒上手
 
 ```bash
-source /etc/profile.d/agentnet-dev.sh 2>/dev/null || true
-export PATH=/srv/agentnet-data/dev/bin:$PATH
-export CARGO_TARGET_DIR=/srv/agentnet-data/dev/caches/cargo-target/agentos-settings
-cd /srv/agentnet-data/src/agentos-x
-cargo build --release -p agentos-settings
-install -D -m 755 "$CARGO_TARGET_DIR/release/agentos-settings" \
-  /usr/local/lib/agentos-x/agentos-settings
+# 仓根（agentos-x/）
+cargo test -p agentos-settings            # 单测（97+，全绿才算完）
+cargo build --release -p agentos-settings # 出二进制
 ```
 
-## 测试
+改完 UI 必须过宇机真机截图验收（双 chrome 模式 × 1280×800 / 1920×1080），截图前确认显示号（`:0`/`:1` 会变）。
+
+## 架构地图（src/）
+
+| 文件 | 职责 |
+|---|---|
+| `main.rs` | App 骨架：侧栏 IA、页面分发、Poller 接线、apply_poll 差分落槽 |
+| `pages/*.rs` | **每页一文件**（13 页），`impl SettingsApp` 跨模块拆分；`overview.rs` 是模板 |
+| `poll.rs` | 后台轮询：每 PollTarget 一 worker 线程，间隔表 2s（跟手）→30s（慢变量），失败退避 8s |
+| `host/*.rs` | 系统探测/动作层（gsettings/pactl/xrandr/NM/BlueZ…），**唯一允许阻塞的地方** |
+| `theme.rs` | 设计令牌 2.0：双模式调色板 `tokens_for()`、字号五档、间距 4 基数、基础件 |
+| `ui_kit.rs` | 12 件组件（switch/segmented/section_card/list_row/combo_row/slider_row…） |
+| `ui_icons.rs` | 31 枚代码自绘图标（24 网格 1.5px 描边，零外部资产） |
+| `i18n.rs` | zh/en 双语键，`t(L, key)` 取用，新键必须双语同步 |
+| `ota_logic.rs` | OTA JSON → UI 视图纯函数（WireMock 可测） |
+| `search_index.rs` | 页内搜索 + 相关页联动索引 |
+
+数据流（背下来就不会写错）：
+
+```
+poll worker（可阻塞）→ mpsc → update() drain → apply_poll（PartialEq 差分）→ panels 缓存 → 页面渲染
+用户动作 → host::set_*（回读校验）→ apply_msg → poller.kick 立即补探测
+```
+
+## 铁律速记（详见设计文档 §0）
+
+1. 零外部资产 / 零第三方组件 / 零裸色值（走 `tokens_for`）
+2. **零刷新按钮**——数据轮询保活；**UI 线程零阻塞**（E-9：页面禁止直接 `host::probe_*`）
+3. 零裸技术字符串上桌（P3：设备名/接口名必须 host 层映射人话）
+4. 枚举用 `combo_row` 不用循环盲按（P5）；二态用 `switch`；pill 只放 2-4 字
+5. 滑块必须拖动守卫（拖中不回写，松手 `kick` 补同步）
+6. egui vendor 含 E-12 IME 补丁，禁换回 crates.io 版；改 vendor 后 touch 源码强制重编
+
+## 新页面 9 步（设计文档 §9 完整版）
+
+1. `Page` enum 六处补齐 → 2. i18n 双键 → 3. `pages/xxx.rs` 按骨架拼件 → 4. `pages/mod.rs` 注册 + 根分发 → 5. `PanelCache` 槽 + `PollTarget` 变体 + `apply_poll` 分支 + host `probe_*` → 6. 滑块守卫/枚举 combo/二态 switch → 7. 相关设置 chips → 8. P3/P4/P5 三查 → 9. test + build + 宇机截图
+
+## 宇机热装纪律
 
 ```bash
-cargo test -p agentos-settings
-# pure parse fixtures for each host adapter + OTA mappers + include-now sidebar IDs
+# 源码同步（宇 /srv/agentnet-data/dev/repos/agentos-x 是 rsync 树，非 git 仓）
+rsync -az --delete --exclude target --exclude .git apps/agentos-settings/ example-server-01-root:/srv/agentnet-data/dev/repos/agentos-x/apps/agentos-settings/
+# 宇上构建（工具链在数据盘 caches）
+ssh example-server-01-root 'export PATH=/srv/agentnet-data/dev/caches/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH CARGO_HOME=/srv/agentnet-data/dev/caches/cargo-home; cd /srv/agentnet-data/dev/repos/agentos-x && cargo build --release -p agentos-settings'
+# 换装：先杀占用进程（否则「文本文件忙」），旧件留 .bak
+ssh example-server-01-root 'pkill -u agentx -xf /usr/local/lib/agentos-x/agentos-settings; cp -a /usr/local/lib/agentos-x/agentos-settings /usr/local/lib/agentos-x/agentos-settings.bak-$(date +%Y%m%d%H%M%S); cp target/release/agentos-settings /usr/local/lib/agentos-x/agentos-settings'
 ```
+
+**严禁** `gnome-shell --replace` 类 shell 级实验（2026-08-04 教训：搞挂 X 会话逼用户手动重启）。热装只换用户态二进制。
+
+## 测试约定
+
+- 纯函数（解析/映射/格式化）必须 `#[test]` 钉死，回归 bug 先写测试再修
+- host 层纯解析（如 `parse_color_scheme`、`wallpaper_display_name`）与 UI 分离，UI 只调纯函数的结果
+- 提交门禁：`cargo test` + `cargo build --release` 双绿；你引入的 warning 清零

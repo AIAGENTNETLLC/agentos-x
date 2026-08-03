@@ -250,25 +250,26 @@ pub fn extract_gdbus_string(s: &str) -> Option<String> {
     }
     let q = bytes[i];
     i += 1;
-    let mut out = String::new();
+    // F-乱码：按字节收集后整体 UTF-8 解码。旧实现逐字节 `c as char` 推入，
+    // 多字节字符（发行说明/错误文案里的中文）会被炸成 U+00xx 双编码乱码。
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len().saturating_sub(i));
     while i < bytes.len() {
         let c = bytes[i];
         if c == b'\\' && i + 1 < bytes.len() {
-            out.push(bytes[i + 1] as char);
+            out.push(bytes[i + 1]);
             i += 2;
             continue;
         }
         if c == q {
             break;
         }
-        out.push(c as char);
+        out.push(c);
         i += 1;
     }
-    if out.starts_with('{') {
-        Some(out)
-    } else {
-        None
+    if !out.starts_with(b"{") {
+        return None;
     }
+    String::from_utf8(out).ok()
 }
 
 /// Pick first non-empty trimmed line from version stamp files content (pure).
@@ -375,6 +376,18 @@ mod tests {
         assert!(s.contains("1.3.23"));
         let v: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(v["version"], "1.3.23");
+    }
+
+    #[test]
+    fn extract_gdbus_preserves_utf8_chinese() {
+        // F-乱码回归：中文消息不得炸成双编码（旧实现逐字节 as char 的 bug）。
+        let raw = "('{\"phase\":\"idle\",\"last_error_message\":\"已是最新或更高版本（当前 1.3.31，远端 1.3.31）\"}',)";
+        let s = extract_gdbus_string(raw).expect("parse");
+        let v: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(
+            v["last_error_message"].as_str().unwrap(),
+            "已是最新或更高版本（当前 1.3.31，远端 1.3.31）"
+        );
     }
 
     #[test]

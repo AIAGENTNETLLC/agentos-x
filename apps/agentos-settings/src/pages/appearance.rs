@@ -7,7 +7,8 @@
 use eframe::egui::{self, CursorIcon, Sense, Stroke, Vec2};
 
 use crate::host::{
-    scheme_to_chrome_mode, set_color_scheme, ChromeMode as HostChromeMode, ColorScheme,
+    scheme_to_chrome_mode, set_color_scheme, set_wallpaper, wallpaper_display_name,
+    ChromeMode as HostChromeMode, ColorScheme,
 };
 use crate::i18n::t;
 use crate::theme::{self, ChromeMode, Tokens};
@@ -182,6 +183,58 @@ impl SettingsApp {
                     });
                     ui.add_space(8.0);
                     ui.label(theme::dim(t(L, "appearance_hint")));
+                });
+
+                // F2：壁纸选择（数据随 Appearance 轮询 10s 保活；点击即应用 + 回读校验）
+                ui.add_space(16.0);
+                ui_kit::section_card(ui, Some(t(L, "wallpaper_section")), |ui| {
+                    if st.wallpapers.is_empty() {
+                        ui.label(theme::muted(t(L, "wallpaper_none")));
+                    } else {
+                        let current = st.wallpaper.clone();
+                        for (idx, path) in st.wallpapers.iter().enumerate() {
+                            let name = wallpaper_display_name(path);
+                            let is_cur = !current.is_empty() && *path == current;
+                            let resp = ui_kit::list_row(
+                                ui,
+                                Some(ui_icons::Icon::Appearance),
+                                &name,
+                                None,
+                                |ui| {
+                                    if is_cur {
+                                        let (r, _) = ui.allocate_exact_size(
+                                            Vec2::splat(16.0),
+                                            Sense::hover(),
+                                        );
+                                        ui_icons::paint_at(
+                                            ui.painter(),
+                                            r,
+                                            ui_icons::Icon::Check,
+                                            theme::ACCENT,
+                                        );
+                                    }
+                                },
+                            );
+                            let resp = resp
+                                .interact(Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            if resp.clicked() && !is_cur {
+                                match set_wallpaper(path) {
+                                    Ok(()) => self.apply_msg(Ok(format!(
+                                        "{} · {}",
+                                        t(L, "wallpaper_set"),
+                                        name
+                                    ))),
+                                    Err(e) => self.apply_msg(Err(e.message)),
+                                }
+                            }
+                            if idx + 1 < st.wallpapers.len() {
+                                ui_kit::hairline(ui);
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.label(theme::dim(t(L, "wallpaper_hint")));
+                    }
                 });
             }
         }
