@@ -49,8 +49,10 @@ pub use gating_client::{
 };
 pub use dispatch_error::OfficeDispatchError;
 pub use license::{
-    compute_machine_anchor, decode_license, derive_office_data_key, encode_license, verify_license,
-    LicenseError, MonotonicTimeAnchor, OfficeLicenseClaims, OfficePublicKeySet, VerifiedLicense,
+    compute_machine_anchor, decode_license, derive_office_data_key,
+    derive_office_data_key_machine_anchor, encode_license, load_or_generate_office_key,
+    load_or_generate_office_key_at, verify_license, LicenseError, MonotonicTimeAnchor,
+    OfficeLicenseClaims, OfficePublicKeySet, OFFICE_KEY_PATH, VerifiedLicense,
 };
 pub use pg::{OfficePgBackend, OfficePgError, OFFICE_SCHEMA};
 pub use embedded_pg::{

@@ -84,6 +84,14 @@ pub struct OfficeCapability {
     pub description: String,
     /// 是否需要审批门（高风险动作·如财税开票·后续批次接安全门）。
     pub approval_required: bool,
+    /// 是否免费能力面（2026-08-04 · P1：数据导出免费化）。
+    ///
+    /// `true` = 此能力**不受 gating 门限制**，任何付费状态（含 Unactivated）都可调用。
+    /// 用于 office 数据导出类能力——数据是用户的，导出/备份永远免费可用，
+    /// agent 在未付费时也能帮用户把发票/合同/HR 等数据导出来。
+    ///
+    /// 默认 `false`（付费能力，随 gating 解锁）。
+    pub free_tier: bool,
 }
 
 impl OfficeCapability {
@@ -98,12 +106,21 @@ impl OfficeCapability {
             category,
             description: description.into(),
             approval_required: false,
+            free_tier: false,
         }
     }
 
     /// 标记为需要审批门（链式）。
     pub fn with_approval_required(mut self) -> Self {
         self.approval_required = true;
+        self
+    }
+
+    /// 标记为免费能力面（链式 · P1：数据导出免费化）。
+    ///
+    /// 标记后此能力不受 gating 门限制，未付费也能调用。
+    pub fn with_free_tier(mut self) -> Self {
+        self.free_tier = true;
         self
     }
 }
@@ -254,5 +271,32 @@ mod tests {
         assert_eq!(reg.by_category(OfficeCapabilityCategory::Hr).len(), 2);
         assert_eq!(reg.by_category(OfficeCapabilityCategory::Docs).len(), 1);
         assert_eq!(OfficeCapabilityCategory::Fapiao.as_str(), "fapiao");
+    }
+
+    #[test]
+    fn free_tier_flag_default_false_and_chain_setter() {
+        // 默认 free_tier=false（付费能力）
+        let cap = OfficeCapability::new(
+            "office.approval.submit",
+            OfficeCapabilityCategory::Approval,
+            "提交审批",
+        );
+        assert!(!cap.free_tier, "默认 free_tier 必须为 false");
+
+        // 链式标记为免费能力面（数据导出）
+        let export_cap = OfficeCapability::new(
+            "office.export.invoices",
+            OfficeCapabilityCategory::Finance,
+            "导出发票数据",
+        )
+        .with_free_tier();
+        assert!(
+            export_cap.free_tier,
+            "with_free_tier 后 free_tier 必须为 true"
+        );
+        assert!(
+            !export_cap.approval_required,
+            "free_tier 与 approval_required 独立"
+        );
     }
 }

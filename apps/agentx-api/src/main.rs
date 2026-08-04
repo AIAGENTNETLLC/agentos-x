@@ -705,6 +705,18 @@ async fn auth_office_unlock(
     State(state): State<AppState>,
     Json(body): Json<OfficeUnlockRequest>,
 ) -> impl IntoResponse {
+    // GAP-6（2026-08-04）：office-unlock 端点加固——须 Main 会话才能调。
+    // 防止访客或未登录态擅自写入 office_unlocked（虽绑 127.0.0.1，仍补鉴权门）。
+    if let Err((code, msg)) = require_main_session(&state.storage_path) {
+        return (
+            code,
+            Json(serde_json::json!({
+                "error": msg,
+                "hint": "office-unlock 仅主账号可调用（付费/绑定后由主路径写入）",
+            })),
+        )
+            .into_response();
+    }
     match set_office_unlocked(&state.storage_path, body.unlocked) {
         Ok(session) => {
             let view = SessionPublicView::from(&session);

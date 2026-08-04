@@ -55,8 +55,8 @@ use chrono::Utc;
 use office_suite_core::{
     content_router::{ContentRouter, capability_ids as content_ids},
     EosThinLayerGatingClient, GatingClient, GatingPgStore, InstanceContext,
-    OfficeCapabilityRegistry, OfficeDispatchError, OfficePgBackend, PlaceholderGatingClient,
-    OFFICE_SCHEMA,
+    OfficeCapability, OfficeCapabilityRegistry, OfficeDispatchError, OfficePgBackend,
+    PlaceholderGatingClient, OFFICE_SCHEMA,
 };
 
 mod content_sinks;
@@ -80,10 +80,14 @@ const SCHEMA_NAMES: &[&str] = &[
     office_bi::BI_SCHEMA,
 ];
 
-/// 进程级共享状态：能力总目录 + gating 客户端（许可证门）+ PG 后端 + 实例上下文（dispatch 用）。
+/// 进程级共享状态：能力总目录 + gating 决策 + PG 后端 + 实例上下文（dispatch 用）。
 #[derive(Clone)]
 struct AppState {
     registry: Arc<OfficeCapabilityRegistry>,
+    /// EOS 薄层 gating 客户端（启动期 offline license 落库用）。
+    /// GAP-1 后 dispatch 不再用 `gating.check_allowed`——改用 `gating_decision`（三选一权益源）。
+    /// 保留此字段供启动序列 + 未来在线 gating 刷新用。
+    #[allow(dead_code)]
     gating: Arc<dyn GatingClient>,
     /// 内置 PG 后端（dispatch 时构造各 store 用）。有 DB 时 Some，无 DB 时 None（dispatch 返错）。
     backend: Option<Arc<OfficePgBackend>>,
@@ -91,6 +95,10 @@ struct AppState {
     instance_ctx: Arc<InstanceContext>,
     /// A-19 内容自动各归各位路由器（含已注册的各去向 sink）。
     content_router: Arc<ContentRouter>,
+    /// GAP-1（2026-08-04）：启动期 gating 决策（三选一权益源）。
+    /// dispatch 门优先用此决策（主路径 office_unlocked=true → Active），
+    /// 不再仅依赖 EOS 薄层 gating.check_allowed（无 license 时该路径恒 Unactivated）。
+    gating_decision: Arc<OfficeGatingDecision>,
 }
 
 #[tokio::main]
@@ -133,6 +141,13 @@ async fn main() {
     let _mounted_vault: Option<office_suite_core::MountedVault>;
     let _embedded_pg_handle: Option<Arc<office_suite_core::EmbeddedPgHandle>>;
 
+    // GAP-1：启动期 gating 决策（三选一权益源）。AX_DATABASE_URL 兜底路径默认 Unactivated，
+    // 加密 PG 路径由 encrypted_pg_startup 返回（license/office_unlocked/none）。
+    let mut startup_gating_decision = OfficeGatingDecision {
+        state: OfficeGatingState::Unactivated,
+        source: "none",
+    };
+
     let (maybe_pool, maybe_backend) = if let Ok(url) = std::env::var("AX_DATABASE_URL") {
         // ── 兜底路径（开发/测试） ──────────────────────────────────────────────────
         tracing::info!(
@@ -140,6 +155,8 @@ async fn main() {
         );
         _mounted_vault = None;
         _embedded_pg_handle = None;
+        // 兜底路径仍评估 gating（可能本机有 license.dat 或 office_unlocked）
+        startup_gating_decision = evaluate_office_gating().await;
         match bootstrap(&url).await {
             Ok(backend) => {
                 tracing::info!("[office-suite-api] all office schemas ensured (external PG)");
@@ -154,9 +171,10 @@ async fn main() {
     } else {
         // ── 加密 PG 路径（生产） ────────────────────────────────────────────────────
         match encrypted_pg_startup().await {
-            Ok((backend, pool, vault, pg_handle)) => {
+            Ok((backend, pool, vault, pg_handle, gating_decision)) => {
                 _mounted_vault = Some(vault);
                 _embedded_pg_handle = Some(pg_handle);
+                startup_gating_decision = gating_decision;
                 (Some(pool), Some(Arc::new(backend)))
             }
             Err(reason) => {
@@ -279,6 +297,7 @@ async fn main() {
         backend: maybe_backend,
         instance_ctx,
         content_router,
+        gating_decision: Arc::new(startup_gating_decision),
     };
 
     let bind_addr = bind_addr_from_env();
@@ -291,62 +310,44 @@ async fn main() {
         .expect("serve office-suite-api");
 }
 
-/// 加密 PG 完整启动序列（生产路径·fail-closed）。
+/// 加密 PG 完整启动序列（生产路径·fail-closed · GAP-1 修复后主路径打通）。
 ///
 /// 返回 `(OfficePgBackend, PgPool, MountedVault, EmbeddedPgHandle)`。
 /// 任一步失败返回 Err(reason string)，调用方设 backend=None·503。
+///
+/// # GAP-1 修复（2026-08-04）：data-key 来源解耦
+///
+/// **data-key 永远从「机器锚 + /etc/agentx/office.key」派生**（
+/// `derive_office_data_key_machine_anchor`），**不绑 license**：
+/// - 主路径（树根权益 `office_unlocked=true`·无 license.dat）→ 能起库 ✅
+/// - 离线路径（有 license.dat）→ 同一把 data-key → 起同一库 ✅
+/// - license 到期/续费/重发 → 只影响 gating，不影响库的可解性 ✅
+///
+/// **库永远能起**（只要 office.key 可读），**license 只决定 gating**（Active/Unactivated）。
+/// 付费功能面随 gating 解锁，**数据导出功能面永远免费可用**（见 dispatch 门）。
+///
+/// 数据是用户的：到期只锁付费功能，不删数据、不锁库。
 async fn encrypted_pg_startup() -> Result<
     (
         OfficePgBackend,
         sqlx::PgPool,
         office_suite_core::MountedVault,
         Arc<office_suite_core::EmbeddedPgHandle>,
+        // GAP-1：返回 gating 决策供 dispatch 门使用
+        OfficeGatingDecision,
     ),
     String,
 > {
-    // ── 步骤 1：读 license.dat ──────────────────────────────────────────────────
-    let license_dat = Path::new("/etc/agentx/office/license.dat");
-    if !license_dat.exists() {
-        return Err("license.dat 不存在·office 锁住".to_string());
-    }
-    let license_str = std::fs::read_to_string(license_dat)
-        .map_err(|e| format!("读 license.dat 失败: {e}"))?;
-    let license_str = license_str.trim().to_string();
-
-    // ── 步骤 2：验签 ─────────────────────────────────────────────────────────────
-    let pubkeys_path = Path::new("/etc/agentx/office/license_pubkeys.json");
-    let pubkeys = office_suite_core::OfficePublicKeySet::load_from_json(pubkeys_path)
-        .map_err(|e| format!("pubkeys 加载失败: {e}"))?;
+    // ── 步骤 1：派生 data-key（机器锚 + office.key · 与 license 无关）──────────
     let anchor = office_suite_core::compute_machine_anchor()
         .map_err(|e| format!("compute_machine_anchor 失败: {e}"))?;
-    let time_anchor = office_suite_core::MonotonicTimeAnchor::new(
-        std::path::PathBuf::from("/etc/agentx/office/time.anchor"),
-    );
-    let floor = time_anchor.floor();
-    let now = Utc::now();
-    let verified = office_suite_core::activate_from_offline_license(
-        &license_str,
-        &pubkeys,
-        now,
-        floor,
-        &anchor,
-        office_suite_core::OFFLINE_LICENSE_GRACE_DAYS,
-    )
-    .map_err(|e| format!("license 验签失败: {e}"))?;
+    let office_key = office_suite_core::load_or_generate_office_key()
+        .map_err(|e| format!("load_or_generate_office_key 失败: {e}"))?;
+    let data_key =
+        office_suite_core::derive_office_data_key_machine_anchor(&anchor, &office_key);
+    tracing::info!("[office-suite-api] data-key 派生完成（机器锚+office.key · 主路径解耦）");
 
-    let license_id = &verified.license_id;
-    tracing::info!("[office-suite-api] license 验签通过: license_id={license_id}");
-
-    // ── 步骤 3：派生 data-key ────────────────────────────────────────────────────
-    let machine_secret = std::env::var("EOS_AUTH_KEY")
-        .map_err(|_| "EOS_AUTH_KEY 未设·fail-closed".to_string())?;
-    let data_key = office_suite_core::derive_office_data_key(
-        machine_secret.as_bytes(),
-        license_id,
-    );
-    tracing::info!("[office-suite-api] data-key 派生完成");
-
-    // ── 步骤 4：挂载 gocryptfs vault ────────────────────────────────────────────
+    // ── 步骤 2：挂载 gocryptfs vault ────────────────────────────────────────────
     let vault = office_suite_core::EncryptedVault::new(
         "/var/lib/agentx/office-enc",
         "/run/agentx/office-mount",
@@ -356,10 +357,7 @@ async fn encrypted_pg_startup() -> Result<
         .map_err(|e| format!("gocryptfs vault 挂载失败: {e}"))?;
     tracing::info!("[office-suite-api] gocryptfs vault 已挂载");
 
-    // TODO: license 轮换检测（检测 license 变更 → vault.rotate_password）后续批次实现。
-    // 当前 rotate_password 函数已在 EncryptedVault 实现，触发器留后续。
-
-    // ── 步骤 5：spawn embedded postgres ──────────────────────────────────────────
+    // ── 步骤 3：spawn embedded postgres ──────────────────────────────────────────
     // 默认 = 镜像烤入的嵌入式 PG runtime（build-iso ROOTFS_PG_DIR=/opt/agentx/runtime/pg·与 daemon 记忆 PG 共用同一套 PG binary）。
     let pg_bin_dir_str = std::env::var("AGENTX_PG_BIN_DIR")
         .unwrap_or_else(|_| "/opt/agentx/runtime/pg/bin".to_string());
@@ -378,7 +376,7 @@ async fn encrypted_pg_startup() -> Result<
 
     tracing::info!("[office-suite-api] embedded postgres 已就绪");
 
-    // ── 步骤 6：连接 OfficePgBackend + ensure_schema ─────────────────────────────
+    // ── 步骤 4：连接 OfficePgBackend + ensure_schema ─────────────────────────────
     let pool = office_suite_core::connect_embedded_pool(&pg_socket_dir, "agentx_office")
         .await
         .map_err(|e| format!("connect embedded pool 失败: {e}"))?;
@@ -390,7 +388,147 @@ async fn encrypted_pg_startup() -> Result<
     bootstrap_with_backend(&backend, &pool).await
         .map_err(|e| format!("bootstrap schema 失败: {e}"))?;
 
-    Ok((backend, pool, mounted, pg_handle))
+    // ── 步骤 5：评估 gating 决策（license 可选 · 不影响库已起）──────────────────
+    // GAP-1 核心：库已经起来了，license 只决定付费功能面 gating。
+    //   - 有 license.dat 且验签通过 → Active（付费功能开）
+    //   - 有 office_unlocked=true（树根权益·主路径）→ Active（付费功能开）
+    //   - 都没有 → Unactivated（付费功能锁，数据导出仍可用）
+    let gating_decision = evaluate_office_gating().await;
+    tracing::info!(
+        "[office-suite-api] gating 决策: {:?}（付费功能面={}，数据导出永远可用）",
+        gating_decision.state,
+        if gating_decision.state == OfficeGatingState::Active {
+            "开"
+        } else {
+            "锁"
+        }
+    );
+
+    Ok((backend, pool, mounted, pg_handle, gating_decision))
+}
+
+/// Office gating 状态（GAP-1：库永远起，gating 只管付费功能面）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfficeGatingState {
+    /// 付费功能面已解锁（有 license.dat 验签通过，或 office_unlocked=true 主路径）。
+    Active,
+    /// 付费功能面锁定（无 license 且 office_unlocked=false）。
+    /// 数据导出功能面仍可用（免费能力）。
+    Unactivated,
+}
+
+/// Office gating 决策（GAP-1：三选一权益源 + 来源标记）。
+#[derive(Debug, Clone)]
+struct OfficeGatingDecision {
+    state: OfficeGatingState,
+    /// 权益来源：license / office_unlocked / none。
+    source: &'static str,
+}
+
+/// 评估 office gating：三选一权益源（GAP-1 · GAP-4 收敛）。
+///
+/// 优先级：license.dat 验签 > office_unlocked 主路径 > none(Unactivated)。
+/// 任一 Active 即 Active；全无则 Unactivated。
+///
+/// **注意**：库已经由 `encrypted_pg_startup` 起好了，本函数只决定 gating，
+/// 不再起库也不删库——数据永远是用户的。
+async fn evaluate_office_gating() -> OfficeGatingDecision {
+    // ① license.dat 验签（离线权益凭证）
+    let license_dat = Path::new("/etc/agentx/office/license.dat");
+    if license_dat.exists() {
+        match try_verify_offline_license().await {
+            Ok(()) => {
+                return OfficeGatingDecision {
+                    state: OfficeGatingState::Active,
+                    source: "license",
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "[office-suite-api] license.dat 存在但验签失败: {e}（继续走主路径判定）"
+                );
+            }
+        }
+    }
+
+    // ② office_unlocked 主路径（树根权益·人 JWT 拉 facts 写落）
+    if probe_office_unlocked_main_path().await {
+        return OfficeGatingDecision {
+            state: OfficeGatingState::Active,
+            source: "office_unlocked",
+        };
+    }
+
+    // ③ 都没有 → Unactivated（数据导出仍可用，付费功能锁）
+    OfficeGatingDecision {
+        state: OfficeGatingState::Unactivated,
+        source: "none",
+    }
+}
+
+/// 尝试验签 license.dat（离线权益凭证）。
+///
+/// 成功返回 Ok(())，失败返回 Err(reason)。**不抛 503**——验签失败只是 gating 降级，
+/// 库已经起了，数据导出仍可用。
+async fn try_verify_offline_license() -> Result<(), String> {
+    let license_dat = Path::new("/etc/agentx/office/license.dat");
+    let license_str = std::fs::read_to_string(license_dat)
+        .map_err(|e| format!("读 license.dat 失败: {e}"))?
+        .trim()
+        .to_string();
+
+    let pubkeys_path = Path::new("/etc/agentx/office/license_pubkeys.json");
+    let pubkeys = office_suite_core::OfficePublicKeySet::load_from_json(pubkeys_path)
+        .map_err(|e| format!("pubkeys 加载失败: {e}"))?;
+    let anchor = office_suite_core::compute_machine_anchor()
+        .map_err(|e| format!("compute_machine_anchor 失败: {e}"))?;
+    let time_anchor = office_suite_core::MonotonicTimeAnchor::new(std::path::PathBuf::from(
+        "/etc/agentx/office/time.anchor",
+    ));
+    let floor = time_anchor.floor();
+    let now = Utc::now();
+    let verified = office_suite_core::activate_from_offline_license(
+        &license_str,
+        &pubkeys,
+        now,
+        floor,
+        &anchor,
+        office_suite_core::OFFLINE_LICENSE_GRACE_DAYS,
+    )
+    .map_err(|e| format!("license 验签失败: {e}"))?;
+
+    tracing::info!(
+        "[office-suite-api] license 验签通过: license_id={}",
+        verified.license_id
+    );
+    Ok(())
+}
+
+/// 探测 office_unlocked 主路径（树根权益）。
+///
+/// 读 human_session.json 的 office_unlocked 字段，或 office/unlocked.flag 存在。
+/// 这是 GAP-1 主路径：无 license 但用户已付费（树根 facts 开权）。
+async fn probe_office_unlocked_main_path() -> bool {
+    // 读 human_session.json（agentx-api 写落）
+    let home = std::env::var("AGENTX_HOME").unwrap_or_else(|_| "/opt/agentx".to_string());
+    let session_path = Path::new(&home).join("human_session.json");
+    if let Ok(content) = std::fs::read_to_string(&session_path) {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
+            if json
+                .get("office_unlocked")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+    }
+    // 运维兜底：office/unlocked.flag
+    let flag = Path::new(&home).join("office/unlocked.flag");
+    if flag.is_file() {
+        return true;
+    }
+    false
 }
 
 /// 默认绑 127.0.0.1:18090（本地·不对外）；可由 `OFFICE_SUITE_API_BIND_ADDR` 覆盖。
@@ -422,7 +560,43 @@ fn build_capability_registry(
     office_calendar::register_calendar_capabilities(&mut registry)?;
     office_docs::register_docs_capabilities(&mut registry)?;
     office_suite_core::content_router::register_content_router_capabilities(&mut registry)?;
+
+    // P1（2026-08-04）：数据导出能力面——免费可用，不受 gating 限制。
+    // 数据是用户的：未付费也能导出/备份，agent 可帮用户把数据带出来。
+    // 命名规约：`office.export.<domain>`，全部 `with_free_tier()`。
+    register_export_capabilities(&mut registry)?;
+
     Ok(registry)
+}
+
+/// 注册 office 数据导出能力域（P1 · 免费能力面）。
+///
+/// 这些能力**不受 gating 门限制**——未付费时也可调用。
+/// 语义：数据是用户的，导出/备份永远免费；付费功能面（审批/记账/开票等）随 gating 解锁。
+fn register_export_capabilities(
+    registry: &mut OfficeCapabilityRegistry,
+) -> Result<(), office_suite_core::OfficeCapabilityError> {
+    use office_suite_core::OfficeCapabilityCategory as C;
+    let caps = [
+        ("office.export.invoices", C::Fapiao, "导出全部发票数据（CSV/JSON）"),
+        ("office.export.contracts", C::Contract, "导出全部合同数据（CSV/JSON）"),
+        ("office.export.employees", C::Hr, "导出员工名册（CSV/JSON）"),
+        ("office.export.attendance", C::Hr, "导出考勤记录（CSV/JSON）"),
+        ("office.export.approvals", C::Approval, "导出审批流程历史（CSV/JSON）"),
+        ("office.export.finance", C::Finance, "导出记账凭证/流水（CSV/JSON）"),
+        ("office.export.tickets", C::CustomerService, "导出客服工单（CSV/JSON）"),
+        ("office.export.assets", C::Asset, "导出资产清单（CSV/JSON）"),
+        ("office.export.projects", C::Project, "导出项目/OKR 数据（CSV/JSON）"),
+        ("office.export.documents", C::Docs, "导出文档知识库（JSON·含正文）"),
+        ("office.export.calendar", C::Calendar, "导出日历会议（ICS/JSON）"),
+        ("office.export.all", C::Asset, "一键导出全部 office 数据（zip·多格式）"),
+    ];
+    for (id, cat, desc) in caps {
+        registry.register(
+            OfficeCapability::new(id, cat, desc).with_free_tier(),
+        )?;
+    }
+    Ok(())
 }
 
 /// 启动编排：用已有 database_url 连 PG → 各 store ensure_schema。
@@ -608,10 +782,13 @@ async fn list_capabilities(State(state): State<AppState>) -> impl IntoResponse {
     Json(serde_json::json!({ "capabilities": caps, "count": caps.len() }))
 }
 
-/// 人会话门：须 Main 且 office_unlocked（产品真源 2026-07-12）。
-/// 读 `$AGENTX_HOME/human_session.json`（默认 `/opt/agentx` 或 `$HOME/.agentx`）；
-/// 不依赖 product-agentx 以避免 office 壳反向重依赖。
-fn require_main_office_session() -> Result<(), String> {
+/// 人会话门：须 Main 身份（GAP-4 收敛 · 2026-08-04）。
+///
+/// **只判 Main 身份，不再判权益**——权益判定全交给 `gating_decision`（三选一权益源）。
+/// 读 `$AGENTX_HOME/human_session.json` 的 `role` 字段须为 `main`；访客 403。
+///
+/// 这避免了"会话门和 gating 门各判一遍权益、口径漂移"的问题（GAP-4）。
+fn require_main_session_only() -> Result<(), String> {
     let home = std::env::var("AGENTX_HOME")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| {
@@ -633,26 +810,26 @@ fn require_main_office_session() -> Result<(), String> {
     if role != "main" {
         return Err("office requires main session (guest cannot use office)".into());
     }
-    let unlocked = v
-        .get("office_unlocked")
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let flag = home.join("office/unlocked.flag").is_file();
-    let license = std::path::Path::new("/etc/agentx/office/license.dat").is_file();
-    if !(unlocked || flag || license) {
-        return Err("office_locked_purchase_required".into());
-    }
     Ok(())
 }
 
-/// 各域统一 dispatch 入口：会话门 → gating gate → approval_required → crate dispatch。
+/// 各域统一 dispatch 入口：会话门 → gating gate（免费豁免）→ approval_required → crate dispatch。
+///
+/// GAP-1 + P1 + GAP-4（2026-08-04）重排：
+/// 1. 会话门（`require_main_session_only`）：只判 Main 身份，访客 403。
+/// 2. 能力存在性 + 免费豁免判定：`free_tier=true` 的能力（如 `office.export.*`）
+///    **跳过 gating 门**，任何付费状态都可调用（数据是用户的）。
+/// 3. gating 门：付费能力（`free_tier=false`）须 `gating_decision.state == Active`，
+///    否则 402 `office_locked_purchase_required`。**不再调 `gating.check_allowed`**——
+///    启动期 `gating_decision` 已三选一（license/office_unlocked/none），
+///    主路径 `office_unlocked=true` 也能 Active（GAP-1 核心修复）。
 async fn dispatch(
     State(state): State<AppState>,
     AxumPath(capability_id): AxumPath<String>,
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
-    // ---- 0. 人会话门（主账号 + Office 开权）----
-    if let Err(reason) = require_main_office_session() {
+    // ---- 0. 人会话门（主账号身份 · GAP-4：只判 Main，不判权益）----
+    if let Err(reason) = require_main_session_only() {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({
@@ -664,23 +841,7 @@ async fn dispatch(
             .into_response();
     }
 
-    // ---- 1. 许可证门 ----
-    match state.gating.check_allowed().await {
-        Err(e) => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({
-                    "status": "license_denied",
-                    "reason": e.to_string(),
-                    "capability_id": capability_id,
-                })),
-            )
-                .into_response();
-        }
-        Ok(_license_state) => {}
-    }
-
-    // ---- 2. 能力存在性 ----
+    // ---- 1. 能力存在性（先查能力，再用 free_tier 判豁免）----
     let cap = match state.registry.get(&capability_id) {
         Some(c) => c.clone(),
         None => {
@@ -694,6 +855,25 @@ async fn dispatch(
                 .into_response();
         }
     };
+
+    // ---- 2. gating 门（P1：free_tier 能力豁免；P0：用 gating_decision 而非 check_allowed）----
+    if !cap.free_tier {
+        // 付费能力面：须 gating Active
+        if state.gating_decision.state != OfficeGatingState::Active {
+            return (
+                StatusCode::PAYMENT_REQUIRED,
+                Json(serde_json::json!({
+                    "status": "office_locked_purchase_required",
+                    "reason": "office 付费功能面未解锁（无有效 license 且 office_unlocked=false）。\
+                              数据导出能力（office.export.*）仍可免费使用。",
+                    "capability_id": capability_id,
+                    "gating_source": state.gating_decision.source,
+                })),
+            )
+                .into_response();
+        }
+    }
+    // free_tier 能力（office.export.*）→ 跳过 gating，直接放行
 
     // ---- 3. 解析 request body 为 JSON args ----
     let args: serde_json::Value = if body.is_empty() {
@@ -929,6 +1109,18 @@ mod tests {
     static SESSION_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn test_state(gating: Arc<dyn GatingClient>) -> AppState {
+        // GAP-1（2026-08-04）：默认 gating_decision = Unactivated（与 unactivated gating client 对齐）。
+        // 需要 Active 的测试用 test_state_with_gating_decision。
+        test_state_with_gating_decision(gating, OfficeGatingDecision {
+            state: OfficeGatingState::Unactivated,
+            source: "test",
+        })
+    }
+
+    fn test_state_with_gating_decision(
+        gating: Arc<dyn GatingClient>,
+        decision: OfficeGatingDecision,
+    ) -> AppState {
         let ctx = InstanceContext::new("test-org", "test-instance").unwrap();
         AppState {
             registry: Arc::new(build_capability_registry().unwrap()),
@@ -936,6 +1128,7 @@ mod tests {
             backend: None, // 单测无 DB
             instance_ctx: Arc::new(ctx),
             content_router: Arc::new(ContentRouter::new()),
+            gating_decision: Arc::new(decision),
         }
     }
 
@@ -1008,6 +1201,10 @@ mod tests {
         let mut router = OfficeCapabilityRegistry::new();
         office_suite_core::content_router::register_content_router_capabilities(&mut router).unwrap();
 
+        // P1（2026-08-04）：数据导出能力域（免费能力面·build_capability_registry 末尾注册）
+        let mut export_reg = OfficeCapabilityRegistry::new();
+        register_export_capabilities(&mut export_reg).unwrap();
+
         let sum = f.len()
             + fin.len()
             + a.len()
@@ -1024,9 +1221,15 @@ mod tests {
             + l.len()
             + cal.len()
             + docs.len()
-            + router.len();
-        assert_eq!(total, sum, "能力总目录数应等于各 crate 注册数之和");
+            + router.len()
+            + export_reg.len();
+        assert_eq!(total, sum, "能力总目录数应等于各 crate 注册数之和（含导出能力域）");
         assert!(total > 0, "能力总目录不应为空");
+        // P1：导出能力域非空且全部 free_tier=true
+        assert!(!export_reg.is_empty(), "导出能力域应非空");
+        for c in export_reg.list() {
+            assert!(c.free_tier, "导出能力 {} 必须 free_tier=true", c.id);
+        }
     }
 
     #[test]
@@ -1075,9 +1278,12 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    /// gating 前置门：未激活 → dispatch 拒（403 license_denied）。
+    /// gating 前置门：Main 会话但 gating Unactivated → 402 office_locked_purchase_required（GAP-1 后口径）。
     #[tokio::test]
     async fn dispatch_denied_when_unactivated() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        install_main_unlocked_session();
+        // Main session 已装，但 gating_decision = Unactivated（test_state 默认）
         let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
         let resp = app
             .oneshot(
@@ -1090,7 +1296,48 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "未激活时业务调用应被许可证门拒绝");
+        // GAP-1（2026-08-04）：付费功能面锁 → 402 PAYMENT_REQUIRED（不再是 403 license_denied）。
+        // 数据导出能力（office.export.*）仍可用——另见 dispatch_export_allowed_when_unactivated。
+        assert_eq!(
+            resp.status(),
+            StatusCode::PAYMENT_REQUIRED,
+            "Main + gating Unactivated → 付费能力应返回 402 office_locked_purchase_required"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["status"], "office_locked_purchase_required");
+    }
+
+    /// P1（2026-08-04）：数据导出能力免费可用——gating Unactivated 时 office.export.* 仍放行（到 backend None → 503，不是 402）。
+    #[tokio::test]
+    async fn dispatch_export_allowed_when_unactivated() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        install_main_unlocked_session();
+        // gating Unactivated，但导出能力应跳过 gating 门
+        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/office/dispatch/office.export.invoices")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // 导出能力豁免 gating → 不返回 402；因 test_state backend=None → 503 no_database
+        // （说明它过了 gating 门，走到了 backend 门）
+        assert_ne!(
+            resp.status(),
+            StatusCode::PAYMENT_REQUIRED,
+            "导出能力（office.export.*）不应被 gating 门拦（P1 免费豁免）"
+        );
+        assert_eq!(
+            resp.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "导出能力过 gating 门后到 backend None → 503（证明 gating 已豁免）"
+        );
     }
 
     /// gating 通过 + 已知能力 + 无 DB → 503 no_database。
@@ -1098,9 +1345,10 @@ mod tests {
     async fn dispatch_no_db_returns_503_when_licensed() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
         install_main_unlocked_session();
-        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::with_snapshot(
-            active_snapshot(),
-        ))));
+        let app = office_router(test_state_with_gating_decision(
+            Arc::new(PlaceholderGatingClient::with_snapshot(active_snapshot())),
+            OfficeGatingDecision { state: OfficeGatingState::Active, source: "test" },
+        ));
         let some_id = "office.approval.submit";
         let resp = app
             .oneshot(
@@ -1121,9 +1369,10 @@ mod tests {
     async fn dispatch_unknown_capability_404_when_licensed() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
         install_main_unlocked_session();
-        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::with_snapshot(
-            active_snapshot(),
-        ))));
+        let app = office_router(test_state_with_gating_decision(
+            Arc::new(PlaceholderGatingClient::with_snapshot(active_snapshot())),
+            OfficeGatingDecision { state: OfficeGatingState::Active, source: "test" },
+        ));
         let resp = app
             .oneshot(
                 Request::builder()
@@ -1153,9 +1402,10 @@ mod tests {
             r#"{"role":"guest","office_unlocked":false,"updated_at":"2026-07-12T00:00:00Z"}"#,
         );
         std::env::set_var("AGENTX_HOME", &home);
-        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::with_snapshot(
-            active_snapshot(),
-        ))));
+        let app = office_router(test_state_with_gating_decision(
+            Arc::new(PlaceholderGatingClient::with_snapshot(active_snapshot())),
+            OfficeGatingDecision { state: OfficeGatingState::Active, source: "test" },
+        ));
         let resp = app
             .oneshot(
                 Request::builder()
@@ -1173,7 +1423,8 @@ mod tests {
         assert_eq!(v["status"], "session_denied");
     }
 
-    /// Main + office_unlocked=false 且无 flag/license → session_denied（可见锁态业务拒）。
+    /// GAP-4（2026-08-04）：Main + office_unlocked=false → session 门只判 Main（放行），
+    /// 权益交 gating_decision。此测试用 Unactivated decision → 付费能力应返回 402。
     #[tokio::test]
     async fn dispatch_denied_when_main_office_locked() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
@@ -1183,18 +1434,16 @@ mod tests {
             .as_nanos();
         let home = std::env::temp_dir().join(format!("office-api-main-locked-{n}"));
         let _ = std::fs::create_dir_all(&home);
-        // 无 office/unlocked.flag；不写 /etc license（测试机若有 license.dat 则跳过断言细节）
+        // 无 office/unlocked.flag；Main 身份但 office_unlocked=false
         let _ = std::fs::write(
             home.join("human_session.json"),
             r#"{"role":"main","office_unlocked":false,"principal_id":"human:locked","updated_at":"2026-07-12T00:00:00Z"}"#,
         );
         std::env::set_var("AGENTX_HOME", &home);
-        // 确保 home 下无 unlocked flag
         let _ = std::fs::remove_file(home.join("office/unlocked.flag"));
 
-        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::with_snapshot(
-            active_snapshot(),
-        ))));
+        // P4：session 门只判 Main（放行）；gating_decision = Unactivated → 付费能力 402
+        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
         let resp = app
             .oneshot(
                 Request::builder()
@@ -1206,20 +1455,14 @@ mod tests {
             )
             .await
             .unwrap();
-        // 若系统存在全局 license.dat 则可能放行到后续门；无 license 时必须 403 session_denied
-        if !std::path::Path::new("/etc/agentx/office/license.dat").is_file() {
-            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-            let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
-            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(v["status"], "session_denied");
-            let reason = v["reason"].as_str().unwrap_or("");
-            assert!(
-                reason.contains("office_locked") || reason.contains("purchase"),
-                "reason={reason}"
-            );
-        } else {
-            // 有全局 license 时会话门放行；仍须非 200（无 DB 等）— 至少不是无门禁
-            assert_ne!(resp.status(), StatusCode::OK);
-        }
+        // GAP-1/4：Main 过 session 门；gating Unactivated → 402 office_locked_purchase_required
+        assert_eq!(
+            resp.status(),
+            StatusCode::PAYMENT_REQUIRED,
+            "Main + gating Unactivated → 402（P4 后 session 门只判 Main，权益交 gating）"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["status"], "office_locked_purchase_required");
     }
 }

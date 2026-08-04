@@ -424,12 +424,21 @@ pub fn tree_root_base() -> Option<String> {
 }
 
 fn entitlement_bearer(session: &HumanSession) -> Option<String> {
-    std::env::var("AGENTX_ROOT_FACTS_TOKEN")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| session.operator_session_token.clone())
+    // GAP-2（2026-08-04）：人 operator JWT 优先，服务票（AGENTX_ROOT_FACTS_TOKEN）仅运维兜底。
+    // 设计铁律 §0.1：本机只用**人 operator JWT** 查 facts；禁止烤入/持有服务票。
+    // 旧实现把服务票 env 放最高优先级——客户盘若误留 env，人 JWT 自查路径被旁路。
+    // 现反序：人 JWT → access_token → 服务票（运维兜底·不烤 ISO）。
+    session
+        .operator_session_token
+        .clone()
+        .filter(|s| !s.is_empty())
         .or_else(|| session.access_token.clone())
         .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("AGENTX_ROOT_FACTS_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
 }
 
 /// 从树根商业事实 JSON 判定是否已购 Office/AgentOS X 类权益。
@@ -481,10 +490,12 @@ pub fn office_entitled_from_json(v: &serde_json::Value) -> bool {
                 .or_else(|| e.get("planId"))
                 .and_then(|x| x.as_str())
                 .unwrap_or("");
+            // GAP-3（2026-08-04）：移除 `|| product == "website"`。
+            // 设计铁律 §0.3：`website`/`im`/`agentx`/`agentnet_team` 行**不单独**开 Office。
+            // 旧实现把 website 计入 product_hit → website+team plan 会误开 Office（违反 §0.3）。
             let product_hit = product.contains("agentos")
                 || product == "office"
-                || product.contains("office")
-                || product == "website";
+                || product.contains("office");
             let status_hit = st == "active" || st == "paid_active";
             let plan_hit = plan_id != "personal_free" && !plan_id.is_empty();
             if product_hit && status_hit && (plan_hit || st == "paid_active") {
@@ -913,6 +924,9 @@ pub fn product_id_allowed(session: &HumanSession, product_id: &str) -> bool {
 }
 
 /// 能力是否可执行（可见 ≠ 可执行：Office 锁态可见但不可执行）。
+///
+/// **GAP-1/P1 例外（2026-08-04）**：`office.export.*` 数据导出能力**免费可用**——
+/// 数据是用户的，未付费也能导出/备份。故 office 锁态下导出能力仍 `usable=true`。
 pub fn product_id_usable(session: &HumanSession, product_id: &str) -> bool {
     let id = product_id.to_ascii_lowercase();
     let is_im = id == "im" || id.starts_with("im.") || id.contains("agentnet-im");
@@ -926,6 +940,13 @@ pub fn product_id_usable(session: &HumanSession, product_id: &str) -> bool {
         return v.im_usable;
     }
     if is_office {
+        // P1：数据导出能力面免费可用（office.export.* + office.export.all）
+        // 数据是用户的：未付费时 agent 仍可帮用户导出/备份。
+        if id.starts_with("office.export.") || id == "office.export" {
+            // 导出能力仍须 Main 身份（访客不可用，数据是主账号的）——
+            // product_id_allowed 已挡访客；此处只放行 gating。
+            return v.office_visible; // Main 可见即可导出（gating 豁免）
+        }
         return v.office_usable;
     }
     true
@@ -1220,6 +1241,78 @@ mod tests {
                 "plan_id": "personal_free"
             }]
         })));
+        // GAP-3 回归（2026-08-04）：website + team plan 也不开 Office。
+        // 设计铁律 §0.3：website/im/agentx/agentnet_team 行不单独开 Office。
+        // 旧实现因 `|| product == "website"` 会误开，此处锁定修复。
+        assert!(!office_entitled_from_json(&serde_json::json!({
+            "entitlements": [{
+                "product": "website",
+                "status": "active",
+                "plan_id": "team_monthly"
+            }]
+        })));
+        // 同理：im / agentx / agentnet_team 产品行也不单独开 Office
+        assert!(!office_entitled_from_json(&serde_json::json!({
+            "entitlements": [{
+                "product": "im",
+                "status": "paid_active",
+                "plan_id": "pro_monthly"
+            }]
+        })));
+        assert!(!office_entitled_from_json(&serde_json::json!({
+            "entitlements": [{
+                "product": "agentx",
+                "status": "paid_active",
+                "plan_id": "pro_monthly"
+            }]
+        })));
+        // 正向对照：agentos_x 产品行 → 开权
+        assert!(office_entitled_from_json(&serde_json::json!({
+            "entitlements": [{
+                "product": "agentos_x",
+                "status": "paid_active",
+                "plan_id": "agentos_pro_monthly"
+            }]
+        })));
+    }
+
+    /// GAP-2 回归（2026-08-04）：人 operator JWT 优先于服务票。
+    /// 设计铁律 §0.1：本机只用人 JWT 查 facts；服务票仅运维兜底。
+    #[test]
+    fn entitlement_bearer_prefers_human_jwt_over_service_token() {
+        let _g = env_lock();
+        std::env::set_var("AGENTX_ROOT_FACTS_TOKEN", "service-ticket-tok");
+
+        // 有人 JWT → 必须返回人 JWT（即使服务票 env 已设）
+        let mut s = HumanSession::guest();
+        s.operator_session_token = Some("human-op-jwt".into());
+        assert_eq!(
+            entitlement_bearer(&s).as_deref(),
+            Some("human-op-jwt"),
+            "人 operator JWT 必须优先于服务票 env"
+        );
+
+        // 无 operator_session_token 但有 access_token → 用 access_token
+        s.operator_session_token = None;
+        s.access_token = Some("human-access-tok".into());
+        assert_eq!(
+            entitlement_bearer(&s).as_deref(),
+            Some("human-access-tok"),
+            "access_token 应优先于服务票 env"
+        );
+
+        // 两者都无 → 才回落服务票 env
+        s.operator_session_token = None;
+        s.access_token = None;
+        assert_eq!(
+            entitlement_bearer(&s).as_deref(),
+            Some("service-ticket-tok"),
+            "无人 JWT 时才回落服务票 env（运维兜底）"
+        );
+
+        // 全无 → None
+        std::env::remove_var("AGENTX_ROOT_FACTS_TOKEN");
+        assert!(entitlement_bearer(&s).is_none(), "全无 bearer 时返回 None");
     }
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {

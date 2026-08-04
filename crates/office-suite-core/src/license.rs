@@ -177,6 +177,133 @@ pub fn derive_office_data_key(machine_secret: &[u8], license_id: &str) -> [u8; 3
     out
 }
 
+/// 主路径 data-key 派生（2026-08-04 · GAP-1 修复）：
+/// **不绑 license**，从「机器锚 + 装机随机密钥」派生，让无 license 的付费主路径也能起加密库。
+///
+/// 算法：`HMAC-SHA256(key=office_key, msg="anlt/v1/office/data-key/anchor|" + machine_anchor)`。
+///
+/// 语义：
+/// - `machine_anchor` = `compute_machine_anchor()`（/etc/machine-id 的 sha256）——换机即变。
+/// - `office_key` = `/etc/agentx/office.key`（装机时一次性生成的 32 字节随机密钥·0600）——
+///   重装系统即丢，旧 vault 无法解密（数据本属用户，应通过 office 导出功能定期备份）。
+/// - 不绑 license_id → 主路径（树根权益 office_unlocked）与离线路径（license.dat）用同一把 key，
+///   到期/续费/重发 license 不影响库的可解性，只影响 gating。
+///
+/// 与 [`derive_office_data_key`] 的关系：后者绑 license（旧路径·保留兼容）；
+/// 本函数绑机器锚+office.key（主路径·GAP-1 解耦）。
+pub fn derive_office_data_key_machine_anchor(
+    machine_anchor: &str,
+    office_key: &[u8; 32],
+) -> [u8; 32] {
+    let msg = format!("anlt/v1/office/data-key/anchor|{machine_anchor}");
+    let mut mac = Hmac::<Sha256>::new_from_slice(office_key)
+        .expect("HMAC-SHA256 接受任意长度密钥");
+    mac.update(msg.as_bytes());
+    let result = mac.finalize().into_bytes();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&result);
+    out
+}
+
+/// `/etc/agentx/office.key` 默认路径（装机随机密钥·0600·32 字节）。
+pub const OFFICE_KEY_PATH: &str = "/etc/agentx/office.key";
+
+/// 加载或生成 `/etc/agentx/office.key`（装机随机密钥）。
+///
+/// - 存在且 32 字节 → 读取返回。
+/// - 不存在或长度不符 → 生成 32 字节随机密钥写入（0600）并返回。
+///
+/// 用于主路径 data-key 派生（[`derive_office_data_key_machine_anchor`]）。
+/// 装机时生成一次，之后稳定；重装系统丢失 = 旧 vault 不可解（数据本属用户，靠导出备份）。
+pub fn load_or_generate_office_key() -> std::io::Result<[u8; 32]> {
+    load_or_generate_office_key_at(std::path::Path::new(OFFICE_KEY_PATH))
+}
+
+/// 同 [`load_or_generate_office_key`]，可指定路径（测试用）。
+pub fn load_or_generate_office_key_at(path: &std::path::Path) -> std::io::Result<[u8; 32]> {
+    use std::io::Read;
+    if path.is_file() {
+        let mut f = std::fs::File::open(path)?;
+        let mut buf = [0u8; 32];
+        match f.read_exact(&mut buf) {
+            Ok(()) => return Ok(buf),
+            Err(_) => { /* 长度不符·落到生成分支 */ }
+        }
+    }
+    // 生成
+    let mut key = [0u8; 32];
+    // 用 getrandom（office-suite-core 已依赖 rand_core/getrandom 链·license 验签里用过）
+    // 退回 std + 时间熵兜底（极少数无 getrandom 环境）。
+    if fill_random(&mut key).is_err() {
+        // 兜底：时间 + 进程熵（不密码学强，但仅用于无 getrandom 的极端环境）
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let seed = now.as_nanos() as u64 ^ (std::process::id() as u64).wrapping_mul(0x9E3779B97F4A7C15);
+        for (i, b) in key.iter_mut().enumerate() {
+            let v = seed.wrapping_mul(0x100000001B3).wrapping_add(i as u64);
+            *b = (v >> ((i % 8) * 8)) as u8;
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    use std::io::Write;
+    f.write_all(&key)?;
+    f.sync_all()?;
+    Ok(key)
+}
+
+fn fill_random(out: &mut [u8; 32]) -> Result<(), ()> {
+    // 优先 getrandom（Linux /etc/agentx/office.key 生成路径）。
+    // office-suite-core 不直接依赖 rand/getrandom crate（避免引新依赖），
+    // 用 Linux getrandom syscall 直调；macOS/其他平台返回 Err → 调用方兜底。
+    fill_random_getrandom(out)
+}
+
+fn fill_random_getrandom(out: &mut [u8; 32]) -> Result<(), ()> {
+    // 直接调 getrandom syscall（Linux）。macOS/其他平台返回 Err → 调用方兜底。
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let mut p = out.as_mut_ptr() as *mut std::ffi::c_void;
+        let mut remaining = out.len();
+        while remaining > 0 {
+            let r = libc_getrandom(p, remaining, 0);
+            if r < 0 {
+                return Err(());
+            }
+            let r = r as usize;
+            if r == 0 {
+                return Err(());
+            }
+            p = (p as *mut u8).add(r) as *mut std::ffi::c_void;
+            remaining -= r;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = out;
+        Err(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    #[link_name = "getrandom"]
+    fn libc_getrandom(buf: *mut std::ffi::c_void, buflen: usize, flags: u32) -> isize;
+}
+
 // ─── 编码 / 解码 ─────────────────────────────────────────────────────────────
 
 /// 将 claims + 64 字节签名编码为带连字符分组的 base32 license 串。
@@ -699,6 +826,67 @@ mod tests {
         let k1 = derive_office_data_key(b"machine-1-secret", lid);
         let k2 = derive_office_data_key(b"machine-2-secret", lid);
         assert_ne!(k1, k2, "不同 machine_secret 必须产生不同 key");
+    }
+
+    // ─── 11b. derive_office_data_key_machine_anchor（主路径·GAP-1） ──────
+
+    #[test]
+    fn data_key_machine_anchor_deterministic() {
+        let key = [7u8; 32];
+        let k1 = derive_office_data_key_machine_anchor("anchor-aaa", &key);
+        let k2 = derive_office_data_key_machine_anchor("anchor-aaa", &key);
+        assert_eq!(k1, k2, "同 anchor + 同 office_key 必须产生相同 data-key");
+    }
+
+    #[test]
+    fn data_key_machine_anchor_separated_by_anchor() {
+        let key = [7u8; 32];
+        let k1 = derive_office_data_key_machine_anchor("anchor-aaa", &key);
+        let k2 = derive_office_data_key_machine_anchor("anchor-bbb", &key);
+        assert_ne!(k1, k2, "不同机器锚必须产生不同 data-key（换机锁库）");
+    }
+
+    #[test]
+    fn data_key_machine_anchor_separated_by_office_key() {
+        let anchor = "anchor-same";
+        let k1 = derive_office_data_key_machine_anchor(anchor, &[1u8; 32]);
+        let k2 = derive_office_data_key_machine_anchor(anchor, &[2u8; 32]);
+        assert_ne!(k1, k2, "不同 office_key 必须产生不同 data-key（重装锁库）");
+    }
+
+    #[test]
+    fn data_key_machine_anchor_independent_of_old_license_derive() {
+        // 主路径 data-key 不应与绑 license 的旧派生碰撞（domain separation 不同）。
+        let key = [7u8; 32];
+        let anchor = "anchor-aaa";
+        let main_key = derive_office_data_key_machine_anchor(anchor, &key);
+        let old_key = derive_office_data_key(&key, "lic-anything");
+        assert_ne!(
+            main_key, old_key,
+            "主路径与旧 license 派生必须 domain-separated（不碰撞）"
+        );
+    }
+
+    // ─── 11c. load_or_generate_office_key_at（装机随机密钥） ─────────────
+
+    #[test]
+    fn load_or_generate_office_key_creates_then_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("office.key");
+        let k1 = load_or_generate_office_key_at(&path).expect("首次生成应成功");
+        assert_eq!(k1.len(), 32, "office_key 必须 32 字节");
+        assert!(path.is_file(), "office.key 应已写入");
+        let k2 = load_or_generate_office_key_at(&path).expect("二次加载应成功");
+        assert_eq!(k1, k2, "已存在的 office_key 必须稳定不重新生成");
+    }
+
+    #[test]
+    fn load_or_generate_office_key_regen_on_bad_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("office.key");
+        std::fs::write(&path, b"too-short").unwrap();
+        let k = load_or_generate_office_key_at(&path).expect("长度不符应重新生成");
+        assert_eq!(k.len(), 32, "重新生成后必须 32 字节");
     }
 
     // ─── 12. compute_machine_anchor / anchor_from_id ──────────────────────

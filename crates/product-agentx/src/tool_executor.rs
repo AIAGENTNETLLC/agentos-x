@@ -7467,20 +7467,28 @@ impl SystemAgentXToolExecutor {
                         error: None,
                     }
                 } else {
-                    // 非 200（含 license_denied / unknown_capability / requires_human_approval /
-                    // bad_request / no_database）：结构化错误·不 panic·把办公端的 status 字段透出供 agent 重试。
+                    // 非 200（含 office_locked_purchase_required / license_denied /
+                    // unknown_capability / requires_human_approval / bad_request / no_database）：
+                    // 结构化错误·不 panic·把办公端的 status 字段透出供 agent 重试。
                     let office_status = value
                         .get("status")
                         .and_then(|v| v.as_str())
                         .unwrap_or("error")
                         .to_string();
-                    // no_database 语义提示（2026-08-04 宇机实证）：无 license 或办公库未初始化时
-                    // 办公端 503。不给提示时 LLM 只会复述「缺数据库链接」误导用户；
-                    // 真实口径 = Office 未激活/未初始化，引导激活。
-                    let hint = if office_status == "no_database" {
-                        "；语义提示：办公套件后端未就绪——本机 Office 未激活（无 license）或办公数据库未初始化。\
-                         请向用户明确说明：Office 办公套件当前不可用是因为未激活或未完成初始化，\
-                         需先购买/激活 Office 后使用；不要只说「缺数据库链接」。"
+                    // GAP-1 后（2026-08-04）口径重定：
+                    // - office_locked_purchase_required (402)：付费功能面锁，但数据导出免费可用。
+                    //   引导用户：要么去网站付费解锁，要么改用 office.export.* 导出数据。
+                    // - no_database：真正的数据库故障（office.key 丢/gocryptfs 起不来/PG spawn 失败）。
+                    //   GAP-1 后这不再是"未激活"——未激活也能起库了。这是真故障，报运维。
+                    let hint = if office_status == "office_locked_purchase_required" {
+                        "；语义提示：这是 Office 付费功能面锁定（非故障）。\
+                         用户未购买/未续费 Office 套餐。引导用户两选一：\
+                         ①去网站购买/续费 Office 套餐解锁全部功能；\
+                         ②若只需取出数据，改用 office.export.* 导出能力（免费，任何付费状态可用）。"
+                    } else if office_status == "no_database" {
+                        "；语义提示：Office 数据库后端故障（GAP-1 修复后未激活也能起库，\
+                         此错误表示真正的故障：office.key 丢失/gocryptfs 挂载失败/PG spawn 失败）。\
+                         请向用户说明 Office 后端故障需运维介入，不要说「未激活」或「缺数据库链接」。"
                     } else {
                         ""
                     };
