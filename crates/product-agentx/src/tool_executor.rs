@@ -7475,16 +7475,14 @@ impl SystemAgentXToolExecutor {
                         .and_then(|v| v.as_str())
                         .unwrap_or("error")
                         .to_string();
-                    // GAP-1 后（2026-08-04）口径重定：
-                    // - office_locked_purchase_required (402)：付费功能面锁，但数据导出免费可用。
-                    //   引导用户：要么去网站付费解锁，要么改用 office.export.* 导出数据。
+                    // L0 全开（2026-08-04）后口径：
+                    // - office_locked_purchase_required (402)：**L0 全开后 dispatch 不再返回此状态**
+                    //   （gating 门已移除，所有能力放行）。保留此分支作防御性兜底。
                     // - no_database：真正的数据库故障（office.key 丢/gocryptfs 起不来/PG spawn 失败）。
                     //   GAP-1 后这不再是"未激活"——未激活也能起库了。这是真故障，报运维。
                     let hint = if office_status == "office_locked_purchase_required" {
-                        "；语义提示：这是 Office 付费功能面锁定（非故障）。\
-                         用户未购买/未续费 Office 套餐。引导用户两选一：\
-                         ①去网站购买/续费 Office 套餐解锁全部功能；\
-                         ②若只需取出数据，改用 office.export.* 导出能力（免费，任何付费状态可用）。"
+                        "；语义提示：Office 付费功能面锁定（L0 全开后正常不应出现此状态）。\
+                         若出现，可能是未来 L1 分档恢复后的锁态——引导用户去网站购买/续费 Office 套餐。"
                     } else if office_status == "no_database" {
                         "；语义提示：Office 数据库后端故障（GAP-1 修复后未激活也能起库，\
                          此错误表示真正的故障：office.key 丢失/gocryptfs 挂载失败/PG spawn 失败）。\

@@ -122,15 +122,8 @@ fn check_consistent(session: &HumanSession, office: &OfficeLockStatus) -> (bool,
             if session.office_unlocked != office.unlocked {
                 return (false, Some("office_unlocked_mismatch".into()));
             }
-            if office.unlocked != office.usable {
-                return (false, Some("office_usable_must_match_unlocked".into()));
-            }
-            if !office.unlocked && office.lock_reason.is_none() {
-                return (false, Some("locked_office_needs_lock_reason".into()));
-            }
-            if office.unlocked && office.lock_reason.is_some() {
-                return (false, Some("unlocked_office_must_clear_lock_reason".into()));
-            }
+            // L0 全开（2026-08-04）：office_usable 恒 true、lock_reason 恒 None（与 office_unlocked flag 无关）。
+            // flag 仅作可观测性——不再要求 usable/unlocked 一致或 lock_reason 配对。
             (true, None)
         }
     }
@@ -175,7 +168,8 @@ mod tests {
     }
 
     #[test]
-    fn main_locked_office_consistent() {
+    fn main_office_consistent_l0_full_unlock() {
+        // L0 全开（2026-08-04）：office_unlocked=false 时 office 也可用（usable=true）、无锁态。
         let dir = tempdir().unwrap();
         let mut s = HumanSession::guest();
         s.role = SessionRole::Main;
@@ -186,11 +180,8 @@ mod tests {
         let st = main_chain_status(dir.path()).unwrap();
         assert!(st.consistent, "{:?}", st.inconsistency);
         assert!(st.office.visible);
-        assert!(!st.office.usable);
-        assert_eq!(
-            st.office.lock_reason.as_deref(),
-            Some("office_locked_purchase_required")
-        );
+        assert!(st.office.usable, "L0 全开：office_unlocked=false 也可用");
+        assert!(st.office.lock_reason.is_none(), "L0 全开：无锁态原因");
     }
 
     #[test]

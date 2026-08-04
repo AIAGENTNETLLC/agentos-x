@@ -561,18 +561,17 @@ fn build_capability_registry(
     office_docs::register_docs_capabilities(&mut registry)?;
     office_suite_core::content_router::register_content_router_capabilities(&mut registry)?;
 
-    // P1（2026-08-04）：数据导出能力面——免费可用，不受 gating 限制。
-    // 数据是用户的：未付费也能导出/备份，agent 可帮用户把数据带出来。
-    // 命名规约：`office.export.<domain>`，全部 `with_free_tier()`。
+    // 数据导出能力域（L0 全开后全部能力均放行，free_tier 仅作元数据标记）。
+    // 命名规约：`office.export.<domain>`，全部 `with_free_tier()`（保留标记供未来 L1 分档复用）。
     register_export_capabilities(&mut registry)?;
 
     Ok(registry)
 }
 
-/// 注册 office 数据导出能力域（P1 · 免费能力面）。
+/// 注册 office 数据导出能力域（元数据标记 · L0 全开后全部能力均放行）。
 ///
-/// 这些能力**不受 gating 门限制**——未付费时也可调用。
-/// 语义：数据是用户的，导出/备份永远免费；付费功能面（审批/记账/开票等）随 gating 解锁。
+/// L0 全开（2026-08-04）：dispatch 门已移除 gating 阻断，所有能力均放行。
+/// 导出能力仍标 `with_free_tier()` 作元数据（供未来 L1 分档复用），但不再有 gating 语义。
 fn register_export_capabilities(
     registry: &mut OfficeCapabilityRegistry,
 ) -> Result<(), office_suite_core::OfficeCapabilityError> {
@@ -813,16 +812,13 @@ fn require_main_session_only() -> Result<(), String> {
     Ok(())
 }
 
-/// 各域统一 dispatch 入口：会话门 → gating gate（免费豁免）→ approval_required → crate dispatch。
+/// 各域统一 dispatch 入口：会话门 → L0 全开放行 → approval_required → crate dispatch。
 ///
-/// GAP-1 + P1 + GAP-4（2026-08-04）重排：
-/// 1. 会话门（`require_main_session_only`）：只判 Main 身份，访客 403。
-/// 2. 能力存在性 + 免费豁免判定：`free_tier=true` 的能力（如 `office.export.*`）
-///    **跳过 gating 门**，任何付费状态都可调用（数据是用户的）。
-/// 3. gating 门：付费能力（`free_tier=false`）须 `gating_decision.state == Active`，
-///    否则 402 `office_locked_purchase_required`。**不再调 `gating.check_allowed`**——
-///    启动期 `gating_decision` 已三选一（license/office_unlocked/none），
-///    主路径 `office_unlocked=true` 也能 Active（GAP-1 核心修复）。
+/// L0 全开（2026-08-04）：**所有注册能力均解锁**，不设 gating 门。
+/// - 会话门（`require_main_session_only`）：只判 Main 身份，访客 403。
+/// - **gating 门已移除**：`gating_decision` 仅作可观测性日志（记录权益来源
+///   license/office_unlocked/none），不阻断任何能力。本机 Main 用户可用全部 L0 能力。
+/// - approval_required gate：高风险能力（如开票）须 `human_approved=true`。
 async fn dispatch(
     State(state): State<AppState>,
     AxumPath(capability_id): AxumPath<String>,
@@ -841,7 +837,7 @@ async fn dispatch(
             .into_response();
     }
 
-    // ---- 1. 能力存在性（先查能力，再用 free_tier 判豁免）----
+    // ---- 1. 能力存在性 ----
     let cap = match state.registry.get(&capability_id) {
         Some(c) => c.clone(),
         None => {
@@ -856,24 +852,13 @@ async fn dispatch(
         }
     };
 
-    // ---- 2. gating 门（P1：free_tier 能力豁免；P0：用 gating_decision 而非 check_allowed）----
-    if !cap.free_tier {
-        // 付费能力面：须 gating Active
-        if state.gating_decision.state != OfficeGatingState::Active {
-            return (
-                StatusCode::PAYMENT_REQUIRED,
-                Json(serde_json::json!({
-                    "status": "office_locked_purchase_required",
-                    "reason": "office 付费功能面未解锁（无有效 license 且 office_unlocked=false）。\
-                              数据导出能力（office.export.*）仍可免费使用。",
-                    "capability_id": capability_id,
-                    "gating_source": state.gating_decision.source,
-                })),
-            )
-                .into_response();
-        }
-    }
-    // free_tier 能力（office.export.*）→ 跳过 gating，直接放行
+    // ---- 2. L0 全开（2026-08-04）：所有注册能力均解锁，不设 gating 门 ----
+    // gating_decision 仅作可观测性日志（记录权益来源 license/office_unlocked/none），
+    // 不阻断任何能力。L0 全开 = 本机 Main 用户可用全部 Office 能力，不做 L1 分档。
+    tracing::info!(
+        "[office-dispatch] L0 全开放行 capability={} gating_source={}",
+        capability_id, state.gating_decision.source
+    );
 
     // ---- 3. 解析 request body 为 JSON args ----
     let args: serde_json::Value = if body.is_empty() {
@@ -1278,12 +1263,13 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    /// gating 前置门：Main 会话但 gating Unactivated → 402 office_locked_purchase_required（GAP-1 后口径）。
+    /// L0 全开（2026-08-04）：Main 会话 + gating Unactivated → **所有能力放行**（不再 402）。
+    /// gating_decision 不阻断任何能力；test_state backend=None → 503 no_database（证明过了 gating 门）。
     #[tokio::test]
-    async fn dispatch_denied_when_unactivated() {
+    async fn dispatch_allowed_when_unactivated_l0_full_unlock() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
         install_main_unlocked_session();
-        // Main session 已装，但 gating_decision = Unactivated（test_state 默认）
+        // Main session 已装，gating_decision = Unactivated（test_state 默认）
         let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
         let resp = app
             .oneshot(
@@ -1296,24 +1282,27 @@ mod tests {
             )
             .await
             .unwrap();
-        // GAP-1（2026-08-04）：付费功能面锁 → 402 PAYMENT_REQUIRED（不再是 403 license_denied）。
-        // 数据导出能力（office.export.*）仍可用——另见 dispatch_export_allowed_when_unactivated。
-        assert_eq!(
+        // L0 全开：gating Unactivated 也不再阻断 → 不返回 402；backend=None → 503 no_database。
+        assert_ne!(
             resp.status(),
             StatusCode::PAYMENT_REQUIRED,
-            "Main + gating Unactivated → 付费能力应返回 402 office_locked_purchase_required"
+            "L0 全开：gating Unactivated 不应返回 402（所有能力放行）"
         );
-        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(v["status"], "office_locked_purchase_required");
+        assert_eq!(
+            resp.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "L0 全开：过 gating 门后到 backend None → 503（证明 gating 已不阻断）"
+        );
     }
 
-    /// P1（2026-08-04）：数据导出能力免费可用——gating Unactivated 时 office.export.* 仍放行（到 backend None → 503，不是 402）。
+    /// L0 全开（2026-08-04）：所有能力（含 office.export.*）均放行——gating 不阻断。
+    /// 此测试验证导出能力在 Unactivated 时也走到 backend（None → 503，不是 402）。
+    /// L0 全开后所有能力行为一致，此测试作为导出能力的专项回归保留。
     #[tokio::test]
     async fn dispatch_export_allowed_when_unactivated() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
         install_main_unlocked_session();
-        // gating Unactivated，但导出能力应跳过 gating 门
+        // gating Unactivated；L0 全开后所有能力（含导出）均放行
         let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
         let resp = app
             .oneshot(
@@ -1326,17 +1315,16 @@ mod tests {
             )
             .await
             .unwrap();
-        // 导出能力豁免 gating → 不返回 402；因 test_state backend=None → 503 no_database
-        // （说明它过了 gating 门，走到了 backend 门）
+        // L0 全开：所有能力过 gating 门 → 不返回 402；test_state backend=None → 503 no_database。
         assert_ne!(
             resp.status(),
             StatusCode::PAYMENT_REQUIRED,
-            "导出能力（office.export.*）不应被 gating 门拦（P1 免费豁免）"
+            "L0 全开：导出能力不应被 gating 门拦（所有能力均放行）"
         );
         assert_eq!(
             resp.status(),
             StatusCode::SERVICE_UNAVAILABLE,
-            "导出能力过 gating 门后到 backend None → 503（证明 gating 已豁免）"
+            "导出能力过 gating 门后到 backend None → 503（L0 全开：gating 不阻断）"
         );
     }
 
@@ -1423,10 +1411,10 @@ mod tests {
         assert_eq!(v["status"], "session_denied");
     }
 
-    /// GAP-4（2026-08-04）：Main + office_unlocked=false → session 门只判 Main（放行），
-    /// 权益交 gating_decision。此测试用 Unactivated decision → 付费能力应返回 402。
+    /// L0 全开（2026-08-04）：Main + office_unlocked=false + gating Unactivated
+    /// → session 门只判 Main（放行）；gating 不阻断任何能力 → 503 no_database（不再 402）。
     #[tokio::test]
-    async fn dispatch_denied_when_main_office_locked() {
+    async fn dispatch_allowed_when_main_office_locked_l0_full_unlock() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
         let n = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1442,7 +1430,7 @@ mod tests {
         std::env::set_var("AGENTX_HOME", &home);
         let _ = std::fs::remove_file(home.join("office/unlocked.flag"));
 
-        // P4：session 门只判 Main（放行）；gating_decision = Unactivated → 付费能力 402
+        // L0 全开：session 门只判 Main（放行）；gating 不阻断 → backend None → 503
         let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
         let resp = app
             .oneshot(
@@ -1455,14 +1443,16 @@ mod tests {
             )
             .await
             .unwrap();
-        // GAP-1/4：Main 过 session 门；gating Unactivated → 402 office_locked_purchase_required
-        assert_eq!(
+        // L0 全开：Main 过 session 门；gating 不阻断 → 503 no_database（不再 402）
+        assert_ne!(
             resp.status(),
             StatusCode::PAYMENT_REQUIRED,
-            "Main + gating Unactivated → 402（P4 后 session 门只判 Main，权益交 gating）"
+            "L0 全开：office_unlocked=false 不应返回 402（所有能力放行）"
         );
-        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(v["status"], "office_locked_purchase_required");
+        assert_eq!(
+            resp.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "L0 全开：Main 过 session 门后到 backend None → 503（gating 不阻断）"
+        );
     }
 }

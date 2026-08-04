@@ -84,13 +84,13 @@ pub struct OfficeCapability {
     pub description: String,
     /// 是否需要审批门（高风险动作·如财税开票·后续批次接安全门）。
     pub approval_required: bool,
-    /// 是否免费能力面（2026-08-04 · P1：数据导出免费化）。
+    /// 是否免费能力面（标记用 · L0 全开后不再用于 gating）。
     ///
-    /// `true` = 此能力**不受 gating 门限制**，任何付费状态（含 Unactivated）都可调用。
-    /// 用于 office 数据导出类能力——数据是用户的，导出/备份永远免费可用，
-    /// agent 在未付费时也能帮用户把发票/合同/HR 等数据导出来。
+    /// **L0 全开（2026-08-04）**：dispatch 门已移除 gating 阻断——所有注册能力均放行，
+    /// `free_tier` 不再决定是否可用。此字段保留作元数据标记（标识数据导出类能力），
+    /// 供未来恢复 L1 分档时复用。
     ///
-    /// 默认 `false`（付费能力，随 gating 解锁）。
+    /// 历史语义（L1 分档时期）：`true` = 不受 gating 门限制，任何付费状态可调用。
     pub free_tier: bool,
 }
 

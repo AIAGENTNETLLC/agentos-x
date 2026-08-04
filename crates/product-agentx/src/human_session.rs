@@ -111,18 +111,17 @@ impl HumanSession {
                 office_lock_reason: None,
             },
             SessionRole::Main => {
-                let unlocked = self.office_unlocked;
+                // L0 全开（2026-08-04）：本机 Main 用户全部 L0 能力解锁，不做 L1 分档。
+                // office_usable 永远 true、无锁态——所有 office 能力对 Main 可见即可用。
+                // office_unlocked flag 仅作可观测性（SessionPublicView 透出、main_chain_status 记录），
+                // 不再决定可用性。
                 ProductVisibility {
                     role: SessionRole::Main,
                     im_visible: true,
                     im_usable: true,
                     office_visible: true,
-                    office_usable: unlocked,
-                    office_lock_reason: if unlocked {
-                        None
-                    } else {
-                        Some("office_locked_purchase_required".into())
-                    },
+                    office_usable: true,
+                    office_lock_reason: None,
                 }
             }
         }
@@ -925,8 +924,9 @@ pub fn product_id_allowed(session: &HumanSession, product_id: &str) -> bool {
 
 /// 能力是否可执行（可见 ≠ 可执行：Office 锁态可见但不可执行）。
 ///
-/// **GAP-1/P1 例外（2026-08-04）**：`office.export.*` 数据导出能力**免费可用**——
-/// 数据是用户的，未付费也能导出/备份。故 office 锁态下导出能力仍 `usable=true`。
+/// **L0 全开（2026-08-04）**：所有 office 能力对 Main 用户**全部可用**——
+/// 不做 L1 分档，无 free_tier/paid 区分。Main → `office_usable` 永远 true
+///（[`HumanSession::visibility`] 已改）；访客由 [`product_id_allowed`] 拦截。
 pub fn product_id_usable(session: &HumanSession, product_id: &str) -> bool {
     let id = product_id.to_ascii_lowercase();
     let is_im = id == "im" || id.starts_with("im.") || id.contains("agentnet-im");
@@ -940,13 +940,7 @@ pub fn product_id_usable(session: &HumanSession, product_id: &str) -> bool {
         return v.im_usable;
     }
     if is_office {
-        // P1：数据导出能力面免费可用（office.export.* + office.export.all）
-        // 数据是用户的：未付费时 agent 仍可帮用户导出/备份。
-        if id.starts_with("office.export.") || id == "office.export" {
-            // 导出能力仍须 Main 身份（访客不可用，数据是主账号的）——
-            // product_id_allowed 已挡访客；此处只放行 gating。
-            return v.office_visible; // Main 可见即可导出（gating 豁免）
-        }
+        // L0 全开：所有 office 能力对 Main 可用（office_usable 永远 true）。
         return v.office_usable;
     }
     true
@@ -997,18 +991,17 @@ mod tests {
     }
 
     #[test]
-    fn main_visibility_office_locked_until_flag() {
+    fn main_visibility_office_always_usable_l0_full_unlock() {
+        // L0 全开（2026-08-04）：Main 用户 office_usable 永远 true、无锁态，
+        // 与 office_unlocked flag 无关（flag 仅作可观测性）。
         let mut s = HumanSession::guest();
         s.role = SessionRole::Main;
         s.principal_id = Some("human:test".into());
         s.office_unlocked = false;
         let v = s.visibility();
         assert!(v.im_visible && v.im_usable);
-        assert!(v.office_visible && !v.office_usable);
-        assert_eq!(
-            v.office_lock_reason.as_deref(),
-            Some("office_locked_purchase_required")
-        );
+        assert!(v.office_visible && v.office_usable, "L0 全开：office_unlocked=false 也可用");
+        assert!(v.office_lock_reason.is_none(), "L0 全开：无锁态原因");
         s.office_unlocked = true;
         let v2 = s.visibility();
         assert!(v2.office_usable && v2.office_lock_reason.is_none());
@@ -1062,7 +1055,8 @@ mod tests {
         let home = tmp_home();
         let creds = write_im_creds(&home, "main", "human:talk-1", "talk@example.com");
         // 无 human_session.json + Talk main credentials → 派生 Main 并落盘。
-        // （无 operator/access 票 → 权益探测离线走次要源 → office 锁态）
+        // （无 operator/access 票 → 权益探测离线走次要源 → office_unlocked flag=false）
+        // L0 全开（2026-08-04）：flag=false 不影响可用性——Main 永远 office_usable=true。
         let s = load_session_with_im_fallback_in(&home, Some(&creds)).unwrap();
         assert_eq!(s.role, SessionRole::Main);
         assert_eq!(s.principal_id.as_deref(), Some("human:talk-1"));
@@ -1193,12 +1187,13 @@ mod tests {
     }
 
     #[test]
-    fn product_filter_main_office_visible_not_usable_when_locked() {
+    fn product_filter_main_office_usable_l0_full_unlock() {
+        // L0 全开（2026-08-04）：office_unlocked=false 时 office.hr 也可用。
         let mut s = HumanSession::guest();
         s.role = SessionRole::Main;
         s.office_unlocked = false;
         assert!(product_id_allowed(&s, "office.hr"));
-        assert!(!product_id_usable(&s, "office.hr"));
+        assert!(product_id_usable(&s, "office.hr"), "L0 全开：office_unlocked=false 也可用");
         assert!(product_id_usable(&s, "im"));
     }
 
@@ -1424,7 +1419,8 @@ mod tests {
             .unwrap()
             .expect("refresh");
         assert!(!refreshed.office_unlocked);
-        assert!(!refreshed.visibility().office_usable);
+        // L0 全开（2026-08-04）：office_unlocked flag=false（树根未开权），但 office_usable 恒 true。
+        assert!(refreshed.visibility().office_usable);
         assert!(refreshed.visibility().office_visible);
 
         std::env::remove_var("AGENTX_TREE_ROOT_BASE");
@@ -1581,7 +1577,7 @@ mod tests {
         assert_eq!(session.email.as_deref(), Some("user@example.com"));
         assert!(session.visibility().im_usable);
         assert!(session.visibility().office_visible);
-        assert!(!session.visibility().office_usable); // 未付费锁
+        assert!(session.visibility().office_usable); // L0 全开：未付费也可用
 
         let loaded = load_session(&home).unwrap();
         assert_eq!(loaded.role, SessionRole::Main);

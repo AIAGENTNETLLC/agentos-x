@@ -577,10 +577,11 @@ pub fn settings_summary(home: &Path) -> Result<OsSettingsSummary, OsSettingsErro
     let mut notes = vec![
         "guest may configure network/system/ssh/hostname/timezone/locale; IM/Office hidden for guest"
             .into(),
-        "main: office visible-locked until paid/unlock flag".into(),
+        "main: office L0 全开（所有能力可用，不做 L1 分档）".into(),
         "password login only via IM account-login".into(),
         "NO ISO bake without kent approval".into(),
     ];
+    // L0 全开（2026-08-04）：office_usable 恒 true for Main——此分支仅对未来 L1 分档恢复时生效。
     if vis.office_visible && !vis.office_usable {
         notes.push(
             "office locked: use agentx office-refresh or office-unlock --set after purchase".into(),
