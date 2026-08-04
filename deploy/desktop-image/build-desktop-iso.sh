@@ -1805,6 +1805,19 @@ fi
 ls "$WORK_DIR"/rootfs/opt/agentx/runtime/pg/usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1 \
   || { echo "ERR: [4pg] embedded PG bundle 缺 postgres 二进制（assemble 失败）" >&2; exit 1; }
 echo "  [4pg] embedded PG bundle OK（daemon 记忆/IM 历史/Office 共一套 PG binary）"
+# 2026-08-05 事故修复：office-suite-api 默认 pg_bin_dir = /opt/agentx/runtime/pg/bin，
+# 但 assemble 产物布局是 usr/lib/postgresql/MAJ/bin/。建 bin 软链桥接默认路径
+# （office-suite-api 代码层另有 resolve_office_pg_bin_dir glob 自愈兜底·双保险），
+# 否则桌面 ISO 首装 initdb 找不到 → 嵌入式 PG spawn 失败 → office 503 fail-closed。
+for _pgbin in "$WORK_DIR"/rootfs/opt/agentx/runtime/pg/usr/lib/postgresql/*/bin; do
+  if [ -x "$_pgbin/initdb" ]; then
+    _pgmaj="$(basename "$(dirname "$_pgbin")")"
+    sudo ln -sfn "usr/lib/postgresql/$_pgmaj/bin" \
+      "$WORK_DIR/rootfs/opt/agentx/runtime/pg/bin"
+    echo "  [4pg] bin 软链 → usr/lib/postgresql/$_pgmaj/bin（office-suite-api 默认路径桥接）"
+    break
+  fi
+done
 
 echo "=== [5] 用户 agentx / SSH / gdm autologin / graphical ==="
 sudo mount --bind /proc "$WORK_DIR/rootfs/proc"
@@ -1838,8 +1851,11 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
     echo "ERR: [5] systemctl enable ssh/sshd failed" >&2
     exit 1
   fi
-  mkdir -p /opt/agentx /home/agentx
-  chown -R agentx:agentx /opt/agentx /home/agentx
+  mkdir -p /opt/agentx /home/agentx /etc/agentx /var/lib/agentx
+  # 2026-08-05 事故修复：office-suite-api 以 agentx 身份写 /etc/agentx/office.key
+  # 和 /var/lib/agentx/office-enc（gocryptfs vault）；烤盘早期 sudo 建 /etc/agentx 为
+  # root:root，且 /var/lib/agentx 未建 → agentx 无权写 → gocryptfs 挂载 503。补建 + chown。
+  chown -R agentx:agentx /opt/agentx /home/agentx /etc/agentx /var/lib/agentx
 
   systemctl disable systemd-networkd.service 2>/dev/null || true
   # 产品硬门禁：关键服务 enable 失败必须炸烤盘（禁止 || true 吞掉）

@@ -323,6 +323,46 @@ async fn main() {
 /// - 离线路径（有 license.dat）→ 同一把 data-key → 起同一库 ✅
 /// - license 到期/续费/重发 → 只影响 gating，不影响库的可解性 ✅
 ///
+/// 解析 office-suite-api 嵌入式 PG 的 bin 目录（自愈·2026-08-05 事故修复）。
+///
+/// 优先级：
+/// 1. AGENTX_PG_BIN_DIR 环境变量（显式覆盖）
+/// 2. /opt/agentx/runtime/pg/bin（烤盘 [4pg] 软链布局）
+/// 3. glob /opt/agentx/runtime/pg/usr/lib/postgresql/MAJ/bin（烤盘原始布局·无软链时自愈）
+/// 4. 回退 /opt/agentx/runtime/pg/bin（保留旧行为·缺失时 spawn_embedded_postgres 给清晰报错）
+///
+/// 背景：原默认硬编码 /opt/agentx/runtime/pg/bin，但 assemble_embedded_pg.sh 产物布局是
+/// runtime/pg/usr/lib/postgresql/MAJ/bin/（保留编译期 usr/ 树），且桌面 ISO service 不设
+/// AGENTX_PG_BIN_DIR → initdb 找不到 → 503 fail-closed。此处 glob 自愈 + 烤盘软链双保险。
+fn resolve_office_pg_bin_dir() -> std::path::PathBuf {
+    const DEFAULT: &str = "/opt/agentx/runtime/pg/bin";
+
+    // 1. 显式 env 覆盖
+    if let Ok(v) = std::env::var("AGENTX_PG_BIN_DIR") {
+        let v = v.trim();
+        if !v.is_empty() {
+            return std::path::PathBuf::from(v);
+        }
+    }
+    // 2. 软链布局（烤盘 [4pg] ln -s usr/lib/postgresql/MAJ/bin → bin）
+    let default_bin = std::path::PathBuf::from(DEFAULT);
+    if default_bin.join("initdb").exists() {
+        return default_bin;
+    }
+    // 3. glob 原始布局（assemble_embedded_pg.sh 产物·无软链时自愈）
+    let pg_root = std::path::Path::new("/opt/agentx/runtime/pg");
+    if let Ok(entries) = std::fs::read_dir(pg_root.join("usr/lib/postgresql")) {
+        for e in entries.flatten() {
+            let bin = e.path().join("bin");
+            if bin.join("initdb").exists() {
+                return bin;
+            }
+        }
+    }
+    // 4. 回退（保留旧行为·spawn_embedded_postgres 会给清晰报错）
+    default_bin
+}
+
 /// **库永远能起**（只要 office.key 可读），**license 只决定 gating**（Active/Unactivated）。
 /// 付费功能面随 gating 解锁，**数据导出功能面永远免费可用**（见 dispatch 门）。
 ///
@@ -359,9 +399,9 @@ async fn encrypted_pg_startup() -> Result<
 
     // ── 步骤 3：spawn embedded postgres ──────────────────────────────────────────
     // 默认 = 镜像烤入的嵌入式 PG runtime（build-iso ROOTFS_PG_DIR=/opt/agentx/runtime/pg·与 daemon 记忆 PG 共用同一套 PG binary）。
-    let pg_bin_dir_str = std::env::var("AGENTX_PG_BIN_DIR")
-        .unwrap_or_else(|_| "/opt/agentx/runtime/pg/bin".to_string());
-    let pg_bin_dir = std::path::PathBuf::from(&pg_bin_dir_str);
+    // 路径自愈（2026-08-05 事故修复）：env > 软链布局 > glob 原始布局 > 回退，见 resolve_office_pg_bin_dir。
+    let pg_bin_dir = resolve_office_pg_bin_dir();
+    tracing::info!("[office-suite-api] pg_bin_dir = {}", pg_bin_dir.display());
     let pg_data_dir = mounted.mount_dir.join("office-data");
     let pg_socket_dir = std::path::PathBuf::from("/run/agentx/office-pg");
 
