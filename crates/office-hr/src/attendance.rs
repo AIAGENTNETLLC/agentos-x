@@ -300,6 +300,22 @@ impl AttendanceStore {
         rows.into_iter().map(AttendanceRow::into_domain).collect()
     }
 
+    /// 列出组织内全部考勤记录（数据导出用 · 不限员工/日期）。
+    pub async fn list_all_attendance(&self, limit: i64) -> Result<Vec<AttendanceRecord>, HrError> {
+        let rows: Vec<AttendanceRow> = sqlx::query_as(&format!(
+            "SELECT record_id, organization_id, employee_id, date, clock_in, clock_out,
+                    status, remark, created_at, updated_at
+             FROM {HR_SCHEMA}.attendance_records
+             WHERE organization_id = $1
+             ORDER BY date DESC LIMIT $2"
+        ))
+        .bind(&self.organization_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(AttendanceRow::into_domain).collect()
+    }
+
     /// 提交请假申请（状态固定起 pending·校日期区间合法）。
     pub async fn submit_leave(
         &self,

@@ -975,8 +975,157 @@ async fn dispatch_to_crate(
         office_finance::dispatch(cap_id, args, ctx, backend).await
     } else if cap_id.starts_with("office.content.") {
         dispatch_content(cap_id, args, content_router).await
+    } else if cap_id.starts_with("office.export.") {
+        // 数据导出（L0 全开后全部放行）——数据是用户的，导出作为数据主权能力永远可用。
+        dispatch_export(cap_id, ctx, backend).await
     } else {
         Err(OfficeDispatchError::UnknownCapability(cap_id.to_string()))
+    }
+}
+
+/// 数据导出 dispatch（`office.export.*` · L0 全开后全部放行）。
+///
+/// 把用户自己的办公数据（发票/合同/员工/考勤/审批/工单/资产/项目/文档/日历）导出为 JSON。
+/// **数据是用户的**——L0 全开后所有能力均放行，导出作为用户数据主权能力永远可用
+///（用户未续费时 agent 仍可帮用户导出/备份数据）。
+///
+/// 返回结构（单域）：`{"domain": <name>, "count": N, "records": [...]}`；
+/// `office.export.all`：`{"domains": {<name>: <单域结构>, …}, "total_count": N}`，
+/// 某域失败时该域退为 `{"domain":…, "count":0, "records":[], "error":…}`（不中止其余域）。
+async fn dispatch_export(
+    cap_id: &str,
+    ctx: &InstanceContext,
+    backend: &OfficePgBackend,
+) -> Result<serde_json::Value, OfficeDispatchError> {
+    /// 单域导出 → `{"domain", "count", "records"}`。
+    async fn export_one(
+        domain: &str,
+        ctx: &InstanceContext,
+        backend: &OfficePgBackend,
+    ) -> Result<serde_json::Value, OfficeDispatchError> {
+        const LIMIT: i64 = 10_000;
+        let records = match domain {
+            "invoices" => serde_json::to_value(
+                office_ledger::FapiaoStore::new(backend.pool().clone(), ctx)
+                    .list_invoices(None, LIMIT)
+                    .await
+                    .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
+            )?,
+            "contracts" => serde_json::to_value(
+                office_ledger::ContractStore::new(backend.pool().clone(), ctx)
+                    .list_contracts(None, LIMIT)
+                    .await
+                    .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
+            )?,
+            "employees" => serde_json::to_value(
+                office_hr::EmployeeStore::new(backend.pool().clone(), ctx)
+                    .list_all_employees(LIMIT)
+                    .await
+                    .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
+            )?,
+            "attendance" => serde_json::to_value(
+                office_hr::AttendanceStore::new(backend.pool().clone(), ctx)
+                    .list_all_attendance(LIMIT)
+                    .await
+                    .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
+            )?,
+            "approvals" => serde_json::to_value(
+                office_approval::ApprovalStore::new(backend.pool().clone(), ctx)
+                    .list_approvals(None, LIMIT)
+                    .await
+                    .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
+            )?,
+            "tickets" => serde_json::to_value(
+                office_customerservice::TicketStore::new(backend.pool().clone(), ctx)
+                    .list_tickets(None, LIMIT)
+                    .await
+                    .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
+            )?,
+            "assets" => serde_json::to_value(
+                office_asset::AssetStore::new(backend.pool().clone(), ctx)
+                    .list(None, None, LIMIT)
+                    .await
+                    .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
+            )?,
+            "projects" => serde_json::to_value(
+                office_project::ProjectStore::new(backend.pool().clone(), ctx)
+                    .list_projects(None)
+                    .await
+                    .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
+            )?,
+            "documents" => serde_json::to_value(
+                office_docs::DocumentStore::new(backend.pool().clone(), ctx)
+                    .list_all_documents(LIMIT)
+                    .await
+                    .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
+            )?,
+            "calendar" => serde_json::to_value(
+                office_calendar::CalendarStore::new(backend.pool().clone(), ctx)
+                    .list_meetings(None, LIMIT)
+                    .await
+                    .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
+            )?,
+            "finance" => {
+                // finance crate 无持久化 store（报表按需计算），导出返回空 + 说明。
+                return Ok(serde_json::json!({
+                    "domain": "finance",
+                    "count": 0,
+                    "records": [],
+                    "note": "finance has no persisted store; reports are computed on demand"
+                }));
+            }
+            _ => {
+                return Err(OfficeDispatchError::UnknownCapability(format!(
+                    "office.export.{domain}"
+                )))
+            }
+        };
+        let count = records.as_array().map(Vec::len).unwrap_or(0);
+        Ok(serde_json::json!({
+            "domain": domain,
+            "count": count,
+            "records": records,
+        }))
+    }
+
+    if cap_id == "office.export.all" {
+        // 聚合全域导出：各域独立，单域失败不中止其余。
+        let domains = [
+            "invoices", "contracts", "employees", "attendance", "approvals", "tickets", "assets",
+            "projects", "documents", "calendar", "finance",
+        ];
+        let mut out = serde_json::Map::new();
+        let mut total: usize = 0;
+        for d in domains {
+            match export_one(d, ctx, backend).await {
+                Ok(v) => {
+                    if let Some(c) = v.get("count").and_then(|x| x.as_u64()) {
+                        total += c as usize;
+                    }
+                    out.insert(d.to_string(), v);
+                }
+                Err(e) => {
+                    out.insert(
+                        d.to_string(),
+                        serde_json::json!({
+                            "domain": d,
+                            "count": 0,
+                            "records": [],
+                            "error": e.to_string(),
+                        }),
+                    );
+                }
+            }
+        }
+        Ok(serde_json::json!({
+            "domains": out,
+            "total_count": total,
+        }))
+    } else {
+        let domain = cap_id
+            .strip_prefix("office.export.")
+            .unwrap_or(cap_id);
+        export_one(domain, ctx, backend).await
     }
 }
 

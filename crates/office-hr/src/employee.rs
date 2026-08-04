@@ -330,6 +330,22 @@ impl EmployeeStore {
         rows.into_iter().map(EmployeeRow::into_domain).collect()
     }
 
+    /// 列出组织内全部员工（数据导出用 · 不分部门）。
+    pub async fn list_all_employees(&self, limit: i64) -> Result<Vec<EmployeeProfile>, HrError> {
+        let rows: Vec<EmployeeRow> = sqlx::query_as(&format!(
+            "SELECT employee_id, organization_id, principal_id, employee_number,
+                    department_id, position, hire_date, status, created_at, updated_at
+             FROM {HR_SCHEMA}.employee_profiles
+             WHERE organization_id = $1
+             ORDER BY created_at ASC LIMIT $2"
+        ))
+        .bind(&self.organization_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(EmployeeRow::into_domain).collect()
+    }
+
     /// 发起异动（状态固定起 pending）。
     #[allow(clippy::too_many_arguments)]
     pub async fn open_lifecycle_change(

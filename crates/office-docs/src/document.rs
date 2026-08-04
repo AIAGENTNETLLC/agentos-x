@@ -530,6 +530,22 @@ impl DocumentStore {
         rows.into_iter().map(DocumentRow::into_domain).collect()
     }
 
+    /// 列出组织内全部文档（数据导出用 · 不分空间）。
+    pub async fn list_all_documents(&self, limit: i64) -> Result<Vec<Document>, DocsError> {
+        let rows: Vec<DocumentRow> = sqlx::query_as(&format!(
+            "SELECT document_id, organization_id, space_id, title, slug, doc_type, status,
+                    current_version, author_principal, created_at, updated_at
+             FROM {DOCS_SCHEMA}.documents
+             WHERE organization_id = $1
+             ORDER BY created_at DESC LIMIT $2"
+        ))
+        .bind(&self.organization_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(DocumentRow::into_domain).collect()
+    }
+
     /// 文档状态流转（校合法性·拦非法跳变）。
     pub async fn transition_status(
         &self,
