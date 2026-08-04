@@ -2335,23 +2335,30 @@ fi
 # 再次钉死顶层 owner（install-boot 等步骤后）— 仅顶层，禁止 chown -R 整棵 rootfs
 sudo chown root:root "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
 sudo chmod 755 "$WORK_DIR/rootfs" "$WORK_DIR/rootfs/etc"
-# [5-office-perm-final] 0460b3a 续：office-suite-api(agentx) 须写 /etc/agentx/office.key
-# 与 /var/lib/agentx vault。[5] 已 chown，但后续 tip seal / productize 以 root 再写
-# /etc/agentx → 目录被冲回 root:root，首装 503。squash 前最后一次钉 agentx 可写。
-echo "=== [5-office-perm-final] /etc/agentx + /var/lib/agentx → agentx (office.key/gocryptfs) ==="
-sudo mkdir -p "$WORK_DIR/rootfs/etc/agentx/office" "$WORK_DIR/rootfs/var/lib/agentx"
-sudo chown -R agentx:agentx "$WORK_DIR/rootfs/etc/agentx" "$WORK_DIR/rootfs/var/lib/agentx" \
+# [5-office-perm-final] 0460b3a 续：四目录全钉 agentx 可写（消除潜在风险点·2026-08-05 复审）
+# - /etc/agentx/office.key + /etc/agentx/office/license.dat → office-suite-api(agentx) 写
+# - /var/lib/agentx vault → gocryptfs 挂载点(agentx) 写
+# - /opt/agentx → daemon(agentx) 写 agent-status.json/llm_routing.json/evidence/
+# - /home/agentx → 用户 home(gdm autologin agentx) 写
+# [5] 已 chown，但后续 tip seal / productize 以 root 再写 → 目录被冲回 root:root，
+# 首装 503 / 状态写不了。mksquashfs 前最后一次钉 agentx 可写（四目录全覆盖·
+# 不再只钉 /etc/agentx + /var/lib/agentx——/opt/agentx + /home/agentx 同样可能被冲）。
+echo "=== [5-office-perm-final] /etc/agentx + /var/lib/agentx + /opt/agentx + /home/agentx → agentx ==="
+sudo mkdir -p "$WORK_DIR/rootfs/etc/agentx/office" "$WORK_DIR/rootfs/var/lib/agentx" \
+              "$WORK_DIR/rootfs/opt/agentx" "$WORK_DIR/rootfs/home/agentx"
+sudo chown -R agentx:agentx \
+  "$WORK_DIR/rootfs/etc/agentx" \
+  "$WORK_DIR/rootfs/var/lib/agentx" \
+  "$WORK_DIR/rootfs/opt/agentx" \
+  "$WORK_DIR/rootfs/home/agentx" \
   || { echo "ERR: [5-office-perm-final] chown agentx FAIL" >&2; exit 1; }
-_own_ax="$(sudo stat -c '%U:%G' "$WORK_DIR/rootfs/etc/agentx" 2>/dev/null || true)"
-_own_vl="$(sudo stat -c '%U:%G' "$WORK_DIR/rootfs/var/lib/agentx" 2>/dev/null || true)"
-echo "  /etc/agentx → $_own_ax"
-echo "  /var/lib/agentx → $_own_vl"
-case "$_own_ax" in agentx:agentx) ;; *)
-  echo "ERR: [5-office-perm-final] /etc/agentx want agentx:agentx got $_own_ax" >&2; exit 1 ;;
-esac
-case "$_own_vl" in agentx:agentx) ;; *)
-  echo "ERR: [5-office-perm-final] /var/lib/agentx want agentx:agentx got $_own_vl" >&2; exit 1 ;;
-esac
+for _d in etc/agentx var/lib/agentx opt/agentx home/agentx; do
+  _own="$(sudo stat -c '%U:%G' "$WORK_DIR/rootfs/$_d" 2>/dev/null || true)"
+  echo "  /$_d → $_own"
+  case "$_own" in agentx:agentx) ;; *)
+    echo "ERR: [5-office-perm-final] /$_d want agentx:agentx got $_own" >&2; exit 1 ;;
+  esac
+done
 # [6e-final] squash 前最后一次 setuid 硬门禁（防 [6e] 之后被 agent chown 毒化 residual/盘）
 echo "=== [6e-final] setuid assert immediately before mksquashfs ==="
 sudo -E env ROOTFS="$WORK_DIR/rootfs" REPAIR=0 bash "$SETUID_ASSERT" \
