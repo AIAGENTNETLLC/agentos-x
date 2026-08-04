@@ -24,6 +24,11 @@ enable-hot-corners=false
 button-layout='close,minimize,maximize:'
 titlebar-font='Cantarell Bold 11'
 
+[org.gnome.desktop.wm.keybindings]
+# 快捷键体系 v1（docs/design/AGENTOS_X_快捷键体系_2026-08-04.md §2）：只补 show-desktop
+# 缺口；贴边走 tiling-assistant 出厂默认 <Super>Left/Right，mutter move-to-side-* 保持空，禁双轨
+show-desktop=['<Super>d']
+
 [org.gnome.desktop.background]
 # 出厂即显品牌壁纸（壁纸库 F3 落地；none=只画底色不画图，宇机实证黑屏根因 2026-08-04）
 picture-uri='file:///usr/share/backgrounds/agentos/agentos-default.svg'

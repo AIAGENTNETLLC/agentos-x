@@ -1975,6 +1975,36 @@ document-font-name='Cantarell 11'
 monospace-font-name='DejaVu Sans Mono 11'
 gtk-theme='Yaru-dark'
 icon-theme='Yaru'
+
+# 快捷键体系 v1 应用启动层 L3（docs/design/AGENTOS_X_快捷键体系_2026-08-04.md §2/§4）
+# relocatable custom-keybindings 只能 dconf 层落；wm show-desktop 在 gschema override 层
+[org/gnome/settings-daemon/plugins/media-keys]
+custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom2/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom3/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom4/']
+
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0]
+name='Files'
+command='nautilus'
+binding='<Super>e'
+
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1]
+name='Browser'
+command='agentos-browser'
+binding='<Super>b'
+
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom2]
+name='Settings'
+command='agentos-settings'
+binding='<Super>i'
+
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom3]
+name='IM Talk'
+command='agentos-talk'
+binding='<Super><Shift>m'
+
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom4]
+name='AgentX'
+command='agentos-agentx'
+binding='<Super>period'
 EOF
 
 # 登录后跑产品化脚本（底栏/字体/关 Ubuntu 垃圾 autostart）
