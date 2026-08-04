@@ -67,6 +67,141 @@ pub fn tool_loop_exhausted_fallback(
     )
 }
 
+// ─── 自驱路径健康卫士（2026-08-05 用户拍板：自驱不设硬轮次上限，靠多维健康检测兜底）──────
+//
+// 设计哲学：
+//   用户原话——「大模型在接到任务后，完成任务后自然而然会停止，不要设置限制」。
+//   自驱路径属无人值守场景，旧 `MAX_AGENTIC_TURNS=6` 卡死了大量正常长任务。
+//   现改：自驱路径用 `loop {}` 不设硬轮次上限，靠 SelfDriveHealthGuard 四维指标兜底，
+//   任一指标越线即判不健康 → 触发现有 AGENTIC_WRAP_UP_PROMPT 收尾（让模型总结已做工作）。
+//
+// 与死循环检测（连续两轮相同 tool_calls → break）互补：
+//   - 死循环检测：拦"完全相同"的相邻两轮（精准但窄）
+//   - 健康卫士循环模式指标：拦"最近 N 轮签名集合过小"（拦 3-4 工具间循环·更宽松）
+//
+// 与 IM 路径（MAX_AGENTIC_TURNS=200）的区别：
+//   - IM 有人在环等回复，硬上限防卡死即可，无需多维监控
+//   - 自驱无人值守，需多维健康指标（时间/工具次数/连续失败/循环模式）综合判定
+
+/// 健康判定结果。
+#[derive(Debug, Clone)]
+pub enum HealthStatus {
+    /// 健康，继续循环。
+    Healthy,
+    /// 不健康，应触发收尾。`reason` 供日志/回执可观测性。
+    Unhealthy(String),
+}
+
+/// 自驱 agentic loop 健康卫士。
+///
+/// 四维指标（任一越线即 Unhealthy）：
+/// 1. **时间预算**：`AGENTX_SELF_DRIVE_MAX_SECS`（默认 1800=30min）—— 防卡死
+/// 2. **工具调用累计**：`AGENTX_SELF_DRIVE_MAX_TOOL_CALLS`（默认 1000）—— 纯兜底防极端，非轮次上限
+/// 3. **连续失败**：`AGENTX_SELF_DRIVE_MAX_CONSEC_ERRORS`（默认 10）—— 防模型在错误工具上乱试
+/// 4. **循环模式**：最近 `LOOP_WINDOW`（默认 5）轮签名中不同签名数 < `LOOP_MIN_UNIQUE`（默认 3）
+///    —— 拦 3-4 工具间循环（死循环检测只拦相邻两轮完全相同）
+pub struct SelfDriveHealthGuard {
+    started_at: std::time::Instant,
+    tool_call_count: usize,
+    consecutive_errors: usize,
+    recent_sigs: std::collections::VecDeque<String>,
+    max_secs: u64,
+    max_tool_calls: usize,
+    max_consec_errors: usize,
+    loop_window: usize,
+    loop_min_unique: usize,
+}
+
+impl Default for SelfDriveHealthGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SelfDriveHealthGuard {
+    /// 构造健康卫士，配置从 env 读（缺省用默认值）。
+    pub fn new() -> Self {
+        fn env_or(name: &str, default: u64) -> u64 {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(default)
+        }
+        Self {
+            started_at: std::time::Instant::now(),
+            tool_call_count: 0,
+            consecutive_errors: 0,
+            recent_sigs: std::collections::VecDeque::with_capacity(8),
+            max_secs: env_or("AGENTX_SELF_DRIVE_MAX_SECS", 1800),
+            max_tool_calls: env_or("AGENTX_SELF_DRIVE_MAX_TOOL_CALLS", 1000) as usize,
+            max_consec_errors: env_or("AGENTX_SELF_DRIVE_MAX_CONSEC_ERRORS", 10) as usize,
+            loop_window: 5,
+            loop_min_unique: 3,
+        }
+    }
+
+    /// 记录一次工具调用结果 + 该轮签名（用于循环模式检测）。
+    ///
+    /// `status` = 工具执行 status 字段（"completed" / "failed" / "approval_required" 等）。
+    /// `call_sig` = 该轮所有 tool_calls 的签名（与死循环检测同款·name:arguments 拼接）。
+    pub fn record_tool_call(&mut self, status: &str, call_sig: String) {
+        self.tool_call_count += 1;
+        if status == "completed" {
+            self.consecutive_errors = 0;
+        } else {
+            self.consecutive_errors += 1;
+        }
+        self.recent_sigs.push_back(call_sig);
+        if self.recent_sigs.len() > self.loop_window {
+            self.recent_sigs.pop_front();
+        }
+    }
+
+    /// 当前健康判定。建议每轮 complete_chat 前调用。
+    pub fn check(&self) -> HealthStatus {
+        let elapsed = self.started_at.elapsed().as_secs();
+        if elapsed > self.max_secs {
+            return HealthStatus::Unhealthy(format!(
+                "时间预算超限：{elapsed}s > {max}s",
+                max = self.max_secs
+            ));
+        }
+        if self.tool_call_count > self.max_tool_calls {
+            return HealthStatus::Unhealthy(format!(
+                "工具调用累计超限：{n} > {max}",
+                n = self.tool_call_count,
+                max = self.max_tool_calls
+            ));
+        }
+        if self.consecutive_errors >= self.max_consec_errors {
+            return HealthStatus::Unhealthy(format!(
+                "连续工具失败：{n} 次（≥ {max}）",
+                n = self.consecutive_errors,
+                max = self.max_consec_errors
+            ));
+        }
+        if self.recent_sigs.len() >= self.loop_window {
+            let unique: std::collections::HashSet<&String> =
+                self.recent_sigs.iter().collect();
+            if unique.len() < self.loop_min_unique {
+                return HealthStatus::Unhealthy(format!(
+                    "循环模式检测：最近 {window} 轮仅 {unique} 种不同签名（< {min}）",
+                    window = self.loop_window,
+                    unique = unique.len(),
+                    min = self.loop_min_unique
+                ));
+            }
+        }
+        HealthStatus::Healthy
+    }
+
+    /// 累计工具调用次数（供日志/回执）。
+    pub fn tool_call_count(&self) -> usize {
+        self.tool_call_count
+    }
+}
+
 #[cfg(test)]
 mod agentic_fallback_tests {
     use super::*;
@@ -101,5 +236,70 @@ mod agentic_fallback_tests {
         let out = tool_loop_exhausted_fallback(&[], 8);
         assert!(out.contains("无工具执行记录"));
         assert!(!out.contains("最近一次错误"));
+    }
+}
+
+#[cfg(test)]
+mod health_guard_tests {
+    use super::*;
+
+    #[test]
+    fn fresh_guard_is_healthy() {
+        let g = SelfDriveHealthGuard::new();
+        assert!(matches!(g.check(), HealthStatus::Healthy));
+    }
+
+    #[test]
+    fn consecutive_errors_trip_guard() {
+        let mut g = SelfDriveHealthGuard::new();
+        g.max_consec_errors = 3; // 加速测试
+        for _ in 0..3 {
+            g.record_tool_call("failed", "tool_a:{}".to_string());
+        }
+        assert!(matches!(g.check(), HealthStatus::Unhealthy(_)));
+    }
+
+    #[test]
+    fn completed_resets_consecutive_errors() {
+        let mut g = SelfDriveHealthGuard::new();
+        g.max_consec_errors = 3;
+        g.record_tool_call("failed", "a".to_string());
+        g.record_tool_call("failed", "b".to_string());
+        g.record_tool_call("completed", "c".to_string()); // reset
+        g.record_tool_call("failed", "d".to_string());
+        assert!(matches!(g.check(), HealthStatus::Healthy));
+    }
+
+    #[test]
+    fn loop_pattern_trip_guard() {
+        let mut g = SelfDriveHealthGuard::new();
+        // 5 轮只有 2 种签名 → 触发循环模式检测
+        g.record_tool_call("completed", "sig_a".to_string());
+        g.record_tool_call("completed", "sig_b".to_string());
+        g.record_tool_call("completed", "sig_a".to_string());
+        g.record_tool_call("completed", "sig_b".to_string());
+        g.record_tool_call("completed", "sig_a".to_string());
+        assert!(matches!(g.check(), HealthStatus::Unhealthy(_)));
+    }
+
+    #[test]
+    fn diverse_signatures_stay_healthy() {
+        let mut g = SelfDriveHealthGuard::new();
+        g.record_tool_call("completed", "sig_a".to_string());
+        g.record_tool_call("completed", "sig_b".to_string());
+        g.record_tool_call("completed", "sig_c".to_string());
+        g.record_tool_call("completed", "sig_d".to_string());
+        g.record_tool_call("completed", "sig_e".to_string());
+        assert!(matches!(g.check(), HealthStatus::Healthy));
+    }
+
+    #[test]
+    fn tool_call_count_cap_trips() {
+        let mut g = SelfDriveHealthGuard::new();
+        g.max_tool_calls = 5;
+        for i in 0..6 {
+            g.record_tool_call("completed", format!("sig_{i}"));
+        }
+        assert!(matches!(g.check(), HealthStatus::Unhealthy(_)));
     }
 }

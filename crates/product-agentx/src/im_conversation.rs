@@ -232,7 +232,9 @@ impl MessageHandlerCtx {
         use agentx_soul::model_access::routing::Scenario;
         use crate::config::{LlmRoutingConfig, LlmRoutingSidecarExt};
 
-        const MAX_AGENTIC_TURNS: usize = 8;
+        // 🔴 2026-08-05 调整：MAX_AGENTIC_TURNS → 200（对齐 Claude Code 100 / Trae 200 量级）。
+        // 旧值 8 卡死正常多步任务；200 足够覆盖复杂对话·死循环检测 + wrap-up 保底兜底失控。
+        const MAX_AGENTIC_TURNS: usize = 200;
 
         let organization_id = std::env::var("AX_ORG_ID").unwrap_or_default();
         let payload = serde_json::json!({

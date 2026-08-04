@@ -2588,7 +2588,12 @@ impl RuntimeShell {
         capability_ids: &[String],
         now_ms: u64,
     ) -> serde_json::Value {
-        const MAX_AGENTIC_TURNS: usize = 6;
+        // 🔴 2026-08-05 用户拍板：自驱路径不设硬轮次上限。
+        // 旧 `MAX_AGENTIC_TURNS=6` 卡死大量正常长任务（与 agent-first / 自驱理念相违）。
+        // 大模型接到任务完成后会自然停止（不再请求工具 = 跳出 loop）；
+        // 无人值守场景靠 SelfDriveHealthGuard 四维健康检测兜底（时间/工具次数/连续失败/循环模式），
+        // 任一指标越线即 break → 触发 AGENTIC_WRAP_UP_PROMPT 收尾让模型总结已做工作。
+        // 死循环检测（连续两轮相同 tool_calls）保留，与健康卫士循环模式指标互补。
 
         let client = match self.resilient_for(Scenario::Reasoning) {
             Ok(c) => c,
@@ -2653,10 +2658,28 @@ impl RuntimeShell {
         let mut pending_decisions: Vec<serde_json::Value> = Vec::new();
         let mut final_text = String::new();
         let mut prev_call_sig: Option<String> = None;
+        // 自驱健康卫士（不设硬轮次上限·靠多维健康检测兜底）。
+        let mut health_guard = crate::conversation::SelfDriveHealthGuard::new();
+        let mut health_trip_reason: Option<String> = None;
         // 🔴 越用越强接通点 ②：本轮成功工具名按执行序由 `all_tool_results` 派生（D-10 改造）·
         // 旧的 `succeeded_tools` HashSet 已废（无序·不足以做 step.order 严格递增校验）。
 
-        for _turn in 0..MAX_AGENTIC_TURNS {
+        loop {
+            // 健康检测：任一指标越线即 break → 触发收尾让模型总结已做工作。
+            match health_guard.check() {
+                crate::conversation::HealthStatus::Healthy => {}
+                crate::conversation::HealthStatus::Unhealthy(reason) => {
+                    tracing::warn!(
+                        agin,
+                        tool_turns,
+                        %reason,
+                        "self_drive agentic loop: health guard tripped — wrapping up"
+                    );
+                    health_trip_reason = Some(reason);
+                    break;
+                }
+            }
+
             let comp = match client.complete_chat(&messages, &tool_catalog).await {
                 Ok(c) => c,
                 Err(e) => {
@@ -2730,7 +2753,32 @@ impl RuntimeShell {
                     "tool_name": result.tool_name,
                     "status": result.status,
                 }));
+                // 健康卫士记录（按单个工具调用·sig=工具名+参数·用于循环模式检测）。
+                // 挂起的 L5 工具上方 continue 跳过·不记录（未真正执行不影响健康判定）。
+                let single_sig = format!("{}:{}", call.name, call.arguments);
+                health_guard.record_tool_call(&result.status, single_sig);
                 messages.push(LlmChatMessage::tool_result(call_id, result_json));
+            }
+        }
+
+        // 收尾兜底：若 final_text 为空（健康检测/死循环 break 但模型未给文本），
+        // 触发 AGENTIC_WRAP_UP_PROMPT 让模型基于已执行工具结果总结（同 IM 路径保底①）。
+        // 与 IM 路径不同：自驱不靠轮次上限触发，而是健康检测/死循环触发 → 仍给模型一次总结机会。
+        if final_text.trim().is_empty() && !messages.is_empty() {
+            messages.push(LlmChatMessage::user(
+                crate::conversation::AGENTIC_WRAP_UP_PROMPT.to_string(),
+            ));
+            match client.complete_chat(&messages, &[]).await {
+                Ok(comp) if !comp.content.trim().is_empty() => {
+                    final_text = comp.content.trim().to_string();
+                    tracing::info!(agin, "self_drive: wrap-up reply without tools succeeded");
+                }
+                Ok(_) => {
+                    tracing::warn!(agin, "self_drive: wrap-up returned empty content");
+                }
+                Err(e) => {
+                    tracing::warn!(agin, error = %e, "self_drive: wrap-up call failed");
+                }
             }
         }
 
@@ -2776,12 +2824,14 @@ impl RuntimeShell {
         serde_json::json!({
             "status": if pending_decisions.is_empty() { "completed" } else { "partial_pending_l5" },
             "tool_turns": tool_turns,
+            "tool_call_count": health_guard.tool_call_count(),
             "tool_results_count": all_tool_results.len(),
             "pending_decisions_count": pending_decisions.len(),
             "pending_decisions": pending_decisions,
             "skills_recalled": recalled_skills.len(),
             "skills_reused": reused_skill_ids,
             "final_text": final_text,
+            "health_trip_reason": health_trip_reason,
             "_learning_trace": serde_json::to_value(&learning_trace).unwrap_or(serde_json::Value::Null),
         })
     }
@@ -2821,7 +2871,9 @@ impl RuntimeShell {
         history: &[(bool, String)],
         decision: ApprovalDecision,
     ) -> ReplyOutcome {
-        const MAX_AGENTIC_TURNS: usize = 6;
+        // 🔴 2026-08-05 调整：MAX_AGENTIC_TURNS → 200（对齐 Claude Code 100 / Trae 200 量级）。
+        // 旧值 6 卡死正常多步任务；200 足够覆盖复杂对话·死循环检测 + wrap-up 保底兜底失控。
+        const MAX_AGENTIC_TURNS: usize = 200;
 
         let user_text = user_text.trim();
         if user_text.is_empty() {
@@ -4144,7 +4196,9 @@ impl RuntimeShell {
         //         回灌 tool_result 消息 → MAX_AGENTIC_TURNS → 审批门 → 构建 receipt。
         // SSRF 硬防(redirect::none + resolve_to_addrs) 在 conversation.rs 侧维持不变。
 
-        const MAX_AGENTIC_TURNS: usize = 8;
+        // 🔴 2026-08-05 调整：MAX_AGENTIC_TURNS → 200（对齐 Claude Code 100 / Trae 200 量级）。
+        // 旧值 8 卡死正常多步任务；200 足够覆盖复杂对话·死循环检测 + wrap-up 保底兜底失控。
+        const MAX_AGENTIC_TURNS: usize = 200;
 
         let organization_id = std::env::var("AX_ORG_ID").unwrap_or_default();
         let input = AgentXConversationInput::from_platform_payload(

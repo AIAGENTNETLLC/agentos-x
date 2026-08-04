@@ -856,7 +856,9 @@ impl ImChannelClient {
         use agentx_soul::model_access::client::LlmChatMessage;
         use agentx_soul::model_access::routing::Scenario;
 
-        const MAX_AGENTIC_TURNS: usize = 8;
+        // 🔴 2026-08-05 调整：MAX_AGENTIC_TURNS → 200（对齐 Claude Code 100 / Trae 200 量级）。
+        // 旧值 8 卡死正常多步任务；200 足够覆盖复杂对话·死循环检测 + wrap-up 保底兜底失控。
+        const MAX_AGENTIC_TURNS: usize = 200;
 
         ConversationAutonomyEngine::validate_llm_config(&self.llm_config)
             .map_err(|e| ImChannelError::Config(e.to_string()))?;
