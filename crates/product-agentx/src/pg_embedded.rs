@@ -26,13 +26,29 @@
 //! 全部使用 `sqlx::query` / `sqlx::query_as` 运行时检查，**禁用 `query!` 编译期宏**，
 //! 确保 `cargo build` 不依赖数据库连接。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use thiserror::Error;
+
+/// 进程级嵌入式 PG 句柄注册表（Weak·按 data_dir keyed）。
+///
+/// 多调用点幂等安全：daemon 内多个 MemoryManager 初始化点都会走 connect_embedded——
+/// 首个调用点 spawn 并持有 Arc；后续调用点 upgrade 共享同一实例；
+/// 全部 backend drop（Weak 失效）后，下次调用重新 spawn。
+/// 防止「第二个调用点再 spawn → 撞 postmaster.pid 锁 → 其 handle Drop 误杀共享实例」。
+static EMBEDDED_PG_REGISTRY: OnceLock<
+    Mutex<HashMap<PathBuf, std::sync::Weak<EmbeddedPgHandle>>>,
+> = OnceLock::new();
+
+fn embedded_pg_registry()
+-> &'static Mutex<HashMap<PathBuf, std::sync::Weak<EmbeddedPgHandle>>> {
+    EMBEDDED_PG_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 /// Vec<f32> → pgvector 文本协议 '[f1,f2,...]'。
 ///
@@ -301,6 +317,36 @@ impl PgMemoryBackend {
             ))
         })?;
 
+        // ─── 3.5 复用/收养已在跑的实例（多调用点幂等安全）────────────────────────
+        // a) 本进程已有活句柄（registry upgrade 成功）→ 共享同一实例，不再 spawn。
+        // b) socket 已可连（如 daemon 被 kill 后残留的 postgres）→ 收养连接，
+        //    不持 stop 句柄（属主不是本进程，Drop 停库会波及真正的属主）。
+        let socket_file = socket_dir.join(".s.PGSQL.5432");
+        if let Some(handle) = embedded_pg_registry()
+            .lock()
+            .unwrap()
+            .get(&data_dir)
+            .and_then(|w| w.upgrade())
+        {
+            tracing::info!("[embedded-pg] reusing in-process instance (registry hit)");
+            return Self::connect_agentx_mem(&socket_dir, Some(handle)).await;
+        }
+        if socket_file.exists() {
+            match Self::connect_agentx_mem(&socket_dir, None).await {
+                Ok(backend) => {
+                    tracing::info!(
+                        "[embedded-pg] adopted already-running postgres (no stop ownership)"
+                    );
+                    return Ok(backend);
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "[embedded-pg] socket exists but not connectable ({e}); spawning fresh"
+                    );
+                }
+            }
+        }
+
         // ─── 4. spawn postgres ──────────────────────────────────────────────────
         //
         // 关键参数说明：
@@ -338,11 +384,16 @@ impl PgMemoryBackend {
             child:    Mutex::new(Some(child)),
         });
 
+        // 注册 Weak：后续 connect_embedded 调用点 upgrade 共享本实例（见 registry 注释）。
+        embedded_pg_registry()
+            .lock()
+            .unwrap()
+            .insert(data_dir.clone(), Arc::downgrade(&handle));
+
         // ─── 5. 等待 unix socket 就绪（最多 10s，指数退避）────────────────────
         //
         // pgvector 建好 initdb 后，postgres 启动约需 0.5-1s；
-        // socket 文件路径格式：`<socket_dir>/.s.PGSQL.5432`
-        let socket_file = socket_dir.join(".s.PGSQL.5432");
+        // socket 文件路径格式：`<socket_dir>/.s.PGSQL.5432`（已在 3.5 计算）。
         let max_wait_secs: u64 = 10;
         let mut waited_ms: u64 = 0;
         let mut delay_ms: u64 = 50;
@@ -368,49 +419,60 @@ impl PgMemoryBackend {
         }
 
         // ─── 6. 连接并确保数据库 + schema 存在 ─────────────────────────────────
-        //
-        // unix socket 连接：用 PgConnectOptions::socket(dir) 直接指定 socket 目录，
-        // 不走 URL（URL host= 里未编码的绝对路径斜杠会被 sqlx 解析成空 host → "empty host"）。
+        let backend = Self::connect_agentx_mem(&socket_dir, Some(handle)).await?;
+        tracing::info!("[embedded-pg] ready (unix socket: {})", socket_dir.display());
+        Ok(backend)
+    }
+
+    /// 连接已就绪的嵌入式 PG（unix socket）：确保 `agentx_mem` 库存在 → 建池 → ensure_schema(384)。
+    ///
+    /// `handle`：`Some` = 调用方共享 stop 所有权（spawn / registry 路径）；
+    /// `None` = 收养外部已在跑的实例（不持 stop 权，避免误杀其他属主）。
+    ///
+    /// unix socket 连接用 `PgConnectOptions::socket(dir)` 直接指定 socket 目录，
+    /// 不走 URL（URL host= 里未编码的绝对路径斜杠会被 sqlx 解析成空 host → "empty host"）。
+    async fn connect_agentx_mem(
+        socket_dir: &Path,
+        handle: Option<Arc<EmbeddedPgHandle>>,
+    ) -> Result<Self, PgBackendError> {
         use sqlx::postgres::PgConnectOptions;
-        let maint_opts = PgConnectOptions::new()
-            .socket(&socket_dir)
-            .username("postgres")
-            .database("postgres");
 
         // 连接 postgres 库（maintenance DB）
+        let maint_opts = PgConnectOptions::new()
+            .socket(socket_dir)
+            .username("postgres")
+            .database("postgres");
         let maint_pool = PgPoolOptions::new()
             .max_connections(2)
             .connect_with(maint_opts)
             .await
-            .map_err(|e| PgBackendError::EmbeddedSpawnFailed(
-                format!("connect to maintenance DB: {e}")
-            ))?;
+            .map_err(|e| {
+                PgBackendError::EmbeddedSpawnFailed(format!("connect to maintenance DB: {e}"))
+            })?;
 
-        // CREATE DATABASE agentx_mem（IF NOT EXISTS 等价：先查再建）
+        // CREATE DATABASE agentx_mem（先查再建；CREATE DATABASE 不能在事务中运行）
         let db_exists: (bool,) = sqlx::query_as(
-            "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = 'agentx_mem')"
+            "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = 'agentx_mem')",
         )
         .fetch_one(&maint_pool)
         .await
-        .map_err(|e| PgBackendError::EmbeddedSpawnFailed(
-            format!("check DB existence: {e}")
-        ))?;
-
+        .map_err(|e| PgBackendError::EmbeddedSpawnFailed(format!("check DB existence: {e}")))?;
         if !db_exists.0 {
             tracing::info!("[embedded-pg] creating database agentx_mem");
-            // CREATE DATABASE 不能在事务中运行，直接 execute
             sqlx::query("CREATE DATABASE agentx_mem")
                 .execute(&maint_pool)
                 .await
-                .map_err(|e| PgBackendError::EmbeddedSpawnFailed(
-                    format!("CREATE DATABASE agentx_mem: {e}")
-                ))?;
+                .map_err(|e| {
+                    PgBackendError::EmbeddedSpawnFailed(format!(
+                        "CREATE DATABASE agentx_mem: {e}"
+                    ))
+                })?;
         }
         maint_pool.close().await;
 
         // 连接目标库 agentx_mem（同 socket 直连）
         let db_opts = PgConnectOptions::new()
-            .socket(&socket_dir)
+            .socket(socket_dir)
             .username("postgres")
             .database("agentx_mem");
         let pool = PgPoolOptions::new()
@@ -418,21 +480,23 @@ impl PgMemoryBackend {
             .max_connections(5)
             .connect_with(db_opts)
             .await
-            .map_err(|e| PgBackendError::EmbeddedSpawnFailed(
-                format!("connect to agentx_mem: {e}")
-            ))?;
+            .map_err(|e| {
+                PgBackendError::EmbeddedSpawnFailed(format!("connect to agentx_mem: {e}"))
+            })?;
 
         // 快速连通性检查
         sqlx::query("SELECT 1").execute(&pool).await.map_err(|e| {
             PgBackendError::EmbeddedSpawnFailed(format!("ping agentx_mem: {e}"))
         })?;
 
-        let backend = Self { pool, _embedded: Some(handle) };
+        let backend = Self {
+            pool,
+            _embedded: handle,
+        };
 
         // 初始化 schema（幂等）
         backend.ensure_schema(384).await?;
 
-        tracing::info!("[embedded-pg] ready (unix socket: {})", socket_dir.display());
         Ok(backend)
     }
 

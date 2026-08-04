@@ -1816,10 +1816,11 @@ impl RuntimeShell {
 
     // ─── T2-1 / T2-2：memory 初始化辅助 ─────────────────────────────────────────
     //
-    // T2-1：daemon 启动时若能连 PG（读 DATABASE_URL / AX_DATABASE_URL）
+    // T2-1：daemon 启动时连 PG（DATABASE_URL / AX_DATABASE_URL 外部 PG 优先；
+    //       未设则 WP-F.2 嵌入式 PG always-on：spawn home/runtime/pg bundle，
+    //       并注册为 ConversationContext 共享池，IM 会话历史同一套库）
     //       → 构 PgMemoryBackend → memory.set_pg_backend(backend, agent_id)。
-    //       PG 不可用时保持纯内存/本地 JSON 降级（过渡；decision⑦ 完全合规需
-    //       WP-F.2 嵌入式 PG always-on）。
+    //       PG 不可用时保持纯内存/本地 JSON 降级。
     //
     // T2-2：尝试从 llm_routing.json/llm.json sidecar 读 Embedding profile 构
     //       LlmHttpEmbedding；有配置 → set_embedding_provider(LlmHttpEmbedding)；
@@ -1852,34 +1853,51 @@ impl RuntimeShell {
             };
         mgr.set_embedding_provider(embedding_provider);
 
-        // T2-1：尝试连 PG。优先 DATABASE_URL，其次 AX_DATABASE_URL。
+        // T2-1：尝试连 PG。优先 DATABASE_URL / AX_DATABASE_URL（外部 PG·开发/测试兜底）；
+        // 未设 → WP-F.2 自带数据库模式：spawn 嵌入式 PG（home/runtime/pg bundle，
+        // registry 保证 daemon 多初始化点共享同一实例，幂等安全）。
         let db_url = std::env::var("DATABASE_URL")
             .ok()
             .or_else(|| std::env::var("AX_DATABASE_URL").ok());
-        if let Some(url) = db_url {
-            match crate::pg_embedded::PgMemoryBackend::connect_external(&url).await {
-                Ok(backend) => {
-                    // 确保 schema 就绪（幂等，维度用 DEFAULT_EMBEDDING_DIM=384）。
-                    if let Err(e) = backend
-                        .ensure_schema(crate::embedding::DEFAULT_EMBEDDING_DIM)
-                        .await
+        let backend_result = if let Some(url) = db_url {
+            crate::pg_embedded::PgMemoryBackend::connect_external(&url).await
+        } else {
+            crate::pg_embedded::PgMemoryBackend::connect_embedded(home).await
+        };
+        match backend_result {
+            Ok(backend) => {
+                // 确保 schema 就绪（幂等，维度用 DEFAULT_EMBEDDING_DIM=384）。
+                if let Err(e) = backend
+                    .ensure_schema(crate::embedding::DEFAULT_EMBEDDING_DIM)
+                    .await
+                {
+                    tracing::warn!(
+                        "memory: PG schema init failed (falling back to in-memory): {e}"
+                    );
+                } else {
+                    // WP-F.2：同一套库接通 IM 会话历史/persona/relationship——
+                    // 注册为 ConversationContext 进程级共享池（之后 shared_pool_from_env
+                    // 直接命中，无需 DATABASE_URL）。失败仅 warn，IM 历史走 IM API fallback。
+                    let shared_pool = std::sync::Arc::new(backend.pool().clone());
+                    if let Err(e) =
+                        crate::context::ConversationContext::register_shared_pool(shared_pool)
+                            .await
                     {
                         tracing::warn!(
-                            "memory: PG schema init failed (falling back to in-memory): {e}"
-                        );
-                    } else {
-                        let backend_arc = std::sync::Arc::new(backend);
-                        mgr.set_pg_backend(backend_arc, agent_id);
-                        tracing::info!(
-                            "memory: pgvector backend connected; agent_id={agent_id} url={url}"
+                            "memory: register conversation shared pool failed (non-fatal): {e}"
                         );
                     }
-                }
-                Err(e) => {
-                    tracing::debug!(
-                        "memory: PG not available (falling back to in-memory/local JSON): {e}"
+                    let backend_arc = std::sync::Arc::new(backend);
+                    mgr.set_pg_backend(backend_arc, agent_id);
+                    tracing::info!(
+                        "memory: pgvector backend connected; agent_id={agent_id} (embedded always-on)"
                     );
                 }
+            }
+            Err(e) => {
+                tracing::debug!(
+                    "memory: PG not available (falling back to in-memory/local JSON): {e}"
+                );
             }
         }
 
@@ -4229,9 +4247,39 @@ impl RuntimeShell {
                 max_turns = MAX_AGENTIC_TURNS,
                 "platform agentic loop: turn limit reached without text reply"
             );
-            final_reply = format!(
-                "（已执行 {MAX_AGENTIC_TURNS} 轮工具调用但未获得最终回复，请缩短任务范围重试）"
-            );
+            // 保底①：禁工具收尾调用——让模型基于已执行工具结果直接总结（与 im_conversation 同款）。
+            messages.push(LlmChatMessage::user(
+                crate::conversation::AGENTIC_WRAP_UP_PROMPT.to_string(),
+            ));
+            match client.complete_chat(&messages, &[]).await {
+                Ok(comp) if !comp.content.trim().is_empty() => {
+                    final_reply = comp.content.trim().to_string();
+                    tracing::info!(
+                        task_id = %task.task_id,
+                        "platform agentic loop: wrap-up reply without tools succeeded"
+                    );
+                }
+                Ok(_) => {
+                    tracing::warn!(
+                        task_id = %task.task_id,
+                        "platform agentic loop: wrap-up returned empty content"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        task_id = %task.task_id,
+                        error = %e,
+                        "platform agentic loop: wrap-up call failed"
+                    );
+                }
+            }
+            // 保底②：收尾也失败 → 工具执行摘要兜底（不再只丢一句「缩短任务范围」）。
+            if final_reply.is_empty() {
+                final_reply = crate::conversation::tool_loop_exhausted_fallback(
+                    &all_tool_results,
+                    MAX_AGENTIC_TURNS,
+                );
+            }
         }
 
         // 构建 AgentXConversationModelOutput（receipt 下游需要此结构）。

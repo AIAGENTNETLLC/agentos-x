@@ -1147,12 +1147,93 @@ mod tests {
 
     #[tokio::test]
     async fn check_transitions_to_update_available() {
+        // 自包含 happy path（2026-08-04 修复环境依赖）：本地起签名 mock CDN——
+        // 旧实现直连真实 OTA 服务，无 /etc/agentx/ota 或外网的机器上假失败。
+        let _g = ota_env_lock();
         let dir = tempfile::tempdir().unwrap();
+
+        // 1. 确定性测试密钥对（固定 seed，免 rand 特性）。
+        use base64::Engine as _;
+        use ed25519_dalek::Signer;
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let vk_b64 = base64::engine::general_purpose::STANDARD.encode(sk.verifying_key().to_bytes());
+        let pubkeys_path = dir.path().join("pubkeys.ed25519");
+        std::fs::write(&pubkeys_path, format!("{vk_b64}\n")).unwrap();
+
+        // 2. 造比 sample_profile 当前版本（1.0.0）新的 release 并签名。
+        let release = crate::runtime_cdn::UsableRelease {
+            product: "agentx-runtime".into(),
+            channel: "stable".into(),
+            version: "9.9.9".into(),
+            build: 99,
+            artifact_sha256: "ab".repeat(32),
+            artifact_size: 1024,
+            download_url: "http://127.0.0.1:1/unused.tar.gz".into(),
+            signature: String::new(),
+            notes: None,
+        };
+        let sig = sk.sign(&release.canonical_bytes());
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
+        let latest = serde_json::json!({
+            "product": release.product,
+            "channel": release.channel,
+            "version": release.version,
+            "build": release.build,
+            "artifact_sha256": release.artifact_sha256,
+            "artifact_size": release.artifact_size,
+            "download_url": release.download_url,
+            "signature": sig_b64,
+            "alg": "ed25519",
+        })
+        .to_string();
+
+        // 3. 单连接 mock CDN：读满请求头后回 latest.json。
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = latest.clone();
+        let srv = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+                if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        std::env::set_var("AGENTOS_OTA_BASE_URL", format!("http://127.0.0.1:{port}"));
+        std::env::set_var("AGENTOS_OTA_PUBKEYS", &pubkeys_path);
+
         let orch = sample_orchestrator(dir.path());
         let info = orch.check(Some("stable")).await.unwrap();
+
+        std::env::remove_var("AGENTOS_OTA_BASE_URL");
+        std::env::remove_var("AGENTOS_OTA_PUBKEYS");
+        srv.join().unwrap();
+
         assert_eq!(info.channel, "stable");
+        assert_eq!(info.version, "9.9.9");
         let status = orch.get_status().await.unwrap();
         assert_eq!(status.phase, UpdateState::UpdateAvailable);
+    }
+
+    /// 改 env（AGENTOS_OTA_*）的 OTA 测试必须串行。
+    static OTA_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn ota_env_lock() -> std::sync::MutexGuard<'static, ()> {
+        OTA_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     #[tokio::test]
@@ -1216,14 +1297,26 @@ mod tests {
 
     #[tokio::test]
     async fn check_then_check_again_rejected() {
-        // After the first check, we're in UpdateAvailable — checking again
-        // must be rejected because UpdateAvailable → Checking is illegal.
+        // 契约更新（2026-08-04）：check() 现允许终态/失败后重检（orchestrator.rs 顶部
+        // force_idle 设计，「user clicks 检查 again」）。无发布源时两次 check 都降级
+        // 返回 Ok(version 为空+原因)、保持 Idle，不再报「operation not allowed」。
+        // 旧断言（UpdateAvailable→Checking 非法）所依赖的前提已被该设计移除。
+        let _g = ota_env_lock();
+        // 确定性断源：runtime_cdn 指向不可达地址；extended channel 变量移除。
+        std::env::set_var("AGENTOS_OTA_BASE_URL", "http://127.0.0.1:1");
+        std::env::remove_var("AGENTOS_CHANNEL_URL");
+        std::env::remove_var("AGENTOS_CHANNEL_PUBKEY");
+
         let dir = tempfile::tempdir().unwrap();
         let orch = sample_orchestrator(dir.path());
-        orch.check(None).await.unwrap();
-        let err = orch.check(None).await.unwrap_err();
-        assert_eq!(err.code, UpdateErrorCode::Unknown);
-        assert!(err.message.contains("operation not allowed in state"));
+        let first = orch.check(None).await.unwrap();
+        let second = orch.check(None).await;
+
+        std::env::remove_var("AGENTOS_OTA_BASE_URL");
+
+        assert!(first.version.is_empty(), "断源时不得编造目标版本");
+        assert!(second.is_ok(), "失败后重检应被允许（force_idle 设计），得 {second:?}");
+        assert_eq!(orch.get_status().await.unwrap().phase, UpdateState::Idle);
     }
 
     #[tokio::test]

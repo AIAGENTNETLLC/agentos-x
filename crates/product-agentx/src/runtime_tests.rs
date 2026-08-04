@@ -1783,16 +1783,46 @@ async fn t2_3_platform_task_agentic_loop_passes_tools_to_llm_and_executes_tool_c
             let mut stream = stream.unwrap();
             use std::io::{Read, Write};
 
-            // 读取请求头 + 正文。
-            let mut buf = [0u8; 8192];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let raw = String::from_utf8_lossy(&buf[..n]).to_string();
-
-            // 提取 JSON 正文（header 后的部分）。
-            let body = if let Some(idx) = raw.find("\r\n\r\n") {
-                raw[idx + 4..].to_string()
+            // 读取请求头 + 正文。必须按 Content-Length 读全：
+            // 单次 read 在 prompt 变长后只拿到首个 TCP 段，body 截断导致
+            // 断言「含 tools 数组」假失败（2026-08-04 flake 修复）。
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 8192];
+            let header_end = loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break None;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(idx) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break Some(idx);
+                }
+                if raw.len() > 64 * 1024 {
+                    break None; // 头异常超限，放弃
+                }
+            };
+            let body = if let Some(idx) = header_end {
+                let headers = String::from_utf8_lossy(&raw[..idx]).to_string();
+                let content_len = headers
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                let mut body = raw[idx + 4..].to_vec();
+                while body.len() < content_len {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    body.extend_from_slice(&chunk[..n]);
+                }
+                body.truncate(content_len);
+                String::from_utf8_lossy(&body).to_string()
             } else {
-                raw.clone()
+                String::from_utf8_lossy(&raw).to_string()
             };
             captured_bodies_clone.lock().unwrap().push(body);
 
@@ -2285,10 +2315,10 @@ fn clear_operator_env() {
     for k in [
         "AGENTX_OPERATOR_DIRECT_EXECUTION",
         "AX_AUTH_STATUS",
-        "AX_AUTH_STATUS",
-        "AX_AUTH_STATUS",
-        "AX_AUTH_STATUS",
+        "AGENTX_PERMISSION_PROFILE",
+        "AGENTX_OPERATOR_PROFILE",
         "AGENTX_OPERATOR_ALLOWED_TOOLS",
+        "AGENTX_AGENT_FIRST_AUTONOMY",
     ] {
         std::env::remove_var(k);
     }
@@ -2324,7 +2354,9 @@ fn test_reply_once_high_executes_when_operator_direct_execution_enabled() {
 fn test_reply_once_high_stays_pending_in_guarded_mode() {
     let _g = operator_env_lock();
     clear_operator_env();
-    // guarded（默认）：不设任何直执 env → operator_permission_profile()=default_guarded。
+    // guarded（显式）：agent-first 出厂默认 ON 会让 profile 落 operator_full，
+    // 必须显式关掉才能验证 default_guarded 语义（2026-08-04 对齐出厂默认）。
+    std::env::set_var("AGENTX_AGENT_FIRST_AUTONOMY", "0");
     assert_eq!(
         agentx_soul::security::operator_permission_profile(),
         "default_guarded"

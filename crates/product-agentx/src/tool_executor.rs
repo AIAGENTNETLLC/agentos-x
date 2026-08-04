@@ -7474,6 +7474,16 @@ impl SystemAgentXToolExecutor {
                         .and_then(|v| v.as_str())
                         .unwrap_or("error")
                         .to_string();
+                    // no_database 语义提示（2026-08-04 宇机实证）：无 license 或办公库未初始化时
+                    // 办公端 503。不给提示时 LLM 只会复述「缺数据库链接」误导用户；
+                    // 真实口径 = Office 未激活/未初始化，引导激活。
+                    let hint = if office_status == "no_database" {
+                        "；语义提示：办公套件后端未就绪——本机 Office 未激活（无 license）或办公数据库未初始化。\
+                         请向用户明确说明：Office 办公套件当前不可用是因为未激活或未完成初始化，\
+                         需先购买/激活 Office 后使用；不要只说「缺数据库链接」。"
+                    } else {
+                        ""
+                    };
                     AgentXConversationToolResult {
                         tool_name: "office.dispatch".to_string(),
                         status: "failed".to_string(),
@@ -7488,7 +7498,7 @@ impl SystemAgentXToolExecutor {
                             "runtime_receipt".to_string(),
                         ],
                         error: Some(format!(
-                            "office-suite-api returned status={} ({office_status})",
+                            "office-suite-api returned status={} ({office_status}){hint}",
                             status.as_u16()
                         )),
                     }
@@ -11067,6 +11077,22 @@ mod persona_tool_tests {
         SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir())
     }
 
+    /// 造一个带 Main 会话（office 已解锁）的 executor，home 用独立 tempdir。
+    /// 2026-08-04 flake 修复：旧版统一用 std::env::temp_dir()，能不能过人会话门禁
+    /// 取决于开发机上是否恰好残留 IM credentials/会话文件——干净机器上多个用例被
+    /// 门禁拦在「office not available」，根本走不到被测分支。显式 seed 会话与环境
+    /// 解耦。返回的 TempDir 需持有到断言结束（drop 即删目录）。
+    fn office_executor_with_main_session() -> (tempfile::TempDir, SystemAgentXToolExecutor) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sess = crate::human_session::HumanSession::guest();
+        sess.role = crate::human_session::SessionRole::Main;
+        sess.principal_id = Some("human:office-tool-test".into());
+        sess.office_unlocked = true;
+        crate::human_session::save_session(dir.path(), &sess).unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        (dir, exec)
+    }
+
     // 改全局 env（OFFICE_SUITE_API_BASE_URL）的测试必须串行，否则多线程下互相覆盖。
     static OFFICE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     fn office_env_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -11120,7 +11146,8 @@ mod persona_tool_tests {
         .await;
         std::env::set_var("OFFICE_SUITE_API_BASE_URL", &base);
 
-        let result = office_executor()
+        let (_dir, exec) = office_executor_with_main_session();
+        let result = exec
             .office_dispatch(&json!({
                 "capability_id": "office.hr.employee.list",
                 "args": {"limit": 5}
@@ -11159,10 +11186,15 @@ mod persona_tool_tests {
 
     #[tokio::test]
     async fn office_dispatch_rejects_illegal_chars() {
-        let result = office_executor()
+        let (_dir, exec) = office_executor_with_main_session();
+        let result = exec
             .office_dispatch(&json!({ "capability_id": "office.hr/../../etc", "args": {} }))
             .await;
         assert_eq!(result.status, "failed");
+        assert!(
+            result.error.unwrap().contains("illegal characters"),
+            "应命中字符校验分支（而非会话门禁）"
+        );
     }
 
     #[tokio::test]
@@ -11181,7 +11213,8 @@ mod persona_tool_tests {
             "office.finance.report".to_string(),
             "office.ledger.record".to_string(),
         ];
-        let exec = office_executor().with_function_allowlist(&allow, &AgentFunction::Finance);
+        let (_dir, exec) = office_executor_with_main_session();
+        let exec = exec.with_function_allowlist(&allow, &AgentFunction::Finance);
         let result = exec
             .office_dispatch(&json!({ "capability_id": "office.recruiting.offer.issue", "args": {} }))
             .await;
@@ -11197,7 +11230,8 @@ mod persona_tool_tests {
         // 职能无任何 office 能力（白名单只含非 office 项）→ 硬拒所有 office.dispatch。
         // C-1：现 `with_function_allowlist` 不再过滤 office.* 前缀，set = {"task.create"}，
         // office.finance.report 不在 set → 硬拒（行为与旧版一致）。
-        let exec = office_executor().with_function_allowlist(
+        let (_dir, exec) = office_executor_with_main_session();
+        let exec = exec.with_function_allowlist(
             &["task.create".to_string()],
             &AgentFunction::Administration,
         );
@@ -11218,7 +11252,8 @@ mod persona_tool_tests {
             "office.ledger.record".to_string(),
             "office.invoice.issue".to_string(),
         ];
-        let exec = office_executor().with_function_allowlist(&finance_caps, &AgentFunction::Finance);
+        let (_dir, exec) = office_executor_with_main_session();
+        let exec = exec.with_function_allowlist(&finance_caps, &AgentFunction::Finance);
         let result = exec
             .office_dispatch(&json!({
                 "capability_id": "office.customer_service.ticket.create",
@@ -11238,13 +11273,16 @@ mod persona_tool_tests {
         // 而非"function scope"，证明硬门没拦（区别于上面两个 scope 拒绝）。
         let _guard = office_env_lock();
         std::env::set_var("OFFICE_SUITE_API_BASE_URL", "http://127.0.0.1:1");
-        let result = office_executor()
+        let (_dir, exec) = office_executor_with_main_session();
+        let result = exec
             .office_dispatch(&json!({ "capability_id": "office.finance.report", "args": {} }))
             .await;
         std::env::remove_var("OFFICE_SUITE_API_BASE_URL");
         assert_eq!(result.status, "failed");
         // 不是被职能门拦的（是网络不可达），证明 None 白名单不设门。
-        assert!(!result.error.unwrap().contains("function scope"));
+        let err = result.error.unwrap();
+        assert!(!err.contains("function scope"), "got: {err}");
+        assert!(!err.contains("not available"), "got: {err}");
     }
 
     #[tokio::test]
@@ -11259,7 +11297,8 @@ mod persona_tool_tests {
         .await;
         std::env::set_var("OFFICE_SUITE_API_BASE_URL", &base);
 
-        let result = office_executor()
+        let (_dir, exec) = office_executor_with_main_session();
+        let result = exec
             .office_dispatch(&json!({
                 "capability_id": "office.fapiao.invoice.issue",
                 "args": {"amount": 100}

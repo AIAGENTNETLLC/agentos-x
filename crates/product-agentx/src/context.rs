@@ -199,6 +199,28 @@ impl ConversationContext {
         SHARED_POOL.get().cloned()
     }
 
+    /// 由 daemon 在已持有 PgPool（如 WP-F.2 嵌入式 PG always-on）时注册为进程级共享池。
+    ///
+    /// 注册后 `shared_pool_from_env()` 直接命中 fast path，**无需 DATABASE_URL**——
+    /// IM 多轮历史 / persona / relationship 全链接通同一套库。
+    /// 幂等：已注册时直接 Ok。ensure_schema 在此执行一次（SCHEMA_DONE 守卫）。
+    /// 失败返回 Err（调用方 warn 降级，不阻断 daemon）。
+    pub async fn register_shared_pool(pool: Arc<PgPool>) -> Result<(), ContextError> {
+        if SHARED_POOL.get().is_some() {
+            return Ok(());
+        }
+        if SCHEMA_DONE.get().is_none() {
+            let ctx = Self {
+                pool: (*pool).clone(),
+            };
+            ctx.ensure_schema().await?;
+            let _ = SCHEMA_DONE.set(true);
+        }
+        // 并发路径已抢先 set 也算成功（语义等价：共享池已可用）。
+        let _ = SHARED_POOL.set(pool);
+        Ok(())
+    }
+
     /// 从环境变量 `DATABASE_URL` 或 `AX_DATABASE_URL` 尝试连接。
     ///
     /// 两者都不存在时返回 `None`（调用方优雅降级：无历史单轮回复）。

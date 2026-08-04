@@ -719,9 +719,39 @@ impl MessageHandlerCtx {
                 max_turns = MAX_AGENTIC_TURNS,
                 "agentic loop: turn limit reached without text reply"
             );
-            final_reply = format!(
-                "（已执行 {MAX_AGENTIC_TURNS} 轮工具调用但未获得最终回复，请缩短任务范围重试）"
-            );
+            // 保底①：禁工具收尾调用——让模型基于已执行工具结果直接总结（多数情况能给出有用回复）。
+            messages.push(LlmChatMessage::user(
+                crate::conversation::AGENTIC_WRAP_UP_PROMPT.to_string(),
+            ));
+            match client.complete_chat(&messages, &[]).await {
+                Ok(comp) if !comp.content.trim().is_empty() => {
+                    final_reply = comp.content.trim().to_string();
+                    tracing::info!(
+                        conversation_id = %conversation_id,
+                        "agentic loop: wrap-up reply without tools succeeded"
+                    );
+                }
+                Ok(_) => {
+                    tracing::warn!(
+                        conversation_id = %conversation_id,
+                        "agentic loop: wrap-up returned empty content"
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        conversation_id = %conversation_id,
+                        error = %e,
+                        "agentic loop: wrap-up call failed"
+                    );
+                }
+            }
+            // 保底②：收尾也失败 → 工具执行摘要兜底（不再只丢一句「缩短任务范围」）。
+            if final_reply.is_empty() {
+                final_reply = crate::conversation::tool_loop_exhausted_fallback(
+                    &all_tool_results,
+                    MAX_AGENTIC_TURNS,
+                );
+            }
         }
 
         let final_reply = final_reply.trim().to_string();
@@ -1561,12 +1591,21 @@ mod tests {
 
     #[test]
     fn inject_agpk_session_approval_sets_fields() {
+        // 会话放行（人已在会话里确认）→ confirmed/session_approved/approval_channel。
+        // ack_unsigned 是独立闸门（须人对「未签名包」单独表态，见 _full 的 ack_unsigned 参数），
+        // 会话确认本身不再隐式携带——2026-08-04 对齐 inject_agpk_session_approval_full 契约。
         let mut v = serde_json::json!({"path": "/tmp/pkg"});
         inject_agpk_session_approval(&mut v, true);
         assert_eq!(v["confirmed"], true);
         assert_eq!(v["session_approved"], true);
-        assert_eq!(v["ack_unsigned"], true);
         assert_eq!(v["approval_channel"], "session");
+        assert!(v.get("ack_unsigned").is_none());
+
+        // 显式 unsigned ack 经 _full 注入 → ack_unsigned + y 落位。
+        let mut v2 = serde_json::json!({"path": "/tmp/pkg"});
+        inject_agpk_session_approval_full(&mut v2, true, true, None);
+        assert_eq!(v2["ack_unsigned"], true);
+        assert_eq!(v2["y"], true);
     }
 
     fn test_client(secret: &str) -> ImConversationClient {

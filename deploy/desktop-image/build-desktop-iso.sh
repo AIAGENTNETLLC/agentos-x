@@ -1786,10 +1786,25 @@ WantedBy=multi-user.target
 EOF
 fi
 
-# optional pg-init if present from legacy layout
-if [ -f "$SELF_DIR/../embedded-pg" ] || [ -n "$PG_RUNTIME" ]; then
-  echo "  [INFO] PG runtime optional — skip full embed if not staged"
+# === [4pg] 嵌入式 PG runtime（自带数据库模式 · fail-closed）===
+# 消费方：pg_embedded.rs（daemon 记忆 + IM 会话历史共享池，unix socket 不监听 TCP）
+#   + office-suite-api（AGENTX_PG_BIN_DIR 默认 /opt/agentx/runtime/pg/bin）。
+# 无 bundle → daemon 记忆/会话历史降级、office 恒 no_database
+# （2026-08-04 宇机实证：旧死分支 `[ -f "$SELF_DIR/../embedded-pg" ]` 对目录用 -f 永假，
+#   Desktop 从未打进 bundle → agent 答用户「Office 缺数据库链接」）。
+echo "=== [4pg] 嵌入式 PG runtime → rootfs /opt/agentx/runtime/pg ==="
+sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx"
+if [ -n "${PG_RUNTIME:-}" ]; then
+  require_file "$PG_RUNTIME/bin/initdb" "预组装 PG (PG_RUNTIME/bin/initdb)"
+  sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx/runtime/pg"
+  sudo cp -a "$PG_RUNTIME/." "$WORK_DIR/rootfs/opt/agentx/runtime/pg/"
+else
+  sudo bash "$SELF_DIR/../embedded-pg/assemble_embedded_pg.sh" \
+    "$WORK_DIR/rootfs/opt/agentx" "$PG_MAJOR"
 fi
+ls "$WORK_DIR"/rootfs/opt/agentx/runtime/pg/usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1 \
+  || { echo "ERR: [4pg] embedded PG bundle 缺 postgres 二进制（assemble 失败）" >&2; exit 1; }
+echo "  [4pg] embedded PG bundle OK（daemon 记忆/IM 历史/Office 共一套 PG binary）"
 
 echo "=== [5] 用户 agentx / SSH / gdm autologin / graphical ==="
 sudo mount --bind /proc "$WORK_DIR/rootfs/proc"

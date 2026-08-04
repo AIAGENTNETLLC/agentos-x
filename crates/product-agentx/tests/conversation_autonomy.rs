@@ -178,6 +178,22 @@ async fn receipt_derives_correlation_id_when_platform_payload_is_legacy() {
 
 #[tokio::test]
 async fn high_risk_tool_call_requires_approval_and_is_not_executed() {
+    // guarded 模式前置：agent-first 出厂默认 ON（operator_full 直执）会执行 High 工具，
+    // 使本用例的 approval_required 断言失效。显式关 agent-first + 清直执/profile 变量，
+    // 恢复 default_guarded 语义（2026-08-04 对齐 agent-first 出厂默认）。
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for k in [
+        "AGENTX_PERMISSION_PROFILE",
+        "AX_AUTH_STATUS",
+        "AGENTX_OPERATOR_PROFILE",
+        "AGENTX_OPERATOR_DIRECT_EXECUTION",
+        "AGENTX_OPERATOR_ALLOWED_TOOLS",
+    ] {
+        std::env::remove_var(k);
+    }
+    std::env::set_var("AGENTX_AGENT_FIRST_AUTONOMY", "0");
+
     let output = AgentXConversationModelOutput::parse(
         r#"{
             "reply_text": "重启服务属于高风险动作，我需要审批后执行。",
@@ -192,6 +208,8 @@ async fn high_risk_tool_call_requires_approval_and_is_not_executed() {
         ConversationAutonomyEngine::receipt_from_model_output(&input(), output, &TestToolExecutor)
             .await
             .unwrap();
+
+    std::env::remove_var("AGENTX_AGENT_FIRST_AUTONOMY");
 
     assert!(receipt.approval_required);
     assert_eq!(receipt.risk_level, "high");

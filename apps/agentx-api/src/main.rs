@@ -2539,8 +2539,15 @@ mod tests {
     /// 凭据缺失路径：/api/v1/ax/capacity 返回 200 + subscription_active=false
     #[tokio::test]
     async fn test_capacity_route_no_credential_returns_200() {
-        // storage_path 指向不存在路径 → read_runtime_credential_plaintext 返 None → 降级
-        let app = agentx_router(test_state());
+        // 产能查询仅主账号可见（require_main_session）：须先 seed Main 会话，
+        // 否则访客被 403 拦住走不到 no_credential 分支（2026-08-04 对齐门禁）。
+        // temp 目录无 runtime credential → read_runtime_credential_plaintext 返 None → 降级。
+        let (state, _temp) = test_state_with_temp_dir();
+        let mut sess = product_agentx::human_session::HumanSession::guest();
+        sess.role = product_agentx::human_session::SessionRole::Main;
+        sess.principal_id = Some("human:capacity-test".into());
+        product_agentx::human_session::save_session(&state.storage_path, &sess).unwrap();
+        let app = agentx_router(state);
         let response = app
             .oneshot(
                 Request::builder()
