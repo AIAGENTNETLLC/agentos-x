@@ -144,6 +144,11 @@ echo "  PREFLIGHT_PASS → continue bake (stamp $_PREFLIGHT_STAMP)"
 
 echo "=== [0] 前置校验（无 COSMIC 产品依赖）==="
 require_file "$AGENTX_BINARY" "agentx daemon"
+# 2026-08-05 复审修复（P3）：agentx-api / office-suite-api binary 也前置校验——
+# 旧逻辑只在 chroot [5] 段（line 1875-1893）fail-closed（烤到一半才炸），
+# 前置校验应尽早炸，省得浪费 debootstrap + install-base 的时间。
+require_file "$AGENTX_API_BINARY" "agentx-api"
+require_file "$OFFICE_SUITE_API_BINARY" "office-suite-api"
 # 显式拒绝把 COSMIC 当产品真源
 if [ "${ALLOW_COSMIC_PRODUCT:-0}" != "1" ]; then
   echo "  product path: Ubuntu desktop-minimal · NOT cosmic-comp/panel/applet"
@@ -1779,6 +1784,10 @@ Environment=AGENTX_HOME=/opt/agentx
 # E-13 端口收敛：binary 只读 OFFICE_SUITE_API_BIND_ADDR（旧写法 OFFICE_SUITE_API_BIND 是无效死配置），
 # 统一 18090 = binary 默认 = agentx office_bridge 默认（office_mount.rs），三处一致。
 Environment=OFFICE_SUITE_API_BIND_ADDR=127.0.0.1:18090
+# 2026-08-05 复审修复（P4）：显式设 AGENTX_PG_BIN_DIR env——
+# 虽然 resolve_office_pg_bin_dir() 的 glob 自愈 + [4pg] 软链双保险兜底，
+# 但显式 env 最保险（万一 glob 和软链都失效，env 是最后一道）。
+Environment=AGENTX_PG_BIN_DIR=/opt/agentx/runtime/pg/bin
 ExecStart=/usr/local/bin/office-suite-api
 Restart=on-failure
 [Install]
@@ -1802,13 +1811,24 @@ else
   sudo bash "$SELF_DIR/../embedded-pg/assemble_embedded_pg.sh" \
     "$WORK_DIR/rootfs/opt/agentx" "$PG_MAJOR"
 fi
-ls "$WORK_DIR"/rootfs/opt/agentx/runtime/pg/usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1 \
-  || { echo "ERR: [4pg] embedded PG bundle 缺 postgres 二进制（assemble 失败）" >&2; exit 1; }
-echo "  [4pg] embedded PG bundle OK（daemon 记忆/IM 历史/Office 共一套 PG binary）"
+# 2026-08-05 复审修复（P1 续）：postgres 二进制检测兼容两种布局——
+# assemble 布局（usr/lib/postgresql/MAJ/bin/postgres）+ PG_RUNTIME 扁平布局（bin/postgres）。
+# 旧检测只查 assemble 布局 → PG_RUNTIME 扁平布局 glob 不匹配 → 误炸。
+if ls "$WORK_DIR"/rootfs/opt/agentx/runtime/pg/usr/lib/postgresql/*/bin/postgres >/dev/null 2>&1 \
+   || [ -x "$WORK_DIR/rootfs/opt/agentx/runtime/pg/bin/postgres" ]; then
+  echo "  [4pg] embedded PG bundle OK（daemon 记忆/IM 历史/Office 共一套 PG binary）"
+else
+  echo "ERR: [4pg] embedded PG bundle 缺 postgres 二进制（assemble 失败 + PG_RUNTIME 非扁平布局）" >&2
+  exit 1
+fi
 # 2026-08-05 事故修复：office-suite-api 默认 pg_bin_dir = /opt/agentx/runtime/pg/bin，
 # 但 assemble 产物布局是 usr/lib/postgresql/MAJ/bin/。建 bin 软链桥接默认路径
 # （office-suite-api 代码层另有 resolve_office_pg_bin_dir glob 自愈兜底·双保险），
 # 否则桌面 ISO 首装 initdb 找不到 → 嵌入式 PG spawn 失败 → office 503 fail-closed。
+# 2026-08-05 复审修复（P1）：PG_RUNTIME 分支若走扁平布局（$PG_RUNTIME/bin/initdb
+# 直接在根目录），cp 后 rootfs 只有 runtime/pg/bin/ 没有 usr/lib/postgresql/MAJ/bin/
+# → 软链循环 glob 不匹配 → 软链永远建不了 → 静默失败 → 首装 503。
+# 软链循环后加 fail-closed 验证 bin/initdb 可执行（覆盖两种布局），不再静默。
 for _pgbin in "$WORK_DIR"/rootfs/opt/agentx/runtime/pg/usr/lib/postgresql/*/bin; do
   if [ -x "$_pgbin/initdb" ]; then
     _pgmaj="$(basename "$(dirname "$_pgbin")")"
@@ -1818,6 +1838,13 @@ for _pgbin in "$WORK_DIR"/rootfs/opt/agentx/runtime/pg/usr/lib/postgresql/*/bin;
     break
   fi
 done
+# fail-closed：软链循环后 bin/initdb 必须可执行（PG_RUNTIME 扁平布局 cp 后已就位；
+# assemble 布局由上面软链桥接）。缺失即 503 根因，必须炸烤盘不再静默。
+if [ ! -x "$WORK_DIR/rootfs/opt/agentx/runtime/pg/bin/initdb" ]; then
+  echo "ERR: [4pg] bin/initdb 不可执行（软链建不了 + PG_RUNTIME 非扁平布局）— refuse bake" >&2
+  exit 1
+fi
+echo "  [4pg] bin/initdb 可执行 OK（软链或 PG_RUNTIME 扁平布局兜底）"
 
 echo "=== [5] 用户 agentx / SSH / gdm autologin / graphical ==="
 sudo mount --bind /proc "$WORK_DIR/rootfs/proc"
@@ -2206,11 +2233,15 @@ fi
 sudo -E env ROOTFS="$WORK_DIR/rootfs" REPAIR=1 bash "$SETUID_ASSERT"
 sudo -E env ROOTFS="$WORK_DIR/rootfs" REPAIR=0 bash "$SETUID_ASSERT"
 # product data must remain agentx after repair
+# 2026-08-05 复审修复（P2）：去掉 || true fail-open——chown 失败必须炸烤盘不再静默
+# （否则 [6e] 到 [5-office-perm-final] 之间若其他步骤失败，rootfs 属主仍是错的）。
 if sudo test -d "$WORK_DIR/rootfs/opt/agentx"; then
-  sudo chown -R agentx:agentx "$WORK_DIR/rootfs/opt/agentx" 2>/dev/null || true
+  sudo chown -R agentx:agentx "$WORK_DIR/rootfs/opt/agentx" \
+    || { echo "ERR: [6e] chown /opt/agentx agentx FAIL" >&2; exit 1; }
 fi
 if sudo test -d "$WORK_DIR/rootfs/home/agentx"; then
-  sudo chown -R agentx:agentx "$WORK_DIR/rootfs/home/agentx" 2>/dev/null || true
+  sudo chown -R agentx:agentx "$WORK_DIR/rootfs/home/agentx" \
+    || { echo "ERR: [6e] chown /home/agentx agentx FAIL" >&2; exit 1; }
 fi
 echo "  [6e] setuid/sudoers PASS"
 
@@ -2352,7 +2383,7 @@ sudo chown -R agentx:agentx \
   "$WORK_DIR/rootfs/opt/agentx" \
   "$WORK_DIR/rootfs/home/agentx" \
   || { echo "ERR: [5-office-perm-final] chown agentx FAIL" >&2; exit 1; }
-for _d in etc/agentx var/lib/agentx opt/agentx home/agentx; do
+for _d in etc/agentx etc/agentx/office var/lib/agentx opt/agentx home/agentx; do
   _own="$(sudo stat -c '%U:%G' "$WORK_DIR/rootfs/$_d" 2>/dev/null || true)"
   echo "  /$_d → $_own"
   case "$_own" in agentx:agentx) ;; *)
