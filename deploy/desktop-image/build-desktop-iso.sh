@@ -1396,13 +1396,17 @@ for _cand in \
   "/srv/agentnet-data/src/AgentOS-Sources/components/ui/wallpaper-agentos"
 do
   if [ -n "$_cand" ] && [ -f "$_cand/assets/agentos-default.svg" ]; then
-    sudo install -D -m 644 "$_cand/assets/agentos-default.svg" \
-      "$WORK_DIR/rootfs/usr/share/backgrounds/agentos/agentos-default.svg"
+    # 壁纸库全量（default+light+后续新增）：与组件 install.sh/[3ui-all] 同值，禁单张漏装
+    for _wp in "$_cand"/assets/*.svg; do
+      [ -f "$_wp" ] || continue
+      sudo install -D -m 644 "$_wp" \
+        "$WORK_DIR/rootfs/usr/share/backgrounds/agentos/$(basename "$_wp")"
+    done
     if [ -f "$_cand/properties/agentos-wallpapers.xml" ]; then
       sudo install -D -m 644 "$_cand/properties/agentos-wallpapers.xml" \
         "$WORK_DIR/rootfs/usr/share/gnome-background-properties/agentos-wallpapers.xml"
     fi
-    echo "  UI meta wallpaper from AgentOS-Sources → backgrounds/agentos/"
+    echo "  UI meta wallpaper from AgentOS-Sources → backgrounds/agentos/ (all SVGs)"
     break
   fi
 done
