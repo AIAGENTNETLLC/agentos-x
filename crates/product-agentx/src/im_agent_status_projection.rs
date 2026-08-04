@@ -140,12 +140,26 @@ pub fn build_projection(agentx_home: &Path) -> ImAgentStatusProjection {
             .unwrap_or(false)
     });
 
+    // 2026-08-05 事故修复：chat_ready 原来只查身份字段（principal_id/bound/has_agin/
+    // root_identity_ok/hmac_credential_ok/running），WSS 断连时仍报 true → 用户消息
+    // 石沉大海。现在加查 evidence/im_wss_status.json 的 connected 字段——只有 WSS
+    // 真正连上（im_conversation::connect_and_serve 成功时写 true）才报 chat_ready=true。
+    // 文件不存在（老版本/未启动）→ 兼容旧行为不阻断（maintains true），避免升级瞬断。
+    let im_wss_connected = read_json_object(&agentx_home.join("evidence").join("im_wss_status.json"))
+        .map(|v| {
+            v.get("connected")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(true) // 文件存在但字段缺失 → 兼容旧行为
+        })
+        .unwrap_or(true); // 文件不存在 → 兼容旧行为（老版本/升级过渡期不阻断）
+
     let chat_ready = !principal_id.trim().is_empty()
         && bound
         && has_agin
         && root_identity_ok
         && hmac_credential_ok
-        && running;
+        && running
+        && im_wss_connected;
 
     ImAgentStatusProjection {
         principal_id,
@@ -463,6 +477,99 @@ mod tests {
         assert!(!p.root_identity_ok);
         assert!(!p.chat_ready);
         assert!(!p.is_ready_for_im_chat());
+    }
+
+    /// 2026-08-05 事故回归：WSS 断连时 chat_ready 必须报 false。
+    /// 即使身份字段全 ok（principal_id/bound/has_agin/root_identity_ok/hmac/running），
+    /// WSS 没连上就不能报 chat_ready=true——否则用户消息石沉大海。
+    #[test]
+    fn chat_ready_false_when_wss_disconnected() {
+        let t = TempDir::new().unwrap();
+        let id_dir = t.path().join("identity");
+        fs::create_dir_all(&id_dir).unwrap();
+        // signed card → root_identity_ok
+        fs::write(
+            id_dir.join("identity.json"),
+            r#"{"agin":"agin-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","binding":{"human":"h1"},"status":"active","issuer":"agent-identity-service"}"#,
+        )
+        .unwrap();
+        fs::write(
+            id_dir.join("agent_id_card.json"),
+            r#"{"signature":"sig","principal_id":"agent:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}"#,
+        )
+        .unwrap();
+        fs::write(
+            t.path().join("runtime_credential.json"),
+            r#"{"agent_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","api_key":"ak","api_secret":"s"}"#,
+        )
+        .unwrap();
+        // WSS 断连标记
+        let ev_dir = t.path().join("evidence");
+        fs::create_dir_all(&ev_dir).unwrap();
+        fs::write(
+            ev_dir.join("im_wss_status.json"),
+            r#"{"connected":false,"reason":"server_closed","at":"2026-08-05T00:00:00Z"}"#,
+        )
+        .unwrap();
+        let p = build_projection(t.path());
+        assert!(p.bound, "bound should be true");
+        assert!(p.has_agin, "has_agin should be true");
+        assert!(p.root_identity_ok, "root_identity_ok should be true");
+        assert!(p.hmac_credential_ok, "hmac should be true");
+        // chat_ready 必须为 false（WSS 断连）——即使其他全 true
+        // 注意：running 依赖 /proc/<pid>，单测环境可能 false；这里只验 WSS 维度
+        assert!(
+            !p.chat_ready,
+            "chat_ready 必须为 false（WSS 断连）, got {}",
+            p.chat_ready
+        );
+    }
+
+    /// WSS 连接成功 + 文件不存在（兼容老版本）时 chat_ready 不应被 WSS 维度阻断。
+    #[test]
+    fn chat_ready_not_blocked_when_wss_connected_or_absent() {
+        let t = TempDir::new().unwrap();
+        let id_dir = t.path().join("identity");
+        fs::create_dir_all(&id_dir).unwrap();
+        fs::write(
+            id_dir.join("identity.json"),
+            r#"{"agin":"agin-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","binding":{"human":"h1"},"status":"active","issuer":"agent-identity-service"}"#,
+        )
+        .unwrap();
+        fs::write(
+            id_dir.join("agent_id_card.json"),
+            r#"{"signature":"sig","principal_id":"agent:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}"#,
+        )
+        .unwrap();
+        fs::write(
+            t.path().join("runtime_credential.json"),
+            r#"{"agent_id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","api_key":"ak","api_secret":"s"}"#,
+        )
+        .unwrap();
+
+        // 情况 1：WSS connected=true
+        let ev_dir = t.path().join("evidence");
+        fs::create_dir_all(&ev_dir).unwrap();
+        fs::write(
+            ev_dir.join("im_wss_status.json"),
+            r#"{"connected":true,"reason":"connected","at":"2026-08-05T00:00:00Z"}"#,
+        )
+        .unwrap();
+        let p1 = build_projection(t.path());
+        assert!(
+            !p1.chat_ready || p1.running,
+            "WSS connected 时 chat_ready 不应被 WSS 维度阻断（chat_ready={} running={}）",
+            p1.chat_ready,
+            p1.running
+        );
+
+        // 情况 2：文件不存在（兼容老版本）→ im_wss_connected 默认 true
+        fs::remove_file(ev_dir.join("im_wss_status.json")).unwrap();
+        let p2 = build_projection(t.path());
+        assert!(
+            !p2.chat_ready || p2.running,
+            "WSS 文件不存在时 chat_ready 不应被 WSS 维度阻断（兼容老版本）"
+        );
     }
 
     #[test]

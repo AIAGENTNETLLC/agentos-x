@@ -3479,20 +3479,31 @@ impl RuntimeShell {
                 // EOS /api/v1/runtime/agents/{agin}/heartbeats（已 502 死端点）。
                 // agent 身份走树根 HMAC（registration 已收口）；任务源 = 自驱 + IM 感知通道。
 
-                let old_hbs: Vec<_> = std::fs::read_dir(&heartbeat_dir)
-                    .unwrap_or_else(|_| std::fs::read_dir(".").unwrap())
-                    .filter_map(|e| e.ok())
-                    .filter(|e| {
-                        e.path()
-                            .extension()
-                            .map(|ext| ext == "json")
-                            .unwrap_or(false)
-                            && e.path()
-                                .file_name()
-                                .map(|n| n.to_string_lossy().starts_with("hb-"))
+                // 2026-08-05 事故修复：read_dir(".").unwrap() 在 heartbeat_dir 权限异常时
+                // panic 导致整个 daemon 崩溃 → IM WSS 断连 → 用户消息石沉大海。
+                // 旧心跳清理是非关键功能（仅防 hb-*.json 堆积），读不到就跳过，绝不 panic。
+                let old_hbs: Vec<_> = match std::fs::read_dir(&heartbeat_dir) {
+                    Ok(rd) => rd
+                        .filter_map(|e| e.ok())
+                        .filter(|e| {
+                            e.path()
+                                .extension()
+                                .map(|ext| ext == "json")
                                 .unwrap_or(false)
-                    })
-                    .collect();
+                                && e.path()
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().starts_with("hb-"))
+                                    .unwrap_or(false)
+                        })
+                        .collect(),
+                    Err(e) => {
+                        tracing::warn!(
+                            "heartbeat_dir 不可读，跳过旧心跳清理（非致命）: {} err={e}",
+                            heartbeat_dir.display()
+                        );
+                        Vec::new()
+                    }
+                };
                 if old_hbs.len() > 10 {
                     let mut sorted = old_hbs;
                     sorted.sort_by_key(|e| {

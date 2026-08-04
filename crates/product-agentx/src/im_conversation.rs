@@ -16,6 +16,7 @@
 
 use crate::config::LlmConfig;
 use base64::Engine as _;
+use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -1118,6 +1119,25 @@ impl ImConversationClient {
         hex::encode(bytes)
     }
 
+    /// 写 WSS 连接状态到 `evidence/im_wss_status.json`。
+    ///
+    /// 2026-08-05 事故修复：chat_ready 误报 true（WSS 断连时用户消息石沉大海）。
+    /// 此文件供 `im_agent_status_projection::build_projection` 判定 chat_ready——
+    /// 只有 WSS 真正连上才报 chat_ready=true。
+    fn write_wss_status(&self, connected: bool, reason: &str) {
+        let path = self.storage_path.join("evidence").join("im_wss_status.json");
+        let _ = std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new(".")));
+        let _ = std::fs::write(
+            &path,
+            serde_json::json!({
+                "connected": connected,
+                "reason": reason,
+                "at": Utc::now().to_rfc3339(),
+            })
+            .to_string(),
+        );
+    }
+
     /// 主循环：连 WS → 收 message.created → 回复。断线指数退避重连，长驻。
     /// 该函数不返回（除非不可恢复错误），由调用方 spawn 在独立 task。
     pub async fn run(&mut self) {
@@ -1137,13 +1157,18 @@ impl ImConversationClient {
         }
 
         let mut backoff = RECONNECT_MIN_SECS;
+        // 2026-08-05 事故修复：WSS 断连时 chat_ready 仍报 true → 用户消息石沉大海。
+        // 写 im_wss_status.json 供 agent-status 投影判定 chat_ready（见 im_agent_status_projection）。
+        self.write_wss_status(false, "not_connected_yet");
         loop {
             match self.connect_and_serve(&http).await {
                 Ok(()) => {
                     backoff = RECONNECT_MIN_SECS; // 正常断开（服务端关闭）→ 重置退避重连。
+                    self.write_wss_status(false, "server_closed");
                 }
                 Err(error) => {
                     tracing::warn!(error = %error, "im conversation ws loop error; reconnecting");
+                    self.write_wss_status(false, &error.to_string());
                 }
             }
             tokio::time::sleep(Duration::from_secs(backoff)).await;
@@ -1175,6 +1200,7 @@ impl ImConversationClient {
             principal_id = %self.identity.principal_id,
             "im conversation agent/stream connected (HMAC)"
         );
+        self.write_wss_status(true, "connected");
         const HANDLED_CAP: usize = 1000;
         let mut handled: HashSet<String> = HashSet::with_capacity(HANDLED_CAP + 1);
         let mut handled_order: VecDeque<String> = VecDeque::with_capacity(HANDLED_CAP + 1);
