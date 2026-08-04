@@ -97,6 +97,27 @@ pub fn interpret_check_json_lang(info: &Value, english: bool) -> CheckView {
 }
 
 /// Map GetStatus phase to human status line + progress.
+/// OTA daemon 自由文本消息本地化（已知模板提参翻译，未知原文回落——诚实不冒充）。
+/// daemon（agentos-update-core/orchestrator、product-agentx/ota_product）只发中文模板，
+/// Settings chrome 必须随会话语言（G2 漏翻实证：EN 会话下「已是最新」中文上桌）。
+pub fn localize_ota_message(english: bool, msg: &str) -> String {
+    if !english || msg.is_empty() {
+        return msg.to_string();
+    }
+    // 模板：已是最新或更高版本（当前 {cur}，远端 {rem}）
+    if let Some(rest) = msg.strip_prefix("已是最新或更高版本（当前 ") {
+        if let Some(inner) = rest.strip_suffix('）') {
+            if let Some((cur, rem)) = inner.split_once("，远端 ") {
+                return format!("Already up to date (current {cur}, remote {rem})");
+            }
+        }
+    }
+    match msg {
+        "网络不可达" => "Network unreachable".into(),
+        _ => msg.to_string(),
+    }
+}
+
 pub fn interpret_status_json(st: &Value) -> StatusView {
     interpret_status_json_lang(st, false)
 }
@@ -172,7 +193,7 @@ pub fn interpret_status_json_lang(st: &Value, english: bool) -> StatusView {
                     "更新未完成".into()
                 }
             } else {
-                err.to_string()
+                localize_ota_message(english, err)
             },
             true,
         ),
@@ -196,7 +217,7 @@ pub fn interpret_status_json_lang(st: &Value, english: bool) -> StatusView {
         ),
         "idle" => {
             if !err.is_empty() && target.is_none() {
-                (err.to_string(), false)
+                (localize_ota_message(english, err), false)
             } else if let Some(ref t) = target {
                 (
                     if english {
@@ -394,6 +415,31 @@ mod tests {
     fn extract_gdbus_rejects_non_json() {
         assert!(extract_gdbus_string("(true,)").is_none());
         assert!(extract_gdbus_string("").is_none());
+    }
+
+    #[test]
+    fn localize_ota_message_en_templates() {
+        // G2 漏翻回归：EN 会话下 daemon 中文模板必须翻译上桌
+        assert_eq!(
+            localize_ota_message(true, "已是最新或更高版本（当前 1.3.31，远端 1.3.31）"),
+            "Already up to date (current 1.3.31, remote 1.3.31)"
+        );
+        assert_eq!(localize_ota_message(true, "网络不可达"), "Network unreachable");
+        // 未知消息原文回落（诚实不冒充）；中文模式不翻
+        assert_eq!(localize_ota_message(true, "奇怪的新错误"), "奇怪的新错误");
+        assert_eq!(
+            localize_ota_message(false, "已是最新或更高版本（当前 1，远端 2）"),
+            "已是最新或更高版本（当前 1，远端 2）"
+        );
+        // EN 模式下 idle+err 的 status_line 走翻译
+        let st: Value = serde_json::json!({
+            "phase": "idle",
+            "last_error_message": "已是最新或更高版本（当前 1.3.31，远端 1.3.31）"
+        });
+        assert_eq!(
+            interpret_status_json_lang(&st, true).status_line,
+            "Already up to date (current 1.3.31, remote 1.3.31)"
+        );
     }
 
     #[test]

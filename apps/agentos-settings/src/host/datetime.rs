@@ -84,10 +84,11 @@ pub fn parse_timedatectl_status(stdout: &str) -> DateTimeState {
 }
 
 pub fn datetime_summary(tz: &str, ntp: Option<bool>, local: &str) -> String {
-    let n = match ntp {
-        Some(true) => "自动对时 开",
-        Some(false) => "自动对时 关",
-        None => "自动对时 ?",
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
+    let n = match (en, ntp) {
+        (_, Some(true)) => if en { "Auto sync on" } else { "自动对时 开" },
+        (_, Some(false)) => if en { "Auto sync off" } else { "自动对时 关" },
+        _ => if en { "Auto sync ?" } else { "自动对时 ?" },
     };
     let tz_label = if tz.is_empty() {
         "?".to_string()

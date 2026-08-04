@@ -85,13 +85,21 @@ pub fn parse_rfkill_bluetooth_unblocked(stdout: &str) -> Option<bool> {
 }
 
 pub fn bluetooth_summary(powered: Option<bool>, devices: &[BtDevice]) -> String {
-    let p = match powered {
-        Some(true) => "蓝牙 开",
-        Some(false) => "蓝牙 关",
-        None => "蓝牙 ?",
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
+    let p = match (en, powered) {
+        (false, Some(true)) => "蓝牙 开",
+        (false, Some(false)) => "蓝牙 关",
+        (false, None) => "蓝牙 ?",
+        (true, Some(true)) => "Bluetooth on",
+        (true, Some(false)) => "Bluetooth off",
+        (true, None) => "Bluetooth ?",
     };
     let conn = devices.iter().filter(|d| d.connected).count();
-    format!("{p} · 已配对 {} · 已连接 {conn}", devices.len())
+    if en {
+        format!("{p} · {} paired · {conn} connected", devices.len())
+    } else {
+        format!("{p} · 已配对 {} · 已连接 {conn}", devices.len())
+    }
 }
 
 /// Pure: turn bluetoothctl show output into a probe result (shipped).

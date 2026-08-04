@@ -105,7 +105,11 @@ pub fn parse_xrandr_query(stdout: &str) -> Vec<DisplayOutput> {
 pub fn display_summary(outputs: &[DisplayOutput]) -> String {
     let connected: Vec<_> = outputs.iter().filter(|o| o.connected).collect();
     if connected.is_empty() {
-        "无已连接显示器".into()
+        if crate::i18n::ui_lang() == crate::i18n::UiLang::En {
+            "No displays connected".into()
+        } else {
+            "无已连接显示器".into()
+        }
     } else {
         connected
             .iter()

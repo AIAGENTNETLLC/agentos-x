@@ -124,14 +124,19 @@ pub fn parse_current_index(stdout: &str) -> Option<usize> {
 }
 
 pub fn input_method_summary(sources: &[InputSource], current: Option<usize>) -> String {
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
     if sources.is_empty() {
-        return "无输入源".into();
+        return if en { "No input sources".into() } else { "无输入源".into() };
     }
     let cur = current
         .and_then(|i| sources.get(i))
         .map(|s| s.label())
-        .unwrap_or_else(|| "未选中".into());
-    format!("当前：{cur} · 共 {} 个输入源", sources.len())
+        .unwrap_or_else(|| if en { "None".into() } else { "未选中".into() });
+    if en {
+        format!("Current: {cur} · {} source(s)", sources.len())
+    } else {
+        format!("当前：{cur} · 共 {} 个输入源", sources.len())
+    }
 }
 
 pub fn verify_current_index(want: usize, observed: Option<usize>) -> Result<(), String> {

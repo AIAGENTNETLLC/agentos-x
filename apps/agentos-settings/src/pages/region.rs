@@ -25,6 +25,7 @@ impl SettingsApp {
             Ok(()) => {
                 let lang_chain = language_env_for_locale(loc);
                 self.ui_lang = ui_lang_from_session(loc, loc, &lang_chain);
+                crate::i18n::set_ui_lang(self.ui_lang);
                 self.panels.locale_input = loc.to_string();
                 self.apply_msg(Ok(t(self.ui_lang, "lang_applied_reopen").to_string()));
                 request_session_relogin_for_locale();

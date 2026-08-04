@@ -66,6 +66,12 @@ fn read_user_environment_d_lang() -> (String, String) {
 }
 
 fn detect_ui_lang() -> UiLang {
+    let lang = detect_ui_lang_inner();
+    crate::i18n::set_ui_lang(lang);
+    lang
+}
+
+fn detect_ui_lang_inner() -> UiLang {
     // Running Settings chrome MUST match the desktop the user sees.
     //
     // Strict order (hybrid killer):
@@ -850,25 +856,33 @@ impl eframe::App for SettingsApp {
                 ui.separator();
                 ui.add_space(8.0);
 
-                let mut last_group = "";
-                for p in Page::all() {
-                    let g = p.nav_group(lang);
-                    if g != last_group {
-                        theme::group_label(ui, g);
-                        last_group = g;
-                    }
-                    let selected = self.page == *p;
-                    if theme::nav_item(ui, p.icon(), p.title(lang), selected).clicked() {
-                        // Same path as jump_to: clear sticky failure + probe slots
-                        self.jump_to(p.to_id());
-                    }
-                }
+                // G3 修复：导航列表包 ScrollArea——小窗下靠后的页（外观/用户…）
+                // 不可见、无滚动条，只能拉大窗口。footer 预留固定高度跟在下方
+                //（不用 bottom_up 叠布局：实测吞掉剩余高度致导航灭失，回归实证）。
+                let footer_h = 44.0;
+                let nav_h = (ui.available_height() - footer_h).max(120.0);
+                egui::ScrollArea::vertical()
+                    .max_height(nav_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut last_group = "";
+                        for p in Page::all() {
+                            let g = p.nav_group(lang);
+                            if g != last_group {
+                                theme::group_label(ui, g);
+                                last_group = g;
+                            }
+                            let selected = self.page == *p;
+                            if theme::nav_item(ui, p.icon(), p.title(lang), selected).clicked() {
+                                // Same path as jump_to: clear sticky failure + probe slots
+                                self.jump_to(p.to_id());
+                            }
+                        }
+                    });
 
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.add_space(6.0);
-                    ui.label(theme::dim(t(lang, "footer")));
-                    ui.label(theme::muted("AgentNet"));
-                });
+                ui.add_space(6.0);
+                ui.label(theme::dim(t(lang, "footer")));
+                ui.label(theme::muted("AgentNet"));
             });
 
         // Content

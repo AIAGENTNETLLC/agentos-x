@@ -56,7 +56,11 @@ pub fn filter_human_users(all: &[UserEntry]) -> Vec<UserEntry> {
 }
 
 pub fn users_summary(current: &str, humans: &[UserEntry]) -> String {
-    format!("当前：{current} · 本机登录用户 {}", humans.len())
+    if crate::i18n::ui_lang() == crate::i18n::UiLang::En {
+        format!("Current: {current} · {} login user(s)", humans.len())
+    } else {
+        format!("当前：{current} · 本机登录用户 {}", humans.len())
+    }
 }
 
 fn accounts_service_present() -> bool {

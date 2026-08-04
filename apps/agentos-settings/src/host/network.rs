@@ -118,13 +118,21 @@ pub fn network_summary(devices: &[NetDevice], wifi: Option<bool>) -> String {
         .iter()
         .filter(|d| is_connected_state(&d.state))
         .collect();
-    let wifi_s = match wifi {
-        Some(true) => "Wi‑Fi 开",
-        Some(false) => "Wi‑Fi 关",
-        None => "Wi‑Fi ?",
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
+    let wifi_s = match (en, wifi) {
+        (false, Some(true)) => "Wi‑Fi 开",
+        (false, Some(false)) => "Wi‑Fi 关",
+        (false, None) => "Wi‑Fi ?",
+        (true, Some(true)) => "Wi‑Fi on",
+        (true, Some(false)) => "Wi‑Fi off",
+        (true, None) => "Wi‑Fi ?",
     };
     if connected.is_empty() {
-        format!("{wifi_s} · 无已连接设备")
+        if en {
+            format!("{wifi_s} · No devices connected")
+        } else {
+            format!("{wifi_s} · 无已连接设备")
+        }
     } else {
         let names: Vec<_> = connected
             .iter()
@@ -136,7 +144,11 @@ pub fn network_summary(devices: &[NetDevice], wifi: Option<bool>) -> String {
                 }
             })
             .collect();
-        format!("{wifi_s} · 已连接：{}", names.join(", "))
+        if en {
+            format!("{wifi_s} · Connected: {}", names.join(", "))
+        } else {
+            format!("{wifi_s} · 已连接：{}", names.join(", "))
+        }
     }
 }
 

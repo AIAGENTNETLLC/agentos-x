@@ -96,7 +96,11 @@ pub fn parse_wpctl_volume(stdout: &str) -> (Option<u32>, bool) {
 
 pub fn sound_summary(sink: &str, pct: u32, muted: bool) -> String {
     if muted {
-        format!("{sink} · 静音 · {pct}%")
+        if crate::i18n::ui_lang() == crate::i18n::UiLang::En {
+            format!("{sink} · Muted · {pct}%")
+        } else {
+            format!("{sink} · 静音 · {pct}%")
+        }
     } else {
         format!("{sink} · {pct}%")
     }

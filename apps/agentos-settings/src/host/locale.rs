@@ -61,7 +61,13 @@ pub fn locale_summary(system: &str, env_lang: &str, layout: &str) -> String {
     } else {
         "?"
     };
-    if layout.is_empty() {
+    if crate::i18n::ui_lang() == crate::i18n::UiLang::En {
+        if layout.is_empty() {
+            format!("Region: {loc}")
+        } else {
+            format!("Region: {loc} · Keyboard: {layout}")
+        }
+    } else if layout.is_empty() {
         format!("区域：{loc}")
     } else {
         format!("区域：{loc} · 键盘：{layout}")

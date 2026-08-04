@@ -50,6 +50,14 @@ pub fn parse_gsettings_f32(stdout: &str) -> Option<f32> {
 }
 
 pub fn keyboard_summary(interval: Option<u32>, delay: Option<u32>) -> String {
+    if crate::i18n::ui_lang() == crate::i18n::UiLang::En {
+        return match (interval, delay) {
+            (Some(i), Some(d)) => format!("Repeat {i} ms · Delay {d} ms"),
+            (Some(i), None) => format!("Repeat {i} ms"),
+            (None, Some(d)) => format!("Delay {d} ms"),
+            (None, None) => "Keyboard parameters unknown".into(),
+        };
+    }
     match (interval, delay) {
         (Some(i), Some(d)) => format!("重复间隔 {i} ms · 延迟 {d} ms"),
         (Some(i), None) => format!("重复间隔 {i} ms"),
@@ -59,22 +67,23 @@ pub fn keyboard_summary(interval: Option<u32>, delay: Option<u32>) -> String {
 }
 
 pub fn pointer_summary(natural: Option<bool>, speed: Option<f32>, tap: Option<bool>) -> String {
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
     let mut parts = Vec::new();
     match natural {
-        Some(true) => parts.push("自然滚动 开".into()),
-        Some(false) => parts.push("自然滚动 关".into()),
+        Some(true) => parts.push(if en { "Natural scrolling on".into() } else { "自然滚动 开".into() }),
+        Some(false) => parts.push(if en { "Natural scrolling off".into() } else { "自然滚动 关".into() }),
         None => {}
     }
     if let Some(s) = speed {
-        parts.push(format!("指针速度 {s:.2}"));
+        parts.push(if en { format!("Pointer speed {s:.2}") } else { format!("指针速度 {s:.2}") });
     }
     match tap {
-        Some(true) => parts.push("轻触点击 开".into()),
-        Some(false) => parts.push("轻触点击 关".into()),
+        Some(true) => parts.push(if en { "Tap to click on".into() } else { "轻触点击 开".into() }),
+        Some(false) => parts.push(if en { "Tap to click off".into() } else { "轻触点击 关".into() }),
         None => {}
     }
     if parts.is_empty() {
-        "指针参数未知".into()
+        if en { "Pointer parameters unknown".into() } else { "指针参数未知".into() }
     } else {
         parts.join(" · ")
     }

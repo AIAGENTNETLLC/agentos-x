@@ -81,16 +81,21 @@ pub fn parse_upower_duration(s: &str) -> Option<u64> {
 }
 
 pub fn power_summary(on_battery: Option<bool>, pct: Option<u32>, state: &str) -> String {
-    let src = match on_battery {
-        Some(true) => "电池",
-        Some(false) => "交流电",
-        None => "电源",
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
+    let src = match (en, on_battery) {
+        (false, Some(true)) => "电池",
+        (false, Some(false)) => "交流电",
+        (false, None) => "电源",
+        (true, Some(true)) => "Battery",
+        (true, Some(false)) => "AC power",
+        (true, None) => "Power",
     };
+    let unknown = if en { "state unknown" } else { "状态未知" };
     match pct {
         Some(p) if !state.is_empty() => format!("{src} · {p}% · {state}"),
         Some(p) => format!("{src} · {p}%"),
         None if !state.is_empty() => format!("{src} · {state}"),
-        None => format!("{src} · 状态未知"),
+        None => format!("{src} · {unknown}"),
     }
 }
 

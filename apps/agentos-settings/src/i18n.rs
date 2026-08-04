@@ -8,6 +8,28 @@ pub enum UiLang {
     En,
 }
 
+/// 进程级 UI 语言单元（gettext 式环境量）：host 层 summary/壁纸名构建时读取，
+/// 避免语言参数层层穿透污染 host 签名。UI 线程在语言解析/切换时写入；
+/// 轮询 worker 下一次探测即跟随（≤10s 收敛）。
+static UI_LANG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_ui_lang(lang: UiLang) {
+    UI_LANG.store(
+        match lang {
+            UiLang::Zh => 0,
+            UiLang::En => 1,
+        },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+pub fn ui_lang() -> UiLang {
+    match UI_LANG.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => UiLang::En,
+        _ => UiLang::Zh,
+    }
+}
+
 /// Resolve UI language from locale / LANG-like strings (shipped pure).
 ///
 /// Precedence: first non-empty tag that looks like a language id.

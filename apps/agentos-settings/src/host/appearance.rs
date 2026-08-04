@@ -20,10 +20,14 @@ impl ColorScheme {
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            ColorScheme::Default => "默认",
-            ColorScheme::PreferDark => "深色",
-            ColorScheme::PreferLight => "浅色",
+        use crate::i18n::UiLang;
+        match (crate::i18n::ui_lang(), self) {
+            (UiLang::Zh, ColorScheme::Default) => "默认",
+            (UiLang::Zh, ColorScheme::PreferDark) => "深色",
+            (UiLang::Zh, ColorScheme::PreferLight) => "浅色",
+            (UiLang::En, ColorScheme::Default) => "Default",
+            (UiLang::En, ColorScheme::PreferDark) => "Dark",
+            (UiLang::En, ColorScheme::PreferLight) => "Light",
         }
     }
 }
@@ -81,20 +85,26 @@ pub fn parse_gsettings_string(stdout: &str) -> String {
 }
 
 pub fn appearance_summary(scheme: Option<ColorScheme>, theme: &str) -> String {
+    use crate::i18n::UiLang;
     let s = scheme.map(|c| c.label()).unwrap_or("?");
+    let en = crate::i18n::ui_lang() == UiLang::En;
     // Product copy: do not surface raw GTK theme ids when they contradict the scheme
     // (e.g. prefer-light + Yaru-dark). Prefer human scheme only; theme only if aligned.
-    match scheme {
-        Some(ColorScheme::PreferLight) if theme.to_ascii_lowercase().contains("dark") => {
+    let mismatch = match scheme {
+        Some(ColorScheme::PreferLight) => theme.to_ascii_lowercase().contains("dark"),
+        Some(ColorScheme::PreferDark) => !theme.is_empty() && !theme.to_ascii_lowercase().contains("dark"),
+        _ => false,
+    };
+    if mismatch {
+        if en {
+            format!("Appearance: {s} (control theme pending sync)")
+        } else {
             format!("外观：{s}（桌面控件主题待同步）")
         }
-        Some(ColorScheme::PreferDark)
-            if !theme.is_empty() && !theme.to_ascii_lowercase().contains("dark") =>
-        {
-            format!("外观：{s}（桌面控件主题待同步）")
-        }
-        _ if theme.is_empty() => format!("外观：{s}"),
-        _ => format!("外观：{s}"),
+    } else if en {
+        format!("Appearance: {s}")
+    } else {
+        format!("外观：{s}")
     }
 }
 
@@ -251,6 +261,7 @@ fn thumb_memo() -> &'static std::sync::Mutex<std::collections::HashMap<String, O
 }
 
 /// 批量取缩略图：命中进程缓存直接克隆 Arc；未命中 ensure+decode 后入缓存。
+/// 失败（None）不入缓存——一次性环境抖动不得终身占位（下轮重试）。
 pub fn load_thumbs(paths: &[String]) -> Vec<(String, ThumbImage)> {
     let mut out = Vec::with_capacity(paths.len());
     for p in paths {
@@ -259,8 +270,10 @@ pub fn load_thumbs(paths: &[String]) -> Vec<(String, ThumbImage)> {
             Some(t) => t,
             None => {
                 let t = ensure_thumb(p).and_then(|f| decode_thumb(&f));
-                if let Ok(mut m) = thumb_memo().lock() {
-                    m.insert(p.clone(), t.clone());
+                if t.is_some() {
+                    if let Ok(mut m) = thumb_memo().lock() {
+                        m.insert(p.clone(), t.clone());
+                    }
                 }
                 t
             }
@@ -272,19 +285,21 @@ pub fn load_thumbs(paths: &[String]) -> Vec<(String, ThumbImage)> {
     out
 }
 
-/// F2: 壁纸人性化名（P3：禁裸文件名上桌；纯函数）。
-/// 已知产品图给中文名，未知回落到去扩展名的文件名。
+/// F2: 壁纸人性化名（P3：禁裸文件名上桌；随进程 UI 语言）。
+/// 已知产品图给双语言名，未知回落到去扩展名的文件名。
 pub fn wallpaper_display_name(path: &str) -> String {
+    use crate::i18n::UiLang;
     let stem = std::path::Path::new(path)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(path);
+    let en = crate::i18n::ui_lang() == UiLang::En;
     match stem {
-        "agentos-default" => "AgentOS 默认".into(),
-        "agentos-light" => "AgentOS 浅色".into(),
-        "wallpaper" => "AgentOS X 壁纸".into(),
-        "adwaita-l" => "Adwaita（亮）".into(),
-        "adwaita-d" => "Adwaita（暗）".into(),
+        "agentos-default" => if en { "AgentOS Default" } else { "AgentOS 默认" }.into(),
+        "agentos-light" => if en { "AgentOS Light" } else { "AgentOS 浅色" }.into(),
+        "wallpaper" => if en { "AgentOS X Wallpaper" } else { "AgentOS X 壁纸" }.into(),
+        "adwaita-l" => if en { "Adwaita (Light)" } else { "Adwaita（亮）" }.into(),
+        "adwaita-d" => if en { "Adwaita (Dark)" } else { "Adwaita（暗）" }.into(),
         other => other.to_string(),
     }
 }
