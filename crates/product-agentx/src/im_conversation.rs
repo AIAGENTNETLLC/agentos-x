@@ -956,6 +956,15 @@ impl MessageHandlerCtx {
     ) -> Result<(), ImConversationError> {
         // Autonomy / agentic JSON must not land in Talk as raw machine envelope.
         let visible = extract_user_visible_reply(reply);
+        // 空回复门禁：抽取后为空硬告警并跳过 POST——杜绝「reply posted」假绿但云端无内容的吞迹。
+        if visible.trim().is_empty() {
+            tracing::warn!(
+                conversation_id = %conversation_id,
+                raw_len = reply.len(),
+                "im conversation reply suppressed: empty after visible-extract (NOT posted)"
+            );
+            return Ok(());
+        }
         let path = format!("/api/v1/im/conversations/{conversation_id}/messages");
         let url = format!(
             "{}{}",
@@ -972,14 +981,22 @@ impl MessageHandlerCtx {
             .send()
             .await
             .map_err(|e| ImConversationError::Http(e.to_string()))?;
-        if !resp.status().is_success() {
+        let status = resp.status();
+        if !status.is_success() {
             return Err(ImConversationError::Http(format!(
                 "post reply status {}",
-                resp.status()
+                status
             )));
         }
+        // 2xx 也要对账：服务端响应体（消息 id/status）+ 内容预览入日志，
+        // 便于「posted 但人端列表不可见」类问题定位（2026-08-04 曾现 posted 无迹）。
+        let body = resp.text().await.unwrap_or_default();
         tracing::info!(
             conversation_id = %conversation_id,
+            http_status = %status,
+            reply_len = visible.len(),
+            reply_preview = %visible.chars().take(80).collect::<String>(),
+            server_ack = %body.chars().take(300).collect::<String>(),
             "im conversation reply posted"
         );
         Ok(())

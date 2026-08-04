@@ -2009,6 +2009,12 @@ impl RuntimeShell {
         });
         self.started_at = Some(Utc::now());
         self.save_state()?;
+        // IM Talk 探针自愈：pidfile 已落盘且本进程存活，此刻重投影 running=true。
+        // 修复 CLI 启动前投影（run_foreground_daemon_blocking）抓到上一轮死 pid →
+        // agent-status.json 长期卡在 running=false/chat_ready=false 的竞态。
+        if let Err(e) = crate::im_agent_status_projection::write_projection(&self.storage_path) {
+            tracing::warn!(error = %e, "post-start agent-status projection failed (non-fatal)");
+        }
         // A-5：daemon 启动时构造 Forge V2 客户端（base_url = FORGE_API_BASE_URL 或默认
         // http://127.0.0.1:18120·actor = daemon agin）。infallible——forge-api 实际不可达
         // 在工具调用时检测（client.task_command 失败 → failed_tool("forge-api ... failed")）。
@@ -3575,6 +3581,9 @@ impl RuntimeShell {
             housekeep_counter += 1;
             if housekeep_counter >= housekeep_interval_ticks {
                 housekeep_counter = 0;
+                // 周期重投影 agent-status.json（Talk UI 探针自愈：启动竞态/外部改写
+                // 导致的 running=false 陈迹，下一拍纠正；housekeep 节流同频，零额外成本）。
+                let _ = crate::im_agent_status_projection::write_projection(&self.storage_path);
                 if let Some(hk) =
                     crate::host_housekeep::maybe_run_throttled(&self.storage_path, &agin)
                 {
