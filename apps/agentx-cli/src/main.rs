@@ -2362,7 +2362,7 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                             }
                         }
                         Err(e) => {
-                            tracing::warn!(error = %e, "register-with-AGIN failed (non-fatal, daemon continues)");
+                            tracing::warn!(error = %e, "register-with-AGIN failed (non-fatal, agentX continues)");
                             println!("  register-with-AGIN: failed ({e}), continuing...");
                         }
                     }
@@ -2386,7 +2386,7 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 println!("Deploy AGIN registration completed (synced={})", synced);
 
                 if foreground {
-                    println!("  Mode: foreground daemon");
+                    println!("  Mode: foreground agentX");
                     let mut sup = LifecycleSupervisor::new(home.clone());
                     sup.load_state()?;
                     if sup.phase() != LifecyclePhase::Running {
@@ -2631,7 +2631,7 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                     product_agentx::config::RuntimeMode::PlatformConnected;
                 config_store.save_config(&runtime_config)?;
 
-                println!("Starting daemon from cached credentials");
+                println!("Starting agentX from cached credentials");
                 println!("  AGIN: {}", sys_creds.agin);
                 println!("  Endpoint: {}", sys_creds.platform_endpoint);
 

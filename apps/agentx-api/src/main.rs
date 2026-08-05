@@ -625,6 +625,26 @@ async fn auth_main_login(
         Ok(Ok(session)) => {
             // P1：登录成功后回主链快照（人 + office 锁态 + agent 注册态）
             let chain = product_agentx::mainchain::main_chain_status(&state.storage_path).ok();
+            // 2026-08-05 修复：登录成功后写触发文件，通知 agentX 重试身份认证 + 热加载 LLM + 重连 WSS。
+            // 根因：agentX 启动时若网络未就绪，身份认证一次性失败降级 unsigned_local，永不重试；
+            // 用户点登录按钮只写本地 session，不通知 agentX → IM 永远不可用。此处补触发文件机制。
+            // 触发文件内容含时间戳，agentX tick 循环检查时间戳是否比上次处理的新，避免重复处理。
+            let trigger_dir = std::path::Path::new("/opt/agentx/trigger");
+            let _ = std::fs::create_dir_all(trigger_dir);
+            let trigger_file = trigger_dir.join("retry_identity");
+            let _ = std::fs::write(
+                &trigger_file,
+                serde_json::json!({
+                    "triggered_at": std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis().to_string())
+                        .unwrap_or_default(),
+                    "reason": "main_login_success",
+                    "principal_id": session.principal_id,
+                })
+                .to_string(),
+            );
+            eprintln!("[agentx-api] main-login success → wrote trigger/retry_identity (agentX will retry identity bootstrap + reload LLM + reconnect WSS)");
             (
                 StatusCode::OK,
                 Json(serde_json::json!({

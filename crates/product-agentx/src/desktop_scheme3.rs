@@ -426,6 +426,26 @@ pub fn enroll_bind_main_agent_http(
 ) -> Result<serde_json::Value, String> {
     let enroll_res = enroll_agent_http(im_base, human_access_token, enroll)?;
     let bind = bind_agent_to_main_account_http(im_base, human_access_token, agent_principal_id)?;
+    // 2026-08-05 修复：绑定成功后写触发文件，通知 agentX 重试身份认证 + 热加载 LLM + 重连 WSS。
+    // 根因：用户点 IM Talk「去绑定」按钮后，agentX 仍停在启动时的 unsigned_local 降级态，
+    // 不重试身份认证 → chat_ready 永远 false → IM 不回复。此处补触发文件，agentX tick 循环
+    // 检测到新触发后执行 bootstrap_agent_id + register + reload LLM + reconnect WSS。
+    // 时间戳用 UNIX_EPOCH millis（与 agentx-api 一致·agentX tick 比较字符串大小判定新旧）。
+    let trigger_dir = std::path::Path::new("/opt/agentx/trigger");
+    let _ = std::fs::create_dir_all(trigger_dir);
+    let trigger_file = trigger_dir.join("retry_identity");
+    let _ = std::fs::write(
+        &trigger_file,
+        serde_json::json!({
+            "triggered_at": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis().to_string())
+                .unwrap_or_default(),
+            "reason": "enroll_bind_success",
+            "agent_principal_id": agent_principal_id,
+        })
+        .to_string(),
+    );
     Ok(serde_json::json!({
         "enroll": enroll_res,
         "bind": bind,

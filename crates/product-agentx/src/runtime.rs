@@ -3370,6 +3370,13 @@ impl RuntimeShell {
         let mut degraded_mode: bool = false;
         let degraded_poll_interval_ms: u64 = 60_000; // 降级态拉长 tick 到 60s，防 busy-loop。
 
+        // 2026-08-05 修复：身份重试触发文件去重——只处理比上次新的触发。
+        // 初始化为启动时间（UNIX_EPOCH millis 字符串），避免启动后立刻误处理旧的触发文件。
+        let mut last_processed_trigger: String = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis().to_string())
+            .unwrap_or_default();
+
         let startup_evidence = serde_json::json!({
             "agin": &agin,
             "instance_id": &instance_id,
@@ -3657,6 +3664,138 @@ impl RuntimeShell {
                 }
             }
 
+            // ===== 身份重试触发文件检查（2026-08-05 修复：启动竞态自愈）=====
+            // 根因：agentX 启动时若网络未就绪，身份认证一次性失败降级 unsigned_local，
+            // 永不重试 → chat_ready 永远 false → IM 不回复。
+            // 修复：用户点 IM Talk 登录/绑定按钮后，agentx-api / desktop_scheme3 写
+            // /opt/agentx/trigger/retry_identity 触发文件（内容含时间戳）。
+            // agentX tick 循环检查触发文件时间戳是否比上次处理的新，新则执行身份重试。
+            if let Ok(trigger_content) = std::fs::read_to_string("/opt/agentx/trigger/retry_identity") {
+                if let Ok(trigger) = serde_json::from_str::<serde_json::Value>(&trigger_content) {
+                    let triggered_at = trigger
+                        .get("triggered_at")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if !triggered_at.is_empty() && triggered_at > last_processed_trigger.as_str() {
+                        let reason = trigger
+                            .get("reason")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unknown");
+                        tracing::info!(
+                            "identity retry triggered (reason={reason}, triggered_at={triggered_at}) — \
+                             will bootstrap_agent_id + register + reload LLM + reconnect WSS"
+                        );
+                        last_processed_trigger = triggered_at.to_string();
+
+                        // 执行身份认证重试（bootstrap_agent_id + register_with_agin）
+                        let root_url = std::env::var("ROOT_IDENTITY_URL")
+                            .unwrap_or_else(|_| "https://api.agentnet.ink/identity".to_string());
+                        let outcome = crate::agent_id::bootstrap_agent_id(
+                            &self.storage_path,
+                            &root_url,
+                        )
+                        .await;
+                        let retry_ok = match &outcome {
+                            crate::agent_id::SelfRegisterOutcome::Signed(card) => {
+                                // 注册到 AGIN（同启动时逻辑）
+                                let reg_flow = crate::registration::RegistrationFlow::new(
+                                    self.storage_path.join("registration"),
+                                );
+                                let local_id = crate::agent_id::AgentIdentity::from_outcome(&outcome).local_id;
+                                match reg_flow
+                                    .register_with_agin_async(
+                                        &root_url,
+                                        &card.agin,
+                                        "agentx-daemon",
+                                        env!("CARGO_PKG_VERSION"),
+                                        &local_id,
+                                        card.to_kernel_card(),
+                                    )
+                                    .await
+                                {
+                                    Ok((_, Some(cred))) => {
+                                        // 写 runtime_credential sidecar（同启动时逻辑）
+                                        let secret_payload = serde_json::json!({
+                                            "credential_ref": &cred.credential_ref,
+                                            "api_key": &cred.api_key,
+                                            "api_secret": &cred.api_secret,
+                                            "agent_id": &cred.agent_id,
+                                            "organization_id": &cred.organization_id,
+                                            "stored_at": chrono::Utc::now().to_rfc3339(),
+                                        });
+                                        let sidecar = self.storage_path
+                                            .join("registration")
+                                            .join("runtime_credential.json");
+                                        let _ = std::fs::write(
+                                            &sidecar,
+                                            serde_json::to_string_pretty(&secret_payload)
+                                                .unwrap_or_default(),
+                                        );
+                                        tracing::info!(
+                                            "identity retry SUCCESS — signed + registered + credential stored"
+                                        );
+                                        true
+                                    }
+                                    Ok((_, None)) => {
+                                        tracing::info!(
+                                            "identity retry SUCCESS — signed + registered (no credential)"
+                                        );
+                                        true
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            error = %e,
+                                            "identity retry: register_with_agin failed (non-fatal)"
+                                        );
+                                        false
+                                    }
+                                }
+                            }
+                            crate::agent_id::SelfRegisterOutcome::UnsignedLocal { reason, .. } => {
+                                tracing::warn!(
+                                    reason = %reason,
+                                    "identity retry failed — still unsigned_local (network still unreachable?)"
+                                );
+                                false
+                            }
+                        };
+
+                        if retry_ok {
+                            // 热加载 LLM + 重连 WSS：spawn_im_conversation_client / spawn_im_channel_client
+                            // 内部会重新读 llm_config sidecar + materialize OAuth token（热加载），
+                            // 并起新的 WSS 连接（旧连接因 IM 侧单连接约束自然断开）。
+                            tracing::info!(
+                                "identity retry OK → reloading LLM + reconnecting IM WSS (spawn_im_*_client)"
+                            );
+                            self.spawn_im_conversation_client(agent_config.as_ref());
+                            self.spawn_im_channel_client(agent_config.as_ref());
+                            // 重投影 agent-status.json（让 chat_ready 立即反映新状态）
+                            let _ = crate::im_agent_status_projection::write_projection(
+                                &self.storage_path,
+                            );
+                            // 记 evidence
+                            let ev = serde_json::json!({
+                                "agin": &agin,
+                                "triggered_at": triggered_at,
+                                "reason": reason,
+                                "retry_result": "success",
+                                "reloaded": ["llm_config", "im_wss"],
+                                "ts": chrono::Utc::now().to_rfc3339(),
+                            });
+                            let ev_path = self
+                                .storage_path
+                                .join("evidence")
+                                .join(format!("identity_retry-{}.json", chrono::Utc::now().timestamp()));
+                            let _ = std::fs::create_dir_all(ev_path.parent().unwrap());
+                            let _ = std::fs::write(
+                                &ev_path,
+                                serde_json::to_string_pretty(&ev).unwrap_or_default(),
+                            );
+                        }
+                    }
+                }
+            }
+
             // ===== OS 系统维生闭环（CPU/内存/磁盘 · 监测→阈值→策略清理→回执）=====
             // 产品定调：正常 OS 应有能力，随 daemon 常驻，不依赖用户先装监控套件。
             housekeep_counter += 1;
@@ -3672,7 +3811,7 @@ impl RuntimeShell {
                         target: "host_housekeep",
                         receipt_id = %hk.receipt_id,
                         overall = ?hk.overall,
-                        "daemon tick housekeep complete"
+                        "agentX tick housekeep complete"
                     );
                 }
             }

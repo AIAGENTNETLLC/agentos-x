@@ -9,7 +9,7 @@
 # 以写入 llm.json + firstboot.json + 身份凭据。
 # 未首配时 daemon 以 unsigned_local 降级模式运行，不崩。
 [Unit]
-Description=AgentOS X agent self-driving daemon (headless server)
+Description=AgentOS X agentX (self-driving · headless server)
 After=network-online.target agentx-pg-init.service
 Wants=network-online.target
 # 嵌入式 PG init 需完成后才起 daemon（daemon 拉起自己的嵌入式 PG 子进程）。
