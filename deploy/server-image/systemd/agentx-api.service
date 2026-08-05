@@ -1,4 +1,4 @@
-# AgentOS X 服务器版 · agentx-api（Web 控制台 / 无头 IPC · loopback）
+# AgentOS X 服务器版 · agentx-api（无头 IPC · loopback · LLM/chat/auth）
 [Unit]
 Description=AgentOS X agentx-api (server headless IPC·loopback)
 After=agentx-daemon.service
