@@ -51,12 +51,6 @@
       "required": true
     },
     {
-      "id": "agentos-agentx-desktop",
-      "path": "/usr/share/applications/net.agentnet.AgentX.desktop",
-      "kind": "desktop",
-      "required": true
-    },
-    {
       "id": "llm-day0-path",
       "path": "/opt/agentx/llm.json",
       "kind": "config_path",

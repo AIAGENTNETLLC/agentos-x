@@ -41,6 +41,9 @@ Environment=OFFICE_INSTANCE_FINGERPRINT_HASH=
 EnvironmentFile=-/etc/agentx/eos.env
 EnvironmentFile=-/etc/agentx/root.env
 EnvironmentFile=-/etc/agentx/market.env
+# 网络就绪门（2026-08-06）：默认路由 + DNS 就绪再放行 daemon，消启动竞态；
+# best-effort（超时 60s 仍起，降级态），运行期周期身份自检兜底。
+ExecStartPre=/usr/local/bin/agentx wait-network-ready
 ExecStart=/usr/local/bin/agentx run --foreground --restart-policy on_failure
 Restart=always
 RestartSec=3

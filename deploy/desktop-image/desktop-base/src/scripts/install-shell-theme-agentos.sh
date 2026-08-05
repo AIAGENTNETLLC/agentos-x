@@ -194,13 +194,7 @@ else
   echo "  OK AgentOS loose CSS at $OUT (AGENTOS_REPLACE_SHELL_GRESOURCE=0 or no default gresource)"
 fi
 
-# Product autostart: AgentX ready notification (readable summary, not AgentOS+time glue)
-HINT_SRC="$SRC/autostart/agentos-agentx-hint.desktop"
-if [ -f "$HINT_SRC" ]; then
-  install -d "$(R /etc/xdg/autostart)"
-  install -m 644 "$HINT_SRC" "$(R /etc/xdg/autostart/agentos-agentx-hint.desktop)"
-  echo "  OK agentos-agentx-hint.desktop (product notify summary)"
-fi
+# AgentX ready notification REMOVED（2026-08-06）：墓碑入口已摘，无通知对象。
 
 # IM Talk local-agent status projection (every customer; no secrets)
 PROJ_IM="$SRC/scripts/project-im-agent-status.sh"

@@ -189,29 +189,13 @@ do
     > "$HOME/.config/autostart/$junk"
 done
 
-cat > "$HOME/.config/autostart/agentos-agentx.desktop" <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=AgentX
-Exec=env GDK_BACKEND=wayland agentos-agentx
-Icon=net.agentnet.AgentX
-X-GNOME-Autostart-enabled=true
-OnlyShowIn=GNOME;Unity;
-EOF
-
-if [ ! -f "$HOME/.config/agentos-x/firstboot.done" ]; then
-  cat > "$HOME/.config/autostart/agentos-x-firstboot.desktop" <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=AgentOS X Firstboot
-Exec=env GDK_BACKEND=wayland agentos-x-firstboot
-Icon=net.agentnet.AgentX
-X-GNOME-Autostart-enabled=true
-OnlyShowIn=GNOME;Unity;
-EOF
-else
-  printf '%s\n' '[Desktop Entry]' 'Hidden=true' > "$HOME/.config/autostart/agentos-x-firstboot.desktop"
-fi
+# 2026-08-06：AgentX 墓碑入口与 firstboot HTML 壳已移除——此处不再写
+# agentos-agentx / agentos-x-firstboot 用户级 autostart；若旧装机残留则隐藏之。
+for stale in agentos-agentx.desktop agentos-x-firstboot.desktop; do
+  if [ -f "$HOME/.config/autostart/$stale" ]; then
+    printf '%s\n' '[Desktop Entry]' 'Hidden=true' > "$HOME/.config/autostart/$stale"
+  fi
+done
 
 
 # 🔴 语言随系统：禁止每次登录强写 zh_CN（否则设置→英文后 UI/时间仍中文）

@@ -854,6 +854,35 @@ pub struct RuntimeShell {
 /// 自我监控近窗 buffer 容量（保留最近 N 条自驱执行轨迹做异常检测）。
 const MONITOR_TRACE_WINDOW: usize = 20;
 
+/// LLM 配置落盘戳（2026-08-06 热加载检测）：llm.json / llm_routing.json /
+/// llm_oauth_tokens_*.json 的最大 mtime（UNIX millis）。文件不存在/目录不可读按 0，不 panic。
+fn llm_config_disk_stamp(home: &std::path::Path) -> u64 {
+    let mut max_ms = 0u64;
+    let mut mtime_ms = |p: &std::path::Path| {
+        if let Ok(md) = std::fs::metadata(p) {
+            if let Ok(mt) = md.modified() {
+                let ms = mt
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                max_ms = max_ms.max(ms);
+            }
+        }
+    };
+    mtime_ms(&home.join("llm.json"));
+    mtime_ms(&home.join("llm_routing.json"));
+    if let Ok(rd) = std::fs::read_dir(home) {
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("llm_oauth_tokens_") && s.ends_with(".json") {
+                mtime_ms(&entry.path());
+            }
+        }
+    }
+    max_ms
+}
+
 impl RuntimeShell {
     pub fn new(storage_path: PathBuf) -> Self {
         let state_store = std::sync::Arc::new(
@@ -3377,6 +3406,15 @@ impl RuntimeShell {
             .map(|d| d.as_millis().to_string())
             .unwrap_or_default();
 
+        // 2026-08-06：周期身份自检——触发文件只在用户点登录/绑定后写；首启未完成或
+        // 无人点击时 daemon 可能长期 unsigned_local（chat_ready 永假 → IM 永不回复）。
+        // 每 60s（12 tick × 5s）本地查 card sidecar + HMAC 凭据，缺才走网络重试；全好零开销短路。
+        let mut identity_check_counter: u64 = 0;
+        let identity_check_interval_ticks: u64 = 12;
+        // LLM 配置热加载基线（同 60s 节奏）：OAuth 登录/换配置由 agentx-api 落盘，
+        // daemon 是独立进程不共享其内存 shell，需自查文件戳 → reload + respawn IM。
+        let mut last_llm_config_stamp: u64 = llm_config_disk_stamp(&self.storage_path);
+
         let startup_evidence = serde_json::json!({
             "agin": &agin,
             "instance_id": &instance_id,
@@ -3664,28 +3702,84 @@ impl RuntimeShell {
                 }
             }
 
-            // ===== 身份重试触发文件检查（2026-08-05 修复：启动竞态自愈）=====
+            // ===== 身份重试：周期自检 + 触发文件（2026-08-05/06 修复：启动竞态自愈）=====
             // 根因：agentX 启动时若网络未就绪，身份认证一次性失败降级 unsigned_local，
             // 永不重试 → chat_ready 永远 false → IM 不回复。
-            // 修复：用户点 IM Talk 登录/绑定按钮后，agentx-api / desktop_scheme3 写
-            // /opt/agentx/trigger/retry_identity 触发文件（内容含时间戳）。
-            // agentX tick 循环检查触发文件时间戳是否比上次处理的新，新则执行身份重试。
-            if let Ok(trigger_content) = std::fs::read_to_string("/opt/agentx/trigger/retry_identity") {
-                if let Ok(trigger) = serde_json::from_str::<serde_json::Value>(&trigger_content) {
-                    let triggered_at = trigger
-                        .get("triggered_at")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if !triggered_at.is_empty() && triggered_at > last_processed_trigger.as_str() {
-                        let reason = trigger
+            // 双保险：① 周期自检——每 60s 本地查 card sidecar，未领证即重试（不等任何人点按钮）；
+            // ② 触发文件——用户点 IM Talk 登录/绑定后 agentx-api / desktop_scheme3 写
+            // /opt/agentx/trigger/retry_identity，tick 检查发现新时间戳立即重试。
+            identity_check_counter += 1;
+            let mut periodic_reason: Option<String> = None;
+            if identity_check_counter >= identity_check_interval_ticks {
+                identity_check_counter = 0;
+                // LLM 配置热加载（身份无关）：文件戳变化 → 清缓存 + respawn IM 客户端
+                //（respawn 内部重读 llm sidecar + materialize OAuth token）。
+                let stamp = llm_config_disk_stamp(&self.storage_path);
+                if stamp != last_llm_config_stamp {
+                    last_llm_config_stamp = stamp;
+                    tracing::info!(
+                        "llm config changed on disk → reload_llm + respawn IM clients (hot-reload)"
+                    );
+                    self.reload_llm();
+                    self.spawn_im_conversation_client(agent_config.as_ref());
+                    self.spawn_im_channel_client(agent_config.as_ref());
+                }
+                // 身份/HMAC 凭据自检：未领证 OR 已领证但 register 失败缺 runtime_credential
+                //（后者身份检查不误报，但 IM 网关 HMAC 永不可用 → 独立缺口，2026-08-06）。
+                let unsigned = crate::agent_id::load_agent_id_card_plaintext(&self.storage_path)
+                    .map(|c| !c.is_signed())
+                    .unwrap_or(true);
+                let cred_missing = !self
+                    .storage_path
+                    .join("registration")
+                    .join("runtime_credential.json")
+                    .exists();
+                if unsigned {
+                    periodic_reason = Some("periodic_unsigned_check".to_string());
+                } else if cred_missing {
+                    periodic_reason = Some("periodic_credential_missing".to_string());
+                }
+            }
+            let periodic_identity_retry = periodic_reason.is_some();
+            let trigger_json = std::fs::read_to_string("/opt/agentx/trigger/retry_identity")
+                .ok()
+                .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok());
+            let trigger_new = trigger_json
+                .as_ref()
+                .and_then(|t| t.get("triggered_at").and_then(|v| v.as_str()))
+                .map(|ta| !ta.is_empty() && ta > last_processed_trigger.as_str())
+                .unwrap_or(false);
+            if periodic_identity_retry || trigger_new {
+                {
+                    let (triggered_at, reason): (String, String) = if trigger_new {
+                        let t = trigger_json.as_ref().expect("trigger_new implies trigger_json");
+                        let ta = t
+                            .get("triggered_at")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let r = t
                             .get("reason")
                             .and_then(|v| v.as_str())
-                            .unwrap_or("unknown");
-                        tracing::info!(
-                            "identity retry triggered (reason={reason}, triggered_at={triggered_at}) — \
-                             will bootstrap_agent_id + register + reload LLM + reconnect WSS"
-                        );
-                        last_processed_trigger = triggered_at.to_string();
+                            .unwrap_or("unknown")
+                            .to_string();
+                        last_processed_trigger = ta.clone();
+                        (ta, r)
+                    } else {
+                        (
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis().to_string())
+                                .unwrap_or_default(),
+                            periodic_reason
+                                .clone()
+                                .unwrap_or_else(|| "periodic_check".to_string()),
+                        )
+                    };
+                    tracing::info!(
+                        "identity retry start (reason={reason}, triggered_at={triggered_at}) — \
+                         will bootstrap_agent_id + register + reload LLM + reconnect WSS"
+                    );
 
                         // 执行身份认证重试（bootstrap_agent_id + register_with_agin）
                         let root_url = std::env::var("ROOT_IDENTITY_URL")
@@ -3792,7 +3886,6 @@ impl RuntimeShell {
                                 serde_json::to_string_pretty(&ev).unwrap_or_default(),
                             );
                         }
-                    }
                 }
             }
 

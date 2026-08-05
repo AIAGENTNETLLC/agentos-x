@@ -66,6 +66,15 @@ enum Commands {
         manifest: std::path::PathBuf,
     },
     Status,
+    /// 等待网络就绪（默认路由 + DNS 解析），供 systemd `ExecStartPre` 门控。
+    /// best-effort：超时仍退出 0 让 daemon 起（降级态），运行期周期自检兜底；
+    /// `--strict` 才在超时退出 1。
+    WaitNetworkReady {
+        #[arg(long, default_value = "60")]
+        timeout_secs: u64,
+        #[arg(long, default_value = "false")]
+        strict: bool,
+    },
     /// Project IM Talk local-agent status JSON (no secrets) for every customer install.
     ImStatusProject,
     Doctor,
@@ -2836,6 +2845,63 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 for blocker in &doctor.blockers {
                     println!("    - {:?}: {}", blocker.gate, blocker.message);
                 }
+            }
+        }
+        Commands::WaitNetworkReady {
+            timeout_secs,
+            strict,
+        } => {
+            // 2026-08-06：身份认证启动竞态根因之一——daemon 起时网络/DNS 未就绪，
+            // 一次性认证失败降级 unsigned_local。此前置门把「起太早」消在 systemd 层；
+            // 门是 best-effort（超时放行），真正的兜底是 runtime tick 的周期身份自检。
+            fn has_default_route() -> bool {
+                std::fs::read_to_string("/proc/net/route")
+                    .map(|t| {
+                        t.lines()
+                            .skip(1)
+                            .any(|l| l.split_whitespace().nth(1) == Some("00000000"))
+                    })
+                    .unwrap_or(false)
+            }
+            fn dns_ok(host: &str) -> bool {
+                use std::net::ToSocketAddrs as _;
+                (host, 443)
+                    .to_socket_addrs()
+                    .map(|mut it| it.next().is_some())
+                    .unwrap_or(false)
+            }
+            let probe_host = std::env::var("ROOT_IDENTITY_URL")
+                .ok()
+                .and_then(|u| {
+                    u.trim_start_matches("https://")
+                        .trim_start_matches("http://")
+                        .split('/')
+                        .next()
+                        .map(|h| h.to_string())
+                })
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| "api.agentnet.ink".to_string());
+            let deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+            loop {
+                let route = has_default_route();
+                let dns = route && dns_ok(&probe_host);
+                if route && dns {
+                    println!("wait-network-ready: OK (default route + DNS {probe_host})");
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let msg = format!(
+                        "wait-network-ready: TIMEOUT after {timeout_secs}s (route={route} dns={dns})"
+                    );
+                    if strict {
+                        eprintln!("{msg}");
+                        std::process::exit(1);
+                    }
+                    println!("{msg} — continue anyway (best-effort gate)");
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
         Commands::Doctor => {

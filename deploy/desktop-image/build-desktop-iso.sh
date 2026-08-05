@@ -932,26 +932,12 @@ if ! sudo grep -q 'WEBKIT_DISABLE_COMPOSITING_MODE\|epiphany-webkit-env' "$_EPIP
   exit 1
 fi
 
-echo "=== [3b] AgentX 一等应用 launcher + desktop（非 COSMIC applet）==="
-sudo install -D -m 755 "$SELF_DIR/agentos-agentx" "$WORK_DIR/rootfs/usr/local/bin/agentos-agentx"
-sudo ln -sf /usr/local/bin/agentos-agentx "$WORK_DIR/rootfs/usr/bin/agentos-agentx"
-if [ -f "$SELF_DIR/agentos-agentx.desktop" ]; then
-  sudo install -D -m 644 "$SELF_DIR/agentos-agentx.desktop" \
-    "$WORK_DIR/rootfs/usr/share/applications/net.agentnet.AgentX.desktop"
-else
-  sudo tee "$WORK_DIR/rootfs/usr/share/applications/net.agentnet.AgentX.desktop" >/dev/null <<'DESK'
-[Desktop Entry]
-Type=Application
-Name=AgentX
-Name[zh_CN]=AgentX
-Comment=AgentOS X product surface
-Exec=agentos-agentx
-Icon=net.agentnet.AgentX
-Terminal=false
-Categories=Network;Utility;
-StartupNotify=true
-DESK
-fi
+echo "=== [3b] AgentX 墓碑入口 REMOVED（2026-08-06）==="
+# agentos-agentx 为「禁止 HTML 壳」zenity 报错桩，产品面由 IM Talk/模型配置/设置承接。
+# 不再安装 launcher 脚本与 net.agentnet.AgentX.desktop；若旧层残留则清除。
+sudo rm -f "$WORK_DIR/rootfs/usr/local/bin/agentos-agentx" \
+  "$WORK_DIR/rootfs/usr/bin/agentos-agentx" \
+  "$WORK_DIR/rootfs/usr/share/applications/net.agentnet.AgentX.desktop" 2>/dev/null || true
 # 禁止烤入 COSMIC applet 为产品路径
 if [ -e "$WORK_DIR/rootfs/usr/bin/cosmic-applet-agentx" ]; then
   sudo rm -f "$WORK_DIR/rootfs/usr/bin/cosmic-applet-agentx" || true
@@ -1266,7 +1252,7 @@ sudo chmod 755 "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center"
 echo "  agentos-control-center fork + independent OTA surface baked (runtime $AGENTOS_RUNTIME_VERSION)"
 
 
-echo "=== [3c] firstboot + privileged-settings + brand ==="
+echo "=== [3c] privileged-settings + brand（firstboot 已移除 2026-08-06）==="
 # Session brand + NTP (live vs installed; fix 00:00 UTC clock)
 if [ -f "$SELF_DIR/agentos-session-brand.sh" ]; then
   sudo install -D -m 755 "$SELF_DIR/agentos-session-brand.sh" \
@@ -1299,27 +1285,11 @@ X-GNOME-Autostart-enabled=true
 NoDisplay=true
 EOF
 fi
-# Prefer product-tree firstboot next to bake script (monorepo FINAL 02)
-if [ -f "$SELF_DIR/agentos-x-firstboot" ]; then
-  sudo install -D -m 755 "$SELF_DIR/agentos-x-firstboot" \
-    "$WORK_DIR/rootfs/usr/local/bin/agentos-x-firstboot"
-elif [ -f "$DESKTOP_PREINSTALL_DIR/usr/local/bin/agentos-x-firstboot" ]; then
-  sudo install -D -m 755 "$DESKTOP_PREINSTALL_DIR/usr/local/bin/agentos-x-firstboot" \
-    "$WORK_DIR/rootfs/usr/local/bin/agentos-x-firstboot"
-fi
-sudo tee "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-x-firstboot.desktop" >/dev/null <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=AgentOS X First Boot
-Exec=/usr/local/bin/agentos-x-firstboot
-X-GNOME-Autostart-enabled=true
-OnlyShowIn=GNOME;
-EOF
-if [ -f "$DESKTOP_PREINSTALL_DIR/etc/xdg/autostart/agentos-x-firstboot.desktop" ]; then
-  sudo install -D -m 644 \
-    "$DESKTOP_PREINSTALL_DIR/etc/xdg/autostart/agentos-x-firstboot.desktop" \
-    "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-x-firstboot.desktop"
-fi
+# firstboot REMOVED（2026-08-06）：首启 HTML 壳（WebKit→18086/agentx/firstboot）违反
+# 禁 web 套壳决策；模型配置/网络/IM 登录均有原生入口（模型配置 AGPK UI、设置面板、IM Talk），
+# 无需首启向导。旧层残留一律清除。
+sudo rm -f "$WORK_DIR/rootfs/usr/local/bin/agentos-x-firstboot" \
+  "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-x-firstboot.desktop" 2>/dev/null || true
 if [ ! -f "$SELF_DIR/privileged-settings.sh" ]; then
   echo "  [WARN] privileged-settings.sh missing — writing minimal stub" >&2
   sudo tee "$WORK_DIR/rootfs/usr/local/lib/agentos-x/privileged-settings" >/dev/null <<'PS'
@@ -1758,6 +1728,9 @@ EnvironmentFile=-/etc/agentx/root.env
 EnvironmentFile=-/etc/agentx/ota.env
 EnvironmentFile=-/etc/agentx/eos.env
 EnvironmentFile=-/etc/agentx/market.env
+# 网络就绪门（2026-08-06）：默认路由 + DNS 就绪再放行 daemon，消启动竞态；
+# best-effort（超时 60s 仍起，降级态），运行期周期身份自检兜底。
+ExecStartPre=/usr/local/bin/agentx wait-network-ready
 ExecStart=/usr/local/bin/agentx run --foreground --restart-policy on_failure
 # 停 crash loop：限速重启；凭据缺失应由 CLI 降级常驻，不应 3s 狂刷
 Restart=on-failure
@@ -2041,7 +2014,7 @@ icon-theme='Yaru'
 # 快捷键体系 v1 应用启动层 L3（docs/design/AGENTOS_X_快捷键体系_2026-08-04.md §2/§4）
 # relocatable custom-keybindings 只能 dconf 层落；wm show-desktop 在 gschema override 层
 [org/gnome/settings-daemon/plugins/media-keys]
-custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom2/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom3/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom4/']
+custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom2/', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom3/']
 
 [org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0]
 name='Files'
@@ -2062,11 +2035,6 @@ binding='<Super>i'
 name='IM Talk'
 command='agentos-talk'
 binding='<Super><Shift>m'
-
-[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom4]
-name='AgentX'
-command='agentos-agentx'
-binding='<Super>period'
 EOF
 
 # 登录后跑产品化脚本（底栏/字体/关 Ubuntu 垃圾 autostart）
@@ -2119,16 +2087,7 @@ sudo mount --bind /proc "$WORK_DIR/rootfs/proc"
 sudo chroot "$WORK_DIR/rootfs" /bin/sh -c 'command -v dconf >/dev/null && dconf update || true' || true
 sudo umount -lf "$WORK_DIR/rootfs/proc" 2>/dev/null || true
 
-# autostart AgentX once after login (optional pin)
-sudo tee "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-agentx-hint.desktop" >/dev/null <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=AgentX Ready
-# Summary must be product-readable alone (GNOME header shows app+time; avoid -a AgentOS glue).
-Exec=sh -c "notify-send -a AgentOS -i applications-system 'AgentX 已就绪' '从应用菜单或收藏打开 AgentX' 2>/dev/null || true"
-X-GNOME-Autostart-enabled=true
-OnlyShowIn=GNOME;
-EOF
+# autostart AgentX hint REMOVED（2026-08-06）：墓碑入口已摘，就绪通知无对象。
 
 echo "=== [6] MOTD ==="
 sudo tee "$WORK_DIR/rootfs/etc/motd" >/dev/null <<'MOTD'
@@ -2138,7 +2097,7 @@ SSH (product default · change after first login):
   ssh agentx@<this-host-ip>   password: agentx
   ssh root@<this-host-ip>     password: agentx
 
-AgentX UI: http://127.0.0.1:18086/agentx/  (or desktop app AgentX)
+Native UI: agentos-settings / agentos-llm-config / agentnet-im-app (no HTML shell)
 Brand mark: /usr/share/agentos-x/brand/desktop/mark-flat-512.png
 COSMIC is NOT the product desktop base.
 MOTD
@@ -2759,8 +2718,17 @@ else
   printf "  [MISS] office-suite-api.service unit missing\n"
   CHECK_OK=0
 fi
-check "agentos-agentx" "$ROOTFS/usr/local/bin/agentos-agentx"
-check "AgentX.desktop" "$ROOTFS/usr/share/applications/net.agentnet.AgentX.desktop"
+# AgentX 墓碑入口已摘（2026-08-06）：反向断言——launcher/desktop 不得出现
+for stale in "$ROOTFS/usr/local/bin/agentos-agentx" "$ROOTFS/usr/bin/agentos-agentx" \
+  "$ROOTFS/usr/share/applications/net.agentnet.AgentX.desktop" \
+  "$ROOTFS/usr/local/bin/agentos-x-firstboot" \
+  "$ROOTFS/etc/xdg/autostart/agentos-x-firstboot.desktop" \
+  "$ROOTFS/etc/xdg/autostart/agentos-agentx-hint.desktop"; do
+  if sudo test -e "$stale"; then
+    printf "  [MISS] stale AgentX-tombstone/firstboot artifact present: %s\n" "$stale"
+    CHECK_OK=0
+  fi
+done
 # 桌面禁止 web 套壳（DECISION 2026-07-23）：不装任何 HTML 页面
 if sudo test -d "$ROOTFS/usr/share/agentos-x/web" \
   && sudo test -n "$(ls -A "$ROOTFS/usr/share/agentos-x/web" 2>/dev/null)"; then
