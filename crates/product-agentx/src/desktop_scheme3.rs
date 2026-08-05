@@ -355,6 +355,10 @@ pub fn enroll_agent_http(
         .map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();
     let body = resp.text().map_err(|e| e.to_string())?;
+    // 409 = already enrolled → 幂等成功（auto-enroll 场景：身份已好时重试不报错）
+    if status == 409 {
+        return Ok(serde_json::json!({"status": "already_enrolled", "http_status": 409}));
+    }
     if !(200..300).contains(&status) {
         return Err(format!("enroll http {status}: {body}"));
     }

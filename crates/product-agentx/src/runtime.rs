@@ -3378,6 +3378,8 @@ impl RuntimeShell {
             // rendezvous 感知通道（契约 v1.0）：多会话长连 → 把 IM 消息当自驱触发源
             // （@我才进 REASONING·防失控）。与上面逐会话反应式 im_conversation 正交并存。
             self.spawn_im_channel_client(agent_config.as_ref());
+            // 自动 enroll agent（2026-08-06：身份已有→尝试 enroll+claim+conversation）
+            self.try_auto_enroll_agent(&instance_id).await;
         }
 
         let mut heartbeat_counter: u64 = 0;
@@ -3863,6 +3865,8 @@ impl RuntimeShell {
                             );
                             self.spawn_im_conversation_client(agent_config.as_ref());
                             self.spawn_im_channel_client(agent_config.as_ref());
+                            // 自动 enroll agent（2026-08-06：身份刚建立→立即 enroll+claim+conversation）
+                            self.try_auto_enroll_agent(&instance_id).await;
                             // 重投影 agent-status.json（让 chat_ready 立即反映新状态）
                             let _ = crate::im_agent_status_projection::write_projection(
                                 &self.storage_path,
@@ -3887,6 +3891,12 @@ impl RuntimeShell {
                             );
                         }
                 }
+            }
+
+            // 周期 auto-enroll（2026-08-06）：身份已好但用户后登录 IM Talk 的场景。
+            // 与 identity_check 同频（60s），try_auto_enroll_agent 内部有幂等保护。
+            if identity_check_counter == 0 {
+                self.try_auto_enroll_agent(&instance_id).await;
             }
 
             // ===== OS 系统维生闭环（CPU/内存/磁盘 · 监测→阈值→策略清理→回执）=====
@@ -4186,6 +4196,116 @@ impl RuntimeShell {
             );
             client.run().await;
         });
+    }
+
+    /// 自动 enroll + claim + 建 human-agent 会话（2026-08-06 修复：IM 激活链路缺口）。
+    ///
+    /// 根因：删除 firstboot HTML 壳后，无人做 agent enrollment。daemon 能自愈身份 + WSS，
+    /// 但 IM 后端不知道把哪个人类消息路由给这个 agent → Talk 列表空 → 对话不了。
+    ///
+    /// 此方法在 daemon 启动 + 周期自愈 + identity retry 成功后调用：
+    /// 1. 检查已 enrolled（evidence 文件）→ 跳过
+    /// 2. 读 agent identity card → 取 agin + principal_id（缺→跳过，身份还没好）
+    /// 3. 读 human session（load_session_with_im_fallback→自动从 IM Talk 凭据派生）
+    /// 4. 非 Main session → 跳过（用户还没登录 IM Talk）
+    /// 5. enroll_bind_main_agent_http（enroll + claim + conversation，幂等·409 OK）
+    /// 6. 成功 → 写 evidence；失败 → warn（非致命，下轮重试）
+    async fn try_auto_enroll_agent(&self, instance_id: &str) {
+        // ① 已 enrolled → 跳过（幂等保护，避免每 60s 重复调 IM 后端）
+        let enrolled_stamp = self
+            .storage_path
+            .join("evidence")
+            .join("im_enrolled.json");
+        if enrolled_stamp.exists() {
+            return;
+        }
+
+        // ② 读 agent identity card → agin + principal_id
+        let Some(card) = crate::agent_id::load_agent_id_card_plaintext(&self.storage_path) else {
+            return;
+        };
+        if !card.is_signed() {
+            return;
+        }
+        let Some(principal_id) = card.principal_id.as_ref().filter(|s| !s.is_empty()) else {
+            tracing::debug!("auto-enroll: principal_id not yet assigned, skipping");
+            return;
+        };
+
+        // ③ 读 human session（load_session_with_im_fallback 自动从 IM Talk 凭据派生 Main）
+        let session = match crate::human_session::load_session_with_im_fallback(&self.storage_path) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::debug!(error = %e, "auto-enroll: load session failed, skipping");
+                return;
+            }
+        };
+        if session.role != crate::human_session::SessionRole::Main {
+            tracing::debug!(
+                role = ?session.role,
+                "auto-enroll: not Main session (user hasn't logged in to IM Talk), skipping"
+            );
+            return;
+        }
+        let Some(access_token) = session
+            .operator_session_token
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| session.access_token.clone())
+            .filter(|s| !s.is_empty())
+        else {
+            tracing::debug!("auto-enroll: no access_token in session, skipping");
+            return;
+        };
+
+        // ④ enroll + claim + conversation（blocking HTTP → spawn_blocking）
+        let im_base = crate::human_session::im_api_base();
+        let agin = card.agin.clone();
+        let principal_id = principal_id.clone();
+        let display_name = format!("AgentX-{}", &agin[..agin.len().min(12)]);
+        let instance_id = instance_id.to_string();
+
+        let result = tokio::task::spawn_blocking(move || {
+            let enroll_req = crate::desktop_scheme3::AgentImEnrollRequest {
+                agin: agin.clone(),
+                display_name,
+                instance_id,
+                principal_id: Some(principal_id.clone()),
+            };
+            crate::desktop_scheme3::enroll_bind_main_agent_http(
+                &im_base,
+                &access_token,
+                &enroll_req,
+                &principal_id,
+            )
+        })
+        .await;
+
+        match result {
+            Ok(Ok(json)) => {
+                tracing::info!(
+                    principal_id = %json.get("agent_principal_id").and_then(|v| v.as_str()).unwrap_or(""),
+                    "auto-enroll SUCCESS — agent enrolled + claimed + conversation created"
+                );
+                let _ = std::fs::create_dir_all(enrolled_stamp.parent().unwrap());
+                let _ = std::fs::write(
+                    &enrolled_stamp,
+                    serde_json::json!({
+                        "status": "enrolled",
+                        "at": Utc::now().to_rfc3339(),
+                        "principal_id": json.get("agent_principal_id").and_then(|v| v.as_str()),
+                        "conversation_id": json.get("conversation_id").and_then(|v| v.as_str()),
+                    })
+                    .to_string(),
+                );
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, "auto-enroll failed (non-fatal, will retry next cycle)");
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "auto-enroll: spawn_blocking join failed");
+            }
+        }
     }
 
     // platform-task → runtime-command 映射：EOS poll 退役后 lib 无调用方（单测仍覆盖契约），
