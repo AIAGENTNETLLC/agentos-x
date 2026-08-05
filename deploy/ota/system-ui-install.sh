@@ -112,41 +112,19 @@ fi
 echo "system-ui-install: install-all-ui AFTER control-center (tip UI on final /opt)"
 bash "$UI_ROOT/scripts/install-all-ui.sh"
 
-# Web assets (firstboot/ops only). FORBIDDEN as product Talk/IM/LLM UI:
-#   agentx.html · talk.html · WebKit→18086  (DECISION 2026-07-19)
+# Web assets REMOVED (2026-08-06): agentx.html / firstboot.html / index.html 全部删除。
+# 禁 web 套壳决策：agentx-api 不再 serve HTML 路由。
 # LLM = agentos-llm-config AGPK UI · Talk/IM = native agentnet-im-app.
-WEB_SRC=""
-for cand in \
-  "$HERE/web" \
-  "$HERE/../web" \
-  "$(pwd)/web" \
-  "$(pwd)/system-ui/web"
-do
-  if [ -d "$cand" ]; then
-    WEB_SRC="$cand"
-    break
-  fi
-done
-if [ -n "$WEB_SRC" ]; then
-  mkdir -p /usr/share/agentos-x/web /opt/agentx/web /opt/agentos-x/web
-  # Allow non-product pages only
-  for f in index.html firstboot.html; do
-    if [ -f "$WEB_SRC/$f" ]; then
-      install -m 644 "$WEB_SRC/$f" "/usr/share/agentos-x/web/$f"
-      install -m 644 "$WEB_SRC/$f" "/opt/agentx/web/$f" 2>/dev/null || true
+# 清理旧 OTA 可能残留的 web 文件。
+for root in /usr/share/agentos-x/web /opt/agentx/web /opt/agentos-x/web; do
+  for bad in agentx.html talk.html index.html firstboot.html; do
+    if [ -f "$root/$bad" ]; then
+      rm -f "$root/$bad" 2>/dev/null || true
     fi
   done
-  # Explicitly strip product HTML shells (even if older OTA left them)
-  for bad in agentx.html talk.html; do
-    for root in /usr/share/agentos-x/web /opt/agentx/web /opt/agentos-x/web; do
-      if [ -f "$root/$bad" ]; then
-        mv -f "$root/$bad" "$root/${bad}.forbidden-by-agentos" 2>/dev/null \
-          || rm -f "$root/$bad" 2>/dev/null || true
-      fi
-    done
-  done
-  echo "system-ui-install: web ops pages only · product HTML Talk/AgentX shells stripped"
-fi
+  # 空目录留痕但不删（可能有其他用途）
+done
+echo "system-ui-install: web HTML shells stripped (banned 2026-08-06)"
 
 # Re-assert shell ban after web/control-center (install-all runs shell first)
 if [ -f "$UI_ROOT/components/ui/shell-chrome-gnome/install.sh" ]; then

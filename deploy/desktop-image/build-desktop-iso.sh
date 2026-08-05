@@ -1191,7 +1191,8 @@ sudo cp -f "$WORK_DIR/rootfs/usr/share/applications/agentos-system-update.deskto
 # Default tracks public OTA 1.x line (kent 2026-07-30: natural 1.x growth; not 0.0.x)
 AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.22}"
 # /opt/agentx must exist even when web overlay skipped (mkdir was only in that branch)
-sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx/bin"
+sudo mkdir -p "$WORK_DIR/rootfs/opt/agentx/bin" "$WORK_DIR/rootfs/opt/agentx/trigger" \
+  "$WORK_DIR/rootfs/opt/agentx/evidence"
 echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/runtime.version" >/dev/null
 echo "$AGENTOS_RUNTIME_VERSION" | sudo tee "$WORK_DIR/rootfs/opt/agentx/version" >/dev/null
 # E-20260802: agentos-updated ProtectSystem=strict needs this path or fails 226/NAMESPACE

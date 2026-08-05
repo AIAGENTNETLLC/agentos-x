@@ -46,7 +46,7 @@ export IM_DESKTOP_APP_BINARY="$APP"
 - 将 macOS **Mach-O** 烤进 Linux ISO  
 - **无 SOURCE / 毒包指纹** 的匿名 preinstall 冒充 tip 同源  
 - HTML `avatar-field.html` 作为正式完成态  
-- `agentx.html` / WebKit Talk 壳  
+- `agentx.html` / WebKit Talk 壳（2026-08-06 已全链路删除）
 - 修 monorepo 登录却不重编不换盘仍标 ISO PASS  
 
 `install-im-desktop.sh <rootfs> [binary]` 由 Desktop ISO bake `[3im]` 调用。

@@ -224,25 +224,10 @@ else
   echo "WARN: no control-center in package (half-pack)" >&2
 fi
 
-# --- web HTML (forbidden Talk shell = stub only) ---
-if [ -n "$MONOREPO_WEB" ] && [ -f "$MONOREPO_WEB/agentx.html" ]; then
-  cp -a "$MONOREPO_WEB/." "$STAGE/web/"
-elif [ -f "$AGENTX_WEB_DIR/agentx.html" ]; then
-  cp -a "$AGENTX_WEB_DIR/." "$STAGE/web/"
-elif [ "$ALLOW_FORBIDDEN_HTML_STUB" = "1" ]; then
-  cat >"$STAGE/web/agentx.html" <<'HTML'
-<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>Forbidden · HTML Talk shell</title></head>
-<body style="font-family:system-ui;background:#1D1D1F;color:#F5F5F7;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0">
-<div style="max-width:420px;border:1px solid #EF6F2C;border-radius:14px;padding:24px;background:#24272C">
-<h1 style="color:#EF6F2C;font-size:18px">禁止 HTML Talk 壳</h1>
-<p style="color:#A1A1A6;font-size:14px">agentx.html 不是产品 UI。模型配置 → agentos-llm-config · IM → agentnet-im</p>
-</div></body></html>
-HTML
-  echo "WARN: staged forbidden HTML stub (not product UI)"
-else
-  echo "ERR: agentx.html not found" >&2
-  exit 1
-fi
+# --- web HTML REMOVED (2026-08-06) ---
+# agentx.html / firstboot.html / index.html 全部删除（禁 web 套壳决策）。
+# agentx-api 不再 serve HTML 路由，OTA 不再打 web 资产。
+echo "web HTML assets skipped (HTML shell banned 2026-08-06)"
 
 # --- browser launch ---
 if [ -f "$BROWSER_LAUNCH" ]; then
