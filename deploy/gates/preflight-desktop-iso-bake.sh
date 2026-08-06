@@ -491,65 +491,60 @@ else
   fi
 fi
 
-# ── P5b · 墓碑源侧反向断言（fail-closed · 事故 2026-08-06 F6）────────────
+# ── P5b · 墓碑源侧反向断言（fail-closed · 系统性遍历 2026-08-07）────────────
 # 事故根因：shell-chrome-gnome/install.sh 在 [3ui] 阶段回装 agentos-agentx 桩 →
 # self-check 反向断言 FAIL → discard partial ISO（白烤 2.9G）。
-# 此处把「墓碑不得存在」从 self-check 提前到 preflight：源侧有桩/有映射直接禁烤，
-# 不等 debootstrap + squash 跑完才炸。
-echo "--- P5b AgentX tombstone source assertion (fail-closed) ---"
+# 2026-08-07 系统化（kent 批「丢三落四」）：旧版只硬编码查 icon-kit / app-entry-kit /
+# shell-chrome-gnome 三个出过问题的组件，漏查 software-manager / dock-agentos / settings-shell
+# 等其余 11 个 install.sh + 16 个 AGPK_MANIFEST.json → 将来新组件回装又会漏。
+# 改为遍历所有 UI 组件的 install.sh / icons/ / manifest，一劳永逸；专项检查
+# （agentos-x-firstboot 桩、net.agentnet.AgentX.desktop）保留。
+echo "--- P5b AgentX tombstone source assertion (fail-closed · systematic sweep) ---"
 if [ -z "${_SOURCES:-}" ] || [ ! -d "$_SOURCES" ]; then
   warn "P5b skip: _SOURCES unset/missing (P5 already reported) — tombstone check deferred"
 else
-  # 1) shell-chrome-gnome 源桩不得存在（旧 tip 曾带 bin/agentos-agentx）
-  _SCG="$_SOURCES/components/ui/shell-chrome-gnome"
-  if [ -e "$_SCG/bin/agentos-agentx" ]; then
-    bad "tombstone source present: $_SCG/bin/agentos-agentx (delete before bake)"
-  else
-    ok "shell-chrome-gnome: no agentos-agentx stub binary"
-  fi
-  # 2) install.sh 不得正向 install agentos-agentx 桩（rm 命令 OK，install 命令禁）
-  if [ -f "$_SCG/install.sh" ] \
-    && grep -v '^\s*#' "$_SCG/install.sh" | grep -Eq 'install[^#]*agentos-agentx'; then
-    bad "shell-chrome-gnome/install.sh still installs agentos-agentx (must rm, not install)"
-  else
-    ok "shell-chrome-gnome/install.sh: no agentos-agentx install command"
-  fi
+  _P5B_BAD=0
 
-  # 3) icon-kit ICON_MAP.json 不得含 agentos-agentx / net.agentnet.AgentX
-  _IMAP="$_SOURCES/components/ui/icon-kit/ICON_MAP.json"
-  if [ -f "$_IMAP" ] && grep -Eq 'agentos-agentx|net\.agentnet\.AgentX' "$_IMAP"; then
-    bad "icon-kit/ICON_MAP.json still references agentos-agentx / net.agentnet.AgentX"
-  else
-    ok "icon-kit/ICON_MAP.json: no AgentX tombstone mapping"
-  fi
-  # 4) icon-kit AGPK_MANIFEST.json icons 数组不得列 agentos-agentx
-  _IMAN="$_SOURCES/components/ui/icon-kit/AGPK_MANIFEST.json"
-  if [ -f "$_IMAN" ] && grep -Eq '"agentos-agentx"' "$_IMAN"; then
-    bad "icon-kit/AGPK_MANIFEST.json still lists agentos-agentx in icons[]"
-  else
-    ok "icon-kit/AGPK_MANIFEST.json: no agentos-agentx icon entry"
-  fi
-  # 5) icon-kit/icons/ 不得有 agentos-agentx*.png（盲装循环会把它们塞进 hicolor/Yaru）
-  if ls "$_SOURCES/components/ui/icon-kit/icons/agentos-agentx"*.png >/dev/null 2>&1; then
-    bad "icon-kit/icons/ still has agentos-agentx*.png (install.sh blind-copies all PNGs)"
-  else
-    ok "icon-kit/icons/: no agentos-agentx PNG assets"
-  fi
-  # 5b) app-entry-kit/icons/ 不得有 agentos-agentx*.png（同构盲装循环 · 2026-08-06 烤盘汇报 §4 抓到漏清）
-  if ls "$_SOURCES/components/ui/app-entry-kit/icons/agentos-agentx"*.png >/dev/null 2>&1; then
-    bad "app-entry-kit/icons/ still has agentos-agentx*.png (install.sh blind-copies all PNGs to hicolor)"
-  else
-    ok "app-entry-kit/icons/: no agentos-agentx PNG assets"
-  fi
+  # 1) 任何 UI 组件源桩 bin/agentos-agentx 不得存在（旧 tip 曾带 shell-chrome-gnome/bin/agentos-agentx）
+  while IFS= read -r _stub; do
+    bad "tombstone source present: $_stub (delete before bake)"
+    _P5B_BAD=1
+  done < <(find "$_SOURCES/components/ui" -type f -name 'agentos-agentx' 2>/dev/null)
+  if [ $_P5B_BAD -eq 0 ]; then ok "ui components: no agentos-agentx stub binary anywhere"; fi
 
-  # 6) app-entry-kit templates 不得有 net.agentnet.AgentX.desktop
+  # 2) 任何 UI 组件 install.sh 不得正向 install agentos-agentx（rm/cp 删命令 OK，install 命令禁）
+  while IFS= read -r _sh; do
+    if grep -v '^\s*#' "$_sh" 2>/dev/null | grep -Eq 'install[^#]*agentos-agentx'; then
+      bad "$_sh still installs agentos-agentx (must rm, not install)"
+      _P5B_BAD=1
+    fi
+  done < <(find "$_SOURCES/components/ui" -type f -name 'install.sh' 2>/dev/null)
+  if [ $_P5B_BAD -eq 0 ]; then ok "all ui install.sh: no agentos-agentx install command"; fi
+
+  # 3) 任何 ICON_MAP.json / AGPK_MANIFEST.json 不得含 agentos-agentx / net.agentnet.AgentX
+  while IFS= read -r _json; do
+    if grep -Eq 'agentos-agentx|net\.agentnet\.AgentX' "$_json" 2>/dev/null; then
+      bad "$_json still references agentos-agentx / net.agentnet.AgentX"
+      _P5B_BAD=1
+    fi
+  done < <(find "$_SOURCES" -type f \( -name 'ICON_MAP.json' -o -name 'AGPK_MANIFEST.json' \) 2>/dev/null)
+  if [ $_P5B_BAD -eq 0 ]; then ok "all ICON_MAP/AGPK_MANIFEST: no AgentX tombstone mapping"; fi
+
+  # 4) 任何 UI 组件 icons/ 不得有 agentos-agentx*.png（盲装循环会把它们塞进 hicolor/Yaru）
+  while IFS= read -r _png; do
+    bad "tombstone icon still present: $_png (install.sh blind-copies all PNGs to hicolor)"
+    _P5B_BAD=1
+  done < <(find "$_SOURCES/components/ui" -type f -name 'agentos-agentx*.png' 2>/dev/null)
+  if [ $_P5B_BAD -eq 0 ]; then ok "all ui icons/: no agentos-agentx PNG assets"; fi
+
+  # 5) app-entry-kit templates 不得有 net.agentnet.AgentX.desktop（专项·旧入口名）
   if [ -e "$_SOURCES/components/ui/app-entry-kit/templates/net.agentnet.AgentX.desktop" ]; then
     bad "app-entry-kit/templates/net.agentnet.AgentX.desktop still present"
   else
     ok "app-entry-kit/templates/: no net.agentnet.AgentX.desktop"
   fi
 
-  # 7) Sources 内不得有 agentos-x-firstboot 可执行源桩（HTML 壳已禁）
+  # 6) Sources 内不得有 agentos-x-firstboot 可执行源桩（HTML 壳已禁）
   if find "$_SOURCES" -name 'agentos-x-firstboot' -type f 2>/dev/null | grep -q .; then
     bad "agentos-x-firstboot source stub still present in Sources (HTML shell banned)"
   else
