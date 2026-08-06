@@ -4416,6 +4416,7 @@ dependencies = [
  "office-project",
  "office-recruiting",
  "office-suite-core",
+ "reqwest",
  "rust_decimal",
  "serde",
  "serde_json",

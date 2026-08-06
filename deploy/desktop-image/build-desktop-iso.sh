@@ -307,6 +307,21 @@ else
   exit 1
 fi
 
+# Office 客户面入口（L0/L1 锁态 status · 2026-08-07 full pack 交接）
+# 资产：deploy/desktop-image/office-entry/{agentos-office-status,net.agentnet.Office.desktop}
+OFFICE_ENTRY_DIR="${OFFICE_ENTRY_DIR:-$SELF_DIR/office-entry}"
+if [ -x "$OFFICE_ENTRY_DIR/agentos-office-status" ] && [ -f "$OFFICE_ENTRY_DIR/net.agentnet.Office.desktop" ]; then
+  sudo install -D -m 755 "$OFFICE_ENTRY_DIR/agentos-office-status" \
+    "$WORK_DIR/rootfs/usr/local/bin/agentos-office-status"
+  sudo install -D -m 644 "$OFFICE_ENTRY_DIR/net.agentnet.Office.desktop" \
+    "$WORK_DIR/rootfs/usr/share/applications/net.agentnet.Office.desktop"
+  echo "  office-entry → /usr/local/bin/agentos-office-status + applications/net.agentnet.Office.desktop"
+else
+  echo "ERR: office-entry assets missing under $OFFICE_ENTRY_DIR" >&2
+  echo "  need agentos-office-status + net.agentnet.Office.desktop (Office full pack surface)" >&2
+  exit 1
+fi
+
 echo "=== [3ota] OTA 验签公钥 + 产品源底座（sources.env / apt BASE-ONLY）==="
 OTA_PUBKEY_OTA_2026_06="slk2MgMQOLjV0655uME4sndOE3xw2QW0OPT95BS53hk="
 OTA_PUBKEY_OTA_2026_07_18="qKDW0yIW2soeNa3T/c65SCDap5DDW8Jd+hiqHrPkb0g="
@@ -2744,6 +2759,19 @@ if sudo test -f "$ROOTFS/etc/systemd/system/office-suite-api.service" \
   printf "  [OK]   office-suite-api.service unit present\n"
 else
   printf "  [MISS] office-suite-api.service unit missing\n"
+  CHECK_OK=0
+fi
+# Office 客户面入口（full pack · 2026-08-07）：status CLI + .desktop
+if sudo test -x "$ROOTFS/usr/local/bin/agentos-office-status"; then
+  printf "  [OK]   agentos-office-status (Office surface CLI)\n"
+else
+  printf "  [MISS] agentos-office-status absent — office-entry not installed\n"
+  CHECK_OK=0
+fi
+if sudo test -f "$ROOTFS/usr/share/applications/net.agentnet.Office.desktop"; then
+  printf "  [OK]   net.agentnet.Office.desktop (Office app grid entry)\n"
+else
+  printf "  [MISS] net.agentnet.Office.desktop absent — office-entry not installed\n"
   CHECK_OK=0
 fi
 # AgentX 墓碑入口已摘（2026-08-06）：反向断言——launcher/desktop 不得出现

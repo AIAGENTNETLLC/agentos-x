@@ -736,6 +736,13 @@ if [ -x "$_OFFICE" ]; then
 else
   bad "office-suite-api binary missing (Desktop preinstall service; set OFFICE_SUITE_API_BINARY)"
 fi
+# Office 客户面入口资产（bake [3] office-entry · full pack 2026-08-07 · fail-closed）
+_OFFICE_ENTRY="${OFFICE_ENTRY_DIR:-$SELF_DIR/office-entry}"
+if [ -x "$_OFFICE_ENTRY/agentos-office-status" ] && [ -f "$_OFFICE_ENTRY/net.agentnet.Office.desktop" ]; then
+  ok "office-entry: agentos-office-status + net.agentnet.Office.desktop ($_OFFICE_ENTRY)"
+else
+  bad "office-entry missing under $_OFFICE_ENTRY (need agentos-office-status + net.agentnet.Office.desktop)"
+fi
 # agentos-settings native ELF (product Settings · IME tip must be tip-fresh FULL)
 _SETTINGS="${AGENTOS_SETTINGS_BIN:-}"
 if [ -z "$_SETTINGS" ] || [ ! -x "$_SETTINGS" ]; then
