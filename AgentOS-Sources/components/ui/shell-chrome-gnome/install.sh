@@ -18,13 +18,14 @@ if [ "$(id -u)" -eq 0 ]; then
   install -m 0644 "$ROOT/ADAPTATION.md" "$DEST/ADAPTATION.md" 2>/dev/null || true
   install -m 0644 "$ROOT/README.md" "$DEST/README.md" 2>/dev/null || true
 
-  # Ban HTML WebKit product shells (overwrite any residual ISO WebKit launcher)
-  if [ -f "$ROOT/bin/agentos-agentx" ]; then
-    install -m 0755 "$ROOT/bin/agentos-agentx" "$DEST/bin/agentos-agentx"
-    install -m 0755 "$ROOT/bin/agentos-agentx" /usr/local/bin/agentos-agentx
-    install -m 0755 "$ROOT/bin/agentos-agentx" /usr/bin/agentos-agentx
-    echo "OK agentos-agentx → HTML shell forbidden stub"
-  fi
+  # 2026-08-06 P1-1：AgentX 墓碑入口全摘——禁止再装 agentos-agentx 桩到 PATH。
+  # 产品面 = IM Talk / agentos-llm-config / agentos-settings；残留则删（修 [3ui] 回装导致 self-check FAIL）。
+  rm -f "$DEST/bin/agentos-agentx" \
+    /usr/local/bin/agentos-agentx \
+    /usr/bin/agentos-agentx \
+    /usr/share/applications/net.agentnet.AgentX.desktop \
+    /usr/local/share/applications/net.agentnet.AgentX.desktop 2>/dev/null || true
+  echo "OK agentos-agentx tombstone removed (no PATH stub)"
   if [ -f "$ROOT/bin/agentos-im-launch" ]; then
     install -m 0755 "$ROOT/bin/agentos-im-launch" "$DEST/bin/agentos-im-launch"
     install -m 0755 "$ROOT/bin/agentos-im-launch" /usr/local/bin/agentos-im-launch
@@ -132,16 +133,11 @@ EOF
     chmod a-x /usr/share/agentnet-im/avatar-field.html 2>/dev/null || true
   fi
 
-  # Patch net.agentnet.AgentX.desktop if present
+  # 墓碑 .desktop 一律删除（不得改写 Exec=agentos-agentx 再挂入口）
   for apps in /usr/share/applications /usr/local/share/applications \
     /opt/agentos-control-center/share/applications
   do
-    if [ -f "$apps/net.agentnet.AgentX.desktop" ]; then
-      sed -i \
-        -e 's|^Exec=.*|Exec=agentos-agentx|' \
-        -e 's|^Name=.*|Name=AgentX (HTML shell removed)|' \
-        "$apps/net.agentnet.AgentX.desktop" 2>/dev/null || true
-    fi
+    rm -f "$apps/net.agentnet.AgentX.desktop" 2>/dev/null || true
   done
 
   # meta apply helper

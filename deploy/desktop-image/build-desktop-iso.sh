@@ -1612,6 +1612,33 @@ else
   exit 1
 fi
 
+# ── [3ui-tombstone-final] UI 装完后再清一次 AgentX/firstboot 墓碑（fail-closed）──
+# 事故 2026-08-06：shell-chrome install 在 [3b] 之后回装 /usr/bin/agentos-agentx → self-check FAIL。
+echo "=== [3ui-tombstone-final] purge AgentX/firstboot tombstone after install-all-ui ==="
+sudo rm -f \
+  "$WORK_DIR/rootfs/usr/local/bin/agentos-agentx" \
+  "$WORK_DIR/rootfs/usr/bin/agentos-agentx" \
+  "$WORK_DIR/rootfs/usr/share/applications/net.agentnet.AgentX.desktop" \
+  "$WORK_DIR/rootfs/usr/local/share/applications/net.agentnet.AgentX.desktop" \
+  "$WORK_DIR/rootfs/usr/local/bin/agentos-x-firstboot" \
+  "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-x-firstboot.desktop" \
+  "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-agentx-hint.desktop" \
+  "$WORK_DIR/rootfs/usr/share/agentos-x/ui/shell-chrome-gnome/bin/agentos-agentx" 2>/dev/null || true
+for _tomb in \
+  usr/local/bin/agentos-agentx \
+  usr/bin/agentos-agentx \
+  usr/share/applications/net.agentnet.AgentX.desktop \
+  usr/local/bin/agentos-x-firstboot \
+  etc/xdg/autostart/agentos-x-firstboot.desktop \
+  etc/xdg/autostart/agentos-agentx-hint.desktop
+do
+  if sudo test -e "$WORK_DIR/rootfs/$_tomb"; then
+    echo "ERR: [3ui-tombstone-final] still present after purge: /$_tomb" >&2
+    exit 1
+  fi
+done
+echo "  tombstone purge OK"
+
 # settings-shell / install-all-ui 可能改写入口；再钉一次 native-only launcher + ELF
 _SETTINGS_LAUNCHER_DIR="${_SETTINGS_LAUNCHER_DIR:-$SELF_DIR/settings-launcher}"
 if [ -x "$_SETTINGS_LAUNCHER_DIR/install-settings-launcher.sh" ]; then
