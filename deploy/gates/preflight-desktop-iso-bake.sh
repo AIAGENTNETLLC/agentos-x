@@ -535,6 +535,12 @@ else
   else
     ok "icon-kit/icons/: no agentos-agentx PNG assets"
   fi
+  # 5b) app-entry-kit/icons/ 不得有 agentos-agentx*.png（同构盲装循环 · 2026-08-06 烤盘汇报 §4 抓到漏清）
+  if ls "$_SOURCES/components/ui/app-entry-kit/icons/agentos-agentx"*.png >/dev/null 2>&1; then
+    bad "app-entry-kit/icons/ still has agentos-agentx*.png (install.sh blind-copies all PNGs to hicolor)"
+  else
+    ok "app-entry-kit/icons/: no agentos-agentx PNG assets"
+  fi
 
   # 6) app-entry-kit templates 不得有 net.agentnet.AgentX.desktop
   if [ -e "$_SOURCES/components/ui/app-entry-kit/templates/net.agentnet.AgentX.desktop" ]; then
