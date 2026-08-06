@@ -12,7 +12,7 @@
 | agentos-browser | 浏览器 | agentos-browser |
 | agentos-settings | 系统设置 | agentos-settings |
 | agentos-im | IM | agentnet-im |
-| agentos-talk | Talk | agentos-agentx |
+| agentos-talk | IM Talk | agentos-im-launch |
 
 ## 元库目标
 - 统一 Name[zh_CN]/Icon 命名 / StartupWMClass

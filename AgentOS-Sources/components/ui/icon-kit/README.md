@@ -15,6 +15,6 @@ sudo sh install.sh
 | agentos-software | AGPK 市场壳 |
 | agentos-llm-config | 模型配置 |
 | agentos-system-update | 系统更新面板 |
-| agentos-agentx / forgejo / install | 引擎 / Forge / 装盘 |
+| agentos-forgejo / agentos-install | Forge / 装盘 |
 
 随 `install-all-ui.sh` 进每一发 system-ui OTA。

@@ -491,6 +491,66 @@ else
   fi
 fi
 
+# ── P5b · 墓碑源侧反向断言（fail-closed · 事故 2026-08-06 F6）────────────
+# 事故根因：shell-chrome-gnome/install.sh 在 [3ui] 阶段回装 agentos-agentx 桩 →
+# self-check 反向断言 FAIL → discard partial ISO（白烤 2.9G）。
+# 此处把「墓碑不得存在」从 self-check 提前到 preflight：源侧有桩/有映射直接禁烤，
+# 不等 debootstrap + squash 跑完才炸。
+echo "--- P5b AgentX tombstone source assertion (fail-closed) ---"
+if [ -z "${_SOURCES:-}" ] || [ ! -d "$_SOURCES" ]; then
+  warn "P5b skip: _SOURCES unset/missing (P5 already reported) — tombstone check deferred"
+else
+  # 1) shell-chrome-gnome 源桩不得存在（旧 tip 曾带 bin/agentos-agentx）
+  _SCG="$_SOURCES/components/ui/shell-chrome-gnome"
+  if [ -e "$_SCG/bin/agentos-agentx" ]; then
+    bad "tombstone source present: $_SCG/bin/agentos-agentx (delete before bake)"
+  else
+    ok "shell-chrome-gnome: no agentos-agentx stub binary"
+  fi
+  # 2) install.sh 不得正向 install agentos-agentx 桩（rm 命令 OK，install 命令禁）
+  if [ -f "$_SCG/install.sh" ] \
+    && grep -v '^\s*#' "$_SCG/install.sh" | grep -Eq 'install[^#]*agentos-agentx'; then
+    bad "shell-chrome-gnome/install.sh still installs agentos-agentx (must rm, not install)"
+  else
+    ok "shell-chrome-gnome/install.sh: no agentos-agentx install command"
+  fi
+
+  # 3) icon-kit ICON_MAP.json 不得含 agentos-agentx / net.agentnet.AgentX
+  _IMAP="$_SOURCES/components/ui/icon-kit/ICON_MAP.json"
+  if [ -f "$_IMAP" ] && grep -Eq 'agentos-agentx|net\.agentnet\.AgentX' "$_IMAP"; then
+    bad "icon-kit/ICON_MAP.json still references agentos-agentx / net.agentnet.AgentX"
+  else
+    ok "icon-kit/ICON_MAP.json: no AgentX tombstone mapping"
+  fi
+  # 4) icon-kit AGPK_MANIFEST.json icons 数组不得列 agentos-agentx
+  _IMAN="$_SOURCES/components/ui/icon-kit/AGPK_MANIFEST.json"
+  if [ -f "$_IMAN" ] && grep -Eq '"agentos-agentx"' "$_IMAN"; then
+    bad "icon-kit/AGPK_MANIFEST.json still lists agentos-agentx in icons[]"
+  else
+    ok "icon-kit/AGPK_MANIFEST.json: no agentos-agentx icon entry"
+  fi
+  # 5) icon-kit/icons/ 不得有 agentos-agentx*.png（盲装循环会把它们塞进 hicolor/Yaru）
+  if ls "$_SOURCES/components/ui/icon-kit/icons/agentos-agentx"*.png >/dev/null 2>&1; then
+    bad "icon-kit/icons/ still has agentos-agentx*.png (install.sh blind-copies all PNGs)"
+  else
+    ok "icon-kit/icons/: no agentos-agentx PNG assets"
+  fi
+
+  # 6) app-entry-kit templates 不得有 net.agentnet.AgentX.desktop
+  if [ -e "$_SOURCES/components/ui/app-entry-kit/templates/net.agentnet.AgentX.desktop" ]; then
+    bad "app-entry-kit/templates/net.agentnet.AgentX.desktop still present"
+  else
+    ok "app-entry-kit/templates/: no net.agentnet.AgentX.desktop"
+  fi
+
+  # 7) Sources 内不得有 agentos-x-firstboot 可执行源桩（HTML 壳已禁）
+  if find "$_SOURCES" -name 'agentos-x-firstboot' -type f 2>/dev/null | grep -q .; then
+    bad "agentos-x-firstboot source stub still present in Sources (HTML shell banned)"
+  else
+    ok "Sources: no agentos-x-firstboot stub"
+  fi
+fi
+
 # ── P6 · IM 产品二进制同源（ELF + 非毒包 + operator-bearer 指纹 · fail-closed）──
 # 事故 2026-07-20→30：仅查「有 Linux ELF」→ 7/20 旧 preinstall 假绿 · 登录卡墙
 echo "--- P6 IM desktop binary (provenance) ---"

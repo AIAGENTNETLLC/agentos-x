@@ -9,7 +9,6 @@
     "mark": "brand/derived/mark-flat-512.png"
   },
   "icons": [
-    "agentos-agentx",
     "agentos-talk",
     "agentos-talk-chat",
     "agentos-im",
@@ -25,8 +24,7 @@
     "agentos-system-update",
     "agentos-desktop",
     "agentos-control-center",
-    "net.agentnet.Talk",
-    "net.agentnet.AgentX"
+    "net.agentnet.Talk"
   ],
   "sizes": [48, 64, 128, 256, 512],
   "by_desktop_id": {
@@ -42,7 +40,6 @@
     "agentos-system-update.desktop": "agentos-system-update",
     "agentnet-im.desktop": "agentos-im",
     "net.agentnet.Talk.desktop": "agentos-talk-chat",
-    "net.agentnet.AgentX.desktop": "agentos-agentx",
     "agentos-install-to-disk.desktop": "agentos-install",
     "forgejo-workbench.desktop": "agentos-forgejo",
     "forgejo-agentos.desktop": "agentos-forgejo",
@@ -50,7 +47,6 @@
     "agentos-control-center.desktop": "agentos-control-center"
   },
   "by_icon_name": {
-    "net.agentnet.AgentX": "agentos-agentx",
     "net.agentnet.Talk": "agentos-talk-chat",
     "agentos-talk": "agentos-talk-chat",
     "agentos-im": "agentos-im",
@@ -83,13 +79,11 @@
     "agentos-settings.desktop",
     "agentos-talk.desktop",
     "agentos-term.desktop",
-    "forgejo-workbench.desktop",
-    "net.agentnet.AgentX.desktop"
+    "forgejo-workbench.desktop"
   ],
   "dedupe_hide_desktop_ids": [
     "agentnet-im.desktop",
     "forgejo-agentos.desktop",
-    "net.agentnet.AgentX.desktop",
     "net.agentnet.Talk.desktop",
     "org.gnome.Nautilus.desktop",
     "org.gnome.Terminal.desktop",
