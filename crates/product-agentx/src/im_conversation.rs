@@ -28,8 +28,8 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 type HmacSha256 = Hmac<Sha256>;
 
-const RECONNECT_MIN_SECS: u64 = 2;
-const RECONNECT_MAX_SECS: u64 = 60;
+/// WSS 重连固定间隔（kent 2026-08-07 定：固定 10s，不要指数退避）。
+const RECONNECT_FIXED_SECS: u64 = 10;
 /// Agent stream path（签名绑定的 path；与 im_channel 同源）。
 const STREAM_PATH: &str = "/api/v1/im/agent/stream";
 
@@ -1140,7 +1140,7 @@ impl ImConversationClient {
         );
     }
 
-    /// 主循环：连 WS → 收 message.created → 回复。断线指数退避重连，长驻。
+    /// 主循环：连 WS → 收 message.created → 回复。断线固定 10s 重连，长驻。
     /// 该函数不返回（除非不可恢复错误），由调用方 spawn 在独立 task。
     pub async fn run(&mut self) {
         let http = reqwest::Client::builder()
@@ -1158,14 +1158,12 @@ impl ImConversationClient {
             tracing::info!("im_conversation: PG unavailable, running single-turn (no history)");
         }
 
-        let mut backoff = RECONNECT_MIN_SECS;
         // 2026-08-05 事故修复：WSS 断连时 chat_ready 仍报 true → 用户消息石沉大海。
         // 写 im_wss_status.json 供 agent-status 投影判定 chat_ready（见 im_agent_status_projection）。
         self.write_wss_status(false, "not_connected_yet");
         loop {
             match self.connect_and_serve(&http).await {
                 Ok(()) => {
-                    backoff = RECONNECT_MIN_SECS; // 正常断开（服务端关闭）→ 重置退避重连。
                     self.write_wss_status(false, "server_closed");
                 }
                 Err(error) => {
@@ -1173,8 +1171,8 @@ impl ImConversationClient {
                     self.write_wss_status(false, &error.to_string());
                 }
             }
-            tokio::time::sleep(Duration::from_secs(backoff)).await;
-            backoff = (backoff * 2).min(RECONNECT_MAX_SECS);
+            // kent 2026-08-07 定：固定 10s 重连，不要指数退避。
+            tokio::time::sleep(Duration::from_secs(RECONNECT_FIXED_SECS)).await;
         }
     }
 

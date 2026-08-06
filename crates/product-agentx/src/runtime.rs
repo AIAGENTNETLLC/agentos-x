@@ -3410,10 +3410,11 @@ impl RuntimeShell {
 
         // 2026-08-06：周期身份自检——触发文件只在用户点登录/绑定后写；首启未完成或
         // 无人点击时 daemon 可能长期 unsigned_local（chat_ready 永假 → IM 永不回复）。
-        // 每 60s（12 tick × 5s）本地查 card sidecar + HMAC 凭据，缺才走网络重试；全好零开销短路。
+        // 每 10s（2 tick × 5s）固定重试（kent 2026-08-07 定：不要退避，固定 10s）：
+        // 本地查 card sidecar + HMAC 凭据，缺才走网络重试；全好零开销短路。
         let mut identity_check_counter: u64 = 0;
-        let identity_check_interval_ticks: u64 = 12;
-        // LLM 配置热加载基线（同 60s 节奏）：OAuth 登录/换配置由 agentx-api 落盘，
+        let identity_check_interval_ticks: u64 = 2;
+        // LLM 配置热加载基线（同 10s 节奏）：OAuth 登录/换配置由 agentx-api 落盘，
         // daemon 是独立进程不共享其内存 shell，需自查文件戳 → reload + respawn IM。
         let mut last_llm_config_stamp: u64 = llm_config_disk_stamp(&self.storage_path);
 
@@ -3707,9 +3708,10 @@ impl RuntimeShell {
             // ===== 身份重试：周期自检 + 触发文件（2026-08-05/06 修复：启动竞态自愈）=====
             // 根因：agentX 启动时若网络未就绪，身份认证一次性失败降级 unsigned_local，
             // 永不重试 → chat_ready 永远 false → IM 不回复。
-            // 双保险：① 周期自检——每 60s 本地查 card sidecar，未领证即重试（不等任何人点按钮）；
+            // 双保险：① 周期自检——每 10s 本地查 card sidecar，未领证即重试（不等任何人点按钮）；
             // ② 触发文件——用户点 IM Talk 登录/绑定后 agentx-api / desktop_scheme3 写
             // /opt/agentx/trigger/retry_identity，tick 检查发现新时间戳立即重试。
+            // （kent 2026-08-07 定：固定 10s，不要退避）
             identity_check_counter += 1;
             let mut periodic_reason: Option<String> = None;
             if identity_check_counter >= identity_check_interval_ticks {
@@ -3894,7 +3896,8 @@ impl RuntimeShell {
             }
 
             // 周期 auto-enroll（2026-08-06）：身份已好但用户后登录 IM Talk 的场景。
-            // 与 identity_check 同频（60s），try_auto_enroll_agent 内部有幂等保护。
+            // 与 identity_check 同频（10s），try_auto_enroll_agent 内部有幂等保护。
+            // （kent 2026-08-07 定：固定 10s，不要退避）
             if identity_check_counter == 0 {
                 self.try_auto_enroll_agent(&instance_id).await;
             }
@@ -4113,7 +4116,7 @@ impl RuntimeShell {
     /// rendezvous 感知通道客户端（契约 v1.0·im_channel.rs）：多会话长连 WSS /agent/stream，
     /// 把每条 IM 消息当自驱触发源（@我才进 REASONING·防失控）。有 runtime_credential + 已配 LLM
     /// 才连，缺任一 → 记 evidence(skipped) 后跳过，不阻断 daemon。IM 端点未上（M1-M5 在建）时
-    /// 长连会快速失败并指数退避重连，等 M5 真链联调，不影响 daemon 其它功能。
+    /// 长连会快速失败并固定 10s 重连（kent 2026-08-07 定：不要退避），不影响 daemon 其它功能。
     fn spawn_im_channel_client(&self, agent_config: Option<&AgentRuntimeConfig>) {
         // 必须 provisioned + 已配 LLM + 有明文 runtime_credential（与 im_conversation 同前置）。
         if agent_config.is_none() {
@@ -4211,7 +4214,7 @@ impl RuntimeShell {
     /// 5. enroll_bind_main_agent_http（enroll + claim + conversation，幂等·409 OK）
     /// 6. 成功 → 写 evidence；失败 → warn（非致命，下轮重试）
     async fn try_auto_enroll_agent(&self, instance_id: &str) {
-        // ① 已 enrolled → 跳过（幂等保护，避免每 60s 重复调 IM 后端）
+        // ① 已 enrolled → 跳过（幂等保护，避免每 10s 重复调 IM 后端）
         let enrolled_stamp = self
             .storage_path
             .join("evidence")

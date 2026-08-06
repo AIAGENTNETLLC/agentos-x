@@ -43,8 +43,8 @@ const STREAM_PATH: &str = "/api/v1/im/agent/stream";
 const SEND_PATH: &str = "/api/v1/im/agent/messages";
 const INBOX_PATH: &str = "/api/v1/im/agent/inbox";
 
-const RECONNECT_MIN_SECS: u64 = 1;
-const RECONNECT_MAX_SECS: u64 = 30;
+/// WSS 重连固定间隔（kent 2026-08-07 定：固定 10s，不要指数退避）。
+const RECONNECT_FIXED_SECS: u64 = 10;
 
 /// 去重表上界（(conversation_id, seq) 复合键，防 at-least-once 重复推送/补历史回放重复处理）。
 const DEDUP_CAP: usize = 4000;
@@ -694,14 +694,13 @@ impl ImChannelClient {
     }
 
     /// 主循环：连 WS → 首帧 HMAC 握手 → 消费 message 事件（按感知裁决进/不进 REASONING）。
-    /// 断线指数退避（1s→30s）重连 + 重连后补历史。长驻，不返回（除非不可恢复）。
+    /// 断线固定 10s 重连 + 重连后补历史。长驻，不返回（除非不可恢复）。
     pub async fn run(&mut self) {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_default();
 
-        let mut backoff = RECONNECT_MIN_SECS;
         loop {
             // 重连后补历史（首轮 last_seq=0 也跑——IM 端点未上时会快速失败，非致命）。
             if self.last_seq > 0 {
@@ -719,13 +718,13 @@ impl ImChannelClient {
             }
 
             match self.connect_and_serve(&http).await {
-                Ok(()) => backoff = RECONNECT_MIN_SECS,
+                Ok(()) => {}
                 Err(error) => {
                     tracing::warn!(error = %error, "im_channel ws loop error; reconnecting");
                 }
             }
-            tokio::time::sleep(Duration::from_secs(backoff)).await;
-            backoff = (backoff * 2).min(RECONNECT_MAX_SECS);
+            // kent 2026-08-07 定：固定 10s 重连，不要指数退避。
+            tokio::time::sleep(Duration::from_secs(RECONNECT_FIXED_SECS)).await;
         }
     }
 
