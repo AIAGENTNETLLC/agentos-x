@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Minimal Office status + lock hint (P5). Opens browser to local health if possible.
+set -euo pipefail
+BASE="${OFFICE_SUITE_URL:-http://127.0.0.1:18090}"
+TITLE="AgentOS Office"
+MSG=""
+if curl -fsS --max-time 2 "$BASE/health" >/tmp/office-health.json 2>/dev/null; then
+  MSG="服务正常: $BASE/health
+$(cat /tmp/office-health.json | head -c 400)
+
+能力列表: $BASE/api/v1/office/capabilities
+dispatch: POST $BASE/api/v1/office/dispatch/<capability_id>
+
+未购 L0 时 dispatch 返回 402；开发可设 OFFICE_L0_FULL_UNLOCK=1。
+购买/解锁请打开官网定价页。"
+else
+  MSG="office-suite-api 未响应 ($BASE)。
+请确认 systemd unit office-suite-api 已启动。
+未购 L0：入口可见但能力锁定（402）。"
+fi
+if command -v zenity >/dev/null 2>&1; then
+  zenity --info --title="$TITLE" --width=480 --text="$MSG" || true
+elif command -v notify-send >/dev/null 2>&1; then
+  notify-send "$TITLE" "$MSG" || true
+else
+  echo "$MSG"
+fi
+# best-effort open health in browser
+if command -v xdg-open >/dev/null 2>&1; then
+  xdg-open "$BASE/health" 2>/dev/null || true
+fi

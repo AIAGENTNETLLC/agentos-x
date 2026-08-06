@@ -28,4 +28,6 @@ pub use connector::{
     ConnectorError, FapiaoConnectorConfig, FapiaoIssueReceipt, FapiaoIssueRequest, FapiaoTransport,
     FapiaoVerifyResult, PlaceholderTransport,
 };
-pub use service::{FapiaoService, FapiaoServiceError, IssueIntent, ReceiveIntent};
+pub use service::{
+    FapiaoService, FapiaoServiceError, InvoiceSource, IssueIntent, ReceiveIntent,
+};

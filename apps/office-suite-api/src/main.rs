@@ -59,6 +59,7 @@ use office_suite_core::{
     PlaceholderGatingClient, OFFICE_SCHEMA,
 };
 
+mod automation;
 mod content_sinks;
 
 /// 各 office crate 的 schema 名（启动 ensure + /health 就绪上报用·与各 crate 常量单一事实源对齐）。
@@ -78,6 +79,7 @@ const SCHEMA_NAMES: &[&str] = &[
     office_project::PROJECT_SCHEMA,
     office_form::FORM_SCHEMA,
     office_bi::BI_SCHEMA,
+    office_finance::FINANCE_SCHEMA,
 ];
 
 /// 进程级共享状态：能力总目录 + gating 决策 + PG 后端 + 实例上下文（dispatch 用）。
@@ -764,6 +766,14 @@ async fn run_store_ensure_schemas(
         .ensure_schema()
         .await
         .map_err(|e| BootstrapError::Other(format!("bi: {e}")))?;
+    office_finance::FinanceStore::new(pool.clone(), ctx)
+        .ensure_schema()
+        .await
+        .map_err(|e| BootstrapError::Other(format!("finance: {e}")))?;
+    office_mail::MailArchiveStore::new(pool.clone(), ctx)
+        .ensure_schema()
+        .await
+        .map_err(|e| BootstrapError::Other(format!("mail_archive: {e}")))?;
     Ok(())
 }
 
@@ -819,6 +829,111 @@ async fn list_capabilities(State(state): State<AppState>) -> impl IntoResponse {
         })
         .collect();
     Json(serde_json::json!({ "capabilities": caps, "count": caps.len() }))
+}
+
+
+/// L1 能力分类（买 L0 不开）。
+fn is_l1_category(cat: office_suite_core::OfficeCapabilityCategory) -> bool {
+    use office_suite_core::OfficeCapabilityCategory as C;
+    matches!(
+        cat,
+        C::Hr | C::Recruiting | C::CustomerService | C::Asset | C::Project | C::Governance
+    )
+}
+
+/// G1：未购 L0（gating Unactivated 且无 full unlock）拒业务；L1 需 office_l1 会话位。
+/// G2：`OFFICE_L0_FULL_UNLOCK=1` 时全部放行（开发/演示）。
+fn check_capability_entitlement(
+    cap: &office_suite_core::OfficeCapability,
+    state: &AppState,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if std::env::var("OFFICE_L0_FULL_UNLOCK").ok().as_deref() == Some("1") {
+        return Ok(());
+    }
+    // 导出与 free_tier：数据主权，始终放行
+    if cap.free_tier || cap.id.starts_with("office.export.") {
+        return Ok(());
+    }
+    // L0 基座：须 Active（license / office_unlocked）
+    let l0_active = state.gating_decision.state == OfficeGatingState::Active
+        || session_office_unlocked();
+    if !l0_active {
+        return Err((
+            StatusCode::PAYMENT_REQUIRED,
+            Json(serde_json::json!({
+                "status": "entitlement_denied",
+                "reason": "office_l0_required",
+                "capability_id": cap.id,
+                "message": "未购 Office L0 或未激活；开发环境可设 OFFICE_L0_FULL_UNLOCK=1",
+            })),
+        ));
+    }
+    if is_l1_category(cap.category) && !session_has_l1(cap.category) {
+        return Err((
+            StatusCode::PAYMENT_REQUIRED,
+            Json(serde_json::json!({
+                "status": "entitlement_denied",
+                "reason": "office_l1_required",
+                "capability_id": cap.id,
+                "category": cap.category.as_str(),
+                "message": "该能力属 L1，需对应 office_l1 entitlement",
+            })),
+        ));
+    }
+    Ok(())
+}
+
+fn session_office_unlocked() -> bool {
+    let home = std::env::var("AGENTX_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::env::var("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".agentx"))
+                .unwrap_or_else(|_| std::path::PathBuf::from("/opt/agentx"))
+        });
+    let path = home.join("human_session.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    v.get("office_unlocked")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false)
+        || v.get("office_l0")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false)
+}
+
+fn session_has_l1(cat: office_suite_core::OfficeCapabilityCategory) -> bool {
+    let home = std::env::var("AGENTX_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::env::var("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".agentx"))
+                .unwrap_or_else(|_| std::path::PathBuf::from("/opt/agentx"))
+        });
+    let path = home.join("human_session.json");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    // office_l1: true → 全开 L1；或 office_l1: ["hr","project",...]
+    if v.get("office_l1").and_then(|x| x.as_bool()).unwrap_or(false) {
+        return true;
+    }
+    if let Some(arr) = v.get("office_l1").and_then(|x| x.as_array()) {
+        let key = cat.as_str();
+        return arr.iter().any(|x| x.as_str() == Some(key));
+    }
+    // 环境变量 OFFICE_L1=hr,project
+    if let Ok(list) = std::env::var("OFFICE_L1") {
+        return list.split(',').any(|s| s.trim() == cat.as_str());
+    }
+    false
 }
 
 /// 人会话门：须 Main 身份（GAP-4 收敛 · 2026-08-04）。
@@ -892,12 +1007,15 @@ async fn dispatch(
         }
     };
 
-    // ---- 2. L0 全开（2026-08-04）：所有注册能力均解锁，不设 gating 门 ----
-    // gating_decision 仅作可观测性日志（记录权益来源 license/office_unlocked/none），
-    // 不阻断任何能力。L0 全开 = 本机 Main 用户可用全部 Office 能力，不做 L1 分档。
+    // ---- 2. 权益门（G1 发行默认分权 · G2 OFFICE_L0_FULL_UNLOCK=1 开发全开）----
+    if let Err((code, body)) = check_capability_entitlement(&cap, &state) {
+        return (code, body).into_response();
+    }
     tracing::info!(
-        "[office-dispatch] L0 全开放行 capability={} gating_source={}",
-        capability_id, state.gating_decision.source
+        "[office-dispatch] capability={} gating_source={} full_unlock={}",
+        capability_id,
+        state.gating_decision.source,
+        std::env::var("OFFICE_L0_FULL_UNLOCK").ok().as_deref() == Some("1")
     );
 
     // ---- 3. 解析 request body 为 JSON args ----
@@ -982,13 +1100,49 @@ async fn dispatch_to_crate(
     content_router: &ContentRouter,
 ) -> Result<serde_json::Value, OfficeDispatchError> {
     if cap_id.starts_with("office.approval.") {
-        office_approval::dispatch(cap_id, args, ctx, backend).await
+        let out = office_approval::dispatch(cap_id, args.clone(), ctx, backend).await?;
+        // BP-A3：催办额外落本地邮件档案（不阻断主路径）
+        if cap_id == "office.approval.remind" {
+            let to = args
+                .get("notify_to")
+                .or_else(|| args.get("to"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("office-local@localhost");
+            let approval_id = args
+                .get("approval_id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("unknown");
+            match automation::remind_via_mail_archive(approval_id, to, ctx, backend).await {
+                Ok(mail) => {
+                    return Ok(serde_json::json!({
+                        "approval": out,
+                        "notify": mail,
+                    }));
+                }
+                Err(e) => {
+                    return Ok(serde_json::json!({
+                        "approval": out,
+                        "notify_error": e.to_string(),
+                    }));
+                }
+            }
+        }
+        Ok(out)
     } else if cap_id.starts_with("office.bi.") {
         office_bi::dispatch(cap_id, args, ctx, backend).await
     } else if cap_id.starts_with("office.project.") {
         office_project::dispatch(cap_id, args, ctx, backend).await
     } else if cap_id.starts_with("office.form.") {
-        office_form::dispatch(cap_id, args, ctx, backend).await
+        let out = office_form::dispatch(cap_id, args, ctx, backend).await?;
+        // P2：自动化入队后立即执行动作
+        if cap_id == "office.form.dispatch_automation" {
+            let exec = automation::execute_runs_from_value(&out, ctx, backend).await;
+            return Ok(serde_json::json!({
+                "runs": out,
+                "execution": exec,
+            }));
+        }
+        Ok(out)
     } else if cap_id.starts_with("office.hr.") {
         office_hr::dispatch(cap_id, args, ctx, backend).await
     } else if cap_id.starts_with("office.recruiting.") {
@@ -1105,15 +1259,12 @@ async fn dispatch_export(
                     .await
                     .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
             )?,
-            "finance" => {
-                // finance crate 无持久化 store（报表按需计算），导出返回空 + 说明。
-                return Ok(serde_json::json!({
-                    "domain": "finance",
-                    "count": 0,
-                    "records": [],
-                    "note": "finance has no persisted store; reports are computed on demand"
-                }));
-            }
+            "finance" => serde_json::to_value(
+                office_finance::FinanceStore::new(backend.pool().clone(), ctx)
+                    .list_vouchers(LIMIT)
+                    .await
+                    .map_err(|e| OfficeDispatchError::Store(e.to_string()))?,
+            )?,
             _ => {
                 return Err(OfficeDispatchError::UnknownCapability(format!(
                     "office.export.{domain}"
@@ -1452,10 +1603,10 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    /// L0 全开（2026-08-04）：Main 会话 + gating Unactivated → **所有能力放行**（不再 402）。
-    /// gating_decision 不阻断任何能力；test_state backend=None → 503 no_database（证明过了 gating 门）。
+    /// Main + office_unlocked=true + gating Unactivated → 会话开权放行 L0（session 路径）。
+    /// test_state backend=None → 503 no_database。
     #[tokio::test]
-    async fn dispatch_allowed_when_unactivated_l0_full_unlock() {
+    async fn dispatch_allowed_when_session_unlocked() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
         install_main_unlocked_session();
         // Main session 已装，gating_decision = Unactivated（test_state 默认）
@@ -1600,11 +1751,11 @@ mod tests {
         assert_eq!(v["status"], "session_denied");
     }
 
-    /// L0 全开（2026-08-04）：Main + office_unlocked=false + gating Unactivated
-    /// → session 门只判 Main（放行）；gating 不阻断任何能力 → 503 no_database（不再 402）。
+    /// G1：Main + office_unlocked=false + gating Unactivated → 402 L0 required（除非 OFFICE_L0_FULL_UNLOCK=1）。
     #[tokio::test]
-    async fn dispatch_allowed_when_main_office_locked_l0_full_unlock() {
+    async fn dispatch_denied_when_main_office_locked_g1() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        std::env::remove_var("OFFICE_L0_FULL_UNLOCK");
         let n = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1619,7 +1770,6 @@ mod tests {
         std::env::set_var("AGENTX_HOME", &home);
         let _ = std::fs::remove_file(home.join("office/unlocked.flag"));
 
-        // L0 全开：session 门只判 Main（放行）；gating 不阻断 → backend None → 503
         let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
         let resp = app
             .oneshot(
@@ -1632,16 +1782,10 @@ mod tests {
             )
             .await
             .unwrap();
-        // L0 全开：Main 过 session 门；gating 不阻断 → 503 no_database（不再 402）
-        assert_ne!(
-            resp.status(),
-            StatusCode::PAYMENT_REQUIRED,
-            "L0 全开：office_unlocked=false 不应返回 402（所有能力放行）"
-        );
         assert_eq!(
             resp.status(),
-            StatusCode::SERVICE_UNAVAILABLE,
-            "L0 全开：Main 过 session 门后到 backend None → 503（gating 不阻断）"
+            StatusCode::PAYMENT_REQUIRED,
+            "G1：office_unlocked=false 应 402"
         );
     }
 }

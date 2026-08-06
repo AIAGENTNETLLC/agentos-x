@@ -31,6 +31,7 @@
 //!
 //! [`CONSUMER_PROTOCOL`]: https://mail.aiagentnet.cloud (产品线/MAIL/文档/CONSUMER_PROTOCOL.md)
 
+pub mod archive;
 pub mod capability;
 pub mod client;
 pub mod config;
@@ -38,6 +39,7 @@ pub mod dispatch;
 pub use dispatch::dispatch;
 pub mod model;
 
+pub use archive::{MailArchiveStore, MailArchiveError, OutboundArchiveEntry, MAIL_ARCHIVE_SCHEMA};
 pub use capability::{capability_ids, register_mail_capabilities};
 pub use client::{
     MailClient, MailClientError, MailSendOutcome, MailSendStatus, MailTransport,

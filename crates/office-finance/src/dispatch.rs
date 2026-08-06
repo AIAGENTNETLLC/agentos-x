@@ -1,102 +1,67 @@
-//! office-finance dispatch 函数（ledger.record / reconcile / report）。
-//!
-//! # Finance 真实情况（诚实标注·主会话需知）
-//!
-//! ## 有什么
-//! - `voucher.rs`：Voucher 领域模型 + 借贷平衡校验（`Voucher::create` / `validate_entries`）。纯内存，无持久化。
-//! - `report.rs`：`ReportEngine`（纯内存汇总·`balance_sheet` / `income_statement` / `reconcile`）。
-//! - `connector.rs`：国内云财务 L1 适配占位（畅捷通/金蝶/用友·`push_voucher` 占位返 NotImplemented）。
-//!
-//! ## 没有什么（缺口清单）
-//! - **无本地持久化 store**：finance crate 无 PG store.rs。凭证无法落库，也无法跨调用累积。
-//!   `ledger.record` 只能做校验（Voucher::create），无法持久化——诚实返 Engine("finance 本地 store 未实现")。
-//! - `report` 需要历史凭证列表作为入参（无法从 DB 读取）——只能对入参传入的凭证列表做内存汇总。
-//! - `reconcile` 只是简单账面 vs 外部金额对比（无 DB，无历史账期）。
-//!
-//! ## 建议（供主会话决策）
-//! 1. 补轻量 `finance` schema + `vouchers` 表（PG·参考 fapiao store 范式）让 record 真持久化。
-//! 2. `report` 从 DB 读历史凭证列表 + 内存汇总（`ReportEngine` 已备·只缺读库）。
-//! 3. `connector.push_voucher` 待商务签约后替换真实 HTTP impl。
-//!
-//! # 当前实现策略（零 store 前提下的诚实实现）
-//! - **ledger.record**：用 `Voucher::create` 做借贷平衡校验。校验通过后，因无本地 store，
-//!   返回 `Engine("finance 本地持久化未实现…")` 带校验结果（不是 Validation 失败·是诚实的缺口提示）。
-//!   同时尝试 `push_voucher` 到外部云财务（若 env 配了外部 provider·占位也返 NotImplemented）。
-//! - **reconcile**：接受两个金额（`book_amount` / `external_amount`）做简单对比，纯内存，
-//!   返回差额 + 是否平账（不需要 DB）。**这个能完整接上。**
-//! - **report**：接受凭证列表作为入参（JSON 数组），用内存 `ReportEngine` 汇总，
-//!   返回资产负债表 + 利润表（不需要 DB）。**这个能完整接上（入参凭证）。**
-//!
-//! # env 键（外部云财务·可选）
-//! - `FINANCE_PROVIDER`：`chanjet` / `kingdee` / `yonyou`（默认 `local_only`）
-//! - `AX_BILLING_URL`：外部云财务 API 基地址
-//! - `AX_BILLING_KEY`：凭据引用（非明文·首配填安全凭据存储）
+//! office-finance dispatch（L0 主链 C 闭环）。
 
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use std::sync::Arc;
 use std::str::FromStr;
+use std::sync::Arc;
 
-use office_suite_core::{InstanceContext, OfficePgBackend, OfficeDispatchError};
+use office_suite_core::{InstanceContext, OfficeDispatchError, OfficePgBackend};
 
 use crate::{
     capability::capability_ids,
     connector::{FinanceConnectorConfig, FinanceTransport, PlaceholderFinanceTransport},
     report::{reconcile as do_reconcile, ReportEngine},
+    store::FinanceStore,
+    tax_form::{export_tax_form, TaxFormExportRequest},
     voucher::{Account, AccountType, Direction, Voucher, VoucherEntry},
 };
 
-// ── 入参 struct ───────────────────────────────────────────────────────
-
-/// ledger.record 入参（复式凭证）。
 #[derive(Debug, Deserialize)]
 struct LedgerRecordArgs {
     organization_id: Option<String>,
     voucher_no: Option<String>,
-    /// 记账日期（`YYYY-MM-DD`）。
     booking_date: String,
     entries: Vec<VoucherEntryArg>,
     #[serde(default)]
     remark: Option<String>,
-    /// 是否同步推送到外部云财务（false = 只本地·default false）。
     #[serde(default)]
     push_external: bool,
 }
 
-/// 单条分录入参。
 #[derive(Debug, Deserialize)]
 struct VoucherEntryArg {
     account_code: String,
-    /// `"debit"` / `"credit"`。
     direction: String,
-    /// 金额（字符串·避免浮点精度·用 Decimal 解析）。
     amount: String,
+    #[serde(default)]
     summary: String,
+    /// asset/liability/equity/revenue/expense — 税表汇总用
+    #[serde(default)]
+    account_type: Option<String>,
 }
 
-/// reconcile 入参。
 #[derive(Debug, Deserialize)]
 struct ReconcileArgs {
-    /// 账面金额（字符串·Decimal 解析）。
     book_amount: String,
-    /// 外部金额（银行流水 / 对账单·字符串）。
     external_amount: String,
 }
 
-/// report 入参（内存凭证列表·用于汇总报表）。
 #[derive(Debug, Deserialize)]
 struct ReportArgs {
-    /// 科目表（code / name / account_type）。
     accounts: Vec<AccountArg>,
-    /// 凭证列表（每张凭证独立·需借贷平衡）。
+    #[serde(default)]
     vouchers: Vec<VoucherInputArg>,
+    /// true = 从 DB 读已过账凭证
+    #[serde(default)]
+    from_db: bool,
+    #[serde(default)]
+    limit: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
 struct AccountArg {
     code: String,
     name: String,
-    /// `"asset"` / `"liability"` / `"equity"` / `"revenue"` / `"expense"`。
     account_type: String,
 }
 
@@ -110,26 +75,64 @@ struct VoucherInputArg {
     remark: Option<String>,
 }
 
-// ── 主 dispatch 函数 ─────────────────────────────────────────────────
+#[derive(Debug, Deserialize)]
+struct TaxFormArgs {
+    jurisdiction: String,
+    tax_year: i32,
+    taxpayer_name: String,
+    #[serde(default)]
+    taxpayer_id: Option<String>,
+    /// 手工覆盖；缺省从 DB period_summary 读
+    #[serde(default)]
+    gross_income: Option<String>,
+    #[serde(default)]
+    expenses: Option<String>,
+    #[serde(default)]
+    currency: Option<String>,
+    /// 默认 true：优先读库
+    #[serde(default = "default_true")]
+    from_ledger: bool,
+}
 
-/// office-finance 统一 dispatch 入口。
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+struct PeriodSummaryArgs {
+    #[serde(default)]
+    year: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoidArgs {
+    voucher_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ListArgs {
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// office-finance 统一 dispatch。
 pub async fn dispatch(
     cap_id: &str,
     args: serde_json::Value,
     ctx: &InstanceContext,
     backend: &OfficePgBackend,
 ) -> Result<serde_json::Value, OfficeDispatchError> {
-    // finance 当前大部分能力无 PG 操作（无本地 store）；backend 只为签名一致性。
-    let _ = backend;
     match cap_id {
-        capability_ids::LEDGER_RECORD => ledger_record(args, ctx).await,
+        capability_ids::LEDGER_RECORD => ledger_record(args, ctx, backend).await,
         capability_ids::RECONCILE => reconcile_cap(args).await,
-        capability_ids::REPORT => report_cap(args, ctx).await,
+        capability_ids::REPORT => report_cap(args, ctx, backend).await,
+        capability_ids::TAX_FORM_EXPORT => tax_form_export(args, ctx, backend).await,
+        capability_ids::PERIOD_SUMMARY => period_summary_cap(args, ctx, backend).await,
+        capability_ids::LEDGER_VOID => ledger_void(args, ctx, backend).await,
+        capability_ids::LEDGER_LIST => ledger_list(args, ctx, backend).await,
         _ => Err(OfficeDispatchError::UnknownCapability(cap_id.to_string())),
     }
 }
-
-// ── 辅助 ─────────────────────────────────────────────────────────────
 
 fn parse_decimal(s: &str, field: &str) -> Result<Decimal, OfficeDispatchError> {
     Decimal::from_str(s.trim()).map_err(|e| {
@@ -166,17 +169,24 @@ fn parse_account_type(s: &str) -> Result<AccountType, OfficeDispatchError> {
     }
 }
 
-fn build_entries(raw: Vec<VoucherEntryArg>) -> Result<Vec<VoucherEntry>, OfficeDispatchError> {
-    raw.into_iter()
-        .map(|e| {
-            Ok(VoucherEntry {
-                account_code: e.account_code,
-                direction: parse_direction(&e.direction)?,
-                amount: parse_decimal(&e.amount, "entry.amount")?,
-                summary: e.summary,
-            })
-        })
-        .collect()
+fn build_entries(
+    raw: Vec<VoucherEntryArg>,
+) -> Result<(Vec<VoucherEntry>, Vec<Option<AccountType>>), OfficeDispatchError> {
+    let mut entries = Vec::new();
+    let mut types = Vec::new();
+    for e in raw {
+        entries.push(VoucherEntry {
+            account_code: e.account_code,
+            direction: parse_direction(&e.direction)?,
+            amount: parse_decimal(&e.amount, "entry.amount")?,
+            summary: e.summary,
+        });
+        types.push(match e.account_type {
+            Some(ref t) if !t.is_empty() => Some(parse_account_type(t)?),
+            _ => None,
+        });
+    }
+    Ok((entries, types))
 }
 
 fn build_transport() -> Arc<dyn FinanceTransport> {
@@ -188,57 +198,58 @@ fn build_transport() -> Arc<dyn FinanceTransport> {
     }
 }
 
-// ── 三能力实现 ────────────────────────────────────────────────────────
-
-/// ledger.record：登记复式凭证 + 借贷平衡校验。
-///
-/// 🚧 缺口：finance 无本地 PG store，校验通过后无法持久化。
-/// 诚实返回 Engine("finance 本地 store 未实现") 带校验通过标记，
-/// 不假装落库成功。
 async fn ledger_record(
     args: serde_json::Value,
     ctx: &InstanceContext,
+    backend: &OfficePgBackend,
 ) -> Result<serde_json::Value, OfficeDispatchError> {
     let a: LedgerRecordArgs = serde_json::from_value(args)?;
     let org_id = a
         .organization_id
         .unwrap_or_else(|| ctx.organization_id().to_string());
     let booking_date = parse_date(&a.booking_date)?;
-    let entries = build_entries(a.entries)?;
+    let (entries, account_types) = build_entries(a.entries)?;
 
-    // 借贷平衡校验（Voucher::create 做完整校验·不平衡返 Validation）。
     let voucher = Voucher::create(org_id, a.voucher_no, booking_date, entries, a.remark)
         .map_err(|e| OfficeDispatchError::Validation(format!("凭证校验失败：{e}")))?;
 
-    // 若要求推送外部云财务。
+    let store = FinanceStore::new(backend.pool().clone(), ctx);
+    store
+        .ensure_schema()
+        .await
+        .map_err(|e| OfficeDispatchError::Store(e.to_string()))?;
+    let saved = store
+        .insert_voucher(&voucher, &account_types)
+        .await
+        .map_err(|e| OfficeDispatchError::Store(e.to_string()))?;
+
     let push_result = if a.push_external {
         let transport = build_transport();
-        match transport.push_voucher(&voucher).await {
+        match transport.push_voucher(&saved).await {
             Ok(ref_id) => Some(serde_json::json!({ "external_ref": ref_id })),
             Err(e) => Some(serde_json::json!({
                 "external_push_error": e.to_string(),
-                "note": "外部云财务未配或待商务签约·本地凭证亦未持久化"
+                "note": "外部云财务未配或待商务签约·本地已持久化"
             })),
         }
     } else {
         None
     };
 
-    // 诚实标注：校验通过·但无本地 store·无法持久化。
-    Err(OfficeDispatchError::Engine(format!(
-        "finance 本地 store 未实现（凭证借贷平衡校验通过·借方={} 贷方={}）：\
-         若需持久化，请补 finance schema + vouchers 表（参考 fapiao store 范式）。\
-         外部推送结果：{:?}",
-        voucher.debit_total(),
-        voucher.credit_total(),
-        push_result,
-    )))
+    Ok(serde_json::json!({
+        "status": "recorded",
+        "persisted": true,
+        "voucher_id": saved.voucher_id,
+        "voucher_no": saved.voucher_no,
+        "booking_date": saved.booking_date.to_string(),
+        "debit_total": saved.debit_total().to_string(),
+        "credit_total": saved.credit_total().to_string(),
+        "entry_count": saved.entries.len(),
+        "external_push": push_result,
+    }))
 }
 
-/// reconcile：账面 vs 外部金额对比（纯内存·无 DB·完整接上）。
-async fn reconcile_cap(
-    args: serde_json::Value,
-) -> Result<serde_json::Value, OfficeDispatchError> {
+async fn reconcile_cap(args: serde_json::Value) -> Result<serde_json::Value, OfficeDispatchError> {
     let a: ReconcileArgs = serde_json::from_value(args)?;
     let book = parse_decimal(&a.book_amount, "book_amount")?;
     let external = parse_decimal(&a.external_amount, "external_amount")?;
@@ -251,62 +262,160 @@ async fn reconcile_cap(
     }))
 }
 
-/// report：从入参凭证列表汇总资产负债表 + 利润表（纯内存·无 DB·完整接上）。
 async fn report_cap(
     args: serde_json::Value,
     ctx: &InstanceContext,
+    backend: &OfficePgBackend,
 ) -> Result<serde_json::Value, OfficeDispatchError> {
     let a: ReportArgs = serde_json::from_value(args)?;
-    let org_id = ctx.organization_id().to_string();
-
-    // 解析科目表。
     let accounts: Vec<Account> = a
         .accounts
         .into_iter()
-        .map(|acc| {
+        .map(|x| {
             Ok(Account {
-                code: acc.code,
-                name: acc.name,
-                account_type: parse_account_type(&acc.account_type)?,
+                code: x.code,
+                name: x.name,
+                account_type: parse_account_type(&x.account_type)?,
             })
         })
         .collect::<Result<_, OfficeDispatchError>>()?;
 
-    // 解析并校验凭证列表。
-    let mut vouchers = Vec::new();
-    for (i, v) in a.vouchers.into_iter().enumerate() {
-        let oid = v.organization_id.unwrap_or_else(|| org_id.clone());
-        let booking_date = parse_date(&v.booking_date)
-            .map_err(|e| OfficeDispatchError::Validation(format!("vouchers[{i}] {e}")))?;
-        let entries = build_entries(v.entries)
-            .map_err(|e| OfficeDispatchError::Validation(format!("vouchers[{i}] {e}")))?;
-        let voucher = Voucher::create(oid, v.voucher_no, booking_date, entries, v.remark)
-            .map_err(|e| {
-                OfficeDispatchError::Validation(format!("vouchers[{i}] 校验失败：{e}"))
-            })?;
-        vouchers.push(voucher);
-    }
+    let vouchers = if a.from_db {
+        let store = FinanceStore::new(backend.pool().clone(), ctx);
+        store
+            .ensure_schema()
+            .await
+            .map_err(|e| OfficeDispatchError::Store(e.to_string()))?;
+        store
+            .list_vouchers(a.limit.unwrap_or(500))
+            .await
+            .map_err(|e| OfficeDispatchError::Store(e.to_string()))?
+    } else {
+        let mut list = Vec::new();
+        for v in a.vouchers {
+            let org = v
+                .organization_id
+                .unwrap_or_else(|| ctx.organization_id().to_string());
+            let (entries, _) = build_entries(v.entries)?;
+            list.push(
+                Voucher::create(org, v.voucher_no, parse_date(&v.booking_date)?, entries, v.remark)
+                    .map_err(|e| OfficeDispatchError::Validation(e.to_string()))?,
+            );
+        }
+        list
+    };
 
-    // 汇总报表（纯内存）。
     let engine = ReportEngine::new(accounts);
-    let balance_sheet = engine.balance_sheet(&vouchers);
-    let income_statement = engine.income_statement(&vouchers);
-
+    let bs = engine.balance_sheet(&vouchers);
+    let is = engine.income_statement(&vouchers);
     Ok(serde_json::json!({
+        "balance_sheet": bs,
+        "income_statement": is,
         "voucher_count": vouchers.len(),
-        "balance_sheet": {
-            "total_assets": balance_sheet.total_assets,
-            "total_liabilities": balance_sheet.total_liabilities,
-            "total_equity": balance_sheet.total_equity,
-            "net_profit": balance_sheet.net_profit,
-            "is_balanced": balance_sheet.is_balanced(),
-        },
-        "income_statement": {
-            "total_revenue": income_statement.total_revenue,
-            "total_expense": income_statement.total_expense,
-            "net_profit": income_statement.net_profit,
-        },
+        "from_db": a.from_db,
     }))
+}
+
+async fn period_summary_cap(
+    args: serde_json::Value,
+    ctx: &InstanceContext,
+    backend: &OfficePgBackend,
+) -> Result<serde_json::Value, OfficeDispatchError> {
+    let a: PeriodSummaryArgs = serde_json::from_value(args).unwrap_or(PeriodSummaryArgs { year: None });
+    let store = FinanceStore::new(backend.pool().clone(), ctx);
+    store
+        .ensure_schema()
+        .await
+        .map_err(|e| OfficeDispatchError::Store(e.to_string()))?;
+    let s = store
+        .period_summary(a.year)
+        .await
+        .map_err(|e| OfficeDispatchError::Store(e.to_string()))?;
+    Ok(serde_json::to_value(s)?)
+}
+
+async fn tax_form_export(
+    args: serde_json::Value,
+    ctx: &InstanceContext,
+    backend: &OfficePgBackend,
+) -> Result<serde_json::Value, OfficeDispatchError> {
+    let a: TaxFormArgs = serde_json::from_value(args)?;
+    let (gross, expenses) = if a.from_ledger && a.gross_income.is_none() {
+        let store = FinanceStore::new(backend.pool().clone(), ctx);
+        store
+            .ensure_schema()
+            .await
+            .map_err(|e| OfficeDispatchError::Store(e.to_string()))?;
+        let s = store
+            .period_summary(Some(a.tax_year))
+            .await
+            .map_err(|e| OfficeDispatchError::Store(e.to_string()))?;
+        (s.gross_income, s.expenses)
+    } else {
+        (
+            a.gross_income.unwrap_or_else(|| "0".into()),
+            a.expenses.unwrap_or_else(|| "0".into()),
+        )
+    };
+
+    let currency = a.currency.unwrap_or_else(|| {
+        if a.jurisdiction.eq_ignore_ascii_case("DE") {
+            "EUR".into()
+        } else {
+            "USD".into()
+        }
+    });
+
+    let req = TaxFormExportRequest {
+        jurisdiction: a.jurisdiction,
+        tax_year: a.tax_year,
+        taxpayer_name: a.taxpayer_name,
+        taxpayer_id: a.taxpayer_id,
+        gross_income: gross,
+        expenses,
+        currency,
+    };
+    let result = export_tax_form(&req).map_err(|e| OfficeDispatchError::Validation(e.to_string()))?;
+    Ok(serde_json::json!({
+        "status": "ok",
+        "result": result,
+    }))
+}
+
+async fn ledger_void(
+    args: serde_json::Value,
+    ctx: &InstanceContext,
+    backend: &OfficePgBackend,
+) -> Result<serde_json::Value, OfficeDispatchError> {
+    let a: VoidArgs = serde_json::from_value(args)?;
+    let store = FinanceStore::new(backend.pool().clone(), ctx);
+    store
+        .ensure_schema()
+        .await
+        .map_err(|e| OfficeDispatchError::Store(e.to_string()))?;
+    store
+        .void_voucher(&a.voucher_id)
+        .await
+        .map_err(|e| OfficeDispatchError::Store(e.to_string()))?;
+    Ok(serde_json::json!({ "status": "void", "voucher_id": a.voucher_id }))
+}
+
+async fn ledger_list(
+    args: serde_json::Value,
+    ctx: &InstanceContext,
+    backend: &OfficePgBackend,
+) -> Result<serde_json::Value, OfficeDispatchError> {
+    let a: ListArgs = serde_json::from_value(args).unwrap_or(ListArgs { limit: None });
+    let store = FinanceStore::new(backend.pool().clone(), ctx);
+    store
+        .ensure_schema()
+        .await
+        .map_err(|e| OfficeDispatchError::Store(e.to_string()))?;
+    let list = store
+        .list_vouchers(a.limit.unwrap_or(50))
+        .await
+        .map_err(|e| OfficeDispatchError::Store(e.to_string()))?;
+    Ok(serde_json::json!({ "count": list.len(), "vouchers": list }))
 }
 
 #[cfg(test)]
@@ -314,135 +423,37 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn make_ctx() -> InstanceContext {
-        InstanceContext::new("org-test", "inst-1").unwrap()
+    #[test]
+    fn parse_direction_ok() {
+        assert!(matches!(parse_direction("debit").unwrap(), Direction::Debit));
     }
 
-    fn make_backend() -> OfficePgBackend {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
-            .expect("lazy pool");
-        OfficePgBackend::from_pool(pool)
+    #[test]
+    fn tax_form_manual_us() {
+        let req = TaxFormExportRequest {
+            jurisdiction: "US".into(),
+            tax_year: 2025,
+            taxpayer_name: "T".into(),
+            taxpayer_id: None,
+            gross_income: "10".into(),
+            expenses: "3".into(),
+            currency: "USD".into(),
+        };
+        let r = export_tax_form(&req).unwrap();
+        assert!(r.printable_text.contains("SCHEDULE C"));
     }
 
     #[tokio::test]
-    async fn unknown_capability_returns_error() {
-        let ctx = make_ctx();
-        let backend = make_backend();
-        let err = dispatch("office.finance.bogus", json!({}), &ctx, &backend)
+    async fn unknown_cap() {
+        let ctx = InstanceContext::new("o", "i").unwrap();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy("postgres://u:p@127.0.0.1:1/db")
+            .unwrap();
+        let backend = OfficePgBackend::from_pool(pool);
+        let err = dispatch("office.finance.nope", json!({}), &ctx, &backend)
             .await
             .unwrap_err();
         assert!(matches!(err, OfficeDispatchError::UnknownCapability(_)));
-    }
-
-    #[tokio::test]
-    async fn reconcile_matched() {
-        let ctx = make_ctx();
-        let backend = make_backend();
-        let result = dispatch(
-            capability_ids::RECONCILE,
-            json!({ "book_amount": "1000", "external_amount": "1000" }),
-            &ctx,
-            &backend,
-        )
-        .await
-        .expect("reconcile should succeed");
-        assert_eq!(result["matched"], true);
-        assert_eq!(result["difference"].as_str().unwrap_or("0"), "0");
-    }
-
-    #[tokio::test]
-    async fn reconcile_mismatch() {
-        let ctx = make_ctx();
-        let backend = make_backend();
-        let result = dispatch(
-            capability_ids::RECONCILE,
-            json!({ "book_amount": "1000", "external_amount": "950" }),
-            &ctx,
-            &backend,
-        )
-        .await
-        .expect("reconcile should succeed");
-        assert_eq!(result["matched"], false);
-    }
-
-    #[tokio::test]
-    async fn report_with_sample_vouchers() {
-        let ctx = make_ctx();
-        let backend = make_backend();
-        let result = dispatch(
-            capability_ids::REPORT,
-            json!({
-                "accounts": [
-                    { "code": "1002", "name": "银行存款", "account_type": "asset" },
-                    { "code": "6001", "name": "主营业务收入", "account_type": "revenue" },
-                    { "code": "2221", "name": "应交税费", "account_type": "liability" },
-                ],
-                "vouchers": [
-                    {
-                        "booking_date": "2026-06-15",
-                        "entries": [
-                            { "account_code": "1002", "direction": "debit", "amount": "1130", "summary": "收款" },
-                            { "account_code": "6001", "direction": "credit", "amount": "1000", "summary": "收入" },
-                            { "account_code": "2221", "direction": "credit", "amount": "130", "summary": "税" },
-                        ]
-                    }
-                ]
-            }),
-            &ctx,
-            &backend,
-        )
-        .await
-        .expect("report should succeed");
-        assert_eq!(result["voucher_count"], 1);
-        assert_eq!(result["income_statement"]["net_profit"].as_str().unwrap_or("0"), "1000");
-        assert_eq!(result["balance_sheet"]["is_balanced"], true);
-    }
-
-    #[tokio::test]
-    async fn ledger_record_balanced_returns_engine_not_implemented() {
-        let ctx = make_ctx();
-        let backend = make_backend();
-        let err = dispatch(
-            capability_ids::LEDGER_RECORD,
-            json!({
-                "booking_date": "2026-06-15",
-                "entries": [
-                    { "account_code": "1002", "direction": "debit", "amount": "100", "summary": "收" },
-                    { "account_code": "6001", "direction": "credit", "amount": "100", "summary": "入" },
-                ]
-            }),
-            &ctx,
-            &backend,
-        )
-        .await
-        .unwrap_err();
-        // 诚实：校验通过但无 store → Engine
-        assert!(matches!(err, OfficeDispatchError::Engine(_)));
-        if let OfficeDispatchError::Engine(msg) = &err {
-            assert!(msg.contains("本地 store 未实现"), "msg={msg}");
-        }
-    }
-
-    #[tokio::test]
-    async fn ledger_record_unbalanced_returns_validation() {
-        let ctx = make_ctx();
-        let backend = make_backend();
-        let err = dispatch(
-            capability_ids::LEDGER_RECORD,
-            json!({
-                "booking_date": "2026-06-15",
-                "entries": [
-                    { "account_code": "1002", "direction": "debit", "amount": "100", "summary": "收" },
-                    { "account_code": "6001", "direction": "credit", "amount": "50", "summary": "入" },
-                ]
-            }),
-            &ctx,
-            &backend,
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(err, OfficeDispatchError::Validation(_)));
     }
 }

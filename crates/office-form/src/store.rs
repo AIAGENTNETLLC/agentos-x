@@ -785,11 +785,27 @@ impl FormStore {
         rows.into_iter().map(RuleRow::into_domain).collect()
     }
 
-    /// 派发一个事件：扫 active 规则·命中者 enqueue 一条 run（幂等键去重·骨架）。
+    /// 按 rule_id 读规则（编排层执行 run 时取 action）。
+    pub async fn get_rule(&self, rule_id: &str) -> Result<AutomationRule, FormStoreError> {
+        let row: Option<RuleRow> = sqlx::query_as(&format!(
+            "SELECT rule_id, organization_id, name, trigger_config, action_config, status,
+                    created_by_principal_id, created_by_principal_type, created_at, updated_at
+             FROM {FORM_SCHEMA}.automation_rules
+             WHERE rule_id = $1 AND organization_id = $2"
+        ))
+        .bind(rule_id)
+        .bind(&self.organization_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.ok_or_else(|| FormStoreError::NotFound(rule_id.to_string()))?
+            .into_domain()
+    }
+
+    /// 派发一个事件：扫 active 规则·命中者 enqueue 一条 run（幂等键去重）。
     ///
-    /// **诚实标桩**：本方法只完成"触发匹配 + run 入队（queued）"——动作真正执行
-    /// （发邮件 / 调审批 / 写记录 / webhook）由编排层接 [`complete_run`] / [`fail_run`] 落地，
-    /// 本 crate 不执行外部副作用。返回被入队的 run 列表。
+    /// 入队后由 office-suite-api 编排层 [`execute_automation_runs`] 真正执行动作
+    /// （StartApproval / Notify / CreateRecord / Webhook）。
+    /// 返回被入队的 run 列表。
     pub async fn dispatch_event(
         &self,
         event_type: TriggerType,

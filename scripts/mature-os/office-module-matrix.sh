@@ -127,3 +127,12 @@ if [[ -n "$OUT" ]]; then
 else
   printf '%s\n' "$BODY"
 fi
+
+# --- L0 main-chain acceptance (2026-08-07 PLAN) ---
+# Not auto-green: operators fill after e2e. Default FAIL until evidence.
+echo ""
+echo "=== L0 main chains (manual e2e) ==="
+printf '%-28s %-12s %s\n' "chain" "acceptance" "note"
+printf '%-28s %-12s %s\n' "A_collab_form_approval" "PENDING" "form.dispatch_automation must StartApproval"
+printf '%-28s %-12s %s\n' "B_memory_mail_docs" "PENDING" "mail local archive + docs"
+printf '%-28s %-12s %s\n' "C_finance_tax_fapiao" "PENDING" "ledger.record persist + tax_form US/DE + local fapiao"

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=AgentOS Office
+Name[zh_CN]=办公套件
+Comment=AgentOS X organization operations suite (local API)
+Comment[zh_CN]=组织运营套件（本机 API · 预装）
+Exec=/usr/local/bin/agentos-office-status
+Icon=office-calendar
+Terminal=false
+Type=Application
+Categories=Office;Utility;
+StartupNotify=true

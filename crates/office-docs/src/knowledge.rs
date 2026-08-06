@@ -343,9 +343,9 @@ impl KnowledgeStore {
 
     // — 搜索骨架 —
 
-    /// 关键词搜索文章（**骨架**·标题 ILIKE 匹配·只返回已发布·记搜索日志）。
+    /// 关键词搜索文章（标题 + labels JSON 文本 ILIKE·只返回已发布·记搜索日志）。
     ///
-    /// 重塑诚实标注：当前仅标题 ILIKE，全文索引 / 向量语义检索（[`RetrievalMode::Semantic`]）后置。
+    /// 全文向量语义检索（[`RetrievalMode::Semantic`]）后置。
     /// 与 EOS enterprise_knowledge_search_logs 对齐：每次搜索记一条日志（query + result_count）。
     pub async fn search_articles(
         &self,
@@ -361,7 +361,8 @@ impl KnowledgeStore {
         let rows: Vec<SearchHitRow> = sqlx::query_as(&format!(
             "SELECT article_id, title, category_id
              FROM {DOCS_SCHEMA}.knowledge_articles
-             WHERE organization_id = $1 AND status = 'published' AND title ILIKE $2
+             WHERE organization_id = $1 AND status = 'published'
+               AND (title ILIKE $2 OR labels::text ILIKE $2)
              ORDER BY published_at DESC LIMIT $3"
         ))
         .bind(&self.organization_id)

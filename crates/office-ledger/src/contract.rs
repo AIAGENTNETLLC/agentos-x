@@ -120,6 +120,8 @@ pub enum ContractRefKind {
     Invoice,
     /// 关联订单（ref_id = 外部订单号）。
     Order,
+    /// 关联财务凭证（ref_id = finance.vouchers.voucher_id）。
+    Voucher,
 }
 
 impl ContractRefKind {
@@ -128,6 +130,7 @@ impl ContractRefKind {
         match self {
             Self::Invoice => "invoice",
             Self::Order => "order",
+            Self::Voucher => "voucher",
         }
     }
 
@@ -136,6 +139,7 @@ impl ContractRefKind {
         match s {
             "invoice" => Ok(Self::Invoice),
             "order" => Ok(Self::Order),
+            "voucher" => Ok(Self::Voucher),
             other => Err(FapiaoError::Validation(format!(
                 "invalid contract ref kind: {other}"
             ))),
