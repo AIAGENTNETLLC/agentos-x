@@ -142,6 +142,7 @@ async fn execute_one_run(
 }
 
 /// 审批催办：落本地邮件档案通知（BP-A3）。
+#[allow(dead_code)]
 pub async fn remind_via_mail_archive(
     approval_id: &str,
     to: &str,

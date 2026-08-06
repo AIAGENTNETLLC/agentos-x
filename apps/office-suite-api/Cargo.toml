@@ -41,6 +41,15 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "1"
 
+[[bin]]
+name = "office-suite-api"
+path = "src/main.rs"
+
+[[bin]]
+name = "office-l0-e2e"
+path = "src/bin/office-l0-e2e.rs"
+
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 chrono = { version = "0.4", features = ["clock"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

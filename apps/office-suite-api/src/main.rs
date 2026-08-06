@@ -80,6 +80,7 @@ const SCHEMA_NAMES: &[&str] = &[
     office_form::FORM_SCHEMA,
     office_bi::BI_SCHEMA,
     office_finance::FINANCE_SCHEMA,
+    office_mail::MAIL_ARCHIVE_SCHEMA,
 ];
 
 /// 进程级共享状态：能力总目录 + gating 决策 + PG 后端 + 实例上下文（dispatch 用）。
