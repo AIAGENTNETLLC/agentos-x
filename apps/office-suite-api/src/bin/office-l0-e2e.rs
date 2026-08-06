@@ -41,8 +41,10 @@ async fn main() {
         }
     };
     let backend = OfficePgBackend::from_pool(pool);
-    let ctx = InstanceContext::new("office-l0-e2e-org", "office-l0-e2e-inst")
-        .expect("instance context");
+    // Unique org per run so period_summary / tax totals are not polluted by prior e2e runs.
+    let org = format!("office-l0-e2e-{}", chrono::Utc::now().timestamp_millis());
+    let ctx = InstanceContext::new(&org, "office-l0-e2e-inst").expect("instance context");
+    report["organization_id"] = json!(&org);
 
     // Ensure schemas used by chains
     if let Err(e) = ensure_all(&backend, &ctx).await {
@@ -207,6 +209,44 @@ async fn chain_c(backend: &OfficePgBackend, ctx: &InstanceContext) -> Result<Val
         .ok_or_else(|| format!("no invoice_id in {fapiao}"))?
         .to_string();
 
+    // Criterion 2: local invoice must appear in invoice list (store path used by export/list).
+    let inv_list = office_ledger::FapiaoStore::new(backend.pool().clone(), ctx)
+        .list_invoices(None, 100)
+        .await
+        .map_err(|e| format!("list_invoices: {e}"))?;
+    if !inv_list.iter().any(|i| i.invoice_id == invoice_id) {
+        return Err(format!(
+            "invoice_id {invoice_id} not in list (n={})",
+            inv_list.len()
+        ));
+    }
+
+    // Period summary must derive P&L from revenue/expense only (not asset legs).
+    // Expected for this voucher: gross=100000, expenses=40000, net=60000.
+    let summary = office_finance::dispatch(
+        "office.finance.period_summary",
+        json!({"year": 2025}),
+        ctx,
+        backend,
+    )
+    .await
+    .map_err(|e| format!("period_summary: {e}"))?;
+    let gross = summary["gross_income"].as_str().unwrap_or("");
+    let expenses = summary["expenses"].as_str().unwrap_or("");
+    let net = summary["net"].as_str().unwrap_or("");
+    if gross != "100000" && gross != "100000.00" {
+        // Decimal Display may omit trailing zeros
+        if !gross.starts_with("100000") {
+            return Err(format!("expected gross_income 100000, got summary={summary}"));
+        }
+    }
+    if !expenses.starts_with("40000") {
+        return Err(format!("expected expenses 40000, got summary={summary}"));
+    }
+    if !net.starts_with("60000") {
+        return Err(format!("expected net 60000, got summary={summary}"));
+    }
+
     let tax_us = office_finance::dispatch(
         "office.finance.tax_form.export",
         json!({
@@ -228,21 +268,25 @@ async fn chain_c(backend: &OfficePgBackend, ctx: &InstanceContext) -> Result<Val
     if !us_text.contains("SCHEDULE C") {
         return Err(format!("US printable missing SCHEDULE C: {tax_us}"));
     }
-    if !us_text.to_ascii_lowercase().contains("not an irs")
-        && !tax_us
-            .pointer("/result/disclaimer")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .contains("not IRS")
+    let us_fields = tax_us.pointer("/result/fields").cloned().unwrap_or(json!({}));
+    let us_gross = us_fields.get("gross_receipts").and_then(|x| x.as_f64()).unwrap_or(-1.0);
+    let us_exp = us_fields.get("total_expenses").and_then(|x| x.as_f64()).unwrap_or(-1.0);
+    let us_net = us_fields.get("net_profit").and_then(|x| x.as_f64()).unwrap_or(-1.0);
+    if (us_gross - 100000.0).abs() > 0.01 || (us_exp - 40000.0).abs() > 0.01 || (us_net - 60000.0).abs() > 0.01 {
+        return Err(format!(
+            "US tax fields wrong (want gross=100000 exp=40000 net=60000): {tax_us}"
+        ));
+    }
+    if !us_text.contains("100000.00") || !us_text.contains("40000.00") || !us_text.contains("60000.00")
     {
-        // disclaimer field is enough
-        let d = tax_us
-            .pointer("/result/disclaimer")
-            .and_then(|x| x.as_str())
-            .unwrap_or("");
-        if !d.contains("not IRS") && !d.contains("e-file") {
-            return Err(format!("US disclaimer weak: {tax_us}"));
-        }
+        return Err(format!("US printable missing ledger-derived amounts: {us_text}"));
+    }
+    let d = tax_us
+        .pointer("/result/disclaimer")
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    if !d.contains("not IRS") && !d.contains("e-file") {
+        return Err(format!("US disclaimer weak: {tax_us}"));
     }
 
     let tax_de = office_finance::dispatch(
@@ -268,11 +312,32 @@ async fn chain_c(backend: &OfficePgBackend, ctx: &InstanceContext) -> Result<Val
     {
         return Err(format!("DE printable markers missing: {tax_de}"));
     }
+    let de_fields = tax_de.pointer("/result/fields").cloned().unwrap_or(json!({}));
+    let de_ein = de_fields.get("einnahmen").and_then(|x| x.as_f64()).unwrap_or(-1.0);
+    let de_aus = de_fields.get("ausgaben").and_then(|x| x.as_f64()).unwrap_or(-1.0);
+    let de_gew = de_fields.get("gewinn").and_then(|x| x.as_f64()).unwrap_or(-1.0);
+    if (de_ein - 100000.0).abs() > 0.01 || (de_aus - 40000.0).abs() > 0.01 || (de_gew - 60000.0).abs() > 0.01 {
+        return Err(format!(
+            "DE tax fields wrong (want 100000/40000/60000): {tax_de}"
+        ));
+    }
+    if !de_text.contains("100000.00") || !de_text.contains("40000.00") || !de_text.contains("60000.00")
+    {
+        return Err(format!("DE printable missing ledger-derived amounts: {de_text}"));
+    }
 
     Ok(json!({
         "ok": true,
         "voucher_id": voucher_id,
         "invoice_id": invoice_id,
+        "invoice_listed": true,
+        "period_summary": summary,
+        "us_gross": us_gross,
+        "us_expenses": us_exp,
+        "us_net": us_net,
+        "de_einnahmen": de_ein,
+        "de_ausgaben": de_aus,
+        "de_gewinn": de_gew,
         "us_printable_len": us_text.len(),
         "de_printable_len": de_text.len(),
         "us_has_schedule_c": us_text.contains("SCHEDULE C"),

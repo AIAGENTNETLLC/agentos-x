@@ -342,29 +342,30 @@ impl FinanceStore {
                 "credit" => total_credit += amt,
                 _ => {}
             }
+            // P&L 只认 revenue / expense。asset/liability/equity 是资产负债表腿，禁止
+            // 用 direction 回落进收入/费用（否则现金分录会污染税表 gross/expenses）。
+            // account_type 缺失：不计入 P&L（要求记账时带 type，见 ledger.record 入参）。
             match account_type.as_deref() {
                 Some("revenue") => {
                     // 收入：贷增
                     if direction == "credit" {
                         gross += amt;
-                    } else {
+                    } else if direction == "debit" {
                         gross -= amt;
                     }
                 }
                 Some("expense") => {
                     if direction == "debit" {
                         expenses += amt;
-                    } else {
+                    } else if direction == "credit" {
                         expenses -= amt;
                     }
                 }
-                _ => {
-                    // fallback: credit→income, debit→expense（粗粒度·够 L0 演示）
-                    if direction == "credit" {
-                        gross += amt;
-                    } else if direction == "debit" {
-                        expenses += amt;
-                    }
+                Some("asset") | Some("liability") | Some("equity") => {
+                    // balance-sheet only — ignore for tax/P&L totals
+                }
+                Some(_) | None => {
+                    // unknown / missing type: do not invent income/expense from direction
                 }
             }
         }
