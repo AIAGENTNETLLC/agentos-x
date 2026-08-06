@@ -49,7 +49,14 @@ path = "src/main.rs"
 name = "office-l0-e2e"
 path = "src/bin/office-l0-e2e.rs"
 
+[[bin]]
+name = "office-full-e2e"
+path = "src/bin/office-full-e2e.rs"
+
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 chrono = { version = "0.4", features = ["clock"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# entitlement unit tests live in src/entitlement.rs — need lib or include via bin tests.
+# Run: cargo test -p office-suite-api --bin office-suite-api entitlement

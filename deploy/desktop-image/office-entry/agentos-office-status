@@ -1,31 +1,94 @@
 #!/usr/bin/env bash
-# Minimal Office status + lock hint (P5). Opens browser to local health if possible.
+# AgentOS Office customer surface: L0 + L1 modules with lock/unlock from session + API.
 set -euo pipefail
 BASE="${OFFICE_SUITE_URL:-http://127.0.0.1:18090}"
-TITLE="AgentOS Office"
-MSG=""
+TITLE="AgentOS Office 套件"
+AGENTX_HOME="${AGENTX_HOME:-${HOME:-/opt/agentx}/.agentx}"
+# normalize: if HOME/.agentx not default from env AGENTX_HOME
+if [[ -z "${AGENTX_HOME:-}" ]]; then
+  AGENTX_HOME="${HOME:-/tmp}/.agentx"
+fi
+SESSION="${AGENTX_HOME}/human_session.json"
+
+surface_txt=""
+if curl -fsS --max-time 3 "$BASE/api/v1/office/surface" >/tmp/office-surface.json 2>/dev/null; then
+  surface_txt=$(python3 - <<'PY'
+import json,sys
+try:
+  d=json.load(open("/tmp/office-surface.json"))
+except Exception as e:
+  print("surface parse fail", e); sys.exit(0)
+print("产品:", d.get("product","AgentOS Office"))
+print("office_unlocked:", d.get("office_unlocked"), " full_unlock_env:", d.get("full_unlock_env"))
+print("")
+print("=== L0 基座 ===")
+for m in d.get("l0_modules") or []:
+  print(f"  [{m.get('state','?'):16}] {m.get('name')} ({m.get('key')})")
+print("")
+print("=== L1 全家桶（分价分权）===")
+for m in d.get("l1_modules") or []:
+  print(f"  [{m.get('state','?'):16}] {m.get('name')} ({m.get('key')})")
+print("")
+print(d.get("pricing_hint",""))
+PY
+)
+elif [[ -f "$SESSION" ]]; then
+  surface_txt=$(python3 - <<PY
+import json, os
+path=os.environ.get("SESSION_PATH","")
+# fallback local matrix without API
+session={}
+try:
+  session=json.load(open("$SESSION"))
+except Exception:
+  pass
+unlocked=bool(session.get("office_unlocked") or session.get("office_l0"))
+full=os.environ.get("OFFICE_L0_FULL_UNLOCK")=="1"
+l1=session.get("office_l1")
+def l1_ok(key):
+  if full: return "unlocked_dev_full"
+  if not unlocked: return "locked_need_l0"
+  if l1 is True: return "unlocked"
+  if isinstance(l1,list) and key in l1: return "unlocked"
+  return "locked_need_l1"
+l0="unlocked_dev_full" if full else ("unlocked" if unlocked else "locked")
+print("产品: AgentOS Office (offline surface · API 不可达)")
+print("office_unlocked:", unlocked, " full_unlock_env:", full)
+print("")
+print("=== L0 基座 ===")
+for k,n in [("approval","审批/工作流"),("org","组织与权限"),("docs","文档与记录"),("form","表单"),("calendar","日历"),("mail","办公邮件"),("finance","财务账本"),("fapiao","发票"),("tax","纳税申报表"),("bi","经营看板")]:
+  print(f"  [{l0:16}] {n} ({k})")
+print("")
+print("=== L1 全家桶（分价分权）===")
+for k,n in [("hr","HR"),("project","项目/绩效"),("asset","资产"),("recruiting","招聘"),("customerservice","客服工单"),("governance","治理/合规")]:
+  print(f"  [{l1_ok(k):16}] {n} ({k})")
+PY
+)
+else
+  surface_txt="office-suite-api 未响应且无 human_session.json。
+L0 基座: 审批/组织/文档/表单/日历/邮件/账本/发票/税表/看板
+L1 全家桶: HR / 项目 / 资产 / 招聘 / 客服 / 治理（另价另权）
+未购 L0 时业务 dispatch 返回 402。"
+fi
+
+health=""
 if curl -fsS --max-time 2 "$BASE/health" >/tmp/office-health.json 2>/dev/null; then
-  MSG="服务正常: $BASE/health
-$(cat /tmp/office-health.json | head -c 400)
-
-能力列表: $BASE/api/v1/office/capabilities
-dispatch: POST $BASE/api/v1/office/dispatch/<capability_id>
-
-未购 L0 时 dispatch 返回 402；开发可设 OFFICE_L0_FULL_UNLOCK=1。
-购买/解锁请打开官网定价页。"
-else
-  MSG="office-suite-api 未响应 ($BASE)。
-请确认 systemd unit office-suite-api 已启动。
-未购 L0：入口可见但能力锁定（402）。"
+  health=$(head -c 300 /tmp/office-health.json)
 fi
+
+MSG="$surface_txt
+
+---
+API: $BASE
+health: ${health:-unavailable}
+capabilities: $BASE/api/v1/office/capabilities
+surface: $BASE/api/v1/office/surface
+"
+
 if command -v zenity >/dev/null 2>&1; then
-  zenity --info --title="$TITLE" --width=480 --text="$MSG" || true
+  zenity --info --title="$TITLE" --width=560 --text="$MSG" || true
 elif command -v notify-send >/dev/null 2>&1; then
-  notify-send "$TITLE" "$MSG" || true
-else
-  echo "$MSG"
+  notify-send "$TITLE" "$(echo "$MSG" | head -c 200)" || true
 fi
-# best-effort open health in browser
-if command -v xdg-open >/dev/null 2>&1; then
-  xdg-open "$BASE/health" 2>/dev/null || true
-fi
+# always print for agent capture
+echo "$MSG"

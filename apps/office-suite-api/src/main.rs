@@ -60,6 +60,7 @@ use office_suite_core::{
 };
 
 mod automation;
+mod entitlement;
 mod content_sinks;
 
 /// 各 office crate 的 schema 名（启动 ensure + /health 就绪上报用·与各 crate 常量单一事实源对齐）。
@@ -792,6 +793,7 @@ fn office_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/v1/office/capabilities", get(list_capabilities))
+        .route("/api/v1/office/surface", get(office_surface_handler))
         .route("/api/v1/office/dispatch/:capability_id", post(dispatch))
         .with_state(state)
 }
@@ -833,33 +835,15 @@ async fn list_capabilities(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 
-/// L1 能力分类（买 L0 不开）。
-fn is_l1_category(cat: office_suite_core::OfficeCapabilityCategory) -> bool {
-    use office_suite_core::OfficeCapabilityCategory as C;
-    matches!(
-        cat,
-        C::Hr | C::Recruiting | C::CustomerService | C::Asset | C::Project | C::Governance
-    )
-}
-
-/// G1：未购 L0（gating Unactivated 且无 full unlock）拒业务；L1 需 office_l1 会话位。
-/// G2：`OFFICE_L0_FULL_UNLOCK=1` 时全部放行（开发/演示）。
+/// HTTP gating: session + G1/G2 matrix (see [`entitlement`]).
 fn check_capability_entitlement(
     cap: &office_suite_core::OfficeCapability,
     state: &AppState,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    if std::env::var("OFFICE_L0_FULL_UNLOCK").ok().as_deref() == Some("1") {
-        return Ok(());
-    }
-    // 导出与 free_tier：数据主权，始终放行
-    if cap.free_tier || cap.id.starts_with("office.export.") {
-        return Ok(());
-    }
-    // L0 基座：须 Active（license / office_unlocked）
-    let l0_active = state.gating_decision.state == OfficeGatingState::Active
-        || session_office_unlocked();
-    if !l0_active {
-        return Err((
+    let gating_active = state.gating_decision.state == OfficeGatingState::Active;
+    match entitlement::session_allows_capability(cap, gating_active) {
+        Ok(()) => Ok(()),
+        Err("office_l0_required") => Err((
             StatusCode::PAYMENT_REQUIRED,
             Json(serde_json::json!({
                 "status": "entitlement_denied",
@@ -867,10 +851,8 @@ fn check_capability_entitlement(
                 "capability_id": cap.id,
                 "message": "未购 Office L0 或未激活；开发环境可设 OFFICE_L0_FULL_UNLOCK=1",
             })),
-        ));
-    }
-    if is_l1_category(cap.category) && !session_has_l1(cap.category) {
-        return Err((
+        )),
+        Err("office_l1_required") => Err((
             StatusCode::PAYMENT_REQUIRED,
             Json(serde_json::json!({
                 "status": "entitlement_denied",
@@ -879,62 +861,21 @@ fn check_capability_entitlement(
                 "category": cap.category.as_str(),
                 "message": "该能力属 L1，需对应 office_l1 entitlement",
             })),
-        ));
+        )),
+        Err(other) => Err((
+            StatusCode::PAYMENT_REQUIRED,
+            Json(serde_json::json!({
+                "status": "entitlement_denied",
+                "reason": other,
+                "capability_id": cap.id,
+            })),
+        )),
     }
-    Ok(())
 }
 
-fn session_office_unlocked() -> bool {
-    let home = std::env::var("AGENTX_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| {
-            std::env::var("HOME")
-                .map(|h| std::path::PathBuf::from(h).join(".agentx"))
-                .unwrap_or_else(|_| std::path::PathBuf::from("/opt/agentx"))
-        });
-    let path = home.join("human_session.json");
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return false;
-    };
-    v.get("office_unlocked")
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false)
-        || v.get("office_l0")
-            .and_then(|x| x.as_bool())
-            .unwrap_or(false)
-}
-
-fn session_has_l1(cat: office_suite_core::OfficeCapabilityCategory) -> bool {
-    let home = std::env::var("AGENTX_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| {
-            std::env::var("HOME")
-                .map(|h| std::path::PathBuf::from(h).join(".agentx"))
-                .unwrap_or_else(|_| std::path::PathBuf::from("/opt/agentx"))
-        });
-    let path = home.join("human_session.json");
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return false;
-    };
-    // office_l1: true → 全开 L1；或 office_l1: ["hr","project",...]
-    if v.get("office_l1").and_then(|x| x.as_bool()).unwrap_or(false) {
-        return true;
-    }
-    if let Some(arr) = v.get("office_l1").and_then(|x| x.as_array()) {
-        let key = cat.as_str();
-        return arr.iter().any(|x| x.as_str() == Some(key));
-    }
-    // 环境变量 OFFICE_L1=hr,project
-    if let Ok(list) = std::env::var("OFFICE_L1") {
-        return list.split(',').any(|s| s.trim() == cat.as_str());
-    }
-    false
+async fn office_surface_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let gating_active = state.gating_decision.state == OfficeGatingState::Active;
+    Json(entitlement::surface_modules(gating_active))
 }
 
 /// 人会话门：须 Main 身份（GAP-4 收敛 · 2026-08-04）。
