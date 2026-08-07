@@ -412,18 +412,37 @@ impl SystemAgentXToolExecutor {
             Err(_elapsed) => {
                 // 超时：child 仍持有（wait() 只借用），可以 kill
                 let _ = child.start_kill();
+                // N2: always log command summary for diagnostics (truncate; no secrets dump)
+                let cmd_summary: String = {
+                    let t = command.trim();
+                    let max = 160;
+                    if t.chars().count() > max {
+                        format!("{}…", t.chars().take(max).collect::<String>())
+                    } else {
+                        t.to_string()
+                    }
+                };
+                tracing::warn!(
+                    target: "agentx_shell_exec",
+                    timeout_secs,
+                    command = %cmd_summary,
+                    "shell.exec timed out"
+                );
                 AgentXConversationToolResult {
                     tool_name: "shell.exec".to_string(),
                     status: "failed".to_string(),
                     output: json!({
                         "timed_out": true,
                         "duration_ms": started.elapsed().as_millis() as u64,
+                        "command_summary": cmd_summary,
                     }),
                     evidence_refs: vec![
                         "operator_permission_profile".to_string(),
                         "runtime_receipt".to_string(),
                     ],
-                    error: Some(format!("shell.exec timed out after {timeout_secs}s")),
+                    error: Some(format!(
+                        "shell.exec timed out after {timeout_secs}s (cmd: {cmd_summary})"
+                    )),
                 }
             }
         }

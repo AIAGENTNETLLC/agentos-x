@@ -738,10 +738,9 @@ require_file "$_SUE_DIR/agentos-system-update.desktop" "agentos-system-update.de
 require_file "$_SUE_DIR/gnome-agentos-panel.desktop" "gnome-agentos-panel.desktop"
 sudo install -D -m 755 "$_SUE_DIR/agentos-system-update" \
   "$WORK_DIR/rootfs/usr/local/bin/agentos-system-update"
+# N3: only /usr/share/applications (no dual /usr/local twin)
 sudo install -D -m 644 "$_SUE_DIR/agentos-system-update.desktop" \
   "$WORK_DIR/rootfs/usr/share/applications/agentos-system-update.desktop"
-sudo install -D -m 644 "$_SUE_DIR/agentos-system-update.desktop" \
-  "$WORK_DIR/rootfs/usr/local/share/applications/agentos-system-update.desktop"
 # CC 侧栏 panel desktop（NoDisplay；由 settings-shell Categories 控制可见性）
 sudo mkdir -p "$WORK_DIR/rootfs/opt/agentos-control-center/share/applications"
 sudo install -D -m 644 "$_SUE_DIR/gnome-agentos-panel.desktop" \
@@ -1196,21 +1195,26 @@ echo "  [3cc] settings entry OK (native ELF=yes launcher=native-only cc_fork=$(s
 # Desktop entry for 系统更新 → native settings (not agentos-control-center agentos)
 sudo mkdir -p "$WORK_DIR/rootfs/usr/share/applications" \
   "$WORK_DIR/rootfs/usr/local/share/applications"
-sudo tee "$WORK_DIR/rootfs/usr/share/applications/agentos-system-update.desktop" >/dev/null <<'DESK'
+# Prefer tip system-update-entry desktop (Icon=agentos-system-update · not settings)
+if [ -f "$_SUE_DIR/agentos-system-update.desktop" ]; then
+  sudo install -D -m 644 "$_SUE_DIR/agentos-system-update.desktop" \
+    "$WORK_DIR/rootfs/usr/share/applications/agentos-system-update.desktop"
+else
+  sudo tee "$WORK_DIR/rootfs/usr/share/applications/agentos-system-update.desktop" >/dev/null <<'DESK'
 [Desktop Entry]
 Name=系统更新
 Name[zh_CN]=系统更新
 Comment=AgentOS signed system OTA (not Ubuntu apt)
-Exec=agentos-settings
-Icon=agentos-settings
+Exec=/usr/local/bin/agentos-system-update
+Icon=agentos-system-update
 Terminal=false
 Type=Application
 StartupNotify=true
 Categories=GNOME;GTK;Settings;
 Keywords=OTA;Upgrade;AgentOS;System;Update;系统更新;升级;
 DESK
-sudo cp -f "$WORK_DIR/rootfs/usr/share/applications/agentos-system-update.desktop" \
-  "$WORK_DIR/rootfs/usr/local/share/applications/agentos-system-update.desktop" 2>/dev/null || true
+fi
+# N3: do NOT dual-copy to /usr/local/share/applications
 # talk.html REMOVED — no web pages in desktop (禁止 web 套壳)
 # Default tracks public OTA 1.x line (kent 2026-07-30: natural 1.x growth; not 0.0.x)
 AGENTOS_RUNTIME_VERSION="${AGENTOS_RUNTIME_VERSION:-1.3.22}"
@@ -1241,27 +1245,24 @@ sudo tee "$WORK_DIR/rootfs/etc/dconf/db/local.d/locks/00-agentos-dock" >/dev/nul
 /org/gnome/shell/favorite-apps
 LOCK
 sudo mkdir -p "$WORK_DIR/rootfs/usr/local/share/applications"
-# Product entry iron: 「设置」→ agentos-settings (not hide + not Ubuntu stock)
+# N3: stock Settings 隐藏；唯一可见入口 = agentos-settings.desktop
 sudo tee "$WORK_DIR/rootfs/usr/local/share/applications/org.gnome.Settings.desktop" >/dev/null <<'SETDESK'
 [Desktop Entry]
+Type=Application
 Name=Settings
 Name[zh_CN]=设置
-Comment=AgentOS System Settings
-Comment[zh_CN]=AgentOS 系统设置
-Exec=agentos-settings
-Icon=org.gnome.Settings
-Terminal=false
-Type=Application
-StartupNotify=true
-Categories=GNOME;GTK;Settings;
-OnlyShowIn=GNOME;Unity;
-Keywords=Preferences;Settings;设置;系统设置;
+NoDisplay=true
+Hidden=true
+Exec=true
 SETDESK
 if [ -f "$WORK_DIR/rootfs/usr/share/applications/org.gnome.Settings.desktop" ]; then
   sudo sed -i \
     -e 's|^Exec=.*|Exec=agentos-settings|' \
     -e 's|^TryExec=.*|TryExec=agentos-settings|' \
+    -e 's|^NoDisplay=.*|NoDisplay=true|' \
     "$WORK_DIR/rootfs/usr/share/applications/org.gnome.Settings.desktop" || true
+  grep -q '^NoDisplay=' "$WORK_DIR/rootfs/usr/share/applications/org.gnome.Settings.desktop" \
+    || echo 'NoDisplay=true' | sudo tee -a "$WORK_DIR/rootfs/usr/share/applications/org.gnome.Settings.desktop" >/dev/null
 fi
 # PATH wrapper: stock Exec=gnome-control-center → AgentOS fork
 sudo tee "$WORK_DIR/rootfs/usr/local/bin/gnome-control-center" >/dev/null <<'GCCWRAP'
@@ -1702,6 +1703,22 @@ done
 if [ -f "$_UI_COMP_ROOT/shell-chrome-gnome/mask-ubuntu-update-surfaces.sh" ]; then
   sudo install -m 755 "$_UI_COMP_ROOT/shell-chrome-gnome/mask-ubuntu-update-surfaces.sh" \
     "$WORK_DIR/rootfs/usr/local/bin/agentos-mask-ubuntu-update-surfaces"
+fi
+# N3: AppInfo dedupe hide (活动网格)
+if [ -f "$SELF_DIR/apply-appinfo-dedupe-hide.sh" ]; then
+  sudo install -m 755 "$SELF_DIR/apply-appinfo-dedupe-hide.sh" \
+    "$WORK_DIR/rootfs/usr/local/bin/agentos-apply-appinfo-dedupe-hide"
+  sudo ROOTFS="$WORK_DIR/rootfs" bash "$SELF_DIR/apply-appinfo-dedupe-hide.sh" \
+    || { echo "ERR: apply-appinfo-dedupe-hide failed" >&2; exit 1; }
+  echo "  [N3] appinfo dedupe hide applied"
+fi
+# P1: Desktop Control + Screen Record 系统预装（官方 AGPK 已 AHCP 签）
+if [ -f "$SELF_DIR/../desktop-preinstall/install-agpk-system-packages.sh" ]; then
+  echo "=== [3agpk] system preinstall desktop.control + screen.record ==="
+  sudo env ROOTFS="$WORK_DIR/rootfs" \
+    AGPK_OFFICIAL_DIR="${AGPK_OFFICIAL_DIR:-}" \
+    bash "$SELF_DIR/../desktop-preinstall/install-agpk-system-packages.sh" \
+    || { echo "ERR: install-agpk-system-packages failed (set AGPK_OFFICIAL_DIR if needed)" >&2; exit 1; }
 fi
 sudo mkdir -p "$WORK_DIR/rootfs/etc/xdg/autostart"
 sudo tee "$WORK_DIR/rootfs/etc/xdg/autostart/agentos-apply-system-ui.desktop" >/dev/null <<'EOF'

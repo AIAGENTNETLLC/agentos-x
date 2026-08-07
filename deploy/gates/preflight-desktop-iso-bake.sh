@@ -132,10 +132,37 @@ for f in \
   "$SELF_DIR/desktop-base/src/scripts/apply-login-brand.sh" \
   "$SELF_DIR/desktop-base/src/scripts/apply-material-rebrand.sh" \
   "$SELF_DIR/../ota/system-update-entry/agentos-system-update" \
-  "$SELF_DIR/../ota/system-update-entry/agentos-system-update.desktop"
+  "$SELF_DIR/../ota/system-update-entry/agentos-system-update.desktop" \
+  "$SELF_DIR/apply-appinfo-dedupe-hide.sh" \
+  "$SELF_DIR/../desktop-preinstall/install-agpk-system-packages.sh"
 do
   if [ -f "$f" ]; then ok "script $(basename "$f")"; else bad "missing $f"; fi
 done
+# N3: system-update product Icon must not collide with settings
+if [ -f "$SELF_DIR/../ota/system-update-entry/agentos-system-update.desktop" ]; then
+  if grep -q '^Icon=agentos-system-update' "$SELF_DIR/../ota/system-update-entry/agentos-system-update.desktop"; then
+    ok "N3 system-update Icon=agentos-system-update"
+  else
+    bad "N3 system-update.desktop must use Icon=agentos-system-update (not settings)"
+  fi
+fi
+# N3: bake must not dual-install system-update into /usr/local/share/applications
+if grep -E 'install -D -m 644 .*agentos-system-update\.desktop.*local/share|cp -f .*agentos-system-update\.desktop.*local/share' \
+  "$SELF_DIR/build-desktop-iso.sh" 2>/dev/null | grep -vq '^[[:space:]]*#'; then
+  bad "N3 build-desktop-iso still dual-installs agentos-system-update to /usr/local/share"
+else
+  ok "N3 no dual system-update install to local/share"
+fi
+if ! grep -q 'apply-appinfo-dedupe-hide' "$SELF_DIR/build-desktop-iso.sh" 2>/dev/null; then
+  bad "N3 build-desktop-iso missing apply-appinfo-dedupe-hide stage"
+else
+  ok "N3 bake wires apply-appinfo-dedupe-hide"
+fi
+if ! grep -q 'install-agpk-system-packages' "$SELF_DIR/build-desktop-iso.sh" 2>/dev/null; then
+  bad "P1 build-desktop-iso missing install-agpk-system-packages (desktop.control preinstall)"
+else
+  ok "P1 bake wires agpk system preinstall (desktop.control + screen.record)"
+fi
 # apply-ota-package-into-rootfs.sh removed v2.2 (tip-only bake; lab tar reapply retired)
 if [ -f "$SELF_DIR/apply-ota-package-into-rootfs.sh" ]; then
   bad "legacy apply-ota-package-into-rootfs.sh still present (must not return)"

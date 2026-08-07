@@ -1,12 +1,12 @@
 {
-  "agpk_preinstall_catalog_version": "1.1",
-  "updated": "2026-07-20",
+  "agpk_preinstall_catalog_version": "1.2",
+  "updated": "2026-08-08",
   "policy": {
     "runtime_deps_preinstall": true,
     "business_apps_preinstall": false,
     "offline_first_boot": true,
     "replaceable_via_agpk": true,
-    "note": "Office/IM/control-center/agentx = system preinstall (not AGPK market first-party SKUs)"
+    "note": "Office/IM/control-center/agentx = system preinstall. Desktop Control + Screen Record = AGPK system preinstall (AHCP signed · not market-only)."
   },
   "entries": [
     {
@@ -73,6 +73,24 @@
       "replaceable": true,
       "immutable": false,
       "notes": "Optional headless/runtime browser; desktop browser may also be epiphany from package-set."
+    },
+    {
+      "package_id": "org.agentnet.desktop.control.core",
+      "name": "Desktop Control Runtime (Universal)",
+      "kind": "system_agpk_preinstall",
+      "install_path": "/opt/agentx/agpk/packages/org.agentnet.desktop.control.core",
+      "replaceable": true,
+      "immutable": false,
+      "notes": "ISO preinstall 2026-08-08; AHCP signed; install via deploy/desktop-preinstall/install-agpk-system-packages.sh"
+    },
+    {
+      "package_id": "org.agentnet.screen.record.core",
+      "name": "Screen Record Core",
+      "kind": "system_agpk_preinstall",
+      "install_path": "/opt/agentx/agpk/packages/org.agentnet.screen.record.core",
+      "replaceable": true,
+      "immutable": false,
+      "notes": "ISO preinstall with desktop.control; session record for agent demos"
     }
   ],
   "forbidden_as_market_first_party": [
