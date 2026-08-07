@@ -1212,8 +1212,14 @@ async fn main() {
     // （表现为 LLM「模型调用出错」/任何 HTTPS 出站失败）。必须在任何 TLS 调用前显式装一次。
     let _ = rustls::crypto::ring::default_provider().install_default();
 
+    // RUST_LOG 未设时默认 info——2026-08-07 宇机事故：from_default_env() 无兜底指令时
+    // 默认 ERROR 级，daemon 的 tracing::info!（identity retry / WSS 状态 / enroll）全被吞，
+    // journalctl 只剩 println! 与子进程 stderr，排障如盲人，差点误判主循环卡死。
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::from_default_env()
+                .add_directive("info".parse().expect("valid log directive")),
+        )
         .init();
 
     let cli = Cli::parse();

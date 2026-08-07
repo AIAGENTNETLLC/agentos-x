@@ -1030,7 +1030,24 @@ impl FirstbootApplier {
             )
             .await
         {
-            Ok((resp, _runtime_credential)) => {
+            Ok((resp, runtime_credential)) => {
+                // 2026-08-07 修复：register 下发的 HMAC credential 必须落盘（旧 `_runtime_credential`
+                // 直接丢弃 → firstboot 路径装机的机器 credential 永远缺 → IM/WSS 永不可用）。
+                // 与 daemon retry 路径同走 credentials/ 统一 sidecar（create_dir_all + 0600）。
+                if let Some(cred) = &runtime_credential {
+                    let secret_payload = serde_json::json!({
+                        "credential_ref": &cred.credential_ref,
+                        "api_key": &cred.api_key,
+                        "api_secret": &cred.api_secret,
+                        "agent_id": &cred.agent_id,
+                        "organization_id": &cred.organization_id,
+                        "stored_at": chrono::Utc::now().to_rfc3339(),
+                    });
+                    crate::registration::persist_runtime_credential_plaintext(
+                        &self.home,
+                        &secret_payload.to_string(),
+                    );
+                }
                 let result = RegistrationResult {
                     status: crate::registration::RegistrationStatus::Registered,
                     agin: card.agin.clone(),

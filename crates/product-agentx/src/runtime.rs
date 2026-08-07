@@ -3733,11 +3733,14 @@ impl RuntimeShell {
                 let unsigned = crate::agent_id::load_agent_id_card_plaintext(&self.storage_path)
                     .map(|c| !c.is_signed())
                     .unwrap_or(true);
-                let cred_missing = !self
-                    .storage_path
-                    .join("registration")
-                    .join("runtime_credential.json")
-                    .exists();
+                // 2026-08-07 修复：cred_missing 必须与所有消费方同路径
+                //（credentials/runtime_credential.json，经 read_runtime_credential_plaintext）。
+                // 旧查 registration/ 子路径——消费方（im_conversation/im_channel/投影）全读
+                // credentials/，路径分裂 → cred_missing 永真 → 10s 死循环（宇机 306 次空转）。
+                let cred_missing = crate::registration::read_runtime_credential_plaintext(
+                    &self.storage_path,
+                )
+                .is_none();
                 if unsigned {
                     periodic_reason = Some("periodic_unsigned_check".to_string());
                 } else if cred_missing {
@@ -3812,7 +3815,10 @@ impl RuntimeShell {
                                     .await
                                 {
                                     Ok((_, Some(cred))) => {
-                                        // 写 runtime_credential sidecar（同启动时逻辑）
+                                        // 2026-08-07 修复：走 persist_runtime_credential_plaintext
+                                        //（credentials/ 统一路径 + create_dir_all + 0600），写后回读校验
+                                        // fail-closed。旧写 registration/ 子路径且无建目录——fs::write
+                                        // 静默失败（let _ 吞错）→ credential 永没落盘 → IM 死循环。
                                         let secret_payload = serde_json::json!({
                                             "credential_ref": &cred.credential_ref,
                                             "api_key": &cred.api_key,
@@ -3821,24 +3827,43 @@ impl RuntimeShell {
                                             "organization_id": &cred.organization_id,
                                             "stored_at": chrono::Utc::now().to_rfc3339(),
                                         });
-                                        let sidecar = self.storage_path
-                                            .join("registration")
-                                            .join("runtime_credential.json");
-                                        let _ = std::fs::write(
-                                            &sidecar,
-                                            serde_json::to_string_pretty(&secret_payload)
-                                                .unwrap_or_default(),
+                                        crate::registration::persist_runtime_credential_plaintext(
+                                            &self.storage_path,
+                                            &secret_payload.to_string(),
                                         );
-                                        tracing::info!(
-                                            "identity retry SUCCESS — signed + registered + credential stored"
-                                        );
-                                        true
+                                        // 回读校验：没落盘/缺 api_secret 就不算成功，下轮继续 retry。
+                                        let verified = crate::registration::read_runtime_credential_plaintext(
+                                            &self.storage_path,
+                                        )
+                                        .and_then(|raw| {
+                                            serde_json::from_str::<serde_json::Value>(&raw).ok()
+                                        })
+                                        .and_then(|v| {
+                                            v.get("api_secret")
+                                                .and_then(|s| s.as_str())
+                                                .map(|s| !s.is_empty())
+                                        })
+                                        .unwrap_or(false);
+                                        if verified {
+                                            tracing::info!(
+                                                "identity retry SUCCESS — signed + registered + credential stored (read-back verified)"
+                                            );
+                                            true
+                                        } else {
+                                            tracing::warn!(
+                                                "identity retry: credential persist verification FAILED (sidecar unreadable after write) — will retry next cycle"
+                                            );
+                                            false
+                                        }
                                     }
                                     Ok((_, None)) => {
-                                        tracing::info!(
-                                            "identity retry SUCCESS — signed + registered (no credential)"
+                                        // 2026-08-07：注册响应无 runtime_credential ≠ 成功——
+                                        // credential 没到手不算成，下轮 cred_missing 继续触发 retry。
+                                        // 旧记 success 会写假 evidence 掩盖死循环。
+                                        tracing::warn!(
+                                            "identity retry: signed + registered but response has NO runtime_credential — will retry next cycle"
                                         );
-                                        true
+                                        false
                                     }
                                     Err(e) => {
                                         tracing::warn!(
