@@ -717,7 +717,7 @@ else
 fi
 # catalog must list office/im/cc (not only chromium)
 if [ -f "$_CATALOG" ]; then
-  for _pid in office-suite-api agentos-x.core control-center im.desktop; do
+  for _pid in office-suite-api agentos-x.core control-center im.desktop desktop.control screen.record; do
     if grep -q "$_pid" "$_CATALOG"; then
       ok "preinstall-catalog mentions $_pid"
     else
