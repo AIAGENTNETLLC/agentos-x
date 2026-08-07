@@ -18,25 +18,47 @@ pub trait CgroupBackend: Send + Sync {
     fn write_memory_high(&self, tier: &str, bytes: u64) -> Result<(), String>;
     fn write_memory_max(&self, tier: &str, bytes: u64) -> Result<(), String>;
     fn write_swappiness(&self, tier: &str, value: u32) -> Result<(), String>;
+    /// `memory.oom.group`：1 = 整组可被 OOM 连带。
+    fn write_oom_group(&self, tier: &str, enabled: bool) -> Result<(), String>;
+    /// 将 pid 写入 tier 的 `cgroup.procs`（P1 归层执行）。
+    fn attach_process(&self, tier: &str, pid: u32) -> Result<(), String>;
+    /// 列出某 tier cgroup 内 pid（OOM 选杀用）。
+    fn list_tier_pids(&self, tier: &str) -> Vec<u32>;
+    /// 写 `/proc/<pid>/oom_score_adj`（-1000..=1000）。
+    fn set_oom_score_adj(&self, pid: u32, score: i32) -> Result<(), String>;
+    /// 发信号：15=SIGTERM · 9=SIGKILL。
+    fn signal_process(&self, pid: u32, signal: i32) -> Result<(), String>;
     fn read_knob(&self, tier: &str, knob: &str) -> Option<String>;
     fn list_processes(&self) -> Vec<ProcessInfo>;
     fn total_ram_bytes(&self) -> u64;
     /// fdinfo GPU engine lines aggregated per pid (raw usec-like counters).
     fn scan_gpu_fdinfo(&self) -> BTreeMap<u32, u64>;
-    /// Soft fairness: record request to drop frame rate for pid (mutter path or log).
+    /// Soft fairness：落盘 frame-drop 请求（合成器/测试可读），非纯 log。
     fn request_frame_drop(&self, pid: u32, reason: &str) -> Result<(), String>;
+    /// 最近 frame-drop 请求（测试用；Live 可返回空）。
+    fn frame_drop_log(&self) -> Vec<(u32, String)> {
+        Vec::new()
+    }
 }
 
 /// 生产：读 `/proc/pressure` 与 `/sys/fs/cgroup/agentos.slice/...`（缺则 no-op 写）。
 pub struct LiveCgroupBackend {
     cgroup_root: PathBuf,
+    /// GPU frame-drop 请求落盘目录（AGENTX_HOME/evidence 由上层传 path 时写文件；此处用 /run）。
+    frame_drop_dir: PathBuf,
 }
 
 impl LiveCgroupBackend {
     pub fn new() -> Self {
         Self {
             cgroup_root: PathBuf::from("/sys/fs/cgroup"),
+            frame_drop_dir: PathBuf::from("/run/agentx/resource"),
         }
+    }
+
+    pub fn with_frame_drop_dir(mut self, dir: PathBuf) -> Self {
+        self.frame_drop_dir = dir;
+        self
     }
 
     fn tier_path(&self, tier: &str) -> PathBuf {
@@ -133,6 +155,57 @@ impl CgroupBackend for LiveCgroupBackend {
         std::fs::write(&p, value.to_string()).map_err(|e| format!("write {}: {e}", p.display()))
     }
 
+    fn write_oom_group(&self, tier: &str, enabled: bool) -> Result<(), String> {
+        let p = self.tier_path(tier).join("memory.oom.group");
+        if !p.exists() {
+            return Ok(());
+        }
+        let v = if enabled { "1" } else { "0" };
+        std::fs::write(&p, v).map_err(|e| format!("write {}: {e}", p.display()))
+    }
+
+    fn attach_process(&self, tier: &str, pid: u32) -> Result<(), String> {
+        if pid == 0 {
+            return Ok(());
+        }
+        let p = self.tier_path(tier).join("cgroup.procs");
+        if !p.exists() {
+            return Err(format!("cgroup missing: {}", p.display()));
+        }
+        std::fs::write(&p, pid.to_string()).map_err(|e| format!("attach {pid}→{tier}: {e}"))
+    }
+
+    fn list_tier_pids(&self, tier: &str) -> Vec<u32> {
+        let p = self.tier_path(tier).join("cgroup.procs");
+        Self::read_file(&p)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect()
+    }
+
+    fn set_oom_score_adj(&self, pid: u32, score: i32) -> Result<(), String> {
+        if pid == 0 {
+            return Ok(());
+        }
+        let clamped = score.clamp(-1000, 1000);
+        let p = PathBuf::from(format!("/proc/{pid}/oom_score_adj"));
+        std::fs::write(&p, clamped.to_string()).map_err(|e| format!("oom_score_adj {pid}: {e}"))
+    }
+
+    fn signal_process(&self, pid: u32, signal: i32) -> Result<(), String> {
+        if pid == 0 || pid == std::process::id() {
+            return Err("refuse signal self/zero".into());
+        }
+        // libc kill
+        let rc = unsafe { libc::kill(pid as i32, signal) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(format!("kill({pid},{signal}) errno"))
+        }
+    }
+
     fn read_knob(&self, tier: &str, knob: &str) -> Option<String> {
         Self::read_file(&self.tier_path(tier).join(knob)).map(|s| s.trim().to_string())
     }
@@ -222,8 +295,23 @@ impl CgroupBackend for LiveCgroupBackend {
     }
 
     fn request_frame_drop(&self, pid: u32, reason: &str) -> Result<(), String> {
-        // Best-effort: write evidence side-channel; mutter D-Bus is optional.
-        tracing::info!(target: "resource.gpu", pid, reason, "request_frame_drop");
+        // 真实 side-channel：落盘 JSON 行供合成器/测试消费（非 log-only）。
+        let _ = std::fs::create_dir_all(&self.frame_drop_dir);
+        let path = self.frame_drop_dir.join("frame_drop_requests.jsonl");
+        let line = format!(
+            "{{\"ts\":\"{}\",\"pid\":{pid},\"reason\":{}}}\n",
+            chrono::Utc::now().to_rfc3339(),
+            serde_json::to_string(reason).unwrap_or_else(|_| "\"\"".into())
+        );
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("frame_drop file: {e}"))?;
+        f.write_all(line.as_bytes())
+            .map_err(|e| format!("frame_drop write: {e}"))?;
+        tracing::info!(target: "resource.gpu", pid, reason, path=%path.display(), "request_frame_drop");
         Ok(())
     }
 }
@@ -253,6 +341,12 @@ pub struct FakeCgroupBackend {
     pub processes: Vec<ProcessInfo>,
     pub ram: u64,
     pub frame_drops: Mutex<Vec<(u32, String)>>,
+    /// tier → pids in cgroup.procs
+    pub tier_procs: Mutex<BTreeMap<String, Vec<u32>>>,
+    /// pid → oom_score_adj
+    pub oom_adj: Mutex<BTreeMap<u32, i32>>,
+    /// (pid, signal) kills issued
+    pub signals: Mutex<Vec<(u32, i32)>>,
 }
 
 impl FakeCgroupBackend {
@@ -265,6 +359,9 @@ impl FakeCgroupBackend {
             processes: vec![],
             ram: 8 * 1024 * 1024 * 1024,
             frame_drops: Mutex::new(vec![]),
+            tier_procs: Mutex::new(BTreeMap::new()),
+            oom_adj: Mutex::new(BTreeMap::new()),
+            signals: Mutex::new(vec![]),
         }
     }
 
@@ -351,6 +448,54 @@ impl CgroupBackend for FakeCgroupBackend {
         Ok(())
     }
 
+    fn write_oom_group(&self, tier: &str, enabled: bool) -> Result<(), String> {
+        self.knobs
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(
+                Self::key(tier, "memory.oom.group"),
+                if enabled { "1" } else { "0" }.into(),
+            );
+        Ok(())
+    }
+
+    fn attach_process(&self, tier: &str, pid: u32) -> Result<(), String> {
+        if pid == 0 {
+            return Ok(());
+        }
+        let mut map = self.tier_procs.lock().map_err(|e| e.to_string())?;
+        // remove from other tiers first
+        for (_t, pids) in map.iter_mut() {
+            pids.retain(|p| *p != pid);
+        }
+        map.entry(tier.to_string()).or_default().push(pid);
+        Ok(())
+    }
+
+    fn list_tier_pids(&self, tier: &str) -> Vec<u32> {
+        self.tier_procs
+            .lock()
+            .ok()
+            .and_then(|m| m.get(tier).cloned())
+            .unwrap_or_default()
+    }
+
+    fn set_oom_score_adj(&self, pid: u32, score: i32) -> Result<(), String> {
+        self.oom_adj
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(pid, score.clamp(-1000, 1000));
+        Ok(())
+    }
+
+    fn signal_process(&self, pid: u32, signal: i32) -> Result<(), String> {
+        self.signals
+            .lock()
+            .map_err(|e| e.to_string())?
+            .push((pid, signal));
+        Ok(())
+    }
+
     fn read_knob(&self, tier: &str, knob: &str) -> Option<String> {
         self.knobs.lock().ok()?.get(&Self::key(tier, knob)).cloned()
     }
@@ -372,6 +517,10 @@ impl CgroupBackend for FakeCgroupBackend {
             v.push((pid, reason.to_string()));
         }
         Ok(())
+    }
+
+    fn frame_drop_log(&self) -> Vec<(u32, String)> {
+        self.frame_drops.lock().map(|v| v.clone()).unwrap_or_default()
     }
 }
 

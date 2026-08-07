@@ -3,11 +3,11 @@
 //! 真源：`delivery/DEVPLAN_agent全局资源调度_CPU内存GPU_2026-08-07.md`
 //! 阶段：P0 遥测 → P1 cgroup 编排 → P2 策略闭环 → P3 GPU L1–L2
 //!
-//! kill-switch（env，缺省 = on for manager when unset for P0 read path only when enabled explicitly）:
-//! - `AGENTX_RESOURCE_MANAGER=off` 总闸
-//! - `AGENTX_RESOURCE_CPU=off` / `_MEM=off` / `_GPU=off` 分闸
+//! kill-switch：
+//! - `AGENTX_RESOURCE_MANAGER`：总闸 · **缺省 on**（仅 P0 遥测）；`off` 零 I/O
+//! - `AGENTX_RESOURCE_CPU` / `_MEM` / `_GPU`：写路径分闸 · **缺省 off**（P0 零行为变更）
+//! - 写 cgroup / 选杀 / GPU 降帧 须 manager=on **且** 对应分闸 `=on`
 //!
-//! 默认：**manager 未显式 off 时允许 P0 遥测**；写 cgroup 须 manager 开且分闸开。
 //! fail-open：写失败 / daemon 死 → 系统回内核默认。
 
 pub mod audit;
@@ -49,25 +49,61 @@ pub struct KillSwitches {
 }
 
 impl KillSwitches {
-    /// 从环境变量读取。`AGENTX_RESOURCE_MANAGER=off` 关闭一切。
+    /// 从环境变量读取。
+    /// - manager：缺省 **on**（P0 遥测）
+    /// - cpu/mem/gpu：缺省 **off**（P0 零写；显式 `=on` 才开写路径）
     pub fn from_env() -> Self {
         Self {
-            manager: env_flag_on("AGENTX_RESOURCE_MANAGER"),
-            cpu: env_flag_on("AGENTX_RESOURCE_CPU"),
-            mem: env_flag_on("AGENTX_RESOURCE_MEM"),
-            gpu: env_flag_on("AGENTX_RESOURCE_GPU"),
+            manager: env_flag_default_on("AGENTX_RESOURCE_MANAGER"),
+            cpu: env_flag_default_off("AGENTX_RESOURCE_CPU"),
+            mem: env_flag_default_off("AGENTX_RESOURCE_MEM"),
+            gpu: env_flag_default_off("AGENTX_RESOURCE_GPU"),
+        }
+    }
+
+    /// 仅遥测（测 P0）：manager on，写全 off。
+    pub fn p0_readonly() -> Self {
+        Self {
+            manager: true,
+            cpu: false,
+            mem: false,
+            gpu: false,
+        }
+    }
+
+    /// 全写开（测 P1+）。
+    pub fn all_writes_on() -> Self {
+        Self {
+            manager: true,
+            cpu: true,
+            mem: true,
+            gpu: true,
         }
     }
 }
 
-/// `off`/`0`/`false` → false；缺省或其它 → true（fail-open 可关，默认允许）。
-fn env_flag_on(key: &str) -> bool {
+fn parse_bool_env(raw: &str) -> Option<bool> {
+    let t = raw.trim().to_ascii_lowercase();
+    match t.as_str() {
+        "off" | "0" | "false" | "no" => Some(false),
+        "on" | "1" | "true" | "yes" => Some(true),
+        _ => None,
+    }
+}
+
+/// 缺省 on：仅显式 off 关闭。
+fn env_flag_default_on(key: &str) -> bool {
     match std::env::var(key) {
-        Ok(v) => {
-            let t = v.trim().to_ascii_lowercase();
-            !(t == "off" || t == "0" || t == "false" || t == "no")
-        }
+        Ok(v) => parse_bool_env(&v).unwrap_or(true),
         Err(_) => true,
+    }
+}
+
+/// 缺省 off：仅显式 on 打开（P0 零写默认）。
+fn env_flag_default_off(key: &str) -> bool {
+    match std::env::var(key) {
+        Ok(v) => parse_bool_env(&v).unwrap_or(false),
+        Err(_) => false,
     }
 }
 
@@ -82,7 +118,7 @@ pub struct ResourceTickReport {
     pub psi_mem_some_avg10: Option<f64>,
 }
 
-/// 状态机（防抖动）：连续解除压力拍数。
+/// 状态机（防抖动）：连续解除压力拍数 + OOM 已发 SIGTERM 的 pid。
 #[derive(Debug, Default, Clone)]
 pub struct ResourceState {
     pub calm_cpu_ticks: u32,
@@ -91,6 +127,8 @@ pub struct ResourceState {
     pub last_mem_step: i32,
     pub weight_callbacks_this_hour: u32,
     pub hour_bucket: i64,
+    /// 已发 SIGTERM、下一拍可升 SIGKILL 的 background pid。
+    pub oom_term_sent: Vec<u32>,
 }
 
 /// 单拍决策入口（纯编排；I/O 经 `CgroupBackend` + 路径）。
@@ -130,18 +168,40 @@ pub fn tick_once(
 
     let mut decisions: Vec<DecisionRecord> = Vec::new();
 
-    // classify (P1)
-    let mut tiers: Vec<(u32, Tier)> = processes
+    // classify (P1) — always compute; attach only when cpu|mem write enabled
+    let tiers: Vec<(u32, Tier)> = processes
         .iter()
+        .filter(|p| p.pid != 0)
         .map(|p| {
             let t = classify_process(p, focus_pid, &policy.protected);
             (p.pid, t)
         })
         .collect();
-    if tiers.is_empty() {
-        // still apply slice-level knobs even without process list
-        for tier in [Tier::Interactive, Tier::AgentTask, Tier::Background] {
-            tiers.push((0, tier));
+
+    // P1 归层执行：写 cgroup.procs（须 cpu 或 mem 写闸开；纯 P0 不碰）
+    if switches.cpu || switches.mem {
+        for (pid, tier) in &tiers {
+            let name = tier.as_str();
+            match backend.attach_process(name, *pid) {
+                Ok(()) => {
+                    decisions.push(DecisionRecord {
+                        ts: ts.clone(),
+                        trigger: trigger.into(),
+                        target: format!("pid:{pid}"),
+                        knob: "cgroup.procs".into(),
+                        from: "unclassified".into(),
+                        to: name.into(),
+                        reason: if focus_pid == Some(*pid) {
+                            "focus re-tier".into()
+                        } else {
+                            format!("classify→{name}")
+                        },
+                    });
+                }
+                Err(e) => {
+                    tracing::debug!(target: "resource_manager", pid, tier=name, err=%e, "attach skip");
+                }
+            }
         }
     }
 
@@ -247,7 +307,8 @@ pub fn maybe_run_throttled(storage: &Path) -> Option<ResourceTickReport> {
     if !switches.manager {
         return None;
     }
-    let backend = LiveCgroupBackend::new();
+    let backend = LiveCgroupBackend::new()
+        .with_frame_drop_dir(storage.join("evidence/resource"));
     let mut state = load_state(storage);
     let focus = read_focus_pid(storage);
     let procs = backend.list_processes();
@@ -290,7 +351,7 @@ fn save_state(storage: &Path, state: &ResourceState) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     // ResourceState is not Serialize by default — use a thin mirror
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize)]
     struct S {
         calm_cpu_ticks: u32,
         calm_mem_ticks: u32,
@@ -298,6 +359,7 @@ fn save_state(storage: &Path, state: &ResourceState) -> std::io::Result<()> {
         last_mem_step: i32,
         weight_callbacks_this_hour: u32,
         hour_bucket: i64,
+        oom_term_sent: Vec<u32>,
     }
     let s = S {
         calm_cpu_ticks: state.calm_cpu_ticks,
@@ -306,6 +368,7 @@ fn save_state(storage: &Path, state: &ResourceState) -> std::io::Result<()> {
         last_mem_step: state.last_mem_step,
         weight_callbacks_this_hour: state.weight_callbacks_this_hour,
         hour_bucket: state.hour_bucket,
+        oom_term_sent: state.oom_term_sent.clone(),
     };
     std::fs::write(p, serde_json::to_vec_pretty(&s).unwrap_or_default())
 }
@@ -327,6 +390,8 @@ impl<'de> Deserialize<'de> for ResourceState {
             weight_callbacks_this_hour: u32,
             #[serde(default)]
             hour_bucket: i64,
+            #[serde(default)]
+            oom_term_sent: Vec<u32>,
         }
         let s = S::deserialize(deserializer)?;
         Ok(ResourceState {
@@ -336,6 +401,7 @@ impl<'de> Deserialize<'de> for ResourceState {
             last_mem_step: s.last_mem_step,
             weight_callbacks_this_hour: s.weight_callbacks_this_hour,
             hour_bucket: s.hour_bucket,
+            oom_term_sent: s.oom_term_sent,
         })
     }
 }
@@ -344,94 +410,10 @@ impl<'de> Deserialize<'de> for ResourceState {
 mod tests {
     use super::*;
     use crate::resource::cgroup_fs::FakeCgroupBackend;
+    use crate::resource::classify::ProcessInfo;
     use std::sync::Mutex;
 
-    #[test]
-    fn kill_switch_off_produces_no_telemetry_file() {
-        let dir = tempfile_dir("rm-off");
-        let switches = KillSwitches {
-            manager: false,
-            cpu: true,
-            mem: true,
-            gpu: true,
-        };
-        let backend = FakeCgroupBackend::with_defaults();
-        let mut state = ResourceState::default();
-        let r = tick_once(
-            &dir,
-            switches,
-            &backend,
-            &mut state,
-            "tick",
-            None,
-            &[],
-            8 * 1024 * 1024 * 1024,
-        );
-        assert!(!r.manager_enabled);
-        assert!(!r.telemetry_written);
-        assert!(!dir.join(TELEMETRY_EVIDENCE_REL).exists());
-        assert!(!dir.join(DECISIONS_EVIDENCE_REL).exists());
-    }
-
-    #[test]
-    fn manager_on_writes_telemetry_even_when_cpu_mem_gpu_off() {
-        let dir = tempfile_dir("rm-p0");
-        let switches = KillSwitches {
-            manager: true,
-            cpu: false,
-            mem: false,
-            gpu: false,
-        };
-        let backend = FakeCgroupBackend::with_defaults();
-        let mut state = ResourceState::default();
-        let r = tick_once(
-            &dir,
-            switches,
-            &backend,
-            &mut state,
-            "tick",
-            None,
-            &[],
-            8 * 1024 * 1024 * 1024,
-        );
-        assert!(r.manager_enabled);
-        assert!(r.telemetry_written);
-        assert_eq!(r.decisions, 0);
-        let tele_path = dir.join(TELEMETRY_EVIDENCE_REL);
-        assert!(tele_path.exists(), "P0 must write resource_telemetry.json");
-        let body = std::fs::read_to_string(&tele_path).unwrap();
-        assert!(body.contains("psi") || body.contains("cpu_some"));
-    }
-
-    #[test]
-    fn p1_cpu_writes_decision_on_high_psi() {
-        let dir = tempfile_dir("rm-p1");
-        let switches = KillSwitches {
-            manager: true,
-            cpu: true,
-            mem: false,
-            gpu: false,
-        };
-        let mut backend = FakeCgroupBackend::with_defaults();
-        backend.psi_cpu_some_avg10 = 45.0; // > 30
-        let mut state = ResourceState::default();
-        let r = tick_once(
-            &dir,
-            switches,
-            &backend,
-            &mut state,
-            "psi_cpu",
-            None,
-            &[],
-            8 * 1024 * 1024 * 1024,
-        );
-        assert!(r.decisions >= 1);
-        let dec = std::fs::read_to_string(dir.join(DECISIONS_EVIDENCE_REL)).unwrap();
-        assert!(dec.contains("cpu.max") || dec.contains("cpu.weight") || dec.contains("background"));
-    }
-
     fn tempfile_dir(tag: &str) -> PathBuf {
-        // process-unique under target-like tmp inside crate CARGO_TARGET if set else std tmp
         static N: Mutex<u32> = Mutex::new(0);
         let mut g = N.lock().unwrap();
         *g += 1;
@@ -439,5 +421,332 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         base
+    }
+
+    fn proc(pid: u32, comm: &str) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            comm: comm.into(),
+            cmdline: comm.into(),
+            cgroup: String::new(),
+        }
+    }
+
+    // ─── P0 ───
+    #[test]
+    fn p0_kill_switch_manager_off_zero_files() {
+        let dir = tempfile_dir("p0-off");
+        let backend = FakeCgroupBackend::with_defaults();
+        let mut state = ResourceState::default();
+        let r = tick_once(
+            &dir,
+            KillSwitches {
+                manager: false,
+                cpu: true,
+                mem: true,
+                gpu: true,
+            },
+            &backend,
+            &mut state,
+            "tick",
+            None,
+            &[proc(1, "stress")],
+            8 << 30,
+        );
+        assert!(!r.manager_enabled);
+        assert!(!r.telemetry_written);
+        assert!(!dir.join(TELEMETRY_EVIDENCE_REL).exists());
+        assert!(backend.tier_procs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn p0_readonly_telemetry_no_cgroup_writes() {
+        let dir = tempfile_dir("p0-ro");
+        let mut backend = FakeCgroupBackend::with_defaults();
+        backend.psi_cpu_some_avg10 = 99.0;
+        backend.psi_mem_some_avg10 = 99.0;
+        let mut state = ResourceState::default();
+        let r = tick_once(
+            &dir,
+            KillSwitches::p0_readonly(),
+            &backend,
+            &mut state,
+            "tick",
+            Some(7),
+            &[proc(7, "chrome"), proc(8, "stress-ng")],
+            8 << 30,
+        );
+        assert!(r.manager_enabled);
+        assert!(r.telemetry_written);
+        assert_eq!(r.decisions, 0, "P0 must not emit write decisions");
+        assert!(
+            backend.knobs.lock().unwrap().is_empty(),
+            "P0 must not write cgroup knobs"
+        );
+        assert!(
+            backend.tier_procs.lock().unwrap().is_empty(),
+            "P0 must not attach procs"
+        );
+        assert!(backend.signals.lock().unwrap().is_empty());
+        assert!(backend.frame_drops.lock().unwrap().is_empty());
+        let body = std::fs::read_to_string(dir.join(TELEMETRY_EVIDENCE_REL)).unwrap();
+        assert!(body.contains("psi") || body.contains("cpu_some"));
+    }
+
+    #[test]
+    fn p0_write_switches_default_off() {
+        // 无环境变量时：manager on · cpu/mem/gpu off
+        std::env::remove_var("AGENTX_RESOURCE_MANAGER");
+        std::env::remove_var("AGENTX_RESOURCE_CPU");
+        std::env::remove_var("AGENTX_RESOURCE_MEM");
+        std::env::remove_var("AGENTX_RESOURCE_GPU");
+        let s = KillSwitches::from_env();
+        assert!(s.manager);
+        assert!(!s.cpu);
+        assert!(!s.mem);
+        assert!(!s.gpu);
+    }
+
+    // ─── P1 ───
+    #[test]
+    fn p1_classify_attaches_to_cgroup_procs() {
+        let dir = tempfile_dir("p1-attach");
+        let backend = FakeCgroupBackend::with_defaults();
+        let mut state = ResourceState::default();
+        let procs = vec![
+            proc(100, "mutter"),
+            proc(200, "stress-ng"),
+            proc(300, "office-suite-api"),
+        ];
+        let r = tick_once(
+            &dir,
+            KillSwitches {
+                manager: true,
+                cpu: true,
+                mem: false,
+                gpu: false,
+            },
+            &backend,
+            &mut state,
+            "tick",
+            None,
+            &procs,
+            8 << 30,
+        );
+        assert!(r.decisions >= 3);
+        let map = backend.tier_procs.lock().unwrap();
+        assert!(
+            map.get("interactive")
+                .map(|v| v.contains(&100))
+                .unwrap_or(false),
+            "mutter → interactive: {map:?}"
+        );
+        assert!(
+            map.get("background")
+                .map(|v| v.contains(&200))
+                .unwrap_or(false),
+            "stress → background: {map:?}"
+        );
+        assert!(
+            map.get("agent-task")
+                .map(|v| v.contains(&300))
+                .unwrap_or(false),
+            "office → agent-task: {map:?}"
+        );
+        let dec = std::fs::read_to_string(dir.join(DECISIONS_EVIDENCE_REL)).unwrap();
+        assert!(dec.contains("cgroup.procs"));
+    }
+
+    #[test]
+    fn p1_cpu_writes_decision_on_high_psi() {
+        let dir = tempfile_dir("p1-cpu");
+        let mut backend = FakeCgroupBackend::with_defaults();
+        backend.psi_cpu_some_avg10 = 45.0;
+        let mut state = ResourceState::default();
+        let r = tick_once(
+            &dir,
+            KillSwitches {
+                manager: true,
+                cpu: true,
+                mem: false,
+                gpu: false,
+            },
+            &backend,
+            &mut state,
+            "psi_cpu",
+            None,
+            &[],
+            8 << 30,
+        );
+        assert!(r.decisions >= 1);
+        let kn = backend.knobs.lock().unwrap();
+        assert_eq!(kn.get("background/cpu.max").map(|s| s.as_str()), Some("25%"));
+    }
+
+    #[test]
+    fn p1_focus_retiers_process() {
+        let dir = tempfile_dir("p1-focus");
+        let backend = FakeCgroupBackend::with_defaults();
+        let mut state = ResourceState::default();
+        let procs = vec![proc(55, "chrome")];
+        let _ = tick_once(
+            &dir,
+            KillSwitches {
+                manager: true,
+                cpu: true,
+                mem: false,
+                gpu: false,
+            },
+            &backend,
+            &mut state,
+            "focus",
+            Some(55),
+            &procs,
+            8 << 30,
+        );
+        let map = backend.tier_procs.lock().unwrap();
+        assert!(
+            map.get("interactive")
+                .map(|v| v.contains(&55))
+                .unwrap_or(false)
+        );
+        let dec = std::fs::read_to_string(dir.join(DECISIONS_EVIDENCE_REL)).unwrap();
+        assert!(dec.contains("focus re-tier") || dec.contains("interactive"));
+    }
+
+    // ─── P2 ───
+    #[test]
+    fn p2_oom_closed_loop_sigterm_then_sigkill() {
+        let dir = tempfile_dir("p2-oom");
+        let mut backend = FakeCgroupBackend::with_defaults();
+        backend.psi_mem_some_avg10 = 55.0;
+        let mut state = ResourceState::default();
+        let procs = vec![proc(1, "mutter"), proc(9001, "indexer")];
+        let r1 = tick_once(
+            &dir,
+            KillSwitches {
+                manager: true,
+                cpu: false,
+                mem: true,
+                gpu: false,
+            },
+            &backend,
+            &mut state,
+            "psi_mem",
+            None,
+            &procs,
+            8 << 30,
+        );
+        assert!(r1.decisions >= 1);
+        let kn = backend.knobs.lock().unwrap();
+        assert_eq!(
+            kn.get("background/memory.oom.group").map(|s| s.as_str()),
+            Some("1")
+        );
+        drop(kn);
+        // indexer classified background then SIGTERM
+        let sigs = backend.signals.lock().unwrap().clone();
+        assert!(
+            sigs.iter().any(|(p, s)| *p == 9001 && *s == 15),
+            "expected SIGTERM 9001, got {sigs:?}"
+        );
+        assert!(!sigs.iter().any(|(p, _)| *p == 1));
+        // second tick escalates
+        let r2 = tick_once(
+            &dir,
+            KillSwitches {
+                manager: true,
+                cpu: false,
+                mem: true,
+                gpu: false,
+            },
+            &backend,
+            &mut state,
+            "psi_mem",
+            None,
+            &procs,
+            8 << 30,
+        );
+        assert!(r2.decisions >= 1);
+        let sigs2 = backend.signals.lock().unwrap().clone();
+        assert!(
+            sigs2.iter().any(|(p, s)| *p == 9001 && *s == 9),
+            "expected SIGKILL escalate, got {sigs2:?}"
+        );
+    }
+
+    #[test]
+    fn p2_fail_open_manager_off_stops_writes_mid_pressure() {
+        let dir = tempfile_dir("p2-failopen");
+        let mut backend = FakeCgroupBackend::with_defaults();
+        backend.psi_cpu_some_avg10 = 80.0;
+        let mut state = ResourceState::default();
+        // first with writes
+        let _ = tick_once(
+            &dir,
+            KillSwitches::all_writes_on(),
+            &backend,
+            &mut state,
+            "tick",
+            None,
+            &[proc(2, "bg")],
+            8 << 30,
+        );
+        let knobs_before = backend.knobs.lock().unwrap().len();
+        assert!(knobs_before > 0);
+        // manager off → zero new I/O (tele not written; knobs frozen)
+        let knobs_snap = backend.knobs.lock().unwrap().clone();
+        let r = tick_once(
+            &dir,
+            KillSwitches {
+                manager: false,
+                cpu: true,
+                mem: true,
+                gpu: true,
+            },
+            &backend,
+            &mut state,
+            "tick",
+            None,
+            &[proc(2, "bg")],
+            8 << 30,
+        );
+        assert!(!r.manager_enabled);
+        assert_eq!(*backend.knobs.lock().unwrap(), knobs_snap);
+    }
+
+    // ─── P3 ───
+    #[test]
+    fn p3_gpu_soft_fairness_records_frame_drop() {
+        let dir = tempfile_dir("p3-gpu");
+        let mut backend = FakeCgroupBackend::with_defaults();
+        {
+            let mut g = backend.gpu.lock().unwrap();
+            g.insert(100, 90);
+            g.insert(200, 10);
+        }
+        let mut state = ResourceState::default();
+        let r = tick_once(
+            &dir,
+            KillSwitches {
+                manager: true,
+                cpu: false,
+                mem: false,
+                gpu: true,
+            },
+            &backend,
+            &mut state,
+            "tick",
+            None,
+            &[],
+            8 << 30,
+        );
+        assert!(r.decisions >= 1);
+        assert!(dir.join(GPU_LEDGER_REL).exists());
+        let drops = backend.frame_drop_log();
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].0, 100);
+        let dec = std::fs::read_to_string(dir.join(DECISIONS_EVIDENCE_REL)).unwrap();
+        assert!(dec.contains("frame_drop"));
     }
 }
