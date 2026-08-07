@@ -174,6 +174,10 @@ ubuntu-drivers-common
 # firefox snap 不可靠 — 优先 epiphany；产品浏览器见 AGPK
 epiphany-browser
 
+# Office 加密 vault（FIXPLAN L0 开箱：无 gocryptfs → 503 no_database）
+gocryptfs
+fuse
+
 # keys / trust (bake 前置也会装；此处幂等)
 ubuntu-keyring
 ca-certificates

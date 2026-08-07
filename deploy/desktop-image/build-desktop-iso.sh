@@ -311,6 +311,15 @@ fi
 # 资产：deploy/desktop-image/office-entry/{agentos-office-status,net.agentnet.Office.desktop}
 OFFICE_ENTRY_DIR="${OFFICE_ENTRY_DIR:-$SELF_DIR/office-entry}"
 if [ -x "$OFFICE_ENTRY_DIR/agentos-office-status" ] && [ -f "$OFFICE_ENTRY_DIR/net.agentnet.Office.desktop" ]; then
+  # FIXPLAN A2：vault prepare oneshot（Before=office-suite-api）
+  if [ -f "$OFFICE_ENTRY_DIR/agentos-office-vault-prepare.sh" ]; then
+    sudo install -D -m 755 "$OFFICE_ENTRY_DIR/agentos-office-vault-prepare.sh" \
+      "$WORK_DIR/rootfs/usr/local/bin/agentos-office-vault-prepare"
+  fi
+  if [ -f "$OFFICE_ENTRY_DIR/agentos-office-vault-prepare.service" ]; then
+    sudo install -D -m 644 "$OFFICE_ENTRY_DIR/agentos-office-vault-prepare.service" \
+      "$WORK_DIR/rootfs/etc/systemd/system/agentos-office-vault-prepare.service"
+  fi
   sudo install -D -m 755 "$OFFICE_ENTRY_DIR/agentos-office-status" \
     "$WORK_DIR/rootfs/usr/local/bin/agentos-office-status"
   sudo install -D -m 644 "$OFFICE_ENTRY_DIR/net.agentnet.Office.desktop" \
@@ -1791,7 +1800,8 @@ if [ -x "$OFFICE_SUITE_API_BINARY" ] || [ -x "$WORK_DIR/rootfs/usr/local/bin/off
   sudo tee "$UNIT_DST/office-suite-api.service" >/dev/null <<'EOF'
 [Unit]
 Description=AgentOS X office suite API
-After=network.target
+After=network.target agentos-office-vault-prepare.service
+Wants=agentos-office-vault-prepare.service
 [Service]
 Type=simple
 User=agentx
@@ -1926,6 +1936,12 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
     || { echo "ERR: [5] enable agentx-daemon.service failed" >&2; exit 1; }
   systemctl enable agentx-autoinstall.service \
     || { echo "ERR: [5] enable agentx-autoinstall.service failed" >&2; exit 1; }
+  # office vault prepare（FIXPLAN A2）+ office-suite-api
+  if [ -x /usr/local/bin/agentos-office-vault-prepare ] \
+     && [ -f /etc/systemd/system/agentos-office-vault-prepare.service ]; then
+    systemctl enable agentos-office-vault-prepare.service \
+      || { echo "ERR: [5] enable agentos-office-vault-prepare.service failed" >&2; exit 1; }
+  fi
   # office-suite-api：二进制已进盘则 enable 失败必须炸（禁止 || true 吞掉）
   if [ -x /usr/local/bin/office-suite-api ]; then
     systemctl enable office-suite-api.service \
@@ -1933,6 +1949,13 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   else
     echo "ERR: [5] office-suite-api binary missing" >&2
     exit 1
+  fi
+  # vault 目录 + key 属主双保险（与 prepare unit 同口径）
+  mkdir -p /var/lib/agentx/office-enc /etc/agentx
+  chown -R agentx:agentx /var/lib/agentx /etc/agentx 2>/dev/null || true
+  if [ -f /etc/agentx/office.key ]; then
+    chown agentx:agentx /etc/agentx/office.key
+    chmod 0600 /etc/agentx/office.key
   fi
   systemctl enable agentx-notify-poll.timer 2>/dev/null || true
   # 不默认 deny-all 防火墙（保证 :22）

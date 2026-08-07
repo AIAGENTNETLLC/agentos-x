@@ -226,7 +226,11 @@ pub fn load_or_generate_office_key_at(path: &std::path::Path) -> std::io::Result
         let mut f = std::fs::File::open(path)?;
         let mut buf = [0u8; 32];
         match f.read_exact(&mut buf) {
-            Ok(()) => return Ok(buf),
+            Ok(()) => {
+                // FIXPLAN A1：已存在的 key 也必须 agentx 可读（纠 root:root 0600 事故）
+                let _ = ensure_office_key_permissions(path);
+                return Ok(buf);
+            }
             Err(_) => { /* 长度不符·落到生成分支 */ }
         }
     }
@@ -261,7 +265,69 @@ pub fn load_or_generate_office_key_at(path: &std::path::Path) -> std::io::Result
     use std::io::Write;
     f.write_all(&key)?;
     f.sync_all()?;
+    // 生成后纠属主（root 起服务写 key 时常见）
+    let _ = ensure_office_key_permissions(path);
     Ok(key)
+}
+
+/// 确保 office.key 权限：mode 0600；若当前进程为 root 则 chown 到 `agentx`（不轮转密钥）。
+///
+/// FIXPLAN A1：装盘后 key 常被 root 生成 → office-suite-api(User=agentx) 读失败 → 503 no_database。
+pub fn ensure_office_key_permissions(path: &std::path::Path) -> std::io::Result<()> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(path)?;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode != 0o600 {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o600);
+            std::fs::set_permissions(path, perms)?;
+        }
+        // root 时纠属主到 agentx（不存在用户则跳过）
+        if unsafe { libc::geteuid() } == 0 {
+            if let Some(uid) = unix_uid_for_name("agentx") {
+                let gid = unix_gid_for_name("agentx").unwrap_or(uid);
+                let c_path = std::ffi::CString::new(path.to_string_lossy().as_bytes())
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+                let rc = unsafe { libc::chown(c_path.as_ptr(), uid, gid) };
+                if rc != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+        }
+    }
+    let _ = path;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn unix_uid_for_name(name: &str) -> Option<u32> {
+    let c = std::ffi::CString::new(name).ok()?;
+    unsafe {
+        let pw = libc::getpwnam(c.as_ptr());
+        if pw.is_null() {
+            None
+        } else {
+            Some((*pw).pw_uid)
+        }
+    }
+}
+
+#[cfg(unix)]
+fn unix_gid_for_name(name: &str) -> Option<u32> {
+    let c = std::ffi::CString::new(name).ok()?;
+    unsafe {
+        let gr = libc::getgrnam(c.as_ptr());
+        if gr.is_null() {
+            None
+        } else {
+            Some((*gr).gr_gid)
+        }
+    }
 }
 
 fn fill_random(out: &mut [u8; 32]) -> Result<(), ()> {
@@ -878,6 +944,33 @@ mod tests {
         assert!(path.is_file(), "office.key 应已写入");
         let k2 = load_or_generate_office_key_at(&path).expect("二次加载应成功");
         assert_eq!(k1, k2, "已存在的 office_key 必须稳定不重新生成");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "office.key 必须 0600");
+        }
+    }
+
+    #[test]
+    fn ensure_office_key_permissions_sets_0600() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("office.key");
+        std::fs::write(&path, [9u8; 32]).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&path).unwrap().permissions();
+            p.set_mode(0o644);
+            std::fs::set_permissions(&path, p).unwrap();
+        }
+        ensure_office_key_permissions(&path).expect("纠权限应成功");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
     }
 
     #[test]

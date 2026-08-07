@@ -76,6 +76,10 @@ pub struct HumanSession {
     /// 本机：Office 是否已开权（树根权益拉取成功 / 次要：license·flag）。
     #[serde(default)]
     pub office_unlocked: bool,
+    /// L1 模块键（FIXPLAN PRO 套 L1）：`hr`/`project`/…；空 = 无 L1。
+    /// 由 `refresh_office_unlock` 从 facts plan_id（pro/team）写入；**不**靠 sudo。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub office_l1: Vec<String>,
     /// 会话来源：None = 显式 `agentx login`；`Some("im-desktop")` = 从 Talk(IM 桌面)
     /// 登录态派生（E-13 单脑修复）。派生会话随 Talk 登出回落 Guest、随 credentials 刷新重派生；
     /// 显式 login 会话永不被 IM 侧状态降级。
@@ -96,6 +100,7 @@ impl HumanSession {
             access_token: None,
             updated_at: Utc::now(),
             office_unlocked: false,
+            office_l1: Vec::new(),
             derived_from: None,
         }
     }
@@ -366,6 +371,7 @@ fn derive_session_from_im(
         access_token,
         updated_at: Utc::now(),
         office_unlocked: false,
+        office_l1: Vec::new(),
         derived_from: Some(DERIVED_FROM_IM_DESKTOP.to_string()),
     };
     save_session(home, &session)?;
@@ -567,13 +573,99 @@ pub fn resolve_account_id(session: &HumanSession) -> Option<String> {
         .and_then(account_id_from_operator_jwt)
 }
 
-/// 向树根查询 Office 权益。**主路径 = ROOT_ENTITLEMENT**  
-/// `GET {base}/api/v1/root-commercial/facts?account_id=`  
-/// Bearer 优先 `AGENTX_ROOT_FACTS_TOKEN`。  
-/// 可选：`AGENTX_OFFICE_ENTITLEMENT_URL` 完整 URL（非契约）。
-pub fn query_tree_root_office_entitlement(session: &HumanSession) -> Option<bool> {
+/// L1 六模块键（PRO/Team 全开 · FIXPLAN 2026-08-07）。
+pub const OFFICE_L1_ALL_KEYS: &[&str] = &[
+    "hr",
+    "project",
+    "asset",
+    "recruiting",
+    "customerservice",
+    "governance",
+];
+
+/// plan_id 是否授予 L1（主认官网 `pro`/`team`；兼容旧 `agentos_pro_*`/`agentos_team_*`）。
+/// starter / personal_free **永不** L1。
+pub fn plan_id_grants_office_l1(plan_id: &str) -> bool {
+    let p = plan_id.trim().to_ascii_lowercase();
+    if p.is_empty() || p == "personal_free" {
+        return false;
+    }
+    if p.contains("starter") || p == "starter" {
+        return false;
+    }
+    matches!(p.as_str(), "pro" | "team")
+        || p.starts_with("agentos_pro")
+        || p.starts_with("agentos_team")
+}
+
+/// 从树根 facts JSON 解析 L1 键列表（纯函数 · 可单测）。
+pub fn office_l1_keys_from_facts_json(v: &serde_json::Value) -> Vec<String> {
+    let mut plans: Vec<String> = Vec::new();
+    // account.plan_id
+    if let Some(p) = v
+        .get("account")
+        .and_then(|a| a.get("plan_id").or_else(|| a.get("planId")))
+        .and_then(|x| x.as_str())
+    {
+        plans.push(p.to_string());
+    }
+    if let Some(p) = v
+        .get("planId")
+        .or_else(|| v.get("plan_id"))
+        .and_then(|x| x.as_str())
+    {
+        plans.push(p.to_string());
+    }
+    if let Some(arr) = v.get("entitlements").and_then(|x| x.as_array()) {
+        for e in arr {
+            let st = e
+                .get("status")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let status_ok = st == "active" || st == "paid_active" || st.is_empty();
+            if !status_ok {
+                continue;
+            }
+            if let Some(p) = e
+                .get("plan_id")
+                .or_else(|| e.get("planId"))
+                .and_then(|x| x.as_str())
+            {
+                plans.push(p.to_string());
+            }
+        }
+    }
+    // top-level entitlementStatus paid + plan
+    let top_status = v
+        .get("entitlementStatus")
+        .or_else(|| v.get("entitlement_status"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if top_status == "paid_active" || top_status == "active" {
+        if let Some(p) = v
+            .get("planId")
+            .or_else(|| v.get("plan_id"))
+            .and_then(|x| x.as_str())
+        {
+            plans.push(p.to_string());
+        }
+    }
+
+    if plans.iter().any(|p| plan_id_grants_office_l1(p)) {
+        return OFFICE_L1_ALL_KEYS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    }
+    Vec::new()
+}
+
+/// 向树根查询 Office facts JSON（L0+L1 共用）。
+pub fn query_tree_root_office_facts(session: &HumanSession) -> Option<serde_json::Value> {
     if session.role != SessionRole::Main {
-        return Some(false);
+        return None;
     }
     let bearer = entitlement_bearer(session)?;
     let client = reqwest::blocking::Client::builder()
@@ -592,7 +684,7 @@ pub fn query_tree_root_office_entitlement(session: &HumanSession) -> Option<bool
         if let Ok(resp) = client.get(&url).bearer_auth(&bearer).send() {
             if resp.status().is_success() {
                 if let Ok(v) = resp.json::<serde_json::Value>() {
-                    return Some(office_entitled_from_json(&v));
+                    return Some(v);
                 }
             }
         }
@@ -605,13 +697,21 @@ pub fn query_tree_root_office_entitlement(session: &HumanSession) -> Option<bool
             if let Ok(resp) = client.get(full).bearer_auth(&bearer).send() {
                 if resp.status().is_success() {
                     if let Ok(v) = resp.json::<serde_json::Value>() {
-                        return Some(office_entitled_from_json(&v));
+                        return Some(v);
                     }
                 }
             }
         }
     }
     None
+}
+
+/// 向树根查询 Office 权益。**主路径 = ROOT_ENTITLEMENT**  
+/// `GET {base}/api/v1/root-commercial/facts?account_id=`  
+/// Bearer 优先人 JWT。  
+/// 可选：`AGENTX_OFFICE_ENTITLEMENT_URL` 完整 URL（非契约）。
+pub fn query_tree_root_office_entitlement(session: &HumanSession) -> Option<bool> {
+    query_tree_root_office_facts(session).map(|v| office_entitled_from_json(&v))
 }
 
 fn urlencoding_loose(s: &str) -> String {
@@ -792,6 +892,7 @@ pub fn login_main_with_im(
         access_token: access,
         updated_at: Utc::now(),
         office_unlocked: false,
+        office_l1: Vec::new(),
         derived_from: None,
     };
     save_session(home, &session)?;
@@ -839,7 +940,7 @@ pub fn renew_session_access(home: &Path) -> Result<HumanSession, HumanSessionErr
     }
 }
 
-/// 刷新本机 office_unlocked：优先树根 commercial facts，再叠加本地次要信号。
+/// 刷新本机 office_unlocked + office_l1：优先树根 commercial facts，再叠加本地次要信号。
 pub fn refresh_office_unlock(home: &Path) -> Result<HumanSession, HumanSessionError> {
     let mut s = load_session(home)?;
     if s.role != SessionRole::Main {
@@ -850,11 +951,33 @@ pub fn refresh_office_unlock(home: &Path) -> Result<HumanSession, HumanSessionEr
             s.account_id = Some(aid);
         }
     }
-    if let Some(true) = query_tree_root_office_entitlement(&s) {
-        let _ = write_office_unlocked_flag(home, true);
-        s.office_unlocked = true;
+    // 一次 facts 同时解析 L0 + L1（FIXPLAN B3）
+    if let Some(facts) = query_tree_root_office_facts(&s) {
+        if office_entitled_from_json(&facts) {
+            let _ = write_office_unlocked_flag(home, true);
+            s.office_unlocked = true;
+        } else {
+            s.office_unlocked = probe_office_unlocked_in_home(Some(home));
+        }
+        s.office_l1 = office_l1_keys_from_facts_json(&facts);
     } else {
         s.office_unlocked = probe_office_unlocked_in_home(Some(home));
+        // facts 不可达：保留既有 office_l1（不因网络抖动清空）；若无则保持空
+    }
+    // 开发旁路 env OFFICE_L1（与 office-suite-api 一致）
+    if s.office_l1.is_empty() {
+        if let Ok(list) = std::env::var("OFFICE_L1") {
+            let keys: Vec<String> = list
+                .split(',')
+                .map(|x| x.trim().to_ascii_lowercase())
+                .filter(|x| !x.is_empty())
+                .collect();
+            if keys.iter().any(|k| k == "*") {
+                s.office_l1 = OFFICE_L1_ALL_KEYS.iter().map(|k| (*k).to_string()).collect();
+            } else if !keys.is_empty() {
+                s.office_l1 = keys;
+            }
+        }
     }
     s.updated_at = Utc::now();
     save_session(home, &s)?;
@@ -873,6 +996,7 @@ pub fn set_office_unlocked(
     }
     write_office_unlocked_flag(home, unlocked)?;
     s.office_unlocked = unlocked || probe_office_unlocked_in_home(Some(home));
+    // 不在此清空 L1：L1 由 refresh/facts 管理；仅关 L0 flag 时仍可 refresh 再写
     s.updated_at = Utc::now();
     save_session(home, &s)?;
     Ok(s)
@@ -885,6 +1009,9 @@ pub struct SessionPublicView {
     pub principal_id: Option<String>,
     pub email: Option<String>,
     pub office_unlocked: bool,
+    /// L1 模块键（无 token）；空 = 无 L1。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub office_l1: Vec<String>,
     pub visibility: ProductVisibility,
     pub updated_at: DateTime<Utc>,
 }
@@ -896,6 +1023,7 @@ impl From<&HumanSession> for SessionPublicView {
             principal_id: s.principal_id.clone(),
             email: s.email.clone(),
             office_unlocked: s.office_unlocked,
+            office_l1: s.office_l1.clone(),
             visibility: s.visibility(),
             updated_at: s.updated_at,
         }
@@ -1269,6 +1397,74 @@ mod tests {
                 "plan_id": "agentos_pro_monthly"
             }]
         })));
+    }
+
+    #[test]
+    fn plan_id_grants_office_l1_pro_team_not_starter() {
+        assert!(plan_id_grants_office_l1("pro"));
+        assert!(plan_id_grants_office_l1("team"));
+        assert!(plan_id_grants_office_l1("agentos_pro_monthly"));
+        assert!(plan_id_grants_office_l1("agentos_team_annual"));
+        assert!(!plan_id_grants_office_l1("personal_free"));
+        assert!(!plan_id_grants_office_l1("starter"));
+        assert!(!plan_id_grants_office_l1("agentos_starter_monthly"));
+    }
+
+    #[test]
+    fn office_l1_keys_from_facts_pro_and_starter() {
+        let six = office_l1_keys_from_facts_json(&serde_json::json!({
+            "entitlements": [{
+                "product_line": "agentos_x",
+                "status": "paid_active",
+                "plan_id": "pro"
+            }]
+        }));
+        assert_eq!(six.len(), 6);
+        assert!(six.contains(&"hr".to_string()));
+        assert!(six.contains(&"governance".to_string()));
+
+        let team = office_l1_keys_from_facts_json(&serde_json::json!({
+            "account": { "plan_id": "team", "status": "active" },
+            "entitlements": [{
+                "product_line": "website",
+                "status": "active",
+                "plan_id": "team"
+            }]
+        }));
+        assert_eq!(team.len(), 6);
+
+        let free = office_l1_keys_from_facts_json(&serde_json::json!({
+            "entitlements": [{
+                "product": "agentos_x",
+                "status": "active",
+                "plan_id": "personal_free"
+            }]
+        }));
+        assert!(free.is_empty());
+
+        let starter = office_l1_keys_from_facts_json(&serde_json::json!({
+            "entitlements": [{
+                "product_line": "agentos_x",
+                "status": "paid_active",
+                "plan_id": "agentos_starter_monthly"
+            }]
+        }));
+        assert!(starter.is_empty(), "历史 starter 永不给 L1");
+    }
+
+    #[test]
+    fn office_l1_survives_session_save_load() {
+        let home = tmp_home();
+        let mut s = HumanSession::guest();
+        s.role = SessionRole::Main;
+        s.principal_id = Some("human:u".into());
+        s.office_unlocked = true;
+        s.office_l1 = OFFICE_L1_ALL_KEYS.iter().map(|k| (*k).to_string()).collect();
+        save_session(&home, &s).unwrap();
+        let loaded = load_session(&home).unwrap();
+        assert_eq!(loaded.office_l1.len(), 6);
+        assert!(loaded.office_l1.contains(&"asset".to_string()));
+        let _ = fs::remove_dir_all(&home);
     }
 
     /// GAP-2 回归（2026-08-04）：人 operator JWT 优先于服务票。

@@ -4441,6 +4441,7 @@ dependencies = [
  "kernel-config",
  "kernel-contracts",
  "kernel-crypto",
+ "libc",
  "reqwest",
  "root-eos-contracts",
  "serde",
