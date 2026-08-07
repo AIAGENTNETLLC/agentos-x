@@ -64,8 +64,15 @@ pub fn validate_package_dir(dir: &Path) -> Result<ValidateReport, AgpkError> {
             ));
         }
         if m.ahcp.signed {
-            if m.ahcp.signature.as_ref().map(|s| s.is_empty()).unwrap_or(true) {
-                warnings.push("ahcp.signed=true but ahcp.signature empty".into());
+            match m.ahcp.signature.as_ref().map(|s| s.as_str()) {
+                None | Some("") => {
+                    errors.push("ahcp.signed=true but ahcp.signature empty".into());
+                }
+                Some(sig) => {
+                    if let Err(e) = super::ahcp_sign::verify_package_dir(dir, &m.id, &m.version, sig) {
+                        errors.push(format!("ahcp signature: {e}"));
+                    }
+                }
             }
             if let Some(surface) = &m.ahcp.surface {
                 if !dir.join(surface).is_file() {
@@ -342,13 +349,11 @@ pub fn sha256_file(path: &Path) -> Result<String, AgpkError> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Write DIGESTS for agpk.json + all files under payload/.
+/// Write DIGESTS for lifecycle files + payload/ (excludes agpk.json; AHCP sig binds DIGESTS).
 pub fn write_digests(dir: &Path) -> Result<(), AgpkError> {
     let mut lines = Vec::new();
-    let agpk = dir.join("agpk.json");
-    if agpk.is_file() {
-        lines.push(format!("{}  agpk.json", sha256_file(&agpk)?));
-    }
+    // agpk.json is NOT digested: it carries ahcp.signature after DIGESTS is sealed.
+    // Integrity of payload/lifecycle files is via DIGESTS; AHCP sig binds id+version+DIGESTS hash.
     for name in [
         "INSTALL",
         "UNINSTALL",
@@ -467,10 +472,10 @@ pub fn scaffold_sample(dir: &Path, id: &str, name: &str, version: &str, signed: 
         "vendor": { "name": "Sample Vendor", "url": "https://www.aiagentnet.cloud" },
         "source_class": "agent_package",
         "ahcp": {
-            "signed": signed,
+            "signed": false,
             "surface": if signed { serde_json::Value::String("surface.json".into()) } else { serde_json::Value::Null },
             "badge": if signed { "partial" } else { "none" },
-            "signature": if signed { serde_json::Value::String("sample-dev-signature".into()) } else { serde_json::Value::Null }
+            "signature": serde_json::Value::Null
         },
         "lifecycle": {
             "install": { "method": "cli", "entry": ["sh", "-c", "cp -R payload/* \"$AGPK_INSTALL_ROOT/\""] },
@@ -583,6 +588,36 @@ pub fn scaffold_sample(dir: &Path, id: &str, name: &str, version: &str, signed: 
         .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
     }
     pack_dir(dir)?;
+    if signed {
+        // Seal DIGESTS then attach dev-sample AHCP signature (not for market packages).
+        write_digests(dir)?;
+        let dig = super::ahcp_sign::digests_file_sha256(dir)?;
+        let sig = super::ahcp_sign::sign_with_dev_sample(id, version, &dig);
+        let raw = fs::read_to_string(dir.join("agpk.json")).map_err(|e| {
+            AgpkError::new(AgpkErrorCode::Io, e.to_string())
+        })?;
+        let mut v: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+            AgpkError::new(AgpkErrorCode::InvalidPackage, e.to_string())
+        })?;
+        v["ahcp"]["signed"] = serde_json::json!(true);
+        v["ahcp"]["signature"] = serde_json::json!(sig);
+        fs::write(
+            dir.join("agpk.json"),
+            serde_json::to_string_pretty(&v).unwrap(),
+        )
+        .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+        // re-validate digests (still exclude agpk.json)
+        write_digests(dir)?;
+        // signature binds digests; re-sign after final digests
+        let dig = super::ahcp_sign::digests_file_sha256(dir)?;
+        let sig = super::ahcp_sign::sign_with_dev_sample(id, version, &dig);
+        v["ahcp"]["signature"] = serde_json::json!(sig);
+        fs::write(
+            dir.join("agpk.json"),
+            serde_json::to_string_pretty(&v).unwrap(),
+        )
+        .map_err(|e| AgpkError::new(AgpkErrorCode::Io, e.to_string()))?;
+    }
     Ok(dir.to_path_buf())
 }
 

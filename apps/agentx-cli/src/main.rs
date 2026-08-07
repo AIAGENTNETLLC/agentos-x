@@ -1160,6 +1160,10 @@ enum AgpkAction {
     Pack {
         path: String,
     },
+    /// Official AHCP sign: DIGESTS + Ed25519 into agpk.json (needs AGPK_AHCP_SIGNING_KEY_ED25519).
+    Sign {
+        path: String,
+    },
     /// Scaffold a minimal sample package directory.
     Scaffold {
         path: String,
@@ -4841,6 +4845,20 @@ async fn execute_command(cmd: Commands, home: PathBuf) -> Result<(), Box<dyn std
                 AgpkAction::Pack { path } => {
                     let report = pack_dir(std::path::Path::new(&path))?;
                     println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+                AgpkAction::Sign { path } => {
+                    let sig = product_agentx::agpk::sign_package_dir(std::path::Path::new(&path))?;
+                    let report = validate_package_dir(std::path::Path::new(&path))?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "signature": sig,
+                            "validate": report,
+                        }))?
+                    );
+                    if !report.ok {
+                        std::process::exit(1);
+                    }
                 }
                 AgpkAction::Scaffold {
                     path,

@@ -8,7 +8,9 @@
 //!
 //! Human approval: session-first, local TTY/desktop fallback; no sensitivity tiers.
 //! Unsigned AHCP: install allowed only after explicit checkbox / `y`.
+//! Official packages MUST carry AgentNet AHCP Ed25519 signature (`ahcp.signed=true`).
 
+pub mod ahcp_sign;
 pub mod approval;
 pub mod catalog;
 pub mod gate;
@@ -35,7 +37,8 @@ pub use host::{AhcpHostRegistry, SurfaceRegistration};
 pub use types::{AgpkCommandEntry, CommandFaceRegistration};
 pub use lifecycle::{AgpkService, LifecycleResult};
 pub use options::list_options;
-pub use pack::{pack_dir, scaffold_sample, validate_package_dir, validate_package_path};
+pub use ahcp_sign::{sign_package_dir, verify_package_dir, OFFICIAL_KEY_ID};
+pub use pack::{pack_dir, scaffold_sample, validate_package_dir, validate_package_path, write_digests};
 pub use preinstall::{discover_preinstalls, PreinstallEntry};
 pub use store::AgpkStore;
 pub use types::*;
