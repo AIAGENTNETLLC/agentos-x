@@ -1814,6 +1814,10 @@ Environment=OFFICE_SUITE_API_BIND_ADDR=127.0.0.1:18090
 # 虽然 resolve_office_pg_bin_dir() 的 glob 自愈 + [4pg] 软链双保险兜底，
 # 但显式 env 最保险（万一 glob 和软链都失效，env 是最后一道）。
 Environment=AGENTX_PG_BIN_DIR=/opt/agentx/runtime/pg/bin
+# FIXPLAN A：/run/agentx 供 gocryptfs mount + office-pg socket（缺则 vault 挂不上 → 503）
+RuntimeDirectory=agentx
+RuntimeDirectoryMode=0755
+Environment=RUST_LOG=info
 ExecStart=/usr/local/bin/office-suite-api
 Restart=on-failure
 [Install]

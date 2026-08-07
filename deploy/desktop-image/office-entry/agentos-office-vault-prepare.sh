@@ -9,12 +9,13 @@ ENC_DIR="${AGENTOS_OFFICE_ENC_DIR:-/var/lib/agentx/office-enc}"
 AGENTX_HOME="${AGENTX_HOME:-/opt/agentx}"
 
 mkdir -p /etc/agentx /var/lib/agentx "$ENC_DIR" "$AGENTX_HOME" \
-  /etc/agentx/office /opt/agentx/office 2>/dev/null || true
+  /etc/agentx/office /opt/agentx/office \
+  /run/agentx/office-mount /run/agentx/office-pg 2>/dev/null || true
 
 # 属主：尽量 agentx（用户尚未创建时跳过 chown）
 if getent passwd agentx >/dev/null 2>&1; then
   chown agentx:agentx /etc/agentx /var/lib/agentx "$ENC_DIR" "$AGENTX_HOME" 2>/dev/null || true
-  chown -R agentx:agentx /etc/agentx/office /opt/agentx/office 2>/dev/null || true
+  chown -R agentx:agentx /etc/agentx/office /opt/agentx/office /run/agentx 2>/dev/null || true
   if [ -f "$KEY" ]; then
     chown agentx:agentx "$KEY" 2>/dev/null || true
     chmod 0600 "$KEY" 2>/dev/null || true
