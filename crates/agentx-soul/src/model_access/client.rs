@@ -416,7 +416,8 @@ impl LlmClient {
                 body: Some(
                     serde_json::to_vec(&body).map_err(|e| LlmError::Http(e.to_string()))?,
                 ),
-                timeout: std::time::Duration::from_secs(30),
+                // health probe: keep a short bound (not agentic)
+                timeout: Some(std::time::Duration::from_secs(30)),
             })
             .await
             .map_err(|e| LlmError::Http(e.to_string()))?;
@@ -461,6 +462,8 @@ impl LlmClient {
             }
         }
 
+        // Agentic / tool rounds often exceed 60s on provider side — do NOT hard-cap.
+        // (kent 2026-08-08: 禁止 complete_chat 写死 60s；不设请求总超时)
         let resp = self
             .network
             .request(HttpRequest {
@@ -470,7 +473,7 @@ impl LlmClient {
                 body: Some(
                     serde_json::to_vec(&body).map_err(|e| LlmError::Http(e.to_string()))?,
                 ),
-                timeout: std::time::Duration::from_secs(60),
+                timeout: None,
             })
             .await
             .map_err(|e| LlmError::Http(e.to_string()))?;

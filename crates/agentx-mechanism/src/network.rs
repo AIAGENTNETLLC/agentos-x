@@ -13,7 +13,9 @@ pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
-    pub timeout: Duration,
+    /// `None` = 不设请求总超时（agentic LLM complete_chat 等长调用）。
+    /// `Some(d)` = reqwest client/request 总超时。
+    pub timeout: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -146,7 +148,7 @@ mod tests {
             url: "https://x.test".into(),
             headers: vec![("content-type".into(), "application/json".into())],
             body: Some(b"{}".to_vec()),
-            timeout: Duration::from_secs(5),
+            timeout: Some(Duration::from_secs(5)),
         }).await.unwrap();
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body, b"ok");

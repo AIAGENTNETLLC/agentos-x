@@ -19,9 +19,14 @@ impl Default for ReqwestNetwork {
 #[async_trait]
 impl NetworkAccess for ReqwestNetwork {
     async fn request(&self, req: HttpRequest) -> Result<HttpResponse, NetworkError> {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(req.timeout)
+        // None = no overall timeout (long LLM agentic complete_chat). Some(d) = hard deadline.
+        // reqwest default is no request timeout when `.timeout(...)` is omitted.
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none());
+        if let Some(d) = req.timeout {
+            builder = builder.timeout(d);
+        }
+        let client = builder
             .build()
             .map_err(|e| NetworkError::Transport(e.to_string()))?;
         let mut rb = match req.method {
@@ -78,7 +83,7 @@ mod tests {
             url: format!("http://{addr}/v1/chat"),
             headers: vec![("content-type".into(), "application/json".into())],
             body: Some(b"{}".to_vec()),
-            timeout: Duration::from_secs(5),
+            timeout: Some(Duration::from_secs(5)),
         }).await.unwrap();
 
         server.await.unwrap();
