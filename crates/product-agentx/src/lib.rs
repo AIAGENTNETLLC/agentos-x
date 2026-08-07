@@ -41,6 +41,8 @@ pub mod conversation;
 pub mod dashboard_probe;
 /// OS 系统维生闭环（CPU/内存/磁盘监测 + 策略清理 + 回执）· 产品默认能力非 AGPK。
 pub mod host_housekeep;
+/// 全局资源调度（CPU/内存/GPU · DEVPLAN 2026-08-07 · P0–P3）
+pub mod resource;
 pub mod desktop_env;
 pub mod cluster_network;
 pub mod user_management;

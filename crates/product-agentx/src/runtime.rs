@@ -3393,6 +3393,9 @@ impl RuntimeShell {
         // 系统维生闭环：与 poll 对齐节流（默认 5s tick → 每 12 拍 ≈ 60s 尝试一次）
         let mut housekeep_counter: u64 = 0;
         let housekeep_interval_ticks: u64 = 12;
+        // 全局资源调度（P0–P3）：10s 节拍（2 tick × 5s），与身份自愈同频
+        let mut resource_counter: u64 = 0;
+        let resource_interval_ticks: u64 = 2;
         let mut task_counter: u64 = 0;
         let mut error_count: u64 = 0;
         let max_consecutive_errors: u64 = 10;
@@ -3943,6 +3946,22 @@ impl RuntimeShell {
                         receipt_id = %hk.receipt_id,
                         overall = ?hk.overall,
                         "agentX tick housekeep complete"
+                    );
+                }
+            }
+
+            // ===== 全局资源调度（CPU/内存/GPU · DEVPLAN 2026-08-07）=====
+            // kill-switch: AGENTX_RESOURCE_MANAGER=off 时零 I/O；默认 on 写 P0 遥测。
+            resource_counter += 1;
+            if resource_counter >= resource_interval_ticks {
+                resource_counter = 0;
+                if let Some(rr) = crate::resource::maybe_run_throttled(&self.storage_path) {
+                    tracing::info!(
+                        target: "resource_manager",
+                        decisions = rr.decisions,
+                        telemetry = rr.telemetry_written,
+                        trigger = %rr.trigger,
+                        "agentX resource tick"
                     );
                 }
             }
