@@ -176,7 +176,7 @@ epiphany-browser
 
 # Office 加密 vault（FIXPLAN L0 开箱：无 gocryptfs → 503 no_database）
 gocryptfs
-fuse
+fuse3
 
 # keys / trust (bake 前置也会装；此处幂等)
 ubuntu-keyring
