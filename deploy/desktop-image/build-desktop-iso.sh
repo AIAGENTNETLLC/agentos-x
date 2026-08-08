@@ -340,6 +340,50 @@ else
   exit 1
 fi
 
+# Live View 主视口（2026-08-08 · native eframe/egui · 禁止 HTML/浏览器壳）
+# 资产：apps/agentos-live-view + deploy/desktop-image/live-view/net.agentnet.LiveView.desktop
+# tip 下限 ≥ 79ffc43（原生 chrome + 无 HTML 产物）
+echo "=== [3lv] Live View native viewport ==="
+LIVE_VIEW_DIR="${LIVE_VIEW_DIR:-$SELF_DIR/live-view}"
+_LIVE_VIEW_ELF=""
+if [ -n "${AGENTOS_LIVE_VIEW_BIN:-}" ] && [ -x "${AGENTOS_LIVE_VIEW_BIN}" ]; then
+  _LIVE_VIEW_ELF="$AGENTOS_LIVE_VIEW_BIN"
+else
+  for _lv in \
+    "$BUILD_DIR/target/release/agentos-live-view" \
+    "/srv/agentnet-data/dev/target/full/agentos-live-view" \
+    "/srv/agentnet-data/dev/caches/cargo-target/release/agentos-live-view" \
+    "${CARGO_TARGET_DIR:-}/release/agentos-live-view"
+  do
+    if [ -n "$_lv" ] && [ -x "$_lv" ]; then _LIVE_VIEW_ELF="$_lv"; break; fi
+  done
+fi
+if [ -z "$_LIVE_VIEW_ELF" ] || [ ! -x "$_LIVE_VIEW_ELF" ]; then
+  echo "ERR: native agentos-live-view ELF missing — build on Yu:" >&2
+  echo "  cargo build --release -p agentos-live-view" >&2
+  echo "  export AGENTOS_LIVE_VIEW_BIN=…/release/agentos-live-view" >&2
+  exit 1
+fi
+# Refuse HTML/shell wrappers (must be real ELF)
+if ! file "$_LIVE_VIEW_ELF" 2>/dev/null | grep -q ELF; then
+  echo "ERR: agentos-live-view is not ELF (got shell/HTML wrapper?) → $_LIVE_VIEW_ELF" >&2
+  exit 1
+fi
+if [ ! -f "$LIVE_VIEW_DIR/net.agentnet.LiveView.desktop" ]; then
+  echo "ERR: missing $LIVE_VIEW_DIR/net.agentnet.LiveView.desktop" >&2
+  exit 1
+fi
+sudo install -D -m 755 "$_LIVE_VIEW_ELF" "$WORK_DIR/rootfs/usr/local/bin/agentos-live-view"
+sudo install -D -m 644 "$LIVE_VIEW_DIR/net.agentnet.LiveView.desktop" \
+  "$WORK_DIR/rootfs/usr/share/applications/net.agentnet.LiveView.desktop"
+# hard ban: no HTML viewport in rootfs
+if sudo test -e "$WORK_DIR/rootfs/usr/share/agentos-x/live-view/index.html" \
+  || sudo test -e "$WORK_DIR/rootfs/usr/share/agentos-x/live-view/index.html.deprecated"; then
+  echo "ERR: HTML live-view asset present in rootfs — product is native ELF only" >&2
+  exit 1
+fi
+echo "  agentos-live-view ELF: $_LIVE_VIEW_ELF ($(stat -c%s "$_LIVE_VIEW_ELF" 2>/dev/null || echo ?)B) + desktop"
+
 echo "=== [3ota] OTA 验签公钥 + 产品源底座（sources.env / apt BASE-ONLY）==="
 OTA_PUBKEY_OTA_2026_06="slk2MgMQOLjV0655uME4sndOE3xw2QW0OPT95BS53hk="
 OTA_PUBKEY_OTA_2026_07_18="qKDW0yIW2soeNa3T/c65SCDap5DDW8Jd+hiqHrPkb0g="
@@ -2841,6 +2885,25 @@ if sudo test -f "$ROOTFS/usr/share/applications/net.agentnet.Office.desktop"; th
   printf "  [OK]   net.agentnet.Office.desktop (Office app grid entry)\n"
 else
   printf "  [MISS] net.agentnet.Office.desktop absent — office-entry not installed\n"
+  CHECK_OK=0
+fi
+# Live View 原生主视口（2026-08-08 · eframe/egui · 禁 HTML）
+if sudo test -x "$ROOTFS/usr/local/bin/agentos-live-view" \
+  && sudo file "$ROOTFS/usr/local/bin/agentos-live-view" 2>/dev/null | grep -q ELF; then
+  printf "  [OK]   agentos-live-view native ELF (Live View main viewport)\n"
+else
+  printf "  [MISS] agentos-live-view missing or not ELF — Live View not installed\n"
+  CHECK_OK=0
+fi
+if sudo test -f "$ROOTFS/usr/share/applications/net.agentnet.LiveView.desktop"; then
+  printf "  [OK]   net.agentnet.LiveView.desktop\n"
+else
+  printf "  [MISS] net.agentnet.LiveView.desktop absent\n"
+  CHECK_OK=0
+fi
+if sudo test -e "$ROOTFS/usr/share/agentos-x/live-view/index.html" \
+  || sudo test -e "$ROOTFS/usr/share/agentos-x/live-view/index.html.deprecated"; then
+  printf "  [MISS] HTML live-view residue present (forbidden)\n"
   CHECK_OK=0
 fi
 # AgentX 墓碑入口已摘（2026-08-06）：反向断言——launcher/desktop 不得出现
