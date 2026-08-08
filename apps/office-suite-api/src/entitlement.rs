@@ -14,16 +14,17 @@ pub fn is_l1_category(cat: OfficeCapabilityCategory) -> bool {
 
 /// Pure product matrix (no I/O) — used by e2e asserts.
 ///
-/// Rules:
+/// Rules (PLAN 2026-08-08):
 /// - full_unlock → all allow
 /// - free_tier / export → always allow
-/// - !l0_active → deny L0 business
-/// - L1 category needs l1_allow for that category key
+/// - **L0 is free**: non-L1 business does **not** require paid L0 / `l0_active`
+/// - L1 category needs l1_allow for that category key (`office_l1_required`)
+/// - Path/seat gates live in [`crate::access_gate`] (caller + seats)
 pub fn evaluate_entitlement(
     category: OfficeCapabilityCategory,
     free_tier: bool,
     is_export: bool,
-    l0_active: bool,
+    _l0_active: bool,
     l1_allowed_keys: &[&str],
     full_unlock: bool,
 ) -> Result<(), &'static str> {
@@ -33,9 +34,7 @@ pub fn evaluate_entitlement(
     if free_tier || is_export {
         return Ok(());
     }
-    if !l0_active {
-        return Err("office_l0_required");
-    }
+    // L0 free: no paid-L0 requirement for base categories.
     if is_l1_category(category) {
         let key = category.as_str();
         if !l1_allowed_keys.iter().any(|k| *k == key) && !l1_allowed_keys.contains(&"*") {
@@ -102,10 +101,13 @@ pub fn full_unlock_env() -> bool {
     std::env::var("OFFICE_L0_FULL_UNLOCK").ok().as_deref() == Some("1")
 }
 
-/// Session-driven allow for a capability (gating Active treated via `gating_active` arg).
+/// Session-driven allow for a capability (entitlement only — path/seats in access_gate).
+///
+/// L0 free (2026-08-08): base categories allowed without `office_unlocked` paid flag.
+/// L1 still requires `office_l1` / `OFFICE_L1`.
 pub fn session_allows_capability(
     cap: &OfficeCapability,
-    gating_active: bool,
+    _gating_active: bool,
 ) -> Result<(), &'static str> {
     if full_unlock_env() {
         return Ok(());
@@ -113,26 +115,7 @@ pub fn session_allows_capability(
     if cap.free_tier || cap.id.starts_with("office.export.") {
         return Ok(());
     }
-    let l0_active = gating_active || session_office_unlocked();
-    let mut keys: Vec<&str> = Vec::new();
-    // Build l1 keys from session for pure evaluate
-    let path = agentx_home().join("human_session.json");
-    if let Ok(text) = std::fs::read_to_string(path) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
-            if v.get("office_l1").and_then(|x| x.as_bool()).unwrap_or(false) {
-                keys.push("*");
-            } else if let Some(arr) = v.get("office_l1").and_then(|x| x.as_array()) {
-                // can't easily store str refs from owned - use session_has_l1 path below
-                let _ = arr;
-            }
-        }
-    }
-    if keys.contains(&"*") {
-        return evaluate_entitlement(cap.category, cap.free_tier, false, l0_active, &["*"], false);
-    }
-    if !l0_active {
-        return Err("office_l0_required");
-    }
+    // L0 free — no office_l0_required.
     if is_l1_category(cap.category) && !session_has_l1(cap.category) {
         return Err("office_l1_required");
     }
@@ -140,15 +123,13 @@ pub fn session_allows_capability(
 }
 
 /// Customer surface module rows.
-pub fn surface_modules(gating_active: bool) -> serde_json::Value {
-    let l0 = gating_active || session_office_unlocked() || full_unlock_env();
+pub fn surface_modules(_gating_active: bool) -> serde_json::Value {
+    // L0 free for product surface (locked only for display of paid L1).
     let full = full_unlock_env();
     let l0_state = if full {
         "unlocked_dev_full"
-    } else if l0 {
-        "unlocked"
     } else {
-        "locked"
+        "unlocked_free"
     };
 
     let l1_mods = [
@@ -165,8 +146,6 @@ pub fn surface_modules(gating_active: bool) -> serde_json::Value {
         .map(|(key, name, cat)| {
             let state = if full {
                 "unlocked_dev_full"
-            } else if !l0 {
-                "locked_need_l0"
             } else if session_has_l1(*cat) {
                 "unlocked"
             } else {
@@ -197,11 +176,13 @@ pub fn surface_modules(gating_active: bool) -> serde_json::Value {
 
     serde_json::json!({
         "product": "AgentOS Office",
-        "office_unlocked": l0,
+        "office_unlocked": true,
+        "l0_free": true,
+        "org_seat_cap": crate::access_gate::ORG_SEAT_CAP,
         "full_unlock_env": full,
         "l0_modules": l0_list,
         "l1_modules": l1,
-        "pricing_hint": "L0 Base 与 L1 分价分权限；官网购买后写 human_session office_unlocked / office_l1",
+        "pricing_hint": "L0 免费；L1 付费 + 组织席位包(10)；跨机 L1 仅 MCP；禁 SSH 旁路直打 REST",
     })
 }
 
@@ -211,11 +192,9 @@ mod tests {
     use OfficeCapabilityCategory as C;
 
     #[test]
-    fn matrix_l0_locked_denies_business() {
-        assert_eq!(
-            evaluate_entitlement(C::Finance, false, false, false, &[], false),
-            Err("office_l0_required")
-        );
+    fn matrix_l0_free_allows_without_paid_flag() {
+        // L0 free: l0_active=false still allows Finance base
+        assert!(evaluate_entitlement(C::Finance, false, false, false, &[], false).is_ok());
     }
 
     #[test]

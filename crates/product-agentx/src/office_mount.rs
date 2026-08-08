@@ -92,10 +92,17 @@ impl OfficeSuiteMount {
         let binary = Self::resolve_binary()?;
         let bind_addr = Self::bind_addr_from_env();
 
-        let child = Command::new(&binary)
-            .env("OFFICE_SUITE_API_BIND_ADDR", &bind_addr)
+        let mut cmd = Command::new(&binary);
+        cmd.env("OFFICE_SUITE_API_BIND_ADDR", &bind_addr)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        // Propagate local trust token so office-suite-api and agentx share path gate.
+        if let Ok(t) = std::env::var("OFFICE_LOCAL_TRUST_TOKEN") {
+            if !t.is_empty() {
+                cmd.env("OFFICE_LOCAL_TRUST_TOKEN", t);
+            }
+        }
+        let child = cmd
             .spawn()
             .map_err(|e| OfficeMountError::SpawnFailed(format!("{}: {e}", binary.display())))?;
 

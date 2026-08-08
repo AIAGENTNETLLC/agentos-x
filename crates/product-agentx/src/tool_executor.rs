@@ -4762,6 +4762,235 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── Live View (Phase A): human main screen scene graph ────────────────────
+
+    fn view_ensure(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        let store = crate::live_view::LiveViewStore::open(self.storage_path.clone());
+        match store.ensure_ready() {
+            Ok(snap) => {
+                // Best-effort: try launch desktop entry if present (non-fatal).
+                let _ = std::process::Command::new("gtk-launch")
+                    .arg("net.agentnet.LiveView")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+                let _ = std::process::Command::new("agentos-live-view")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+                AgentXConversationToolResult {
+                    tool_name: "view.ensure".into(),
+                    status: "completed".into(),
+                    output: json!({
+                        "ok": true,
+                        "scene_id": snap.scene_id,
+                        "rev": snap.rev,
+                        "viewport_attached": snap.viewport_attached,
+                        "title": snap.graph.title,
+                    }),
+                    evidence_refs: vec!["live_view".into()],
+                    error: None,
+                }
+            }
+            Err(e) => failed_tool("view.ensure", &e.to_string()),
+        }
+    }
+
+    fn view_set_scene(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let store = crate::live_view::LiveViewStore::open(self.storage_path.clone());
+        // Accept full graph object or {title, task_id, root} or convenience table/markdown
+        let result = if args.get("schema").is_some() || args.get("root").is_some() {
+            let mut v = args.clone();
+            if v.get("schema").is_none() {
+                v["schema"] = json!(crate::live_view::scene::GRAPH_SCHEMA);
+            }
+            if v.get("scene_id").is_none() {
+                v["scene_id"] = json!(format!(
+                    "scn_{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                ));
+            }
+            if v.get("rev").is_none() {
+                v["rev"] = json!(1);
+            }
+            if v.get("title").is_none() {
+                v["title"] = json!("Live View");
+            }
+            store.set_scene_from_value(v)
+        } else if let Some(table) = args.get("table") {
+            let title = optional_string_arg(args, &["title"]).unwrap_or_else(|| "Live View".into());
+            let scene_id = optional_string_arg(args, &["scene_id"]).unwrap_or_else(|| {
+                format!(
+                    "scn_{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                )
+            });
+            let task_id = optional_string_arg(args, &["task_id"]);
+            let columns: Vec<String> = table
+                .get("columns")
+                .and_then(|c| c.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let rows: Vec<Vec<String>> = table
+                .get("rows")
+                .and_then(|r| r.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|row| {
+                            row.as_array().map(|cells| {
+                                cells
+                                    .iter()
+                                    .map(|c| match c {
+                                        serde_json::Value::String(s) => s.clone(),
+                                        other => other.to_string(),
+                                    })
+                                    .collect()
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            match crate::live_view::scene::graph_with_table(
+                &scene_id,
+                &title,
+                columns,
+                rows,
+                task_id,
+            ) {
+                Ok(g) => store.set_scene(g),
+                Err(e) => return failed_tool("view.set_scene", &e.to_string()),
+            }
+        } else if let Some(content) = optional_string_arg(args, &["markdown", "content"]) {
+            let title = optional_string_arg(args, &["title"]).unwrap_or_else(|| "Live View".into());
+            let scene_id = optional_string_arg(args, &["scene_id"]).unwrap_or_else(|| {
+                format!(
+                    "scn_{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                )
+            });
+            let task_id = optional_string_arg(args, &["task_id"]);
+            match crate::live_view::scene::graph_with_markdown(
+                &scene_id, &title, &content, task_id,
+            ) {
+                Ok(g) => store.set_scene(g),
+                Err(e) => return failed_tool("view.set_scene", &e.to_string()),
+            }
+        } else {
+            return failed_tool(
+                "view.set_scene",
+                "require graph object, or {table:{columns,rows}}, or {markdown/content}",
+            );
+        };
+        match result {
+            Ok(snap) => AgentXConversationToolResult {
+                tool_name: "view.set_scene".into(),
+                status: "completed".into(),
+                output: json!({
+                    "ok": true,
+                    "scene_id": snap.scene_id,
+                    "rev": snap.rev,
+                    "title": snap.graph.title,
+                    "primary_type": crate::live_view::scene::primary_content_type(&snap.graph),
+                    "viewport_attached": snap.viewport_attached,
+                }),
+                evidence_refs: vec!["live_view".into()],
+                error: None,
+            },
+            Err(e) => failed_tool("view.set_scene", &e.to_string()),
+        }
+    }
+
+    fn view_patch(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let store = crate::live_view::LiveViewStore::open(self.storage_path.clone());
+        let scene_id = optional_string_arg(args, &["scene_id"]);
+        let base_rev = args.get("base_rev").and_then(|v| v.as_u64());
+        let ops_v = args.get("ops").cloned().unwrap_or(json!([]));
+        let ops: Vec<crate::live_view::scene::PatchOp> = match serde_json::from_value(ops_v) {
+            Ok(o) => o,
+            Err(e) => return failed_tool("view.patch", &format!("ops parse: {e}")),
+        };
+        if ops.is_empty() {
+            return failed_tool("view.patch", "ops must be non-empty");
+        }
+        // Convenience: markdown_detail replaces main content
+        match store.patch(scene_id.as_deref(), &ops, base_rev) {
+            Ok(snap) => AgentXConversationToolResult {
+                tool_name: "view.patch".into(),
+                status: "completed".into(),
+                output: json!({
+                    "ok": true,
+                    "scene_id": snap.scene_id,
+                    "rev": snap.rev,
+                    "title": snap.graph.title,
+                    "primary_type": crate::live_view::scene::primary_content_type(&snap.graph),
+                }),
+                evidence_refs: vec!["live_view".into()],
+                error: None,
+            },
+            Err(e) => failed_tool("view.patch", &e.to_string()),
+        }
+    }
+
+    fn view_get(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let store = crate::live_view::LiveViewStore::open(self.storage_path.clone());
+        let scene_id = optional_string_arg(args, &["scene_id"]);
+        let result = if let Some(sid) = scene_id {
+            store.load_graph(&sid).map(|g| {
+                let attached = store.active().map(|a| a.viewport_attached).unwrap_or(false);
+                crate::live_view::ActiveSnapshot {
+                    scene_id: g.scene_id.clone(),
+                    rev: g.rev,
+                    updated_at: 0,
+                    viewport_attached: attached,
+                    graph: g,
+                }
+            })
+        } else {
+            store.active()
+        };
+        match result {
+            Ok(snap) => AgentXConversationToolResult {
+                tool_name: "view.get".into(),
+                status: "completed".into(),
+                output: serde_json::to_value(&snap).unwrap_or(json!({})),
+                evidence_refs: vec!["live_view".into()],
+                error: None,
+            },
+            Err(e) => failed_tool("view.get", &e.to_string()),
+        }
+    }
+
+    fn view_clear(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        let store = crate::live_view::LiveViewStore::open(self.storage_path.clone());
+        match store.clear() {
+            Ok(snap) => AgentXConversationToolResult {
+                tool_name: "view.clear".into(),
+                status: "completed".into(),
+                output: json!({
+                    "ok": true,
+                    "scene_id": snap.scene_id,
+                    "rev": snap.rev,
+                }),
+                evidence_refs: vec!["live_view".into()],
+                error: None,
+            },
+            Err(e) => failed_tool("view.clear", &e.to_string()),
+        }
+    }
+
     // ── Wave 7：状态层 / 计算层 / 多模态输入工具族 ──────────────────────────────
 
     fn state_checkpoint_save(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
@@ -5762,6 +5991,12 @@ impl SystemAgentXToolExecutor {
             "projection.cancel_review",
             "projection.list_pending",
             "projection.status",
+            // Live View Phase A — human main screen
+            "view.ensure",
+            "view.set_scene",
+            "view.patch",
+            "view.get",
+            "view.clear",
             // ── Wave 7：状态层 / 计算层 / 多模态输入工具族 ──────────────────────
             // state.checkpoint.* 状态回滚点
             "state.checkpoint.save",
@@ -7462,7 +7697,19 @@ impl SystemAgentXToolExecutor {
             Err(error) => return failed_tool("office.dispatch", &error.to_string()),
         };
 
-        match client.post(&url).json(&body).send().await {
+        // PLAN 2026-08-08：本机主 agent 内部门面 — 信任头（禁 SSH 裸 REST 同权）
+        let trust = std::env::var("OFFICE_LOCAL_TRUST_TOKEN")
+            .or_else(|_| std::env::var("OFFICE_MCP_TRUST_TOKEN"))
+            .unwrap_or_default();
+        let mut req = client
+            .post(&url)
+            .header("X-Office-Caller", "local_agent")
+            .json(&body);
+        if !trust.is_empty() {
+            req = req.header("X-Office-Trust-Token", trust);
+        }
+
+        match req.send().await {
             Ok(response) => {
                 let status = response.status();
                 let value: serde_json::Value = match response.json().await {
@@ -8135,6 +8382,11 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "projection.cancel_review" => self.projection_cancel_review(args),
             "projection.list_pending" => self.projection_list_pending(args),
             "projection.status" => self.projection_status(args),
+            "view.ensure" => self.view_ensure(args),
+            "view.set_scene" => self.view_set_scene(args),
+            "view.patch" => self.view_patch(args),
+            "view.get" => self.view_get(args),
+            "view.clear" => self.view_clear(args),
             // ── Wave 7：状态层 / 计算层 / 多模态输入工具族 ──────────────────────
             "state.checkpoint.save" => self.state_checkpoint_save(args),
             "state.checkpoint.restore" => self.state_checkpoint_restore(args),
@@ -13456,5 +13708,91 @@ mod im_send_base_tests {
         let base = resolve_im_send_base_url();
         std::env::remove_var("AGENTX_IM_BASE_URL");
         assert_eq!(base, "https://mock-im.example");
+    }
+
+    // ─── Live View view.* tools (Phase A) ─────────────────────────────────────
+
+    #[test]
+    fn view_tools_registered_in_known_tools() {
+        let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
+        let result = ex.tool_search(&json!({"query": "view.", "limit": 50}));
+        assert_eq!(result.status, "completed");
+        let matches = result.output["matches"].as_array().unwrap();
+        let view_matches: Vec<&str> = matches
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|s| s.starts_with("view."))
+            .collect();
+        for name in &[
+            "view.ensure",
+            "view.set_scene",
+            "view.patch",
+            "view.get",
+            "view.clear",
+        ] {
+            assert!(
+                view_matches.contains(name),
+                "missing {name} in {view_matches:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn view_set_scene_table_then_patch_to_markdown_via_tools() {
+        let dir = std::env::temp_dir().join(format!("view_tools_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-live", dir.clone());
+
+        let set = ex.view_set_scene(&json!({
+            "title": "待审批",
+            "task_id": "task_demo",
+            "table": {
+                "columns": ["id", "amount", "status"],
+                "rows": [
+                    ["A-01", "1200", "pending"],
+                    ["A-02", "800", "pending"]
+                ]
+            }
+        }));
+        assert_eq!(set.status, "completed", "{:?}", set.error);
+        assert_eq!(set.output["rev"], 1);
+        assert_eq!(set.output["primary_type"], "table");
+        let scene_id = set.output["scene_id"].as_str().unwrap().to_string();
+
+        let get1 = ex.view_get(&json!({}));
+        assert_eq!(get1.status, "completed");
+        assert_eq!(get1.output["rev"], 1);
+        assert_eq!(get1.output["graph"]["root"]["children"][0]["type"], "table");
+
+        let patch = ex.view_patch(&json!({
+            "base_rev": 1,
+            "ops": [
+                {
+                    "op": "replace_node",
+                    "id": "main_table",
+                    "node": {
+                        "id": "main_md",
+                        "type": "markdown",
+                        "props": { "content": "## 详情 A-01\n\n金额 1200" }
+                    }
+                },
+                { "op": "set_title", "title": "审批详情 A-01" }
+            ]
+        }));
+        assert_eq!(patch.status, "completed", "{:?}", patch.error);
+        assert_eq!(patch.output["rev"], 2);
+        assert_eq!(patch.output["primary_type"], "markdown");
+        assert_eq!(patch.output["scene_id"], scene_id);
+
+        let get2 = ex.view_get(&json!({}));
+        assert_eq!(get2.status, "completed");
+        assert_eq!(get2.output["rev"], 2);
+        assert_eq!(
+            get2.output["graph"]["root"]["children"][0]["type"],
+            "markdown"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

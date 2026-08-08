@@ -49,9 +49,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::{response::IntoResponse, routing::get, routing::post, Json, Router};
 use chrono::Utc;
+use serde_json::json;
 use office_suite_core::{
     content_router::{ContentRouter, capability_ids as content_ids},
     EosThinLayerGatingClient, GatingClient, GatingPgStore, InstanceContext,
@@ -59,9 +60,11 @@ use office_suite_core::{
     PlaceholderGatingClient, OFFICE_SCHEMA,
 };
 
+mod access_gate;
 mod automation;
 mod entitlement;
 mod content_sinks;
+mod hr_mcp;
 
 /// 各 office crate 的 schema 名（启动 ensure + /health 就绪上报用·与各 crate 常量单一事实源对齐）。
 /// ledger 复用 fapiao schema（票据库）；故去重后的物理 schema 列表见 [`ensured_schema_names`]。
@@ -795,7 +798,70 @@ fn office_router(state: AppState) -> Router {
         .route("/api/v1/office/capabilities", get(list_capabilities))
         .route("/api/v1/office/surface", get(office_surface_handler))
         .route("/api/v1/office/dispatch/:capability_id", post(dispatch))
+        // L1 HR MCP-style tool entry (same gate + shared office_hr::dispatch)
+        .route("/api/v1/office/mcp/hr/tools", get(mcp_hr_tools_list))
+        .route("/api/v1/office/mcp/hr/call", post(mcp_hr_tool_call))
         .with_state(state)
+}
+
+async fn mcp_hr_tools_list() -> impl IntoResponse {
+    Json(hr_mcp::tool_catalog())
+}
+
+async fn mcp_hr_tool_call(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let expected = access_gate::load_trust_token_from_env().unwrap_or_default();
+    let trust = headers
+        .get("x-office-trust-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let session_path = entitlement::agentx_home().join("human_session.json");
+    let session_v: serde_json::Value = std::fs::read_to_string(&session_path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let l1 = access_gate::l1_keys_from_session_value(&session_v);
+    let occ = access_gate::seat_occupancy_from_session(&session_v);
+    let principal = body
+        .get("principal_id")
+        .and_then(|x| x.as_str())
+        .or_else(|| session_v.get("account_id").and_then(|x| x.as_str()))
+        .unwrap_or("mcp-agent")
+        .to_string();
+    let auth = hr_mcp::McpAuth {
+        trust_token: trust,
+        expected_trust_token: expected,
+        l1_keys: l1,
+        seat_occupancy: occ,
+        caller_principal: principal,
+        org_seat_package_active: access_gate::org_seat_package_active_from_session(&session_v),
+        full_unlock: entitlement::full_unlock_env(),
+    };
+    let tool = body
+        .get("tool")
+        .or_else(|| body.get("name"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let args = body.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let backend = state.backend.as_ref().map(|b| b.as_ref());
+    let out = hr_mcp::handle_hr_tool(tool, args, &auth, state.instance_ctx.as_ref(), backend).await;
+    let status = if out.get("ok").and_then(|x| x.as_bool()) == Some(true) {
+        StatusCode::OK
+    } else if out.get("error").and_then(|x| x.as_str()) == Some("forbidden_sidepath") {
+        StatusCode::FORBIDDEN
+    } else if matches!(
+        out.get("error").and_then(|x| x.as_str()),
+        Some("l1_required") | Some("seat_exceeded")
+    ) {
+        StatusCode::PAYMENT_REQUIRED
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (status, Json(out))
 }
 
 /// 物理 schema 就绪名列表（去重后·/health 上报用）。
@@ -909,19 +975,33 @@ fn require_main_session_only() -> Result<(), String> {
     Ok(())
 }
 
-/// 各域统一 dispatch 入口：会话门 → L0 全开放行 → approval_required → crate dispatch。
+/// 各域统一 dispatch：路径门(trust) → Main 会话 → L0 免费 / L1+席位 → approval → crate。
 ///
-/// L0 全开（2026-08-04）：**所有注册能力均解锁**，不设 gating 门。
-/// - 会话门（`require_main_session_only`）：只判 Main 身份，访客 403。
-/// - **gating 门已移除**：`gating_decision` 仅作可观测性日志（记录权益来源
-///   license/office_unlocked/none），不阻断任何能力。本机 Main 用户可用全部 L0 能力。
-/// - approval_required gate：高风险能力（如开票）须 `human_approved=true`。
+/// PLAN 2026-08-08：
+/// - **禁旁路**：无 `X-Office-Caller` + trust token → `forbidden_sidepath`（SSH 裸 curl 拒）
+/// - **L0 免费**：本机信任主体不需付费 L0
+/// - **L1**：须 office_l1 + 组织席位包(10) + 未超席；跨机走 MCP（非本 REST）
 async fn dispatch(
     State(state): State<AppState>,
     AxumPath(capability_id): AxumPath<String>,
+    headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
-    // ---- 0. 人会话门（主账号身份 · GAP-4：只判 Main，不判权益）----
+    // ---- 0. 路径 / 调用方信任（先于业务）----
+    let expected = access_gate::load_trust_token_from_env();
+    let caller_hdr = headers
+        .get("x-office-caller")
+        .and_then(|v| v.to_str().ok());
+    let trust_hdr = headers
+        .get("x-office-trust-token")
+        .and_then(|v| v.to_str().ok());
+    let caller = access_gate::caller_from_headers(
+        caller_hdr,
+        trust_hdr,
+        expected.as_deref(),
+    );
+
+    // ---- 0b. 人会话门（Main）— 仍要求 main；旁路即使有 session 无 trust 也拒 ----
     if let Err(reason) = require_main_session_only() {
         return (
             StatusCode::FORBIDDEN,
@@ -949,15 +1029,67 @@ async fn dispatch(
         }
     };
 
-    // ---- 2. 权益门（G1 发行默认分权 · G2 OFFICE_L0_FULL_UNLOCK=1 开发全开）----
+    // ---- 2. 商业 + 路径门（access_gate）----
+    let session_path = entitlement::agentx_home().join("human_session.json");
+    let session_v: serde_json::Value = std::fs::read_to_string(&session_path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let l1_owned = access_gate::l1_keys_from_session_value(&session_v);
+    let l1_refs: Vec<&str> = l1_owned.iter().map(|s| s.as_str()).collect();
+    let occupancy = access_gate::seat_occupancy_from_session(&session_v);
+    let principal = session_v
+        .get("account_id")
+        .and_then(|x| x.as_str())
+        .or_else(|| session_v.get("principal_id").and_then(|x| x.as_str()))
+        .or_else(|| session_v.get("email").and_then(|x| x.as_str()));
+    let seat_pkg = access_gate::org_seat_package_active_from_session(&session_v);
+    let is_export = cap.id.starts_with("office.export.");
+    let access_req = access_gate::AccessRequest {
+        caller,
+        category: cap.category,
+        free_tier: cap.free_tier,
+        is_export,
+        l1_allowed_keys: &l1_refs,
+        seat_occupancy: &occupancy,
+        caller_principal: principal,
+        org_seat_package_active: seat_pkg,
+        full_unlock: entitlement::full_unlock_env(),
+    };
+    if let Err(deny) = access_gate::decide_access(&access_req) {
+        let code = StatusCode::from_u16(deny.http_status()).unwrap_or(StatusCode::FORBIDDEN);
+        return (
+            code,
+            Json(serde_json::json!({
+                "status": "access_denied",
+                "reason": deny.as_str(),
+                "capability_id": capability_id,
+                "caller": format!("{:?}", caller),
+                "message": match deny {
+                    access_gate::GateDeny::ForbiddenSidepath =>
+                        "禁止旁路/未信任调用（SSH/裸 REST）；本机主 agent 须带 X-Office-Caller: local_agent + trust token；跨机 L1 走 MCP",
+                    access_gate::GateDeny::L1Required =>
+                        "该能力属 L1：需 office_l1 entitlement 且组织付费席位包生效",
+                    access_gate::GateDeny::SeatExceeded =>
+                        "组织席位已满（付费包 10 席：人+agent）",
+                    access_gate::GateDeny::SessionDenied =>
+                        "会话拒绝",
+                },
+            })),
+        )
+            .into_response();
+    }
+
+    // ---- 2b. 兼容旧 entitlement 矩阵（L1 key 双检）----
     if let Err((code, body)) = check_capability_entitlement(&cap, &state) {
         return (code, body).into_response();
     }
     tracing::info!(
-        "[office-dispatch] capability={} gating_source={} full_unlock={}",
+        "[office-dispatch] capability={} caller={:?} seat_pkg={} gating_source={}",
         capability_id,
+        caller,
+        seat_pkg,
         state.gating_decision.source,
-        std::env::var("OFFICE_L0_FULL_UNLOCK").ok().as_deref() == Some("1")
     );
 
     // ---- 3. 解析 request body 为 JSON args ----
@@ -1412,7 +1544,9 @@ mod tests {
         }
     }
 
-    /// 为 dispatch 单测准备 Main+开权会话（写临时 AGENTX_HOME）。调用方须持有 SESSION_ENV_LOCK。
+    const TEST_TRUST: &str = "test-office-local-trust-token";
+
+    /// 为 dispatch 单测准备 Main 会话 + 本机 trust token。调用方须持有 SESSION_ENV_LOCK。
     fn install_main_unlocked_session() {
         let n = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1422,10 +1556,23 @@ mod tests {
         let _ = std::fs::create_dir_all(home.join("office"));
         let _ = std::fs::write(
             home.join("human_session.json"),
-            r#"{"role":"main","office_unlocked":true,"updated_at":"2026-07-12T00:00:00Z"}"#,
+            r#"{"role":"main","office_unlocked":true,"account_id":"acct-test","updated_at":"2026-07-12T00:00:00Z"}"#,
         );
         let _ = std::fs::write(home.join("office/unlocked.flag"), b"1");
         std::env::set_var("AGENTX_HOME", &home);
+        std::env::set_var("OFFICE_LOCAL_TRUST_TOKEN", TEST_TRUST);
+        std::env::remove_var("OFFICE_L0_FULL_UNLOCK");
+    }
+
+    fn dispatch_req(uri: &str, body: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("x-office-caller", "local_agent")
+            .header("x-office-trust-token", TEST_TRUST)
+            .body(Body::from(body.to_string()))
+            .unwrap()
     }
 
     /// 能力总目录 = 各业务 crate 注册数之和（与 build_capability_registry 单一事实源对齐）。
@@ -1545,13 +1692,29 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
-    /// Main + office_unlocked=true + gating Unactivated → 会话开权放行 L0（session 路径）。
-    /// test_state backend=None → 503 no_database。
+    /// 本机信任 + Main → L0 免费放行；backend=None → 503。
     #[tokio::test]
     async fn dispatch_allowed_when_session_unlocked() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
         install_main_unlocked_session();
-        // Main session 已装，gating_decision = Unactivated（test_state 默认）
+        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
+        let resp = app
+            .oneshot(dispatch_req(
+                "/api/v1/office/dispatch/office.approval.submit",
+                "{}",
+            ))
+            .await
+            .unwrap();
+        assert_ne!(resp.status(), StatusCode::PAYMENT_REQUIRED);
+        assert_ne!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// 无 trust 头 = 旁路 → 403 forbidden_sidepath（即使有 Main session）。
+    #[tokio::test]
+    async fn dispatch_sidepath_denied_without_trust() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        install_main_unlocked_session();
         let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
         let resp = app
             .oneshot(
@@ -1564,53 +1727,28 @@ mod tests {
             )
             .await
             .unwrap();
-        // L0 全开：gating Unactivated 也不再阻断 → 不返回 402；backend=None → 503 no_database。
-        assert_ne!(
-            resp.status(),
-            StatusCode::PAYMENT_REQUIRED,
-            "L0 全开：gating Unactivated 不应返回 402（所有能力放行）"
-        );
-        assert_eq!(
-            resp.status(),
-            StatusCode::SERVICE_UNAVAILABLE,
-            "L0 全开：过 gating 门后到 backend None → 503（证明 gating 已不阻断）"
-        );
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["reason"], "forbidden_sidepath");
     }
 
-    /// L0 全开（2026-08-04）：所有能力（含 office.export.*）均放行——gating 不阻断。
-    /// 此测试验证导出能力在 Unactivated 时也走到 backend（None → 503，不是 402）。
-    /// L0 全开后所有能力行为一致，此测试作为导出能力的专项回归保留。
     #[tokio::test]
     async fn dispatch_export_allowed_when_unactivated() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
         install_main_unlocked_session();
-        // gating Unactivated；L0 全开后所有能力（含导出）均放行
         let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/office/dispatch/office.export.invoices")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
+            .oneshot(dispatch_req(
+                "/api/v1/office/dispatch/office.export.invoices",
+                "{}",
+            ))
             .await
             .unwrap();
-        // L0 全开：所有能力过 gating 门 → 不返回 402；test_state backend=None → 503 no_database。
-        assert_ne!(
-            resp.status(),
-            StatusCode::PAYMENT_REQUIRED,
-            "L0 全开：导出能力不应被 gating 门拦（所有能力均放行）"
-        );
-        assert_eq!(
-            resp.status(),
-            StatusCode::SERVICE_UNAVAILABLE,
-            "导出能力过 gating 门后到 backend None → 503（L0 全开：gating 不阻断）"
-        );
+        assert_ne!(resp.status(), StatusCode::PAYMENT_REQUIRED);
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
-    /// gating 通过 + 已知能力 + 无 DB → 503 no_database。
     #[tokio::test]
     async fn dispatch_no_db_returns_503_when_licensed() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
@@ -1619,22 +1757,16 @@ mod tests {
             Arc::new(PlaceholderGatingClient::with_snapshot(active_snapshot())),
             OfficeGatingDecision { state: OfficeGatingState::Active, source: "test" },
         ));
-        let some_id = "office.approval.submit";
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(format!("/api/v1/office/dispatch/{some_id}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
+            .oneshot(dispatch_req(
+                "/api/v1/office/dispatch/office.approval.submit",
+                "{}",
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
-    /// gating 通过 + 未知能力 → 404。
     #[tokio::test]
     async fn dispatch_unknown_capability_404_when_licensed() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
@@ -1644,17 +1776,37 @@ mod tests {
             OfficeGatingDecision { state: OfficeGatingState::Active, source: "test" },
         ));
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/office/dispatch/office.nonexistent.capability")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
+            .oneshot(dispatch_req(
+                "/api/v1/office/dispatch/office.nonexistent.capability",
+                "{}",
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// L1 HR without office_l1 → 402 l1_required
+    #[tokio::test]
+    async fn dispatch_l1_hr_denied_without_entitlement() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        install_main_unlocked_session();
+        std::env::remove_var("OFFICE_L1");
+        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
+        let resp = app
+            .oneshot(dispatch_req(
+                "/api/v1/office/dispatch/office.hr.department.manage",
+                r#"{"action":"list"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYMENT_REQUIRED);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let reason = v["reason"].as_str().unwrap_or("");
+        assert!(
+            reason == "l1_required" || reason == "office_l1_required",
+            "got {v}"
+        );
     }
 
     /// 访客/无会话 → session_denied（403）。
@@ -1693,9 +1845,9 @@ mod tests {
         assert_eq!(v["status"], "session_denied");
     }
 
-    /// G1：Main + office_unlocked=false + gating Unactivated → 402 L0 required（除非 OFFICE_L0_FULL_UNLOCK=1）。
+    /// L0 免费：Main + office_unlocked=false + trust → 仍放行 L0（到 503 no_db）。
     #[tokio::test]
-    async fn dispatch_denied_when_main_office_locked_g1() {
+    async fn dispatch_l0_free_when_office_unlocked_false() {
         let _guard = SESSION_ENV_LOCK.lock().unwrap();
         std::env::remove_var("OFFICE_L0_FULL_UNLOCK");
         let n = std::time::SystemTime::now()
@@ -1704,30 +1856,27 @@ mod tests {
             .as_nanos();
         let home = std::env::temp_dir().join(format!("office-api-main-locked-{n}"));
         let _ = std::fs::create_dir_all(&home);
-        // 无 office/unlocked.flag；Main 身份但 office_unlocked=false
         let _ = std::fs::write(
             home.join("human_session.json"),
             r#"{"role":"main","office_unlocked":false,"principal_id":"human:locked","updated_at":"2026-07-12T00:00:00Z"}"#,
         );
         std::env::set_var("AGENTX_HOME", &home);
+        std::env::set_var("OFFICE_LOCAL_TRUST_TOKEN", TEST_TRUST);
         let _ = std::fs::remove_file(home.join("office/unlocked.flag"));
 
         let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
         let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/v1/office/dispatch/office.approval.submit")
-                    .header("content-type", "application/json")
-                    .body(Body::from("{}"))
-                    .unwrap(),
-            )
+            .oneshot(dispatch_req(
+                "/api/v1/office/dispatch/office.approval.submit",
+                "{}",
+            ))
             .await
             .unwrap();
-        assert_eq!(
+        assert_ne!(
             resp.status(),
             StatusCode::PAYMENT_REQUIRED,
-            "G1：office_unlocked=false 应 402"
+            "L0 免费：office_unlocked=false 不应 402"
         );
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }
