@@ -200,6 +200,11 @@ fn agentx_router(state: AppState) -> Router {
         .route("/api/v1/ax/projection/:id", get(projection_get))
         .route("/api/v1/ax/projection/:id/feedback", post(projection_feedback))
         .route("/api/v1/ax/projection/notify", post(projection_notify))
+        // ── Live View Phase A：场景图快照 + 视口心跳 + 轮询事件 ──
+        .route("/api/v1/ax/live-view/active", get(live_view_active))
+        .route("/api/v1/ax/live-view/heartbeat", post(live_view_heartbeat))
+        .route("/api/v1/ax/live-view/events", get(live_view_events))
+        .route("/api/v1/ax/live-view/interaction", post(live_view_interaction))
         // ── 人会话：主账号 IM account-login / 访客 / whoami（无头·SSH 可 curl）──
         .route("/api/v1/ax/auth/main-login", post(auth_main_login))
         .route("/api/v1/ax/auth/guest", post(auth_guest))
@@ -1547,6 +1552,90 @@ fn api_response<T: serde::Serialize>(
             };
             (status, Json(error.api_error())).into_response()
         }
+    }
+}
+
+// ─── Live View Phase A ───────────────────────────────────────────────────────
+
+/// GET /api/v1/ax/live-view/active — 当前场景图快照（视口只信 graph，禁止业务拼页）。
+async fn live_view_active(State(state): State<AppState>) -> impl IntoResponse {
+    let store = product_agentx::live_view::LiveViewStore::open(state.storage_path.clone());
+    match store.active() {
+        Ok(snap) => Json(serde_json::json!({
+            "ok": true,
+            "scene_id": snap.scene_id,
+            "rev": snap.rev,
+            "updated_at": snap.updated_at,
+            "viewport_attached": snap.viewport_attached,
+            "graph": snap.graph,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/v1/ax/live-view/heartbeat — 视口进程心跳（viewport_attached 指示）。
+async fn live_view_heartbeat(State(state): State<AppState>) -> impl IntoResponse {
+    let store = product_agentx::live_view::LiveViewStore::open(state.storage_path.clone());
+    match store.heartbeat_viewport() {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/v1/ax/live-view/events — 最近一次更新事件（Phase A 轮询 fanout；WS 可后续加）。
+async fn live_view_events(State(state): State<AppState>) -> impl IntoResponse {
+    let path = state.storage_path.join("live_view/last_event.json");
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(v) => Json(v).into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response(),
+        },
+        Err(_) => Json(serde_json::json!({
+            "type": "live_view.idle",
+            "message": "no events yet"
+        }))
+        .into_response(),
+    }
+}
+
+/// POST /api/v1/ax/live-view/interaction — 人视口输入（Phase A 仅落盘；Phase B 进 Agent）。
+async fn live_view_interaction(
+    State(state): State<AppState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let path = state.storage_path.join("live_view/last_interaction.json");
+    let _ = std::fs::create_dir_all(state.storage_path.join("live_view"));
+    let received_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let payload = serde_json::json!({
+        "received_at": received_at,
+        "body": body,
+    });
+    match std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&payload).unwrap_or_default(),
+    ) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=AgentOS Live View
+Name[zh_CN]=实时视口
+Comment=AgentOS Live View — agent-driven main screen (scene graph only)
+Comment[zh_CN]=AgentOS 实时视口（场景图主屏 · 非业务固定 GUI）
+Exec=agentos-live-view
+Icon=video-display
+Terminal=false
+Type=Application
+Categories=Utility;Office;
+StartupNotify=true

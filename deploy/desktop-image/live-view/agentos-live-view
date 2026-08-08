@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# AgentOS Live View launcher — opens the main viewport (Phase A).
+# Viewport only consumes live-view scene graph via agentx-api; never Office APIs.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+# Installed path fallback
+if [[ ! -f "$HERE/index.html" ]]; then
+  for d in /usr/share/agentos-x/live-view /opt/agentx/live-view; do
+    if [[ -f "$d/index.html" ]]; then HERE="$d"; break; fi
+  done
+fi
+INDEX="$HERE/index.html"
+API="${AGENTX_API_BASE:-http://127.0.0.1:18080}"
+HOME_HINT="${AGENTX_HOME:-${HOME:-}/.agentx}"
+URL="file://${INDEX}?api=$(python3 -c 'import urllib.parse,os; print(urllib.parse.quote(os.environ.get("API","http://127.0.0.1:18080"), safe=":/" ))' 2>/dev/null || echo "$API")"
+# rebuild URL simply
+URL="file://${INDEX}?api=${API}&home=${HOME_HINT}"
+
+# Prefer product browser if present
+if command -v agentos-browser >/dev/null 2>&1; then
+  exec agentos-browser "$URL"
+fi
+if command -v epiphany >/dev/null 2>&1; then
+  exec epiphany --application-mode "$URL"
+fi
+if command -v xdg-open >/dev/null 2>&1; then
+  exec xdg-open "$URL"
+fi
+if command -v open >/dev/null 2>&1; then
+  exec open "$URL"
+fi
+echo "agentos-live-view: no browser found; open manually: $URL" >&2
+echo "$URL"
+exit 0

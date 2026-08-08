@@ -69,6 +69,7 @@ pub mod camera_manager;
 pub mod bio_manager;
 pub mod process_manager;
 pub mod projection_manager;
+pub mod live_view;
 pub mod state_checkpoint;
 pub mod audit_chain;
 pub mod plan_replan;

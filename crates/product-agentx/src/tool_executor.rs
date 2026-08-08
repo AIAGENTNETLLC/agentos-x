@@ -13709,13 +13709,17 @@ mod im_send_base_tests {
         std::env::remove_var("AGENTX_IM_BASE_URL");
         assert_eq!(base, "https://mock-im.example");
     }
+}
 
-    // ─── Live View view.* tools (Phase A) ─────────────────────────────────────
+#[cfg(test)]
+mod live_view_tool_tests {
+    use super::SystemAgentXToolExecutor;
+    use serde_json::json;
 
     #[test]
     fn view_tools_registered_in_known_tools() {
         let ex = SystemAgentXToolExecutor::new("agin-test", std::env::temp_dir());
-        let result = ex.tool_search(&json!({"query": "view.", "limit": 50}));
+        let result = ex.tool_search(&json!({"query": "view", "limit": 50}));
         assert_eq!(result.status, "completed");
         let matches = result.output["matches"].as_array().unwrap();
         let view_matches: Vec<&str> = matches

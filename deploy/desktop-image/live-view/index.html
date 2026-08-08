@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AgentOS Live View</title>
+<style>
+  :root { --bg:#0C0B0A; --panel:#1a1c1f; --text:#E4E2E1; --muted:#959595; --mint:#3DF59A; --line:#333; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "SF Pro Text","PingFang SC",system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:12px 16px; border-bottom:1px solid var(--line); background:#141516; position:sticky; top:0; }
+  header h1 { margin:0; font-size:15px; font-weight:650; }
+  header .meta { font-size:12px; color:var(--muted); }
+  header .meta b { color:var(--mint); font-weight:600; }
+  #content { padding:16px 18px 40px; max-width:1100px; margin:0 auto; }
+  .empty { color:var(--muted); padding:48px 12px; text-align:center; }
+  .md { line-height:1.55; font-size:14px; white-space:pre-wrap; }
+  .md h1,.md h2,.md h3 { margin:0.6em 0 0.35em; }
+  table.lv { width:100%; border-collapse:collapse; font-size:13px; }
+  table.lv th, table.lv td { border:1px solid var(--line); padding:8px 10px; text-align:left; }
+  table.lv th { background:#222; color:var(--mint); font-weight:600; }
+  table.lv tr:hover td { background:#1c2220; cursor:pointer; }
+  .err { color:#ff8a80; font-size:13px; padding:12px; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; background:rgba(61,245,154,.15); color:var(--mint); font-size:11px; font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AgentOS <span class="badge">Live View</span></h1>
+  <div class="meta" id="meta">connecting…</div>
+</header>
+<main id="content"><div class="empty">Loading scene graph…</div></main>
+<script>
+(function () {
+  const params = new URLSearchParams(location.search);
+  const apiBase = params.get("api") || localStorage.getItem("liveViewApi") || "http://127.0.0.1:18080";
+  const homeHint = params.get("home") || "";
+  const content = document.getElementById("content");
+  const meta = document.getElementById("meta");
+  let lastRev = -1;
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  }
+
+  function renderMarkdown(text) {
+    // minimal safe markdown: headings + paragraphs (no raw HTML)
+    const lines = String(text || "").split(/\n/);
+    let html = "";
+    for (const line of lines) {
+      if (line.startsWith("### ")) html += "<h3>" + esc(line.slice(4)) + "</h3>";
+      else if (line.startsWith("## ")) html += "<h2>" + esc(line.slice(3)) + "</h2>";
+      else if (line.startsWith("# ")) html += "<h1>" + esc(line.slice(2)) + "</h1>";
+      else if (line.trim() === "") html += "<br/>";
+      else html += "<p>" + esc(line) + "</p>";
+    }
+    return '<div class="md">' + html + "</div>";
+  }
+
+  function renderTable(props) {
+    const cols = (props && props.columns) || [];
+    const rows = (props && props.rows) || [];
+    let h = "<table class='lv'><thead><tr>";
+    for (const c of cols) h += "<th>" + esc(c) + "</th>";
+    h += "</tr></thead><tbody>";
+    rows.forEach((row, ri) => {
+      const rid = (props.row_ids && props.row_ids[ri]) || (row[0] || String(ri));
+      h += "<tr data-row-id=\"" + esc(rid) + "\">";
+      for (const cell of row) h += "<td>" + esc(cell) + "</td>";
+      h += "</tr>";
+    });
+    h += "</tbody></table>";
+    return h;
+  }
+
+  function renderNode(node) {
+    if (!node) return "";
+    const t = node.type;
+    if (t === "region") {
+      return (node.children || []).map(renderNode).join("");
+    }
+    if (t === "table") return renderTable(node.props || {});
+    if (t === "markdown") return renderMarkdown((node.props && node.props.content) || "");
+    if (t === "text") return '<div class="md">' + esc((node.props && node.props.content) || "") + "</div>";
+    if (t === "empty") return '<div class="empty">' + esc((node.props && node.props.content) || "Empty") + "</div>";
+    return '<div class="err">unsupported node type: ' + esc(t) + "</div>";
+  }
+
+  function renderGraph(snap) {
+    const g = snap.graph || snap;
+    meta.innerHTML = "scene <b>" + esc(g.scene_id || snap.scene_id || "?") +
+      "</b> · rev <b>" + esc(String(g.rev || snap.rev || 0)) +
+      "</b> · " + esc(g.title || "") +
+      (snap.viewport_attached ? " · viewport attached" : "");
+    document.title = (g.title || "Live View") + " · AgentOS";
+    content.innerHTML = renderNode(g.root);
+    content.querySelectorAll("tr[data-row-id]").forEach(tr => {
+      tr.addEventListener("click", () => {
+        const target = tr.getAttribute("data-row-id");
+        fetch(apiBase.replace(/\/$/, "") + "/api/v1/ax/live-view/interaction", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind: "select_row", target, scene_id: g.scene_id })
+        }).catch(() => {});
+      });
+    });
+  }
+
+  async function poll() {
+    try {
+      const r = await fetch(apiBase.replace(/\/$/, "") + "/api/v1/ax/live-view/active", { cache: "no-store" });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const snap = await r.json();
+      if (!snap.ok && snap.error) throw new Error(snap.error);
+      const rev = snap.rev || (snap.graph && snap.graph.rev) || 0;
+      if (rev !== lastRev) {
+        lastRev = rev;
+        renderGraph(snap);
+      }
+      fetch(apiBase.replace(/\/$/, "") + "/api/v1/ax/live-view/heartbeat", { method: "POST" }).catch(() => {});
+    } catch (e) {
+      // Fallback: read local graph file path via query (file-based offline demo)
+      if (homeHint) {
+        try {
+          // Cannot read arbitrary files from browser; show hint only
+          content.innerHTML = '<div class="err">API unreachable: ' + esc(String(e)) +
+            '<br/>Start agentx-api and set ?api=http://127.0.0.1:PORT<br/>home=' + esc(homeHint) + "</div>";
+        } catch (_) {}
+      } else {
+        content.innerHTML = '<div class="err">Live View API unreachable: ' + esc(String(e)) +
+          "<br/>Expected " + esc(apiBase) + "/api/v1/ax/live-view/active</div>";
+      }
+    }
+  }
+
+  poll();
+  setInterval(poll, 500);
+})();
+</script>
+</body>
+</html>
