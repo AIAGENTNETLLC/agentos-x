@@ -201,9 +201,10 @@ pub fn probe_display() -> Result<DisplayState, HostError> {
             summary,
         });
     }
-    Err(HostError::new(
+    Err(HostError::new(crate::i18n::tr(
         "显示后端不可用（无 xrandr/wlr-randr）— 可能无图形会话",
-    ))
+        "Display backend unavailable (no xrandr/wlr-randr) — may be no graphical session",
+    )))
 }
 
 /// Pure: after set, primary/named output current_mode should match want.
@@ -211,13 +212,21 @@ pub fn verify_output_mode(outputs: &[DisplayOutput], name: &str, want_mode: &str
     let o = outputs
         .iter()
         .find(|o| o.name == name)
-        .ok_or_else(|| format!("未找到输出 {name}"))?;
+        .ok_or_else(|| {
+            crate::i18n::tr(
+                &format!("未找到输出 {name}"),
+                &format!("Output not found: {name}"),
+            )
+        })?;
     if o.current_mode == want_mode {
         Ok(())
     } else {
-        Err(format!(
-            "{name} 模式未变为 {want_mode}（当前 {}）",
-            o.current_mode
+        Err(crate::i18n::tr(
+            &format!("{name} 模式未变为 {want_mode}（当前 {}）", o.current_mode),
+            &format!(
+                "{name} mode did not become {want_mode} (now {})",
+                o.current_mode
+            ),
         ))
     }
 }
@@ -225,10 +234,16 @@ pub fn verify_output_mode(outputs: &[DisplayOutput], name: &str, want_mode: &str
 /// Set mode on connected output (real control) with post-verify.
 pub fn set_display_mode(output: &str, mode: &str) -> Result<(), HostError> {
     if which("xrandr").is_none() {
-        return Err(HostError::new("xrandr 不可用，无法设置分辨率"));
+        return Err(HostError::new(crate::i18n::tr(
+            "xrandr 不可用，无法设置分辨率",
+            "xrandr unavailable — cannot set resolution",
+        )));
     }
     if output.is_empty() || mode.is_empty() {
-        return Err(HostError::new("输出或模式为空"));
+        return Err(HostError::new(crate::i18n::tr(
+            "输出或模式为空",
+            "Output or mode is empty",
+        )));
     }
     let _ = run_cmd("xrandr", &["--output", output, "--mode", mode])?;
     let out = run_cmd("xrandr", &["--query"])?;
@@ -244,9 +259,17 @@ pub fn cycle_next_mode(state: &DisplayState) -> Result<String, HostError> {
         .iter()
         .find(|o| o.connected && o.primary)
         .or_else(|| state.outputs.iter().find(|o| o.connected))
-        .ok_or_else(|| HostError::new("无已连接显示器"))?;
+        .ok_or_else(|| {
+            HostError::new(crate::i18n::tr(
+                "无已连接显示器",
+                "No displays connected",
+            ))
+        })?;
     if o.modes.is_empty() {
-        return Err(HostError::new(format!("{} 无可切换模式列表", o.name)));
+        return Err(HostError::new(crate::i18n::tr(
+            &format!("{} 无可切换模式列表", o.name),
+            &format!("{} has no switchable modes", o.name),
+        )));
     }
     let idx = o
         .modes

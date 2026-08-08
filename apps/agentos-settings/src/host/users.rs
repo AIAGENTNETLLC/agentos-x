@@ -113,9 +113,10 @@ pub fn probe_users() -> Result<UsersState, HostError> {
         }
         backend = "/etc/passwd".to_string();
     } else {
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "用户后端不可用（无 getent 且无法读 /etc/passwd）",
-        ));
+            "Users backend unavailable (no getent and cannot read /etc/passwd)",
+        )));
     }
 
     let human_users = filter_human_users(&all);
@@ -134,22 +135,29 @@ pub fn probe_users() -> Result<UsersState, HostError> {
 /// Attempt interactive `passwd` (honest fail without TTY/display).
 pub fn request_password_change() -> Result<String, HostError> {
     if which("passwd").is_none() {
-        return Err(HostError::new("passwd 不可用，无法修改密码"));
+        return Err(HostError::new(crate::i18n::tr(
+            "passwd 不可用，无法修改密码",
+            "passwd unavailable — cannot change password",
+        )));
     }
     if std::env::var_os("DISPLAY").is_none()
         && std::env::var_os("WAYLAND_DISPLAY").is_none()
         && !std::io::stdin().is_terminal()
     {
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "无交互终端/显示会话，无法运行 passwd（请在桌面终端执行 passwd）",
-        ));
+            "No interactive TTY/display session — run passwd in a desktop terminal",
+        )));
     }
     let (code, _o, e) = run_cmd_loose("passwd", &[])?;
     if code == 0 {
-        Ok("密码已更新".into())
+        Ok(crate::i18n::tr("密码已更新", "Password updated"))
     } else {
         Err(HostError::new(if e.trim().is_empty() {
-            format!("passwd 退出码 {code}（需交互终端）")
+            crate::i18n::tr(
+                &format!("passwd 退出码 {code}（需交互终端）"),
+                &format!("passwd exit code {code} (needs interactive TTY)"),
+            )
         } else {
             e
         }))
