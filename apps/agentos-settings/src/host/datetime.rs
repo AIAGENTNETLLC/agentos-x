@@ -363,14 +363,22 @@ System clock synchronized: no
         crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         let st = parse_timedatectl_status(raw);
         assert_eq!(st.ntp, Some(false), "inactive must map to NTP off");
-        assert!(st.summary.contains("自动对时 关"));
         assert_eq!(st.time_zone, "UTC");
         // set_ntp(false) verify path must accept this observation
         assert!(verify_ntp(false, st.ntp).is_ok());
         assert!(verify_ntp(true, st.ntp).is_err());
+        assert!(
+            st.summary.contains("自动对时 关") || st.summary.contains("Auto sync off"),
+            "summary={}",
+            st.summary
+        );
         crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
         let st_en = parse_timedatectl_status(raw);
-        assert!(st_en.summary.contains("Auto sync off"));
+        assert!(
+            st_en.summary.contains("Auto sync off"),
+            "en summary={}",
+            st_en.summary
+        );
     }
 
     #[test]

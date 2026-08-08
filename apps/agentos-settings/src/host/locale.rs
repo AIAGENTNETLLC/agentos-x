@@ -165,16 +165,20 @@ pub fn locale_display_name(locale: &str) -> String {
 /// Product label for X11 / VC keyboard layout id.
 pub fn layout_display_name(layout: &str) -> String {
     let first = layout.split(',').next().unwrap_or(layout).trim();
-    match first {
-        "cn" => "中文".into(),
-        "us" => "英语（美国）".into(),
-        "jp" => "日本語".into(),
-        "kr" => "한국어".into(),
-        "gb" => "英语（英国）".into(),
-        "de" => "Deutsch".into(),
-        "fr" => "Français".into(),
-        "" | "(unset)" => "未设置".into(),
-        _ => first.to_string(),
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
+    match (en, first) {
+        (false, "cn") => "中文".into(),
+        (true, "cn") => "Chinese".into(),
+        (false, "us") => "英语（美国）".into(),
+        (true, "us") => "English (US)".into(),
+        (_, "jp") => "日本語".into(),
+        (_, "kr") => "한국어".into(),
+        (false, "gb") => "英语（英国）".into(),
+        (true, "gb") => "English (UK)".into(),
+        (_, "de") => "Deutsch".into(),
+        (_, "fr") => "Français".into(),
+        (_, "" | "(unset)") => crate::i18n::tr("未设置", "Unset"),
+        (_, other) => other.to_string(),
     }
 }
 
@@ -914,6 +918,7 @@ mod tests {
         assert!(verify_system_locale("zh_CN.UTF-8", "").is_err());
         assert!(process_lang_matches_system("zh_CN.UTF-8", "zh_CN.UTF-8"));
         assert!(!process_lang_matches_system("zh_CN.UTF-8", "en_US.UTF-8"));
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         let note = locale_session_note("zh_CN.UTF-8", "en_US.UTF-8").expect("note");
         assert!(note.contains("注销"));
         assert!(note.contains("简体中文"));
@@ -921,6 +926,10 @@ mod tests {
         assert_eq!(locale_display_name("zh_CN.UTF-8"), "简体中文");
         assert_eq!(layout_display_name("cn"), "中文");
         assert_eq!(layout_display_name("(unset)"), "未设置");
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        let note_en = locale_session_note("zh_CN.UTF-8", "en_US.UTF-8").expect("note en");
+        assert!(note_en.contains("sign out") || note_en.contains("System language"));
+        assert_eq!(locale_display_name("zh_CN.UTF-8"), "Simplified Chinese");
         assert_eq!(language_env_for_locale("zh_CN.UTF-8"), "zh_CN:zh:en");
         assert_eq!(language_env_for_locale("en_US.UTF-8"), "en");
         let body = user_locale_env_body("en_US.UTF-8");
