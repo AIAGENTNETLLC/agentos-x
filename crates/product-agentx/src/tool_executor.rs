@@ -1627,6 +1627,57 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    // ── IME 控制面（agent 一等 · fcitx factory）────────────────────────────────
+
+    fn ime_status(&self) -> AgentXConversationToolResult {
+        match crate::ime_control::status() {
+            Ok(output) => AgentXConversationToolResult {
+                tool_name: "ime.status".to_string(),
+                status: "completed".to_string(),
+                output,
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("ime.status", &e.to_string()),
+        }
+    }
+
+    fn ime_set(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let engine = required_string_arg(
+            args,
+            &["engine_id", "engine", "id", "im", "input_method"],
+        );
+        let Some(engine) = engine else {
+            return failed_tool(
+                "ime.set",
+                "engine_id is required (e.g. pinyin | keyboard-us)",
+            );
+        };
+        match crate::ime_control::set_engine(&engine) {
+            Ok(output) => AgentXConversationToolResult {
+                tool_name: "ime.set".to_string(),
+                status: "completed".to_string(),
+                output,
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("ime.set", &e.to_string()),
+        }
+    }
+
+    fn ime_toggle(&self) -> AgentXConversationToolResult {
+        match crate::ime_control::toggle() {
+            Ok(output) => AgentXConversationToolResult {
+                tool_name: "ime.toggle".to_string(),
+                status: "completed".to_string(),
+                output,
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: None,
+            },
+            Err(e) => failed_tool("ime.toggle", &e.to_string()),
+        }
+    }
+
     // ── H-5：WireGuard 集群网络骨干 ────────────────────────────────────────────
 
     fn cluster_wg_genkey(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
@@ -5840,6 +5891,10 @@ impl SystemAgentXToolExecutor {
             "desktop.display.list",
             "desktop.display.set_scale",
             "desktop.session.capabilities",
+            // IME 控制面（fcitx factory · agent 可切换中/英）
+            "ime.status",
+            "ime.set",
+            "ime.toggle",
             // H-5 WireGuard 集群网络骨干
             "cluster.wireguard.genkey",
             "cluster.wireguard.render_config",
@@ -8239,6 +8294,10 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "desktop.display.set_scale" => self.desktop_display_set_scale(args),
             // E-6：多窗口 / 工作区能力探测
             "desktop.session.capabilities" => self.desktop_session_capabilities(),
+            // IME 控制面（fcitx factory）
+            "ime.status" => self.ime_status(),
+            "ime.set" => self.ime_set(args),
+            "ime.toggle" => self.ime_toggle(),
             // H-5 WireGuard 集群网络骨干
             "cluster.wireguard.genkey" => self.cluster_wg_genkey(args),
             "cluster.wireguard.render_config" => self.cluster_wg_render_config(args),
@@ -11190,6 +11249,9 @@ mod new_tool_tests {
             "shell.exec",
             "file.read",
             "desktop.open_browser",
+            "ime.status",
+            "ime.set",
+            "ime.toggle",
             "agpk.list",
             "agpk.list_commands",
             "agpk.invoke",
@@ -11208,6 +11270,54 @@ mod new_tool_tests {
                 "tool {tool} must be dispatch-registered, got: {err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn ime_set_requires_engine_id() {
+        let exec = executor();
+        let r = exec.execute_tool("ime.set", &json!({})).await;
+        assert_eq!(r.tool_name, "ime.set");
+        assert!(
+            r.error.as_deref().unwrap_or("").contains("engine_id"),
+            "expected engine_id required, got {:?}",
+            r.error
+        );
+    }
+
+    #[tokio::test]
+    async fn ime_status_dispatches() {
+        let exec = executor();
+        let r = exec.execute_tool("ime.status", &json!({})).await;
+        assert_eq!(r.tool_name, "ime.status");
+        // completed or failed (no session) — never allowlist reject
+        assert!(
+            !r.error.as_deref().unwrap_or("").contains("allowlist"),
+            "{:?}",
+            r.error
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_search_finds_ime() {
+        let exec = executor();
+        let r = exec
+            .execute_tool("tool.search", &json!({"query": "ime", "limit": 20}))
+            .await;
+        assert_eq!(r.status, "completed");
+        let matches = r
+            .output
+            .get("matches")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let names: Vec<String> = matches
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect();
+        assert!(
+            names.iter().any(|n| n.starts_with("ime.")),
+            "expected ime.* in tool.search, got {names:?}"
+        );
     }
 
 }

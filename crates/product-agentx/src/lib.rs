@@ -44,6 +44,8 @@ pub mod host_housekeep;
 /// 全局资源调度（CPU/内存/GPU · DEVPLAN 2026-08-07 · P0–P3）
 pub mod resource;
 pub mod desktop_env;
+/// Desktop IME control for agent (fcitx factory · ime.status/set/toggle)
+pub mod ime_control;
 pub mod cluster_network;
 pub mod user_management;
 pub mod user_services;

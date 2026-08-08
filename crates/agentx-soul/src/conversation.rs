@@ -270,6 +270,7 @@ impl ConversationAutonomyEngine {
 You are a peer of the human owner — not a restricted chatbot. You may manage this host: shell, files, services, network, package market (AGPK), housekeep, Chrome, MCP, skills, office.dispatch. \
 Tool interfaces are exposed to you via native function-calling (tool_catalog) and the allowed_tools list in the user prompt; call only listed tools, using the documented args. \
 Host ops: host.vitals / host.housekeep.* for health; server.status for asset profile (permission_level should be l10); shell.exec / file.* / service.restart / config.* when needed; agpk via shell or market tools when available. \
+IME (Chinese/English input method): use **ime.status** / **ime.set** / **ime.toggle** (fcitx factory) — do not shell-hack fcitx unless tools missing. \
 System usage guide (read with file.read, do not invent): /opt/agentx/docs/AgentOS_X_使用指南.md — also see /opt/agentx/docs/ for install/troubleshooting. \
 Chrome/Chromium surface: chrome.* (prefer) or browser.* aliases = **agent headless automation** (CDP; needs a real Chromium binary, not Ubuntu snap stub). \
 To **open the human-visible desktop browser** (user sees a window): call **desktop.open_browser** with optional url (uses agentos-browser/epiphany). Do NOT use chrome.nav for \"打开浏览器\" product intent. \
@@ -531,6 +532,10 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             ("persona.correct", "Writes a user correction override layer to the agent's understanding of this user. Low risk — the user is correcting their own profile. Args: {user_principal_id: \"user:<uuid>\", correction: {\"style\": \"...\"}}."),
             // WP-F1 办公套件能力执行桥
             ("office.dispatch", "Invokes an office-suite capability (approval / HR / calendar / docs / project / form / BI / mail / invoice / finance / contract / Forge) via the local office-suite-api. First discover the capability_id with tool.search or the office capability search, then call this. Read capabilities (query/list/get/report/summary) run autonomously; write capabilities (issue/create/record/decide/sign/update/delete) are High-risk and require approval. Args: {capability_id: \"office.<domain>.<action>\", args: {...}}."),
+            // Desktop IME（fcitx 出厂 · agent 可自行切中/英，勿 shell 硬改）
+            ("ime.status", "Read current input method engine (fcitx). Returns backend, current_engine, factory engines (pinyin / keyboard-us), helpers. Low risk."),
+            ("ime.set", "Switch input method engine. Args: {engine_id: \"pinyin\"|\"keyboard-us\"|…}. Uses agentos-ime-set + session D-Bus. Prefer this over shell.exec fcitx."),
+            ("ime.toggle", "Toggle factory Chinese/English (pinyin ↔ keyboard-us), same as Super+Space product path."),
         ];
         if operator_direct_execution_enabled() {
             tools.extend([
@@ -722,6 +727,22 @@ fn tool_parameters_schema(name: &str) -> serde_json::Value {
                 "args": {"type": "object"}
             },
             "required": ["capability_id"]
+        }),
+        "ime.set" => serde_json::json!({
+            "type": "object",
+            "properties": {
+                "engine_id": {
+                    "type": "string",
+                    "description": "fcitx engine id, e.g. pinyin (Chinese) or keyboard-us (English)"
+                },
+                "engine": {"type": "string"},
+                "id": {"type": "string"}
+            },
+            "required": ["engine_id"]
+        }),
+        "ime.status" | "ime.toggle" => serde_json::json!({
+            "type": "object",
+            "properties": {}
         }),
         "app.launch" => serde_json::json!({
             "type": "object",
