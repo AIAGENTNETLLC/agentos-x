@@ -197,9 +197,10 @@ pub fn probe_pointer() -> Result<PointerState, HostError> {
         }
     }
     if natural.is_none() && speed.is_none() && tap.is_none() {
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "无法读取鼠标/触控板参数（schema 可能未装）",
-        ));
+            "Cannot read mouse/touchpad parameters (schema may be missing)",
+        )));
     }
     Ok(PointerState {
         backend: format!("gsettings/{source}"),
@@ -213,7 +214,10 @@ pub fn probe_pointer() -> Result<PointerState, HostError> {
 
 pub fn set_keyboard_repeat_interval(ms: u32) -> Result<(), HostError> {
     if which("gsettings").is_none() {
-        return Err(HostError::new("gsettings 不可用"));
+        return Err(HostError::new(crate::i18n::tr(
+            "gsettings 不可用",
+            "gsettings unavailable",
+        )));
     }
     let schema = "org.gnome.desktop.peripherals.keyboard";
     let arg = ms.to_string();
@@ -231,7 +235,10 @@ pub fn set_keyboard_repeat_interval(ms: u32) -> Result<(), HostError> {
 
 pub fn set_keyboard_delay(ms: u32) -> Result<(), HostError> {
     if which("gsettings").is_none() {
-        return Err(HostError::new("gsettings 不可用"));
+        return Err(HostError::new(crate::i18n::tr(
+            "gsettings 不可用",
+            "gsettings unavailable",
+        )));
     }
     let schema = "org.gnome.desktop.peripherals.keyboard";
     let arg = ms.to_string();
@@ -260,7 +267,10 @@ fn pointer_schema_for_write() -> &'static str {
 
 pub fn set_natural_scroll(on: bool) -> Result<(), HostError> {
     if which("gsettings").is_none() {
-        return Err(HostError::new("gsettings 不可用"));
+        return Err(HostError::new(crate::i18n::tr(
+            "gsettings 不可用",
+            "gsettings unavailable",
+        )));
     }
     let schema = pointer_schema_for_write();
     let arg = if on { "true" } else { "false" };
@@ -278,7 +288,10 @@ pub fn set_natural_scroll(on: bool) -> Result<(), HostError> {
 
 pub fn set_pointer_speed(speed: f32) -> Result<(), HostError> {
     if which("gsettings").is_none() {
-        return Err(HostError::new("gsettings 不可用"));
+        return Err(HostError::new(crate::i18n::tr(
+            "gsettings 不可用",
+            "gsettings unavailable",
+        )));
     }
     let schema = pointer_schema_for_write();
     let clamped = speed.clamp(-1.0, 1.0);
@@ -297,7 +310,10 @@ pub fn set_pointer_speed(speed: f32) -> Result<(), HostError> {
 
 pub fn set_tap_to_click(on: bool) -> Result<(), HostError> {
     if which("gsettings").is_none() {
-        return Err(HostError::new("gsettings 不可用"));
+        return Err(HostError::new(crate::i18n::tr(
+            "gsettings 不可用",
+            "gsettings unavailable",
+        )));
     }
     let schema = "org.gnome.desktop.peripherals.touchpad";
     let arg = if on { "true" } else { "false" };
@@ -340,5 +356,16 @@ mod tests {
         assert!(pointer_summary(Some(true), Some(0.2), Some(false)).contains("自然滚动 开"));
         crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
         assert!(pointer_summary(Some(true), Some(0.2), Some(false)).contains("Natural scrolling on"));
+        // Residual HostError paths must be English under En (skeptic).
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        let missing = crate::i18n::tr("gsettings 不可用", "gsettings unavailable");
+        assert_eq!(missing, "gsettings unavailable");
+        assert!(!missing.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+        let probe_err = crate::i18n::tr(
+            "无法读取鼠标/触控板参数（schema 可能未装）",
+            "Cannot read mouse/touchpad parameters (schema may be missing)",
+        );
+        assert!(probe_err.contains("Cannot read mouse"));
+        assert!(!probe_err.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
     }
 }
