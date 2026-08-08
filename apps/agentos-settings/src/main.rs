@@ -841,9 +841,9 @@ impl eframe::App for SettingsApp {
                                 for h in hits.iter().take(8) {
                                     let page_title = t_page_title(lang, h.page.as_str());
                                     let control = if lang == UiLang::En {
-                                        h.title_en.as_str()
+                                        h.title_en
                                     } else {
-                                        h.title_zh.as_str()
+                                        h.title_zh
                                     };
                                     let label = if h.control_id.is_empty() {
                                         page_title.to_string()
