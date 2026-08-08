@@ -686,9 +686,15 @@ p2p-dev-wlan0:wifi-p2p:disconnected:
         assert_eq!(parse_nmcli_wifi_radio("enabled\n"), Some(true));
         assert_eq!(parse_nmcli_wifi_radio("disabled"), Some(false));
         let devs = parse_nmcli_device_status("wlan0:wifi:connected:Home\n");
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         let s = network_summary(&devs, Some(true));
         assert!(s.contains("Wi‑Fi 开"));
         assert!(s.contains("Home"));
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        let s_en = network_summary(&devs, Some(true));
+        assert!(s_en.contains("Wi‑Fi on"));
+        assert!(s_en.contains("Home"));
+        assert!(!s_en.contains("开"));
     }
 
     #[test]

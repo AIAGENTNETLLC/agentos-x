@@ -322,18 +322,19 @@ System clock synchronized: yes
               NTP service: active
           RTC in local TZ: no
 ";
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         let st = parse_timedatectl_status(raw);
         assert_eq!(st.time_zone, "Asia/Shanghai");
         assert_eq!(st.ntp, Some(true));
         assert!(st.local_time.contains("2026"));
-        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
-        assert!(timezone_display_name("Asia/Shanghai").contains("Shanghai"));
-        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
-        assert!(timezone_display_name("Asia/Shanghai").contains("上海")
-            || timezone_display_name("Asia/Shanghai").contains("中国"));
         assert!(st.summary.contains("中国") || st.summary.contains("上海"));
         assert!(st.summary.contains("自动对时 开"));
         assert_eq!(timezone_display_name("Asia/Shanghai"), "中国（上海）");
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        assert!(timezone_display_name("Asia/Shanghai").contains("Shanghai"));
+        let st_en = parse_timedatectl_status(raw);
+        assert!(st_en.summary.contains("Shanghai") || st_en.summary.contains("China"));
+        assert!(st_en.summary.contains("Auto sync on"));
     }
 
     #[test]
@@ -359,6 +360,7 @@ System clock synchronized: no
               NTP service: inactive
           RTC in local TZ: no
 ";
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         let st = parse_timedatectl_status(raw);
         assert_eq!(st.ntp, Some(false), "inactive must map to NTP off");
         assert!(st.summary.contains("自动对时 关"));
@@ -366,6 +368,9 @@ System clock synchronized: no
         // set_ntp(false) verify path must accept this observation
         assert!(verify_ntp(false, st.ntp).is_ok());
         assert!(verify_ntp(true, st.ntp).is_err());
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        let st_en = parse_timedatectl_status(raw);
+        assert!(st_en.summary.contains("Auto sync off"));
     }
 
     #[test]

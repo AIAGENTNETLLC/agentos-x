@@ -336,6 +336,9 @@ mod tests {
         assert!(verify_f32(0.5, Some(0.52), 0.05).is_ok());
         assert!(verify_f32(0.5, Some(0.9), 0.05).is_err());
         assert!(keyboard_summary(Some(30), Some(500)).contains("30"));
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         assert!(pointer_summary(Some(true), Some(0.2), Some(false)).contains("自然滚动 开"));
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        assert!(pointer_summary(Some(true), Some(0.2), Some(false)).contains("Natural scrolling on"));
     }
 }

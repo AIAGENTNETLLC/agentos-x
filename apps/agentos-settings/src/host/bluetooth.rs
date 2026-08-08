@@ -379,16 +379,22 @@ Controller AA:BB:CC:DD:EE:FF (public)
 
     #[test]
     fn probe_show_with_powered_ok() {
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         let show = "Controller AA:BB\nPowered: no\nDiscoverable: no\n";
         let st = interpret_bluetoothctl_probe(show, "", 0, "Device 11:22:33:44:55:66 Buds\n")
             .expect("ok");
         assert_eq!(st.powered, Some(false));
         assert_eq!(st.devices.len(), 1);
         assert!(st.summary.contains("蓝牙 关"));
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        let st_en = interpret_bluetoothctl_probe(show, "", 0, "Device 11:22:33:44:55:66 Buds\n")
+            .expect("ok");
+        assert!(st_en.summary.contains("Bluetooth off"));
     }
 
     #[test]
     fn set_power_verify_rejects_mismatch_and_unknown() {
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         // want on, still off after command → Err (would have been Ok before)
         let e = verify_bluetoothctl_power_result(
             true,
@@ -418,6 +424,20 @@ Controller AA:BB:CC:DD:EE:FF (public)
             e3.message.contains("无法确认") || e3.message.contains("Powered"),
             "msg={}",
             e3.message
+        );
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        let e_en = verify_bluetoothctl_power_result(
+            true,
+            0,
+            "",
+            "",
+            "Controller X\nPowered: no\n",
+        )
+        .unwrap_err();
+        assert!(
+            e_en.message.contains("did not become") || e_en.message.contains("on"),
+            "msg={}",
+            e_en.message
         );
 
         // success only when matches
