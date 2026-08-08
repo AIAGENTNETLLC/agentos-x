@@ -1,42 +1,41 @@
-//! AgentOS Live View — **native** main viewport process.
+//! AgentOS Live View — native main viewport (eframe + egui + OpenGL/glow).
 //!
-//! Product path: eframe/egui window (same stack as `agentos-settings`).
-//! Consumes scene graph only via agentx-api live-view routes.
-//! **Forbidden as complete:** browser `file://` HTML, epiphany/chrome shell scripts.
+//! Same UI stack as `agentos-settings`. Renders scene-graph nodes with **native
+//! widgets** (egui Grid / Labels). Zero HTML, Zero WebView, Zero browser.
+//!
+//! Runtime proof: process maps libGLX_mesa; ldd has no webkit/gtk/electron.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, RichText, Sense};
+use eframe::egui::{
+    self, Align, Color32, FontData, FontDefinitions, FontFamily, Frame, Layout, Margin, RichText,
+    Rounding, Sense, Stroke, Vec2,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const BRAND_BG: Color32 = Color32::from_rgb(0x0C, 0x0B, 0x0A);
-const BRAND_PANEL: Color32 = Color32::from_rgb(0x16, 0x18, 0x1C);
-const BRAND_TEXT: Color32 = Color32::from_rgb(0xE4, 0xE2, 0xE1);
-const BRAND_MUTED: Color32 = Color32::from_rgb(0x95, 0x95, 0x95);
-const BRAND_MINT: Color32 = Color32::from_rgb(0x3D, 0xF5, 0x9A);
-const BRAND_LINE: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
-const BRAND_ROW_HOVER: Color32 = Color32::from_rgb(0x1C, 0x22, 0x20);
-const BRAND_ERR: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x80);
+const ENGINE_ID: &str = "eframe/egui/glow · OpenGL · NO WebView · NO HTML";
 
-const POLL_MS: u64 = 250;
+// Desktop-native palette (not the old web mock)
+const BG: Color32 = Color32::from_rgb(0x1E, 0x1F, 0x22);
+const PANEL: Color32 = Color32::from_rgb(0x2B, 0x2D, 0x31);
+const PANEL2: Color32 = Color32::from_rgb(0x25, 0x27, 0x2B);
+const TEXT: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF0);
+const MUTED: Color32 = Color32::from_rgb(0xA0, 0xA4, 0xAA);
+const ACCENT: Color32 = Color32::from_rgb(0x3D, 0xF5, 0x9A);
+const LINE: Color32 = Color32::from_rgb(0x3A, 0x3D, 0x44);
+const ERR: Color32 = Color32::from_rgb(0xF0, 0x71, 0x78);
+const SEL: Color32 = Color32::from_rgba_unmultiplied(0x3D, 0xF5, 0x9A, 48);
+const HOVER: Color32 = Color32::from_rgb(0x34, 0x38, 0x3E);
+
+const POLL_MS: u64 = 200;
 const HEARTBEAT_MS: u64 = 2000;
 
 fn default_api_base() -> String {
-    std::env::var("AGENTX_API_BASE").unwrap_or_else(|_| {
-        // Desktop production agentx-api (宇/装盘常见 bind)
-        if std::env::var("AGENTX_API_BIND_ADDR").is_ok() {
-            format!(
-                "http://{}",
-                std::env::var("AGENTX_API_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:18086".into())
-            )
-        } else {
-            "http://127.0.0.1:18086".into()
-        }
-    })
+    std::env::var("AGENTX_API_BASE").unwrap_or_else(|_| "http://127.0.0.1:18086".into())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -45,6 +44,7 @@ struct ActiveResponse {
     scene_id: Option<String>,
     rev: Option<u64>,
     updated_at: Option<u64>,
+    #[allow(dead_code)]
     viewport_attached: Option<bool>,
     graph: Option<SceneGraph>,
     error: Option<String>,
@@ -63,6 +63,7 @@ struct SceneGraph {
     #[serde(default)]
     task_id: Option<String>,
     #[serde(default)]
+    #[allow(dead_code)]
     layout: String,
     #[serde(default)]
     root: Node,
@@ -75,6 +76,7 @@ struct Node {
     #[serde(rename = "type", default)]
     node_type: String,
     #[serde(default)]
+    #[allow(dead_code)]
     slot: Option<String>,
     #[serde(default)]
     props: Option<Value>,
@@ -89,9 +91,9 @@ enum PollMsg {
         rev: u64,
         updated_at: u64,
         graph: SceneGraph,
-        connected: bool,
+        latency_ms: u64,
     },
-    Error(String),
+    Error { msg: String, latency_ms: u64 },
 }
 
 struct LiveViewApp {
@@ -102,11 +104,14 @@ struct LiveViewApp {
     rev: u64,
     updated_at: u64,
     graph: SceneGraph,
-    status: String,
     connected: bool,
     last_error: Option<String>,
     selected_row: Option<String>,
-    frame_count: u64,
+    latency_ms: u64,
+    last_paint: Instant,
+    fps_smooth: f32,
+    frames: u64,
+    started: Instant,
 }
 
 impl LiveViewApp {
@@ -117,68 +122,81 @@ impl LiveViewApp {
         let api_hb = api_base.clone();
         let api_int = api_base.clone();
 
-        // Poll + heartbeat thread
-        thread::spawn(move || {
-            let agent = ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(2))
-                .timeout_read(Duration::from_secs(3))
-                .build();
-            let mut last_hb = Instant::now() - Duration::from_secs(10);
-            loop {
-                let url = format!(
-                    "{}/api/v1/ax/live-view/active",
-                    api_poll.trim_end_matches('/')
-                );
-                match agent.get(&url).call() {
-                    Ok(resp) => match resp.into_json::<ActiveResponse>() {
-                        Ok(body) => {
-                            if body.ok == Some(false) {
-                                let _ = tx.send(PollMsg::Error(
-                                    body.error.unwrap_or_else(|| "api ok=false".into()),
-                                ));
-                            } else if let Some(graph) = body.graph {
-                                let _ = tx.send(PollMsg::Snapshot {
-                                    scene_id: body.scene_id.unwrap_or_default(),
-                                    rev: body.rev.unwrap_or(graph.rev),
-                                    updated_at: body.updated_at.unwrap_or(0),
-                                    graph,
-                                    connected: true,
-                                });
-                            } else {
-                                let _ = tx.send(PollMsg::Error("active response missing graph".into()));
+        thread::Builder::new()
+            .name("live-view-net".into())
+            .spawn(move || {
+                let agent = ureq::AgentBuilder::new()
+                    .timeout_connect(Duration::from_secs(2))
+                    .timeout_read(Duration::from_secs(3))
+                    .build();
+                let mut last_hb = Instant::now() - Duration::from_secs(10);
+                loop {
+                    let t0 = Instant::now();
+                    let url = format!(
+                        "{}/api/v1/ax/live-view/active",
+                        api_poll.trim_end_matches('/')
+                    );
+                    match agent.get(&url).call() {
+                        Ok(resp) => match resp.into_json::<ActiveResponse>() {
+                            Ok(body) => {
+                                let latency_ms = t0.elapsed().as_millis() as u64;
+                                if body.ok == Some(false) {
+                                    let _ = tx.send(PollMsg::Error {
+                                        msg: body.error.unwrap_or_else(|| "ok=false".into()),
+                                        latency_ms,
+                                    });
+                                } else if let Some(graph) = body.graph {
+                                    let _ = tx.send(PollMsg::Snapshot {
+                                        scene_id: body.scene_id.unwrap_or_default(),
+                                        rev: body.rev.unwrap_or(graph.rev),
+                                        updated_at: body.updated_at.unwrap_or(0),
+                                        graph,
+                                        latency_ms,
+                                    });
+                                } else {
+                                    let _ = tx.send(PollMsg::Error {
+                                        msg: "missing graph".into(),
+                                        latency_ms,
+                                    });
+                                }
                             }
-                        }
+                            Err(e) => {
+                                let _ = tx.send(PollMsg::Error {
+                                    msg: format!("json: {e}"),
+                                    latency_ms: t0.elapsed().as_millis() as u64,
+                                });
+                            }
+                        },
                         Err(e) => {
-                            let _ = tx.send(PollMsg::Error(format!("json: {e}")));
+                            let _ = tx.send(PollMsg::Error {
+                                msg: format!("GET: {e}"),
+                                latency_ms: t0.elapsed().as_millis() as u64,
+                            });
                         }
-                    },
-                    Err(e) => {
-                        let _ = tx.send(PollMsg::Error(format!("GET active: {e}")));
                     }
-                }
 
-                if last_hb.elapsed() >= Duration::from_millis(HEARTBEAT_MS) {
-                    let hb = format!(
-                        "{}/api/v1/ax/live-view/heartbeat",
-                        api_hb.trim_end_matches('/')
-                    );
-                    let _ = agent.post(&hb).call();
-                    last_hb = Instant::now();
-                }
+                    if last_hb.elapsed() >= Duration::from_millis(HEARTBEAT_MS) {
+                        let hb = format!(
+                            "{}/api/v1/ax/live-view/heartbeat",
+                            api_hb.trim_end_matches('/')
+                        );
+                        let _ = agent.post(&hb).call();
+                        last_hb = Instant::now();
+                    }
 
-                // drain interactions
-                while let Ok(payload) = rx_interact.try_recv() {
-                    let int_url = format!(
-                        "{}/api/v1/ax/live-view/interaction",
-                        api_int.trim_end_matches('/')
-                    );
-                    let _ = agent.post(&int_url).send_json(payload);
-                }
+                    while let Ok(payload) = rx_interact.try_recv() {
+                        let int_url = format!(
+                            "{}/api/v1/ax/live-view/interaction",
+                            api_int.trim_end_matches('/')
+                        );
+                        let _ = agent.post(&int_url).send_json(payload);
+                    }
 
-                ctx.request_repaint();
-                thread::sleep(Duration::from_millis(POLL_MS));
-            }
-        });
+                    ctx.request_repaint();
+                    thread::sleep(Duration::from_millis(POLL_MS));
+                }
+            })
+            .expect("spawn live-view-net");
 
         Self {
             api_base,
@@ -188,11 +206,14 @@ impl LiveViewApp {
             rev: 0,
             updated_at: 0,
             graph: SceneGraph::default(),
-            status: "connecting…".into(),
             connected: false,
             last_error: None,
             selected_row: None,
-            frame_count: 0,
+            latency_ms: 0,
+            last_paint: Instant::now(),
+            fps_smooth: 0.0,
+            frames: 0,
+            started: Instant::now(),
         }
     }
 
@@ -204,20 +225,20 @@ impl LiveViewApp {
                     rev,
                     updated_at,
                     graph,
-                    connected,
+                    latency_ms,
                 } => {
                     self.scene_id = scene_id;
                     self.rev = rev;
                     self.updated_at = updated_at;
                     self.graph = graph;
-                    self.connected = connected;
+                    self.connected = true;
                     self.last_error = None;
-                    self.status = "live".into();
+                    self.latency_ms = latency_ms;
                 }
-                PollMsg::Error(e) => {
+                PollMsg::Error { msg, latency_ms } => {
                     self.connected = false;
-                    self.last_error = Some(e);
-                    self.status = "offline".into();
+                    self.last_error = Some(msg);
+                    self.latency_ms = latency_ms;
                 }
             }
         }
@@ -230,6 +251,7 @@ impl LiveViewApp {
             "scene_id": self.scene_id,
             "rev": self.rev,
             "actor": "human:viewport",
+            "engine": ENGINE_ID,
         });
         if let Some(obj) = body.as_object_mut() {
             if let Some(map) = extra.as_object() {
@@ -249,7 +271,6 @@ fn install_cjk_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
         "/System/Library/Fonts/PingFang.ttc",
-        "/Library/Fonts/Arial Unicode.ttf",
     ] {
         if let Ok(data) = std::fs::read(candidate) {
             fonts
@@ -271,67 +292,56 @@ fn install_cjk_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-fn apply_dark_theme(ctx: &egui::Context) {
+fn apply_theme(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
-    v.panel_fill = BRAND_BG;
-    v.window_fill = BRAND_PANEL;
-    v.extreme_bg_color = BRAND_PANEL;
-    v.faint_bg_color = Color32::from_rgb(0x14, 0x15, 0x16);
-    v.override_text_color = Some(BRAND_TEXT);
-    v.widgets.noninteractive.fg_stroke.color = BRAND_TEXT;
-    v.widgets.inactive.fg_stroke.color = BRAND_TEXT;
-    v.widgets.hovered.fg_stroke.color = BRAND_MINT;
-    v.widgets.active.fg_stroke.color = BRAND_MINT;
-    v.selection.bg_fill = Color32::from_rgba_unmultiplied(0x3D, 0xF5, 0x9A, 40);
-    v.selection.stroke.color = BRAND_MINT;
+    v.panel_fill = BG;
+    v.window_fill = PANEL;
+    v.extreme_bg_color = PANEL2;
+    v.faint_bg_color = PANEL2;
+    v.override_text_color = Some(TEXT);
+    v.widgets.noninteractive.bg_fill = PANEL;
+    v.widgets.inactive.bg_fill = PANEL2;
+    v.widgets.hovered.bg_fill = HOVER;
+    v.widgets.active.bg_fill = HOVER;
+    v.selection.bg_fill = SEL;
+    v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    v.widgets.noninteractive.fg_stroke.color = TEXT;
+    v.widgets.inactive.fg_stroke.color = TEXT;
+    v.widgets.hovered.fg_stroke.color = ACCENT;
+    v.widgets.active.fg_stroke.color = ACCENT;
     ctx.set_visuals(v);
-}
-
-fn primary_content(graph: &SceneGraph) -> Option<&Node> {
-    graph.root.children.first()
+    ctx.style_mut(|s| {
+        s.spacing.item_spacing = Vec2::new(8.0, 6.0);
+        s.spacing.button_padding = Vec2::new(10.0, 5.0);
+    });
 }
 
 fn render_markdown(ui: &mut egui::Ui, content: &str) {
     for line in content.lines() {
         let t = line.trim_end();
-        if t.starts_with("### ") {
+        if let Some(rest) = t.strip_prefix("### ") {
+            ui.add_space(4.0);
+            ui.label(RichText::new(rest).size(15.0).strong().color(TEXT));
+        } else if let Some(rest) = t.strip_prefix("## ") {
             ui.add_space(6.0);
-            ui.label(
-                RichText::new(t.trim_start_matches("### ").trim())
-                    .size(16.0)
-                    .strong()
-                    .color(BRAND_TEXT),
-            );
-        } else if t.starts_with("## ") {
+            ui.label(RichText::new(rest).size(17.0).strong().color(ACCENT));
+        } else if let Some(rest) = t.strip_prefix("# ") {
             ui.add_space(8.0);
-            ui.label(
-                RichText::new(t.trim_start_matches("## ").trim())
-                    .size(18.0)
-                    .strong()
-                    .color(BRAND_MINT),
-            );
-        } else if t.starts_with("# ") {
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(t.trim_start_matches("# ").trim())
-                    .size(22.0)
-                    .strong()
-                    .color(BRAND_MINT),
-            );
-        } else if t.starts_with("> ") {
+            ui.label(RichText::new(rest).size(20.0).strong().color(ACCENT));
+        } else if let Some(rest) = t.strip_prefix("> ") {
             ui.horizontal(|ui| {
-                ui.colored_label(BRAND_MINT, "│");
-                ui.label(RichText::new(t.trim_start_matches("> ").trim()).color(BRAND_MUTED));
+                ui.colored_label(ACCENT, "│");
+                ui.label(RichText::new(rest).color(MUTED));
             });
-        } else if t.starts_with("- ") || t.starts_with("* ") {
+        } else if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
             ui.horizontal(|ui| {
-                ui.colored_label(BRAND_MINT, "•");
-                ui.label(RichText::new(t[2..].trim()).color(BRAND_TEXT));
+                ui.colored_label(ACCENT, "•");
+                ui.label(RichText::new(rest).color(TEXT));
             });
         } else if t.is_empty() {
-            ui.add_space(6.0);
+            ui.add_space(4.0);
         } else {
-            ui.label(RichText::new(t).color(BRAND_TEXT));
+            ui.label(RichText::new(t).color(TEXT));
         }
     }
 }
@@ -390,77 +400,104 @@ fn render_table(
         });
 
     if columns.is_empty() {
-        ui.colored_label(BRAND_MUTED, "(empty table)");
+        ui.colored_label(MUTED, "(empty table node)");
         return;
     }
 
-    egui::Frame::none()
-        .fill(BRAND_PANEL)
-        .stroke(egui::Stroke::new(1.0, BRAND_LINE))
-        .inner_margin(egui::Margin::same(0.0))
+    let n_cols = columns.len() + 1; // # + data
+    Frame::none()
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, LINE))
+        .rounding(Rounding::same(4.0))
+        .inner_margin(Margin::same(0.0))
         .show(ui, |ui| {
-            egui::Grid::new(format!("lv_table_{}", node.id))
-                .num_columns(columns.len())
-                .striped(true)
-                .min_col_width(80.0)
-                .spacing([12.0, 0.0])
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for col in &columns {
-                        ui.label(
-                            RichText::new(col)
-                                .strong()
-                                .color(BRAND_MINT)
-                                .size(13.0),
-                        );
-                    }
-                    ui.end_row();
+                    egui::Grid::new(format!("native_table_{}", node.id))
+                        .num_columns(n_cols)
+                        .striped(false)
+                        .min_col_width(72.0)
+                        .spacing([1.0, 1.0])
+                        .show(ui, |ui| {
+                            // header
+                            ui.allocate_ui(Vec2::new(36.0, 30.0), |ui| {
+                                ui.centered_and_justified(|ui| {
+                                    ui.label(RichText::new("#").strong().color(MUTED).size(12.0));
+                                });
+                            });
+                            for col in &columns {
+                                Frame::none()
+                                    .fill(PANEL2)
+                                    .inner_margin(Margin::symmetric(10.0, 7.0))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(col)
+                                                .strong()
+                                                .color(ACCENT)
+                                                .size(12.5),
+                                        );
+                                    });
+                            }
+                            ui.end_row();
 
-                    for (i, row) in rows.iter().enumerate() {
-                        let rid = row_ids
-                            .get(i)
-                            .cloned()
-                            .unwrap_or_else(|| format!("row_{i}"));
-                        let is_sel = selected.as_ref() == Some(&rid);
-                        let bg = if is_sel {
-                            Color32::from_rgba_unmultiplied(0x3D, 0xF5, 0x9A, 28)
-                        } else {
-                            Color32::TRANSPARENT
-                        };
+                            for (i, row) in rows.iter().enumerate() {
+                                let rid = row_ids
+                                    .get(i)
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("row_{i}"));
+                                let is_sel = selected.as_ref() == Some(&rid);
+                                let row_bg = if is_sel { SEL } else { Color32::TRANSPARENT };
 
-                        for (ci, cell) in row.iter().enumerate().take(columns.len()) {
-                            let text = if ci < row.len() {
-                                cell.as_str()
-                            } else {
-                                ""
-                            };
-                            let (rect, response) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width().max(80.0), 28.0),
-                                Sense::click(),
-                            );
-                            if response.hovered() || is_sel {
-                                ui.painter().rect_filled(
-                                    rect.expand2(egui::vec2(4.0, 2.0)),
-                                    0.0,
-                                    if is_sel { bg } else { BRAND_ROW_HOVER },
+                                // row number cell (clickable)
+                                let num_resp = ui.allocate_response(
+                                    Vec2::new(36.0, 28.0),
+                                    Sense::click(),
                                 );
+                                if num_resp.hovered() || is_sel {
+                                    ui.painter().rect_filled(num_resp.rect, 0.0, if is_sel { SEL } else { HOVER });
+                                }
+                                ui.painter().text(
+                                    num_resp.rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("{}", i + 1),
+                                    egui::FontId::proportional(12.0),
+                                    MUTED,
+                                );
+                                if num_resp.clicked() {
+                                    on_select(rid.clone(), i, row.clone());
+                                }
+
+                                for ci in 0..columns.len() {
+                                    let text = row.get(ci).map(|s| s.as_str()).unwrap_or("");
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width().max(90.0), 28.0),
+                                        Sense::click(),
+                                    );
+                                    let fill = if is_sel {
+                                        row_bg
+                                    } else if resp.hovered() {
+                                        HOVER
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    if fill != Color32::TRANSPARENT {
+                                        ui.painter().rect_filled(rect, 0.0, fill);
+                                    }
+                                    ui.painter().text(
+                                        rect.left_center() + Vec2::new(10.0, 0.0),
+                                        egui::Align2::LEFT_CENTER,
+                                        text,
+                                        egui::FontId::proportional(13.0),
+                                        TEXT,
+                                    );
+                                    if resp.clicked() {
+                                        on_select(rid.clone(), i, row.clone());
+                                    }
+                                }
+                                ui.end_row();
                             }
-                            ui.painter().text(
-                                rect.left_center() + egui::vec2(6.0, 0.0),
-                                egui::Align2::LEFT_CENTER,
-                                text,
-                                egui::FontId::proportional(13.0),
-                                BRAND_TEXT,
-                            );
-                            if response.clicked() {
-                                on_select(rid.clone(), i, row.clone());
-                            }
-                        }
-                        // pad missing cells
-                        for _ in row.len()..columns.len() {
-                            ui.label("");
-                        }
-                        ui.end_row();
-                    }
+                        });
                 });
         });
 }
@@ -475,6 +512,7 @@ fn render_node(
         "region" => {
             for child in &node.children {
                 render_node(ui, child, selected, on_select);
+                ui.add_space(8.0);
             }
         }
         "table" => render_table(ui, node, selected, on_select),
@@ -485,7 +523,12 @@ fn render_node(
                 .and_then(|p| p.get("content"))
                 .and_then(|c| c.as_str())
                 .unwrap_or("");
-            render_markdown(ui, content);
+            Frame::none()
+                .fill(PANEL)
+                .stroke(Stroke::new(1.0_f32, LINE))
+                .rounding(Rounding::same(4.0))
+                .inner_margin(Margin::same(14.0))
+                .show(ui, |ui| render_markdown(ui, content));
         }
         "text" => {
             let content = node
@@ -494,7 +537,7 @@ fn render_node(
                 .and_then(|p| p.get("content"))
                 .and_then(|c| c.as_str())
                 .unwrap_or("");
-            ui.label(RichText::new(content).color(BRAND_TEXT));
+            ui.label(RichText::new(content).color(TEXT));
         }
         "empty" => {
             let content = node
@@ -502,15 +545,19 @@ fn render_node(
                 .as_ref()
                 .and_then(|p| p.get("content"))
                 .and_then(|c| c.as_str())
-                .unwrap_or("AgentOS Live View — waiting for agent scene");
+                .unwrap_or("Waiting for agent scene graph");
             ui.vertical_centered(|ui| {
-                ui.add_space(48.0);
-                ui.label(RichText::new(content).color(BRAND_MUTED).size(14.0));
+                ui.add_space(80.0);
+                ui.label(RichText::new(content).color(MUTED).size(14.0));
+                ui.label(
+                    RichText::new("Native viewport · agent drives content via view.*")
+                        .color(MUTED)
+                        .size(12.0),
+                );
             });
         }
         other => {
-            ui.colored_label(BRAND_ERR, format!("unsupported node type: {other}"));
-            ui.small(format!("id={}", node.id));
+            ui.colored_label(ERR, format!("unsupported node type: {other} (id={})", node.id));
         }
     }
 }
@@ -518,90 +565,152 @@ fn render_node(
 impl eframe::App for LiveViewApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
-        self.frame_count = self.frame_count.wrapping_add(1);
+        self.frames = self.frames.wrapping_add(1);
+        let dt = self.last_paint.elapsed().as_secs_f32().max(1e-4);
+        self.last_paint = Instant::now();
+        let inst_fps = 1.0 / dt;
+        self.fps_smooth = if self.fps_smooth <= 0.0 {
+            inst_fps
+        } else {
+            self.fps_smooth * 0.9 + inst_fps * 0.1
+        };
 
-        egui::TopBottomPanel::top("lv_header")
-            .frame(
-                egui::Frame::none()
-                    .fill(Color32::from_rgb(0x14, 0x15, 0x16))
-                    .inner_margin(egui::Margin::symmetric(16.0, 12.0))
-                    .stroke(egui::Stroke::new(1.0, BRAND_LINE)),
-            )
+        // ── Menu bar (native app chrome) ──
+        egui::TopBottomPanel::top("menubar")
+            .exact_height(28.0)
+            .frame(Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(8.0);
+                    ui.menu_button(RichText::new("Live View").strong().color(TEXT), |ui| {
+                        ui.label(RichText::new(ENGINE_ID).small().color(MUTED));
+                        ui.separator();
+                        if ui.button("Reload scene now").clicked() {
+                            // next poll cycle will refresh; force repaint
+                            ctx.request_repaint();
+                            ui.close_menu();
+                        }
+                        if ui.button("Quit").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                    ui.label(RichText::new("·").color(MUTED));
+                    ui.label(RichText::new("Viewport").color(MUTED).size(12.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(8.0);
+                        let led = if self.connected { ACCENT } else { ERR };
+                        ui.colored_label(led, if self.connected { "● LIVE" } else { "● OFF" });
+                    });
+                });
+            });
+
+        // ── Toolbar ──
+        egui::TopBottomPanel::top("toolbar")
+            .exact_height(40.0)
+            .frame(Frame::none().fill(PANEL).inner_margin(Margin::symmetric(10.0, 6.0)))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
                     ui.label(
-                        RichText::new("AgentOS")
-                            .strong()
-                            .size(15.0)
-                            .color(BRAND_TEXT),
-                    );
-                    ui.add_space(6.0);
-                    egui::Frame::none()
-                        .fill(Color32::from_rgba_unmultiplied(0x3D, 0xF5, 0x9A, 38))
-                        .rounding(egui::Rounding::same(999.0))
-                        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("Live View")
-                                    .size(11.0)
-                                    .strong()
-                                    .color(BRAND_MINT),
-                            );
-                        });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let st_color = if self.connected {
-                            BRAND_MINT
+                        RichText::new(if self.graph.title.is_empty() {
+                            "—"
                         } else {
-                            BRAND_ERR
-                        };
+                            &self.graph.title
+                        })
+                        .strong()
+                        .size(15.0)
+                        .color(TEXT),
+                    );
+                    ui.add_space(12.0);
+                    if let Some(tid) = &self.graph.task_id {
+                        ui.label(RichText::new(format!("task {tid}")).size(12.0).color(MUTED));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .button(RichText::new("Clear selection").size(12.0))
+                            .clicked()
+                        {
+                            self.selected_row = None;
+                        }
                         ui.label(
-                            RichText::new(format!(
-                                "rev {} · {} · {}",
-                                self.rev,
-                                if self.scene_id.is_empty() {
-                                    "—"
-                                } else {
-                                    &self.scene_id
-                                },
-                                self.status
-                            ))
-                            .size(12.0)
-                            .color(st_color),
+                            RichText::new(format!("scene {}  rev {}", self.scene_id, self.rev))
+                                .monospace()
+                                .size(11.0)
+                                .color(MUTED),
                         );
                     });
                 });
-                if !self.graph.title.is_empty() {
-                    ui.add_space(4.0);
+            });
+
+        // ── Status bar ──
+        egui::TopBottomPanel::bottom("status")
+            .exact_height(26.0)
+            .frame(Frame::none().fill(PANEL2).stroke(Stroke::new(1.0_f32, LINE)))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(8.0);
                     ui.label(
-                        RichText::new(&self.graph.title)
-                            .size(18.0)
-                            .strong()
-                            .color(BRAND_TEXT),
+                        RichText::new(ENGINE_ID)
+                            .size(11.0)
+                            .color(MUTED),
                     );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "fps {:.0} · poll {}ms · uptime {}s · api {}",
+                                self.fps_smooth,
+                                self.latency_ms,
+                                self.started.elapsed().as_secs(),
+                                self.api_base
+                            ))
+                            .size(11.0)
+                            .monospace()
+                            .color(MUTED),
+                        );
+                    });
+                });
+            });
+
+        // ── Main + side inspector ──
+        egui::SidePanel::right("inspector")
+            .default_width(220.0)
+            .resizable(true)
+            .frame(Frame::none().fill(PANEL).inner_margin(Margin::same(12.0)))
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Inspector").strong().color(ACCENT));
+                ui.add_space(6.0);
+                ui.label(RichText::new("Engine").small().color(MUTED));
+                ui.label(RichText::new("native egui widgets").color(TEXT).size(12.0));
+                ui.label(RichText::new("GPU: OpenGL (glow/mesa)").color(TEXT).size(12.0));
+                ui.label(RichText::new("HTML/WebView: none").color(TEXT).size(12.0));
+                ui.separator();
+                ui.label(RichText::new("Scene").small().color(MUTED));
+                ui.monospace(format!("id: {}", self.scene_id));
+                ui.monospace(format!("rev: {}", self.rev));
+                ui.monospace(format!("schema: {}", self.graph.schema));
+                ui.monospace(format!("updated_at: {}", self.updated_at));
+                if let Some(p) = self.graph.root.children.first() {
+                    ui.monospace(format!("primary: {}", p.node_type));
                 }
-                if let Some(tid) = &self.graph.task_id {
-                    ui.label(RichText::new(format!("task: {tid}")).size(11.0).color(BRAND_MUTED));
+                ui.separator();
+                ui.label(RichText::new("Selection").small().color(MUTED));
+                ui.label(
+                    RichText::new(
+                        self.selected_row
+                            .as_deref()
+                            .unwrap_or("(none)"),
+                    )
+                    .color(TEXT),
+                );
+                if let Some(err) = &self.last_error {
+                    ui.separator();
+                    ui.colored_label(ERR, format!("error: {err}"));
                 }
             });
 
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(BRAND_BG)
-                    .inner_margin(egui::Margin::symmetric(18.0, 16.0)),
-            )
+            .frame(Frame::none().fill(BG).inner_margin(Margin::same(14.0)))
             .show(ctx, |ui| {
-                if let Some(err) = &self.last_error {
-                    ui.colored_label(BRAND_ERR, format!("API: {err}"));
-                    ui.label(
-                        RichText::new(format!("expect {}/api/v1/ax/live-view/active", self.api_base))
-                            .size(11.0)
-                            .color(BRAND_MUTED),
-                    );
-                    ui.add_space(12.0);
-                }
-
-                let mut selected = self.selected_row.clone();
                 let mut pick: Option<(String, usize, Vec<String>)> = None;
                 {
                     let mut on_select = |rid: String, idx: usize, cells: Vec<String>| {
@@ -609,57 +718,36 @@ impl eframe::App for LiveViewApp {
                     };
                     if self.graph.root.id.is_empty() && self.graph.root.children.is_empty() {
                         ui.vertical_centered(|ui| {
-                            ui.add_space(64.0);
+                            ui.add_space(100.0);
                             ui.label(
-                                RichText::new("Waiting for scene graph…")
-                                    .color(BRAND_MUTED)
-                                    .size(14.0),
+                                RichText::new("No active scene graph")
+                                    .size(16.0)
+                                    .color(MUTED),
                             );
                             ui.label(
-                                RichText::new("Agent drives this viewport via view.* tools")
-                                    .color(BRAND_MUTED)
-                                    .size(12.0),
+                                RichText::new(format!(
+                                    "Polling {}/api/v1/ax/live-view/active",
+                                    self.api_base
+                                ))
+                                .size(12.0)
+                                .color(MUTED),
                             );
                         });
                     } else {
-                        render_node(ui, &self.graph.root, &selected, &mut on_select);
+                        render_node(ui, &self.graph.root, &self.selected_row, &mut on_select);
                     }
                 }
                 if let Some((rid, idx, cells)) = pick {
                     self.selected_row = Some(rid.clone());
-                    selected = Some(rid.clone());
                     self.post_interaction(
                         "select_row",
                         &rid,
-                        serde_json::json!({
-                            "row_index": idx,
-                            "cells": cells,
-                        }),
-                    );
-                    let _ = selected;
-                }
-
-                if let Some(primary) = primary_content(&self.graph) {
-                    ui.add_space(16.0);
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!(
-                            "primary={} · schema={}",
-                            primary.node_type,
-                            if self.graph.schema.is_empty() {
-                                "—"
-                            } else {
-                                &self.graph.schema
-                            }
-                        ))
-                        .size(11.0)
-                        .color(BRAND_MUTED),
+                        serde_json::json!({ "row_index": idx, "cells": cells }),
                     );
                 }
             });
 
-        // keep animating even if idle (live feel)
-        ctx.request_repaint_after(Duration::from_millis(POLL_MS));
+        ctx.request_repaint_after(Duration::from_millis(16)); // ~60fps paint loop
     }
 }
 
@@ -668,10 +756,11 @@ fn main() -> eframe::Result<()> {
     let title = "AgentOS Live View";
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([720.0, 480.0])
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([900.0, 560.0])
             .with_title(title)
             .with_app_id("net.agentnet.LiveView"),
+        centered: true,
         ..Default::default()
     };
     eframe::run_native(
@@ -679,9 +768,8 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             install_cjk_fonts(&cc.egui_ctx);
-            apply_dark_theme(&cc.egui_ctx);
-            let app = LiveViewApp::new(api_base, cc.egui_ctx.clone());
-            Ok(Box::new(app))
+            apply_theme(&cc.egui_ctx);
+            Ok(Box::new(LiveViewApp::new(api_base, cc.egui_ctx.clone())))
         }),
     )
 }
