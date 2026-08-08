@@ -28,7 +28,10 @@ const MUTED: Color32 = Color32::from_rgb(0xA0, 0xA4, 0xAA);
 const ACCENT: Color32 = Color32::from_rgb(0x3D, 0xF5, 0x9A);
 const LINE: Color32 = Color32::from_rgb(0x3A, 0x3D, 0x44);
 const ERR: Color32 = Color32::from_rgb(0xF0, 0x71, 0x78);
-const SEL: Color32 = Color32::from_rgba_unmultiplied(0x3D, 0xF5, 0x9A, 48);
+// egui Color32::from_rgba_unmultiplied is not const on 0.29 — runtime via fn
+fn sel_color() -> Color32 {
+    Color32::from_rgba_unmultiplied(0x3D, 0xF5, 0x9A, 48)
+}
 const HOVER: Color32 = Color32::from_rgb(0x34, 0x38, 0x3E);
 
 const POLL_MS: u64 = 200;
@@ -303,7 +306,7 @@ fn apply_theme(ctx: &egui::Context) {
     v.widgets.inactive.bg_fill = PANEL2;
     v.widgets.hovered.bg_fill = HOVER;
     v.widgets.active.bg_fill = HOVER;
-    v.selection.bg_fill = SEL;
+    v.selection.bg_fill = sel_color();
     v.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     v.widgets.noninteractive.fg_stroke.color = TEXT;
     v.widgets.inactive.fg_stroke.color = TEXT;
@@ -447,7 +450,7 @@ fn render_table(
                                     .cloned()
                                     .unwrap_or_else(|| format!("row_{i}"));
                                 let is_sel = selected.as_ref() == Some(&rid);
-                                let row_bg = if is_sel { SEL } else { Color32::TRANSPARENT };
+                                let row_bg = if is_sel { sel_color() } else { Color32::TRANSPARENT };
 
                                 // row number cell (clickable)
                                 let num_resp = ui.allocate_response(
@@ -455,7 +458,7 @@ fn render_table(
                                     Sense::click(),
                                 );
                                 if num_resp.hovered() || is_sel {
-                                    ui.painter().rect_filled(num_resp.rect, 0.0, if is_sel { SEL } else { HOVER });
+                                    ui.painter().rect_filled(num_resp.rect, 0.0, if is_sel { sel_color() } else { HOVER });
                                 }
                                 ui.painter().text(
                                     num_resp.rect.center(),
