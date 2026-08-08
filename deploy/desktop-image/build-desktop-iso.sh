@@ -320,6 +320,15 @@ if [ -x "$OFFICE_ENTRY_DIR/agentos-office-status" ] && [ -f "$OFFICE_ENTRY_DIR/n
     sudo install -D -m 644 "$OFFICE_ENTRY_DIR/agentos-office-vault-prepare.service" \
       "$WORK_DIR/rootfs/etc/systemd/system/agentos-office-vault-prepare.service"
   fi
+  # Office local trust: generator only (no token in ISO); root oneshot at first boot
+  if [ -f "$OFFICE_ENTRY_DIR/agentos-office-local-trust-generate.sh" ]; then
+    sudo install -D -m 755 "$OFFICE_ENTRY_DIR/agentos-office-local-trust-generate.sh" \
+      "$WORK_DIR/rootfs/usr/local/bin/agentos-office-local-trust-generate"
+  fi
+  if [ -f "$OFFICE_ENTRY_DIR/agentos-office-local-trust.service" ]; then
+    sudo install -D -m 644 "$OFFICE_ENTRY_DIR/agentos-office-local-trust.service" \
+      "$WORK_DIR/rootfs/etc/systemd/system/agentos-office-local-trust.service"
+  fi
   sudo install -D -m 755 "$OFFICE_ENTRY_DIR/agentos-office-status" \
     "$WORK_DIR/rootfs/usr/local/bin/agentos-office-status"
   sudo install -D -m 644 "$OFFICE_ENTRY_DIR/net.agentnet.Office.desktop" \
@@ -1963,6 +1972,12 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
     systemctl enable agentos-office-vault-prepare.service \
       || { echo "ERR: [5] enable agentos-office-vault-prepare.service failed" >&2; exit 1; }
   fi
+  # Office local trust oneshot (root-only token; SSH agentx cannot read)
+  if [ -x /usr/local/bin/agentos-office-local-trust-generate ] \
+     && [ -f /etc/systemd/system/agentos-office-local-trust.service ]; then
+    systemctl enable agentos-office-local-trust.service \
+      || { echo "ERR: [5] enable agentos-office-local-trust.service failed" >&2; exit 1; }
+  fi
   # office-suite-api：二进制已进盘则 enable 失败必须炸（禁止 || true 吞掉）
   if [ -x /usr/local/bin/office-suite-api ]; then
     systemctl enable office-suite-api.service \
@@ -1973,11 +1988,21 @@ sudo chroot "$WORK_DIR/rootfs" /bin/sh -eux -c '
   fi
   # vault 目录 + key 属主双保险（与 prepare unit 同口径）
   mkdir -p /var/lib/agentx/office-enc /etc/agentx
-  chown -R agentx:agentx /var/lib/agentx /etc/agentx 2>/dev/null || true
+  chown -R agentx:agentx /var/lib/agentx 2>/dev/null || true
+  # /etc/agentx: agentx 可读目录，但 trust token 必须保持 root:root 0400（禁止 chown -R）
+  chown root:root /etc/agentx 2>/dev/null || true
+  chmod 755 /etc/agentx 2>/dev/null || true
   if [ -f /etc/agentx/office.key ]; then
     chown agentx:agentx /etc/agentx/office.key
     chmod 0600 /etc/agentx/office.key
   fi
+  # re-assert trust files if present (never agentx-readable)
+  for _tf in /etc/agentx/office_local_trust.token /etc/agentx/office_local_trust.env; do
+    if [ -f "$_tf" ]; then
+      chown root:root "$_tf"
+      chmod 400 "$_tf"
+    fi
+  done
   systemctl enable agentx-notify-poll.timer 2>/dev/null || true
   # 不默认 deny-all 防火墙（保证 :22）
   systemctl disable agentx-firewall.service 2>/dev/null || true

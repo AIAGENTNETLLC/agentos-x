@@ -1,0 +1,15 @@
+[Unit]
+Description=AgentOS X Office local trust token (root-only, per-machine)
+DefaultDependencies=no
+After=local-fs.target
+Before=office-suite-api.service agentx-daemon.service
+# Token is NOT in ISO; created on first boot
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+ExecStart=/usr/local/bin/agentos-office-local-trust-generate
+
+[Install]
+WantedBy=multi-user.target

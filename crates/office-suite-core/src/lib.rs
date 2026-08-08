@@ -58,7 +58,7 @@ pub use license::{
 pub use local_trust::{
     agentx_home as office_agentx_home, default_trust_token_path, ensure_local_trust_token_in_env,
     load_or_generate_local_trust_token, load_or_generate_local_trust_token_at,
-    OFFICE_LOCAL_TRUST_FILENAME,
+    OFFICE_LOCAL_TRUST_ENV_PATH, OFFICE_LOCAL_TRUST_FILENAME, OFFICE_LOCAL_TRUST_PATH,
 };
 pub use pg::{OfficePgBackend, OfficePgError, OFFICE_SCHEMA};
 pub use embedded_pg::{

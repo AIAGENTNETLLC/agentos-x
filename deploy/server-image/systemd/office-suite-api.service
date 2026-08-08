@@ -25,6 +25,8 @@ Environment=AGENTX_TREE_ROOT_BASE=https://api.agentnet.ink
 Environment=AGENTX_IM_API_BASE=https://api.agentnet.ink
 EnvironmentFile=-/etc/agentx/eos.env
 EnvironmentFile=-/etc/agentx/root.env
+# root:root 0400 — PID1 loads; User=agentx cannot read file via SSH
+EnvironmentFile=-/etc/agentx/office_local_trust.env
 ExecStart=/usr/local/bin/office-suite-api
 Restart=on-failure
 RestartSec=5

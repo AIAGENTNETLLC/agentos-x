@@ -114,15 +114,15 @@ async fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
-    // 本机信任令牌：首启生成 $AGENTX_HOME/office_local_trust.token（不烤 ISO、不公网下发）
+    // 本机信任令牌：root 首启写 /etc/agentx/* 0400；unit 经 EnvironmentFile 注入。
+    // 禁止 $AGENTX_HOME 落盘（SSH 同用户可读）。
     match office_suite_core::ensure_local_trust_token_in_env() {
         Ok(t) => tracing::info!(
-            "[office-suite-api] local trust token ready (len={}, path=$AGENTX_HOME/{})",
-            t.len(),
-            office_suite_core::OFFICE_LOCAL_TRUST_FILENAME
+            "[office-suite-api] local trust token ready (len={}; source=env|/etc/agentx root-only)",
+            t.len()
         ),
         Err(e) => tracing::warn!(
-            "[office-suite-api] local trust token ensure failed: {e} — sidepath gate may deny all local callers until fixed"
+            "[office-suite-api] local trust not available: {e} — expect systemd EnvironmentFile + agentos-office-local-trust.service"
         ),
     }
 
