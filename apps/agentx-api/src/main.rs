@@ -2168,4 +2168,188 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
+
+    // ─── Live View Phase A：真路径 oneshot（非合成 JSON）──────────────────────
+
+    /// Seed LiveViewStore then oneshot GET /api/v1/ax/live-view/active — body must match store.
+    #[tokio::test]
+    async fn test_live_view_active_oneshot_matches_store_after_set_scene() {
+        let (state, _temp) = test_state_with_temp_dir();
+        let store = product_agentx::live_view::LiveViewStore::open(state.storage_path.clone());
+        let graph = product_agentx::live_view::scene::graph_with_table(
+            "scn_api_e2e",
+            "待审批",
+            vec!["id".into(), "amount".into(), "status".into()],
+            vec![vec!["A-01".into(), "1200".into(), "pending".into()]],
+            Some("task_api".into()),
+        )
+        .expect("graph_with_table");
+        let seeded = store.set_scene(graph).expect("set_scene");
+        assert_eq!(seeded.rev, 1);
+        assert_eq!(
+            product_agentx::live_view::scene::primary_content_type(&seeded.graph),
+            Some("table")
+        );
+
+        let app = agentx_router(state.clone());
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ax/live-view/active")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .expect("read body");
+        let body: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("json body from live-view/active");
+
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["scene_id"], "scn_api_e2e");
+        assert_eq!(body["rev"], 1);
+        assert_eq!(body["graph"]["scene_id"], "scn_api_e2e");
+        assert_eq!(body["graph"]["rev"], 1);
+        assert_eq!(body["graph"]["root"]["children"][0]["type"], "table");
+        // Must match store re-read (shipped path, not reimplemented)
+        let store_snap = store.active().expect("store.active");
+        assert_eq!(body["scene_id"], store_snap.scene_id);
+        assert_eq!(body["rev"], store_snap.rev);
+        assert_eq!(
+            body["graph"]["root"]["children"][0]["type"],
+            store_snap.graph.root.children[0].node_type
+        );
+
+        // Optional evidence dump for goal harness (when LIVE_VIEW_API_OUT set)
+        if let Ok(out) = std::env::var("LIVE_VIEW_API_OUT") {
+            let path = std::path::PathBuf::from(out);
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&path, serde_json::to_vec_pretty(&body).unwrap_or_default());
+        }
+    }
+
+    /// list→detail: patch store then GET active again — rev and node type must advance via real route.
+    #[tokio::test]
+    async fn test_live_view_active_oneshot_after_patch_list_to_detail() {
+        use product_agentx::live_view::scene::{graph_with_table, PatchOp, Node};
+
+        let (state, _temp) = test_state_with_temp_dir();
+        let store = product_agentx::live_view::LiveViewStore::open(state.storage_path.clone());
+        let graph = graph_with_table(
+            "scn_api_detail",
+            "待审批",
+            vec!["id".into(), "amount".into()],
+            vec![vec!["A-01".into(), "1200".into()]],
+            None,
+        )
+        .unwrap();
+        store.set_scene(graph).unwrap();
+        store
+            .patch(
+                None,
+                &[
+                    PatchOp {
+                        op: "replace_node".into(),
+                        id: Some("main_table".into()),
+                        node: Some(Node {
+                            id: "main_md".into(),
+                            node_type: "markdown".into(),
+                            slot: None,
+                            props: Some(serde_json::json!({
+                                "content": "## 详情 A-01\n金额 1200"
+                            })),
+                            children: vec![],
+                        }),
+                        title: None,
+                    },
+                    PatchOp {
+                        op: "set_title".into(),
+                        id: None,
+                        node: None,
+                        title: Some("审批详情 A-01".into()),
+                    },
+                ],
+                Some(1),
+            )
+            .unwrap();
+
+        let app = agentx_router(state);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ax/live-view/active")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["rev"], 2);
+        assert_eq!(body["graph"]["root"]["children"][0]["type"], "markdown");
+        assert_eq!(body["graph"]["title"], "审批详情 A-01");
+    }
+
+    /// GET /events after set_scene returns live_view.updated (or idle only if never written).
+    #[tokio::test]
+    async fn test_live_view_events_after_set_scene() {
+        let (state, _temp) = test_state_with_temp_dir();
+        let store = product_agentx::live_view::LiveViewStore::open(state.storage_path.clone());
+        let graph = product_agentx::live_view::scene::graph_with_markdown(
+            "scn_ev",
+            "事件测",
+            "# hi",
+            None,
+        )
+        .unwrap();
+        store.set_scene(graph).unwrap();
+
+        let app = agentx_router(state);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/ax/live-view/events")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["type"], "live_view.updated");
+        assert_eq!(body["scene_id"], "scn_ev");
+        assert_eq!(body["rev"], 1);
+    }
+
+    /// live-view routes exist (not 404).
+    #[tokio::test]
+    async fn test_live_view_routes_not_404() {
+        let (state, _temp) = test_state_with_temp_dir();
+        let app = agentx_router(state);
+        for path in [
+            "/api/v1/ax/live-view/active",
+            "/api/v1/ax/live-view/events",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder().uri(path).body(Body::empty()).unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_ne!(resp.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
 }
