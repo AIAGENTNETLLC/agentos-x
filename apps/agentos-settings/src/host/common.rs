@@ -44,11 +44,21 @@ pub fn which(bin: &str) -> Option<std::path::PathBuf> {
 
 /// Run a command; return stdout on success or HostError (shipped path).
 pub fn run_cmd(bin: &str, args: &[&str]) -> Result<String, HostError> {
-    let path = which(bin).ok_or_else(|| HostError::new(format!("未找到命令：{bin}")))?;
+    let path = which(bin).ok_or_else(|| {
+        HostError::new(crate::i18n::tr(
+            &format!("未找到命令：{bin}"),
+            &format!("Command not found: {bin}"),
+        ))
+    })?;
     let output = Command::new(&path)
         .args(args)
         .output()
-        .map_err(|e| HostError::new(format!("{bin} 执行失败：{e}")))?;
+        .map_err(|e| {
+            HostError::new(crate::i18n::tr(
+                &format!("{bin} 执行失败：{e}"),
+                &format!("{bin} failed to run: {e}"),
+            ))
+        })?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         let out = String::from_utf8_lossy(&output.stdout);
@@ -57,7 +67,10 @@ pub fn run_cmd(bin: &str, args: &[&str]) -> Result<String, HostError> {
         } else if !out.trim().is_empty() {
             out.trim().to_string()
         } else {
-            format!("{bin} 退出码 {:?}", output.status.code())
+            crate::i18n::tr(
+                &format!("{bin} 退出码 {:?}", output.status.code()),
+                &format!("{bin} exit code {:?}", output.status.code()),
+            )
         };
         return Err(HostError::new(msg));
     }
@@ -66,11 +79,21 @@ pub fn run_cmd(bin: &str, args: &[&str]) -> Result<String, HostError> {
 
 /// Like run_cmd but allow non-zero exit and still return combined output (for parsers that accept status).
 pub fn run_cmd_loose(bin: &str, args: &[&str]) -> Result<(i32, String, String), HostError> {
-    let path = which(bin).ok_or_else(|| HostError::new(format!("未找到命令：{bin}")))?;
+    let path = which(bin).ok_or_else(|| {
+        HostError::new(crate::i18n::tr(
+            &format!("未找到命令：{bin}"),
+            &format!("Command not found: {bin}"),
+        ))
+    })?;
     let output = Command::new(&path)
         .args(args)
         .output()
-        .map_err(|e| HostError::new(format!("{bin} 执行失败：{e}")))?;
+        .map_err(|e| {
+            HostError::new(crate::i18n::tr(
+                &format!("{bin} 执行失败：{e}"),
+                &format!("{bin} failed to run: {e}"),
+            ))
+        })?;
     let code = output.status.code().unwrap_or(-1);
     Ok((
         code,
@@ -100,12 +123,22 @@ pub fn run_cmd_session(bin: &str, args: &[&str]) -> Result<String, HostError> {
     let Some(bus) = session_bus_override() else {
         return run_cmd(bin, args);
     };
-    let path = which(bin).ok_or_else(|| HostError::new(format!("未找到命令：{bin}")))?;
+    let path = which(bin).ok_or_else(|| {
+        HostError::new(crate::i18n::tr(
+            &format!("未找到命令：{bin}"),
+            &format!("Command not found: {bin}"),
+        ))
+    })?;
     let output = Command::new(&path)
         .args(args)
         .env("DBUS_SESSION_BUS_ADDRESS", &bus)
         .output()
-        .map_err(|e| HostError::new(format!("{bin} 执行失败：{e}")))?;
+        .map_err(|e| {
+            HostError::new(crate::i18n::tr(
+                &format!("{bin} 执行失败：{e}"),
+                &format!("{bin} failed to run: {e}"),
+            ))
+        })?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(HostError::new(err.trim().to_string()));

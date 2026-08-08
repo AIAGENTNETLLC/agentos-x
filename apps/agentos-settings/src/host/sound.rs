@@ -148,9 +148,10 @@ pub fn probe_sound() -> Result<SoundState, HostError> {
             summary,
         });
     }
-    Err(HostError::new(
+    Err(HostError::new(crate::i18n::tr(
         "声音后端不可用（无 pactl/wpctl）— 音频服务未运行或不在本机",
-    ))
+        "Sound backend unavailable (no pactl/wpctl) — audio service not running or not on this host",
+    )))
 }
 
 /// Pure: volume within tolerance of want.
@@ -183,15 +184,24 @@ pub fn sink_name_key(raw: &str) -> &'static str {
 /// M2 P5: 切换默认输出（写后读回验证，拒绝假成功）。
 pub fn set_default_sink(name: &str) -> Result<(), HostError> {
     if name.trim().is_empty() {
-        return Err(HostError::new("输出设备名为空"));
+        return Err(HostError::new(crate::i18n::tr(
+            "输出设备名为空",
+            "Output device name is empty",
+        )));
     }
     if which("pactl").is_none() {
-        return Err(HostError::new("pactl 不可用，无法切换输出设备"));
+        return Err(HostError::new(crate::i18n::tr(
+            "pactl 不可用，无法切换输出设备",
+            "pactl unavailable — cannot switch output device",
+        )));
     }
     let _ = run_cmd("pactl", &["set-default-sink", name])?;
     let cur = run_cmd("pactl", &["get-default-sink"])?;
     if parse_default_sink(&cur) != name {
-        return Err(HostError::new("默认输出未切换（读回不符，拒绝宣称成功）"));
+        return Err(HostError::new(crate::i18n::tr(
+            "默认输出未切换（读回不符，拒绝宣称成功）",
+            "Default output did not change (read-back mismatch, refusing success)",
+        )));
     }
     Ok(())
 }
@@ -204,8 +214,9 @@ pub fn set_volume_pct(pct: u32) -> Result<(), HostError> {
         let vol_out = run_cmd("pactl", &["get-sink-volume", "@DEFAULT_SINK@"])?;
         let got = parse_pactl_volume(&vol_out).unwrap_or(0);
         if !volume_matches(pct, got, 3) {
-            return Err(HostError::new(format!(
-                "音量未变为 {pct}%（读回 {got}%）"
+            return Err(HostError::new(crate::i18n::tr(
+                &format!("音量未变为 {pct}%（读回 {got}%）"),
+                &format!("Volume did not become {pct}% (read back {got}%)"),
             )));
         }
         return Ok(());
@@ -217,13 +228,17 @@ pub fn set_volume_pct(pct: u32) -> Result<(), HostError> {
         let (got, _) = parse_wpctl_volume(&out);
         let got = got.unwrap_or(0);
         if !volume_matches(pct, got, 3) {
-            return Err(HostError::new(format!(
-                "音量未变为 {pct}%（读回 {got}%）"
+            return Err(HostError::new(crate::i18n::tr(
+                &format!("音量未变为 {pct}%（读回 {got}%）"),
+                &format!("Volume did not become {pct}% (read back {got}%)"),
             )));
         }
         return Ok(());
     }
-    Err(HostError::new("无法设置音量：缺少 pactl/wpctl"))
+    Err(HostError::new(crate::i18n::tr(
+        "无法设置音量：缺少 pactl/wpctl",
+        "Cannot set volume: pactl/wpctl missing",
+    )))
 }
 
 pub fn set_muted(muted: bool) -> Result<(), HostError> {
@@ -234,7 +249,10 @@ pub fn set_muted(muted: bool) -> Result<(), HostError> {
             .map(|(_, o, _)| o)
             .unwrap_or_default();
         if parse_pactl_mute(&out) != Some(muted) {
-            return Err(HostError::new("静音状态未按预期更新"));
+            return Err(HostError::new(crate::i18n::tr(
+                "静音状态未按预期更新",
+                "Mute state did not update as expected",
+            )));
         }
         return Ok(());
     }
@@ -244,11 +262,17 @@ pub fn set_muted(muted: bool) -> Result<(), HostError> {
         let out = run_cmd("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])?;
         let (_, m) = parse_wpctl_volume(&out);
         if m != muted {
-            return Err(HostError::new("静音状态未按预期更新"));
+            return Err(HostError::new(crate::i18n::tr(
+                "静音状态未按预期更新",
+                "Mute state did not update as expected",
+            )));
         }
         return Ok(());
     }
-    Err(HostError::new("无法设置静音：缺少 pactl/wpctl"))
+    Err(HostError::new(crate::i18n::tr(
+        "无法设置静音：缺少 pactl/wpctl",
+        "Cannot set mute: pactl/wpctl missing",
+    )))
 }
 
 #[cfg(test)]

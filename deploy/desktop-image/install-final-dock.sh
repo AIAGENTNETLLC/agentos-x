@@ -72,9 +72,10 @@ fi
 cat > /tmp/agentos-files.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=文件
+Name=Files
 Name[zh_CN]=文件
 Comment=Files
+Comment[zh_CN]=文件
 Exec=nautilus --new-window %U
 Icon=agentos-files
 Terminal=false
@@ -85,9 +86,10 @@ EOF
 cat > /tmp/agentos-term.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=终端
+Name=Terminal
 Name[zh_CN]=终端
 Comment=Terminal
+Comment[zh_CN]=终端
 Exec=gnome-terminal
 Icon=agentos-term
 Terminal=false
@@ -98,9 +100,10 @@ EOF
 cat > /tmp/agentos-settings.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=设置
+Name=Settings
 Name[zh_CN]=设置
 Comment=AgentOS System Settings
+Comment[zh_CN]=AgentOS 系统设置
 Exec=agentos-settings
 Icon=agentos-settings
 Terminal=false
@@ -111,9 +114,10 @@ EOF
 cat > /tmp/agentos-browser.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=浏览器
+Name=Browser
 Name[zh_CN]=浏览器
 Comment=Web Browser
+Comment[zh_CN]=浏览器
 Exec=agentos-browser %U
 Icon=agentos-browser
 Terminal=false

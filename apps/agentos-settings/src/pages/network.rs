@@ -6,7 +6,8 @@
 use eframe::egui;
 
 use crate::host::{
-    connection_down, connection_up, device_display_state, is_product_network_device,
+    connection_down, connection_up, device_display_state, is_connected_state,
+    is_product_network_device,
     net_short_status, set_networking_enabled, set_wifi_enabled, signal_level, wifi_rescan,
     NetShort,
 };
@@ -181,18 +182,8 @@ impl SettingsApp {
                         }));
                     }
                     for d in devices {
-                        let shown_raw = device_display_state(st.wifi_enabled, d);
-                        let shown = if L == UiLang::En {
-                            match shown_raw.as_str() {
-                                "已连接" => t(L, "connected").to_string(),
-                                "未连接" => t(L, "disconnected").to_string(),
-                                "无线已关闭" => "Wi‑Fi off".into(),
-                                "接口未就绪（无法扫描）" => "Not ready (cannot scan)".into(),
-                                other => other.to_string(),
-                            }
-                        } else {
-                            shown_raw.clone()
-                        };
+                        // Localized label from host (follows ui_lang); never re-map via Chinese keys.
+                        let shown = device_display_state(st.wifi_enabled, d);
                         let (icon, dtype_label) = if d.dtype.eq_ignore_ascii_case("wifi")
                             || d.dtype == "802-11-wireless"
                         {
@@ -215,7 +206,10 @@ impl SettingsApp {
                             None => dtype_label.to_string(),
                         };
                         ui_kit::list_row(ui, Some(icon), &d.name, Some(&subtitle), |ui| {
-                            let ok = shown_raw == "已连接";
+                            let radio_blocks_wifi = d.dtype.eq_ignore_ascii_case("wifi")
+                                || d.dtype == "802-11-wireless";
+                            let ok = st.wifi_enabled != Some(false) || !radio_blocks_wifi;
+                            let ok = ok && is_connected_state(&d.state);
                             theme::status_pill(ui, &shown, ok);
                         });
                         ui_kit::hairline(ui);

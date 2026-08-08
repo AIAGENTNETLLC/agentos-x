@@ -147,9 +147,10 @@ pub fn probe_power() -> Result<PowerState, HostError> {
             summary,
         });
     }
-    Err(HostError::new(
+    Err(HostError::new(crate::i18n::tr(
         "电源后端不可用（无 UPower 且无 AC sysfs）— 非占位",
-    ))
+        "Power backend unavailable (no UPower and no AC sysfs) — not a stub",
+    )))
 }
 
 /// Suspend system (real control; may require polkit).
@@ -162,7 +163,10 @@ pub fn suspend_system() -> Result<(), HostError> {
         let _ = run_cmd("loginctl", &["suspend"])?;
         return Ok(());
     }
-    Err(HostError::new("无法休眠：缺少 systemctl/loginctl"))
+    Err(HostError::new(crate::i18n::tr(
+        "无法休眠：缺少 systemctl/loginctl",
+        "Cannot suspend: systemctl/loginctl missing",
+    )))
 }
 
 #[cfg(test)]

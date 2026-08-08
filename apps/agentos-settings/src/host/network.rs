@@ -198,11 +198,17 @@ pub fn net_short_status(st: &NetworkState) -> NetShort {
     if st.networking_enabled == Some(false) {
         return NetShort::Disabled;
     }
+    // Use raw NM state — not localized display labels (labels follow UI language).
     let online = st
         .devices
         .iter()
         .filter(|d| is_product_network_device(d))
-        .any(|d| device_display_state(st.wifi_enabled, d) == "已连接");
+        .any(|d| {
+            if is_wifi_type(&d.dtype) && st.wifi_enabled == Some(false) {
+                return false;
+            }
+            is_connected_state(&d.state)
+        });
     if online {
         NetShort::Online
     } else {
@@ -237,51 +243,110 @@ pub fn wifi_devices_consistent_with_radio(radio_on: bool, devices: &[NetDevice])
     }
 }
 
-/// UI presentation state for a device row given radio (shipped pure · product Chinese).
+/// UI presentation state for a device row given radio (follows session UI language).
 pub fn device_display_state(radio_on: Option<bool>, d: &NetDevice) -> String {
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
     if is_wifi_type(&d.dtype) && radio_on == Some(false) {
-        return "无线已关闭".into();
+        return if en {
+            "Wi‑Fi off".into()
+        } else {
+            "无线已关闭".into()
+        };
     }
     let st = d.state.to_ascii_lowercase();
     if is_wifi_type(&d.dtype) && is_wifi_radio_unusable_state(&d.state) {
-        return "接口未就绪（无法扫描）".into();
+        return if en {
+            "Interface not ready (cannot scan)".into()
+        } else {
+            "接口未就绪（无法扫描）".into()
+        };
     }
     if st.contains("connected") && !st.contains("disconnected") {
-        return "已连接".into();
+        return if en {
+            "Connected".into()
+        } else {
+            "已连接".into()
+        };
     }
     if st.contains("connecting") {
-        return "连接中".into();
+        return if en {
+            "Connecting".into()
+        } else {
+            "连接中".into()
+        };
     }
     if st.contains("disconnected") {
-        return "未连接".into();
+        return if en {
+            "Disconnected".into()
+        } else {
+            "未连接".into()
+        };
     }
     if st.contains("unmanaged") {
-        return "未托管".into();
+        return if en {
+            "Unmanaged".into()
+        } else {
+            "未托管".into()
+        };
     }
     if st.contains("unavailable") {
-        return "不可用".into();
+        return if en {
+            "Unavailable".into()
+        } else {
+            "不可用".into()
+        };
     }
     d.state.clone()
 }
 
 /// Pure verify: radio observed must equal want.
 pub fn verify_wifi_radio(want: bool, observed: Option<bool>) -> Result<(), String> {
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
     match observed {
         Some(v) if v == want => Ok(()),
-        Some(v) => Err(format!(
-            "Wi‑Fi 无线电状态未变为 {}（当前 {}）",
-            if want { "开" } else { "关" },
-            if v { "开" } else { "关" }
-        )),
-        None => Err("无法读取 Wi‑Fi 无线电状态（拒绝宣称成功）".into()),
+        Some(v) => {
+            let want_s = if want {
+                if en {
+                    "on"
+                } else {
+                    "开"
+                }
+            } else if en {
+                "off"
+            } else {
+                "关"
+            };
+            let got_s = if v {
+                if en {
+                    "on"
+                } else {
+                    "开"
+                }
+            } else if en {
+                "off"
+            } else {
+                "关"
+            };
+            Err(if en {
+                format!("Wi‑Fi radio did not become {want_s} (now {got_s})")
+            } else {
+                format!("Wi‑Fi 无线电状态未变为 {want_s}（当前 {got_s}）")
+            })
+        }
+        None => Err(if en {
+            "Cannot read Wi‑Fi radio state (refusing success)".into()
+        } else {
+            "无法读取 Wi‑Fi 无线电状态（拒绝宣称成功）".into()
+        }),
     }
 }
 
 pub fn probe_network() -> Result<NetworkState, HostError> {
     if which("nmcli").is_none() {
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "NetworkManager (nmcli) 不可用 — 无法管理网络（非占位：后端缺失）",
-        ));
+            "NetworkManager (nmcli) unavailable — cannot manage network (not a stub: backend missing)",
+        )));
     }
     let dev_out = run_cmd(
         "nmcli",
@@ -658,9 +723,14 @@ p2p-dev-wlan0:wifi-p2p:disconnected:
             state: "unavailable".into(),
             connection: String::new(),
         };
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         assert_eq!(device_display_state(Some(false), &d), "无线已关闭");
-        // radio on + unavailable → product Chinese, not raw NM English
+        // radio on + unavailable → product label, not raw NM English
         assert!(device_display_state(Some(true), &d).contains("未就绪"));
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        assert_eq!(device_display_state(Some(false), &d), "Wi‑Fi off");
+        assert!(device_display_state(Some(true), &d).contains("not ready")
+            || device_display_state(Some(true), &d).contains("Interface"));
     }
 
     #[test]

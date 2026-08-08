@@ -24,17 +24,31 @@ pub fn dbus_get_status() -> Result<Value, String> {
 fn dbus_call_string(method: &str) -> Result<Value, String> {
     let out = dbus_call_raw(method)?;
     let json_str = extract_gdbus_string(&out).ok_or_else(|| {
-        format!(
-            "无法解析 D-Bus 响应（agentos-updated 是否在运行？）: {}",
-            truncate(&out, 160)
+        crate::i18n::tr(
+            &format!(
+                "无法解析 D-Bus 响应（agentos-updated 是否在运行？）: {}",
+                truncate(&out, 160)
+            ),
+            &format!(
+                "Cannot parse D-Bus response (is agentos-updated running?): {}",
+                truncate(&out, 160)
+            ),
         )
     })?;
-    serde_json::from_str(&json_str).map_err(|e| format!("JSON 解析失败: {e}"))
+    serde_json::from_str(&json_str).map_err(|e| {
+        crate::i18n::tr(
+            &format!("JSON 解析失败: {e}"),
+            &format!("JSON parse failed: {e}"),
+        )
+    })
 }
 
 fn dbus_call_raw(method: &str) -> Result<String, String> {
     if which("gdbus").is_none() && which("busctl").is_none() {
-        return Err("系统缺少 gdbus/busctl".into());
+        return Err(crate::i18n::tr(
+            "系统缺少 gdbus/busctl",
+            "gdbus/busctl not found on system",
+        ));
     }
     // E-20260802: agentos-updated crash-loop (226/NAMESPACE) makes bare gdbus block the
     // UI thread on SystemUpdate page (poll every 2s) → panel freezes. Cap wait at 3s.
@@ -42,7 +56,10 @@ fn dbus_call_raw(method: &str) -> Result<String, String> {
     let map_fail = |status: std::process::ExitStatus, stderr: &[u8], stdout: &[u8]| -> String {
         let code = status.code().unwrap_or(-1);
         if code == 124 {
-            return "系统更新服务无响应（超时）。请检查 agentos-updated 是否运行。".into();
+            return crate::i18n::tr(
+                "系统更新服务无响应（超时）。请检查 agentos-updated 是否运行。",
+                "System update service timed out. Check whether agentos-updated is running.",
+            );
         }
         let err = String::from_utf8_lossy(stderr);
         let out = String::from_utf8_lossy(stdout);
@@ -51,7 +68,10 @@ fn dbus_call_raw(method: &str) -> Result<String, String> {
         } else if !out.trim().is_empty() {
             out.trim().to_string()
         } else {
-            "系统更新服务不可用（agentos-updated 未就绪）".into()
+            crate::i18n::tr(
+                "系统更新服务不可用（agentos-updated 未就绪）",
+                "System update service unavailable (agentos-updated not ready)",
+            )
         }
     };
 
@@ -76,7 +96,12 @@ fn dbus_call_raw(method: &str) -> Result<String, String> {
         if method == "Check" || method == "Download" || method == "Install" {
             cmd.arg("");
         }
-        let output = cmd.output().map_err(|e| format!("gdbus 执行失败: {e}"))?;
+        let output = cmd.output().map_err(|e| {
+            crate::i18n::tr(
+                &format!("gdbus 执行失败: {e}"),
+                &format!("gdbus failed: {e}"),
+            )
+        })?;
         if !output.status.success() {
             return Err(map_fail(output.status, &output.stderr, &output.stdout));
         }
@@ -101,7 +126,12 @@ fn dbus_call_raw(method: &str) -> Result<String, String> {
     if method == "Check" || method == "Download" || method == "Install" {
         cmd.args(["s", ""]);
     }
-    let output = cmd.output().map_err(|e| format!("busctl 执行失败: {e}"))?;
+    let output = cmd.output().map_err(|e| {
+        crate::i18n::tr(
+            &format!("busctl 执行失败: {e}"),
+            &format!("busctl failed: {e}"),
+        )
+    })?;
     if !output.status.success() {
         return Err(map_fail(output.status, &output.stderr, &output.stdout));
     }

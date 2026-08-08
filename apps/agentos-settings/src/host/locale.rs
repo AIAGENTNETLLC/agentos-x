@@ -87,9 +87,10 @@ pub fn probe_locale() -> Result<LocaleState, HostError> {
     }
     let lang = std::env::var("LANG").unwrap_or_default();
     if lang.is_empty() {
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "语言区域后端不可用（无 localectl 且 LANG 未设置）",
-        ));
+            "Locale backend unavailable (no localectl and LANG unset)",
+        )));
     }
     Ok(LocaleState {
         backend: "env/LANG".into(),
@@ -106,12 +107,18 @@ pub fn verify_system_locale(want: &str, observed: &str) -> Result<(), String> {
     let obs = observed.trim();
     let want = want.trim();
     if obs.is_empty() {
-        return Err("无法读取系统 locale（拒绝宣称成功）".into());
+        return Err(crate::i18n::tr(
+            "无法读取系统 locale（拒绝宣称成功）",
+            "Cannot read system locale (refusing success)",
+        ));
     }
     if obs == want {
         Ok(())
     } else {
-        Err(format!("系统 locale 未变为 {want}（当前 {obs}）"))
+        Err(crate::i18n::tr(
+            &format!("系统 locale 未变为 {want}（当前 {obs}）"),
+            &format!("System locale did not become {want} (now {obs})"),
+        ))
     }
 }
 
@@ -130,31 +137,28 @@ pub fn locale_session_note(system: &str, env_lang: &str) -> Option<String> {
     } else if system.is_empty() || env_lang.is_empty() {
         None
     } else {
-        Some(format!(
-            "系统语言已设为 {}，当前会话仍为 {} — 完整界面语言需注销后生效",
-            locale_display_name(system),
-            locale_display_name(env_lang)
+        Some(crate::i18n::tr(
+            &format!(
+                "系统语言已设为 {}，当前会话仍为 {} — 完整界面语言需注销后生效",
+                locale_display_name(system),
+                locale_display_name(env_lang)
+            ),
+            &format!(
+                "System language is {}, this session is still {} — sign out for full UI language",
+                locale_display_name(system),
+                locale_display_name(env_lang)
+            ),
         ))
     }
 }
 
-/// Product label for a locale id (keep id for advanced rows when unknown).
+/// Product label for a locale id (follows UI language via `t_locale_name`).
 pub fn locale_display_name(locale: &str) -> String {
-    let base = locale
-        .split('.')
-        .next()
-        .unwrap_or(locale)
-        .trim();
+    let lang = crate::i18n::ui_lang();
+    let base = locale.split('.').next().unwrap_or(locale).trim();
     match base {
-        "zh_CN" => "简体中文".into(),
-        "zh_TW" | "zh_HK" => "繁体中文".into(),
-        "en_US" => "英语（美国）".into(),
-        "en_GB" => "英语（英国）".into(),
-        "ja_JP" => "日本語".into(),
-        "ko_KR" => "한국어".into(),
-        "C" | "POSIX" => "C（兼容）".into(),
-        _ if locale.is_empty() || locale == "(unset)" => "未设置".into(),
-        _ => locale.to_string(),
+        "C" | "POSIX" => crate::i18n::tr("C（兼容）", "C (compatibility)"),
+        _ => crate::i18n::t_locale_name(lang, locale),
     }
 }
 

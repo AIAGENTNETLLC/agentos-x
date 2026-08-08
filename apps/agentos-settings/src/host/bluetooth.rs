@@ -123,16 +123,23 @@ pub fn interpret_bluetoothctl_probe(
         } else if !show_stdout.trim().is_empty() {
             show_stdout.trim()
         } else if show_exit != 0 {
-            return Err(HostError::new(format!(
-                "bluetoothctl show 失败（退出码 {show_exit}）— 无可用蓝牙控制器"
+            return Err(HostError::new(crate::i18n::tr(
+                &format!(
+                    "bluetoothctl show 失败（退出码 {show_exit}）— 无可用蓝牙控制器"
+                ),
+                &format!(
+                    "bluetoothctl show failed (exit {show_exit}) — no usable Bluetooth controller"
+                ),
             )));
         } else {
-            return Err(HostError::new(
+            return Err(HostError::new(crate::i18n::tr(
                 "bluetoothctl show 未返回 Powered 状态 — 无可用蓝牙控制器（非占位）",
-            ));
+                "bluetoothctl show returned no Powered line — no usable Bluetooth controller (not a stub)",
+            )));
         };
-        return Err(HostError::new(format!(
-            "无法读取蓝牙电源状态：{hint}"
+        return Err(HostError::new(crate::i18n::tr(
+            &format!("无法读取蓝牙电源状态：{hint}"),
+            &format!("Cannot read Bluetooth power state: {hint}"),
         )));
     }
     let devices = parse_bluetoothctl_devices(devices_stdout);
@@ -149,15 +156,17 @@ pub fn interpret_bluetoothctl_probe(
 /// Pure: rfkill list → state; empty / no Soft blocked = error (shipped).
 pub fn interpret_rfkill_probe(stdout: &str) -> Result<BluetoothState, HostError> {
     if stdout.trim().is_empty() {
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "未检测到蓝牙适配器（rfkill 无 bluetooth 设备）",
-        ));
+            "No Bluetooth adapter detected (rfkill has no bluetooth device)",
+        )));
     }
     let powered = parse_rfkill_bluetooth_unblocked(stdout);
     if powered.is_none() {
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "rfkill 输出无法解析 Soft blocked — 无法确定蓝牙电源状态",
-        ));
+            "Cannot parse Soft blocked from rfkill — Bluetooth power unknown",
+        )));
     }
     Ok(BluetoothState {
         backend: "rfkill".into(),
@@ -177,50 +186,81 @@ pub fn verify_bluetoothctl_power_result(
     power_stderr: &str,
     show_after: &str,
 ) -> Result<(), HostError> {
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
+    let on_s = if en { "on" } else { "开" };
+    let off_s = if en { "off" } else { "关" };
     let (powered, _) = parse_bluetoothctl_show(show_after);
     match powered {
         Some(actual) if actual == want_on => Ok(()),
         Some(actual) => {
             let detail = first_nonempty(&[power_stderr, power_stdout, show_after]);
-            Err(HostError::new(format!(
-                "蓝牙电源未变为 {}（当前 {}，power 退出码 {power_exit}）{}",
-                if want_on { "开" } else { "关" },
-                if actual { "开" } else { "关" },
-                if detail.is_empty() {
-                    String::new()
-                } else {
-                    format!("：{detail}")
-                }
-            )))
+            let want_s = if want_on { on_s } else { off_s };
+            let got_s = if actual { on_s } else { off_s };
+            let tail = if detail.is_empty() {
+                String::new()
+            } else if en {
+                format!(": {detail}")
+            } else {
+                format!("：{detail}")
+            };
+            Err(HostError::new(if en {
+                format!(
+                    "Bluetooth power did not become {want_s} (now {got_s}, power exit {power_exit}){tail}"
+                )
+            } else {
+                format!(
+                    "蓝牙电源未变为 {want_s}（当前 {got_s}，power 退出码 {power_exit}）{tail}"
+                )
+            }))
         }
         None => {
             // No Powered line after command — never fake success
             let detail = first_nonempty(&[power_stderr, power_stdout, show_after]);
-            Err(HostError::new(format!(
-                "切换蓝牙后无法确认 Powered 状态（power 退出码 {power_exit}）{}",
-                if detail.is_empty() {
-                    String::new()
-                } else {
-                    format!("：{detail}")
-                }
-            )))
+            let tail = if detail.is_empty() {
+                String::new()
+            } else if en {
+                format!(": {detail}")
+            } else {
+                format!("：{detail}")
+            };
+            Err(HostError::new(if en {
+                format!(
+                    "Cannot confirm Powered after toggle (power exit {power_exit}){tail}"
+                )
+            } else {
+                format!(
+                    "切换蓝牙后无法确认 Powered 状态（power 退出码 {power_exit}）{tail}"
+                )
+            }))
         }
     }
 }
 
 /// Pure post-command verify for rfkill block/unblock (shipped).
 pub fn verify_rfkill_power_result(want_on: bool, rfkill_list_after: &str) -> Result<(), HostError> {
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
+    let on_s = if en { "on" } else { "开" };
+    let off_s = if en { "off" } else { "关" };
     let powered = parse_rfkill_bluetooth_unblocked(rfkill_list_after);
     match powered {
         Some(actual) if actual == want_on => Ok(()),
-        Some(actual) => Err(HostError::new(format!(
-            "rfkill 后蓝牙状态不符：期望 {}，实际 {}",
-            if want_on { "开" } else { "关" },
-            if actual { "开" } else { "关" }
-        ))),
-        None => Err(HostError::new(
+        Some(actual) => Err(HostError::new(if en {
+            format!(
+                "Bluetooth state mismatch after rfkill: want {}, got {}",
+                if want_on { on_s } else { off_s },
+                if actual { on_s } else { off_s }
+            )
+        } else {
+            format!(
+                "rfkill 后蓝牙状态不符：期望 {}，实际 {}",
+                if want_on { on_s } else { off_s },
+                if actual { on_s } else { off_s }
+            )
+        })),
+        None => Err(HostError::new(crate::i18n::tr(
             "rfkill 后无法解析 Soft blocked — 拒绝报告成功",
-        )),
+            "Cannot parse Soft blocked after rfkill — refusing success",
+        ))),
     }
 }
 

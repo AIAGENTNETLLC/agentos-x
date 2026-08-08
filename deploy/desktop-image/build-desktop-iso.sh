@@ -1255,9 +1255,10 @@ if [ -f "$_SUE_DIR/agentos-system-update.desktop" ]; then
 else
   sudo tee "$WORK_DIR/rootfs/usr/share/applications/agentos-system-update.desktop" >/dev/null <<'DESK'
 [Desktop Entry]
-Name=系统更新
+Name=System Update
 Name[zh_CN]=系统更新
 Comment=AgentOS signed system OTA (not Ubuntu apt)
+Comment[zh_CN]=AgentOS 签名系统更新（非 Ubuntu apt）
 Exec=/usr/local/bin/agentos-system-update
 Icon=agentos-system-update
 Terminal=false

@@ -21,12 +21,41 @@ pub fn set_ui_lang(lang: UiLang) {
         },
         std::sync::atomic::Ordering::Relaxed,
     );
+    UI_LANG_SET.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// True after `set_ui_lang` from Settings main / language apply.
+static UI_LANG_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn ui_lang() -> UiLang {
+    // Host workers may run before first paint: bootstrap from process env once.
+    if !UI_LANG_SET.load(std::sync::atomic::Ordering::Relaxed) {
+        let language = std::env::var("LANGUAGE").unwrap_or_default();
+        let lang = std::env::var("LANG").unwrap_or_default();
+        let boot = ui_lang_from_locale_tags(&[&language, &lang]);
+        set_ui_lang(boot);
+    }
     match UI_LANG.load(std::sync::atomic::Ordering::Relaxed) {
         1 => UiLang::En,
         _ => UiLang::Zh,
+    }
+}
+
+/// Bilingual runtime string (host status / errors shown in the UI body).
+#[inline]
+pub fn tr(zh: &str, en: &str) -> String {
+    match ui_lang() {
+        UiLang::En => en.to_string(),
+        UiLang::Zh => zh.to_string(),
+    }
+}
+
+/// Bilingual `&'static str` for simple labels.
+#[inline]
+pub fn trs(zh: &'static str, en: &'static str) -> &'static str {
+    match ui_lang() {
+        UiLang::En => en,
+        UiLang::Zh => zh,
     }
 }
 
