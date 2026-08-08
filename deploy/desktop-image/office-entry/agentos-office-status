@@ -1,74 +1,147 @@
 #!/usr/bin/env bash
 # AgentOS Office customer surface: L0 + L1 modules with lock/unlock from session + API.
+# UI labels follow LANG/LANGUAGE (en* → English, zh* → Chinese).
 set -euo pipefail
 BASE="${OFFICE_SUITE_URL:-http://127.0.0.1:18090}"
-TITLE="AgentOS Office 套件"
 AGENTX_HOME="${AGENTX_HOME:-${HOME:-/opt/agentx}/.agentx}"
-# normalize: if HOME/.agentx not default from env AGENTX_HOME
 if [[ -z "${AGENTX_HOME:-}" ]]; then
   AGENTX_HOME="${HOME:-/tmp}/.agentx"
 fi
 SESSION="${AGENTX_HOME}/human_session.json"
 
+# Locale: first LANGUAGE tag, then LANG (product En / Zh only).
+office_ui_lang() {
+  local tag="${LANGUAGE:-}"
+  tag="${tag%%:*}"
+  if [[ -z "$tag" ]]; then
+    tag="${LANG:-}"
+  fi
+  tag="${tag%%.*}"
+  tag="${tag%%@*}"
+  case "${tag,,}" in
+    zh*|zh_*) echo zh ;;
+    c|posix|"") echo en ;;
+    *) echo en ;;
+  esac
+}
+UI_LANG="$(office_ui_lang)"
+export UI_LANG SESSION
+if [[ "$UI_LANG" == "zh" ]]; then
+  TITLE="AgentOS Office 套件"
+else
+  TITLE="AgentOS Office Suite"
+fi
+
 surface_txt=""
 if curl -fsS --max-time 3 "$BASE/api/v1/office/surface" >/tmp/office-surface.json 2>/dev/null; then
-  surface_txt=$(python3 - <<'PY'
-import json,sys
+  surface_txt=$(UI_LANG="$UI_LANG" python3 - <<'PY'
+import json, os
+lang = os.environ.get("UI_LANG", "en")
 try:
-  d=json.load(open("/tmp/office-surface.json"))
+  d = json.load(open("/tmp/office-surface.json"))
 except Exception as e:
-  print("surface parse fail", e); sys.exit(0)
-print("产品:", d.get("product","AgentOS Office"))
-print("office_unlocked:", d.get("office_unlocked"), " full_unlock_env:", d.get("full_unlock_env"))
-print("")
-print("=== L0 基座 ===")
+  print("surface parse fail" if lang == "en" else "surface 解析失败", e)
+  raise SystemExit(0)
+product = d.get("product", "AgentOS Office")
+if lang == "zh":
+  print("产品:", product)
+  print("office_unlocked:", d.get("office_unlocked"), " full_unlock_env:", d.get("full_unlock_env"))
+  print("")
+  print("=== L0 基座 ===")
+else:
+  print("Product:", product)
+  print("office_unlocked:", d.get("office_unlocked"), " full_unlock_env:", d.get("full_unlock_env"))
+  print("")
+  print("=== L0 Base ===")
 for m in d.get("l0_modules") or []:
   print(f"  [{m.get('state','?'):16}] {m.get('name')} ({m.get('key')})")
 print("")
-print("=== L1 全家桶（分价分权）===")
+if lang == "zh":
+  print("=== L1 全家桶（分价分权）===")
+else:
+  print("=== L1 Suite (priced separately) ===")
 for m in d.get("l1_modules") or []:
   print(f"  [{m.get('state','?'):16}] {m.get('name')} ({m.get('key')})")
 print("")
-print(d.get("pricing_hint",""))
+print(d.get("pricing_hint", ""))
 PY
 )
 elif [[ -f "$SESSION" ]]; then
-  surface_txt=$(python3 - <<PY
+  surface_txt=$(UI_LANG="$UI_LANG" SESSION_PATH="$SESSION" python3 - <<'PY'
 import json, os
-path=os.environ.get("SESSION_PATH","")
-# fallback local matrix without API
-session={}
+lang = os.environ.get("UI_LANG", "en")
+path = os.environ.get("SESSION_PATH", "")
+session = {}
 try:
-  session=json.load(open("$SESSION"))
+  session = json.load(open(path))
 except Exception:
   pass
-unlocked=bool(session.get("office_unlocked") or session.get("office_l0"))
-full=os.environ.get("OFFICE_L0_FULL_UNLOCK")=="1"
-l1=session.get("office_l1")
+unlocked = bool(session.get("office_unlocked") or session.get("office_l0"))
+full = os.environ.get("OFFICE_L0_FULL_UNLOCK") == "1"
+l1 = session.get("office_l1")
+
 def l1_ok(key):
-  if full: return "unlocked_dev_full"
-  if not unlocked: return "locked_need_l0"
-  if l1 is True: return "unlocked"
-  if isinstance(l1,list) and key in l1: return "unlocked"
+  if full:
+    return "unlocked_dev_full"
+  if not unlocked:
+    return "locked_need_l0"
+  if l1 is True:
+    return "unlocked"
+  if isinstance(l1, list) and key in l1:
+    return "unlocked"
   return "locked_need_l1"
-l0="unlocked_dev_full" if full else ("unlocked" if unlocked else "locked")
-print("产品: AgentOS Office (offline surface · API 不可达)")
-print("office_unlocked:", unlocked, " full_unlock_env:", full)
-print("")
-print("=== L0 基座 ===")
-for k,n in [("approval","审批/工作流"),("org","组织与权限"),("docs","文档与记录"),("form","表单"),("calendar","日历"),("mail","办公邮件"),("finance","财务账本"),("fapiao","发票"),("tax","纳税申报表"),("bi","经营看板")]:
+
+l0 = "unlocked_dev_full" if full else ("unlocked" if unlocked else "locked")
+if lang == "zh":
+  print("产品: AgentOS Office (离线 surface · API 不可达)")
+  print("office_unlocked:", unlocked, " full_unlock_env:", full)
+  print("")
+  print("=== L0 基座 ===")
+  l0_items = [
+    ("approval", "审批/工作流"), ("org", "组织与权限"), ("docs", "文档与记录"),
+    ("form", "表单"), ("calendar", "日历"), ("mail", "办公邮件"),
+    ("finance", "财务账本"), ("fapiao", "发票"), ("tax", "纳税申报表"), ("bi", "经营看板"),
+  ]
+  l1_items = [
+    ("hr", "HR"), ("project", "项目/绩效"), ("asset", "资产"),
+    ("recruiting", "招聘"), ("customerservice", "客服工单"), ("governance", "治理/合规"),
+  ]
+  l1_hdr = "=== L1 全家桶（分价分权）==="
+else:
+  print("Product: AgentOS Office (offline surface · API unreachable)")
+  print("office_unlocked:", unlocked, " full_unlock_env:", full)
+  print("")
+  print("=== L0 Base ===")
+  l0_items = [
+    ("approval", "Approval / workflow"), ("org", "Org & permissions"), ("docs", "Documents"),
+    ("form", "Forms"), ("calendar", "Calendar"), ("mail", "Office mail"),
+    ("finance", "Ledger"), ("fapiao", "Invoices"), ("tax", "Tax forms"), ("bi", "BI board"),
+  ]
+  l1_items = [
+    ("hr", "HR"), ("project", "Projects / performance"), ("asset", "Assets"),
+    ("recruiting", "Recruiting"), ("customerservice", "Support tickets"), ("governance", "Governance"),
+  ]
+  l1_hdr = "=== L1 Suite (priced separately) ==="
+for k, n in l0_items:
   print(f"  [{l0:16}] {n} ({k})")
 print("")
-print("=== L1 全家桶（分价分权）===")
-for k,n in [("hr","HR"),("project","项目/绩效"),("asset","资产"),("recruiting","招聘"),("customerservice","客服工单"),("governance","治理/合规")]:
+print(l1_hdr)
+for k, n in l1_items:
   print(f"  [{l1_ok(k):16}] {n} ({k})")
 PY
 )
 else
-  surface_txt="office-suite-api 未响应且无 human_session.json。
+  if [[ "$UI_LANG" == "zh" ]]; then
+    surface_txt="office-suite-api 未响应且无 human_session.json。
 L0 基座: 审批/组织/文档/表单/日历/邮件/账本/发票/税表/看板
 L1 全家桶: HR / 项目 / 资产 / 招聘 / 客服 / 治理（另价另权）
 未购 L0 时业务 dispatch 返回 402。"
+  else
+    surface_txt="office-suite-api not responding and no human_session.json.
+L0 Base: approval / org / docs / forms / calendar / mail / ledger / invoices / tax / BI
+L1 Suite: HR / projects / assets / recruiting / support / governance (priced separately)
+Without L0, business dispatch returns 402."
+  fi
 fi
 
 health=""
@@ -90,5 +163,4 @@ if command -v zenity >/dev/null 2>&1; then
 elif command -v notify-send >/dev/null 2>&1; then
   notify-send "$TITLE" "$(echo "$MSG" | head -c 200)" || true
 fi
-# always print for agent capture
 echo "$MSG"

@@ -21,7 +21,7 @@ impl ApplyOutcome {
     pub fn from_unit(r: Result<(), String>) -> Self {
         match r {
             Ok(()) => ApplyOutcome::Success {
-                message: "已应用".into(),
+                message: crate::i18n::tr("已应用", "Applied"),
             },
             Err(message) => ApplyOutcome::Failed { message },
         }
@@ -46,7 +46,10 @@ impl ApplyOutcome {
 /// Merge probe summary into action feedback after refresh (pure).
 pub fn linkage_status_line(outcome: &ApplyOutcome, post_summary: Option<&str>) -> String {
     match outcome {
-        ApplyOutcome::Failed { message } => format!("失败：{message}"),
+        ApplyOutcome::Failed { message } => crate::i18n::tr(
+            &format!("失败：{message}"),
+            &format!("Failed: {message}"),
+        ),
         ApplyOutcome::Success { message } => {
             if let Some(s) = post_summary {
                 if !s.is_empty() {
@@ -108,6 +111,7 @@ mod tests {
 
     #[test]
     fn linkage_status_includes_post_summary_on_success_only() {
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         let ok = ApplyOutcome::Success {
             message: "已切换".into(),
         };
@@ -120,6 +124,14 @@ mod tests {
         let line2 = linkage_status_line(&bad, Some("should-not-appear"));
         assert!(line2.starts_with("失败："));
         assert!(!line2.contains("should-not-appear"));
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        let line_en = linkage_status_line(
+            &ApplyOutcome::Failed {
+                message: "oops".into(),
+            },
+            None,
+        );
+        assert!(line_en.starts_with("Failed:"));
     }
 
     #[test]

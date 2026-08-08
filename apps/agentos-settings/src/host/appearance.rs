@@ -120,12 +120,18 @@ pub fn gtk_theme_for_scheme(scheme: ColorScheme) -> &'static str {
 pub fn verify_color_scheme(want: ColorScheme, observed: Option<ColorScheme>) -> Result<(), String> {
     match observed {
         Some(o) if o == want => Ok(()),
-        Some(o) => Err(format!(
-            "配色未变为 {}（当前 {}）",
-            want.label(),
-            o.label()
+        Some(o) => Err(crate::i18n::tr(
+            &format!("配色未变为 {}（当前 {}）", want.label(), o.label()),
+            &format!(
+                "Color scheme did not become {} (now {})",
+                want.label(),
+                o.label()
+            ),
         )),
-        None => Err("无法读取 color-scheme（拒绝宣称成功）".into()),
+        None => Err(crate::i18n::tr(
+            "无法读取 color-scheme（拒绝宣称成功）",
+            "Cannot read color-scheme (refusing success)",
+        )),
     }
 }
 
@@ -342,7 +348,10 @@ pub fn list_wallpapers() -> Vec<String> {
 /// F2: 设置壁纸（picture-uri + picture-uri-dark 同步；真联动：回读必须等于 want）。
 pub fn set_wallpaper(path: &str) -> Result<(), HostError> {
     if which("gsettings").is_none() {
-        return Err(HostError::new("gsettings 不可用，无法设置壁纸"));
+        return Err(HostError::new(crate::i18n::tr(
+            "gsettings 不可用，无法设置壁纸",
+            "gsettings unavailable — cannot set wallpaper",
+        )));
     }
     let uri = format!("file://{path}");
     for key in ["picture-uri", "picture-uri-dark"] {
@@ -363,9 +372,12 @@ pub fn set_wallpaper(path: &str) -> Result<(), HostError> {
     .unwrap_or_default();
     let observed = parse_picture_uri(&got);
     if observed != path {
-        return Err(HostError::new(format!(
-            "壁纸未生效（当前 {}）",
-            wallpaper_display_name(&observed)
+        return Err(HostError::new(crate::i18n::tr(
+            &format!("壁纸未生效（当前 {}）", wallpaper_display_name(&observed)),
+            &format!(
+                "Wallpaper did not apply (now {})",
+                wallpaper_display_name(&observed)
+            ),
         )));
     }
     Ok(())
@@ -386,9 +398,10 @@ pub fn probe_appearance() -> Result<AppearanceState, HostError> {
                 });
             }
         }
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "外观后端不可用（无 gsettings）— 桌面 schema 未装或不在 GNOME 会话",
-        ));
+            "Appearance backend unavailable (no gsettings) — schema missing or not a GNOME session",
+        )));
     }
     let scheme_raw = run_cmd(
         "gsettings",
@@ -425,7 +438,10 @@ pub fn probe_appearance() -> Result<AppearanceState, HostError> {
 
 pub fn set_color_scheme(scheme: ColorScheme) -> Result<(), HostError> {
     if which("gsettings").is_none() {
-        return Err(HostError::new("gsettings 不可用，无法设置配色"));
+        return Err(HostError::new(crate::i18n::tr(
+            "gsettings 不可用，无法设置配色",
+            "gsettings unavailable — cannot set color scheme",
+        )));
     }
     let _ = run_cmd_session(
         "gsettings",
@@ -468,7 +484,10 @@ mod tests {
             Some(ColorScheme::PreferLight)
         );
         assert_eq!(parse_color_scheme("'default'"), Some(ColorScheme::Default));
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         assert!(appearance_summary(Some(ColorScheme::PreferDark), "Adwaita").contains("深色"));
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        assert!(appearance_summary(Some(ColorScheme::PreferDark), "Adwaita").contains("Dark"));
     }
 
     #[test]
@@ -514,6 +533,7 @@ mod tests {
 
     #[test]
     fn wallpaper_names_humanized() {
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         assert_eq!(
             wallpaper_display_name("/usr/share/backgrounds/agentos/agentos-default.svg"),
             "AgentOS 默认"
@@ -525,6 +545,15 @@ mod tests {
         assert_eq!(
             wallpaper_display_name("/usr/share/backgrounds/gnome/adwaita-l.jpg"),
             "Adwaita（亮）"
+        );
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        assert_eq!(
+            wallpaper_display_name("/usr/share/backgrounds/agentos/agentos-default.svg"),
+            "AgentOS Default"
+        );
+        assert_eq!(
+            wallpaper_display_name("/usr/share/backgrounds/agentos-x/wallpaper.png"),
+            "AgentOS X Wallpaper"
         );
         assert_eq!(
             wallpaper_display_name("/usr/share/backgrounds/custom/my-photo.jpg"),

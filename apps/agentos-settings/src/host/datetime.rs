@@ -102,34 +102,76 @@ pub fn datetime_summary(tz: &str, ntp: Option<bool>, local: &str) -> String {
     }
 }
 
-/// Product label for IANA timezone id.
+/// Product label for IANA timezone id (follows UI language).
 pub fn timezone_display_name(tz: &str) -> String {
-    match tz.trim() {
-        "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Urumqi" => "中国（上海）".into(),
-        "Asia/Hong_Kong" => "中国香港".into(),
-        "Asia/Taipei" => "台北".into(),
-        "Asia/Tokyo" => "东京".into(),
-        "Asia/Seoul" => "首尔".into(),
-        "Asia/Singapore" => "新加坡".into(),
-        "UTC" | "Etc/UTC" => "协调世界时 (UTC)".into(),
-        "America/New_York" => "纽约（美东）".into(),
-        "America/Los_Angeles" => "洛杉矶（美西）".into(),
-        "America/Chicago" => "芝加哥（美中）".into(),
-        "Europe/London" => "伦敦".into(),
-        "Europe/Paris" | "Europe/Berlin" => "欧洲中部".into(),
-        "" => "未设置".into(),
-        other => other.to_string(),
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
+    match (en, tz.trim()) {
+        (false, "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Urumqi") => "中国（上海）".into(),
+        (true, "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Urumqi") => "China (Shanghai)".into(),
+        (false, "Asia/Hong_Kong") => "中国香港".into(),
+        (true, "Asia/Hong_Kong") => "Hong Kong".into(),
+        (false, "Asia/Taipei") => "台北".into(),
+        (true, "Asia/Taipei") => "Taipei".into(),
+        (false, "Asia/Tokyo") => "东京".into(),
+        (true, "Asia/Tokyo") => "Tokyo".into(),
+        (false, "Asia/Seoul") => "首尔".into(),
+        (true, "Asia/Seoul") => "Seoul".into(),
+        (false, "Asia/Singapore") => "新加坡".into(),
+        (true, "Asia/Singapore") => "Singapore".into(),
+        (false, "UTC" | "Etc/UTC") => "协调世界时 (UTC)".into(),
+        (true, "UTC" | "Etc/UTC") => "Coordinated Universal Time (UTC)".into(),
+        (false, "America/New_York") => "纽约（美东）".into(),
+        (true, "America/New_York") => "New York (US East)".into(),
+        (false, "America/Los_Angeles") => "洛杉矶（美西）".into(),
+        (true, "America/Los_Angeles") => "Los Angeles (US West)".into(),
+        (false, "America/Chicago") => "芝加哥（美中）".into(),
+        (true, "America/Chicago") => "Chicago (US Central)".into(),
+        (false, "Europe/London") => "伦敦".into(),
+        (true, "Europe/London") => "London".into(),
+        (false, "Europe/Paris" | "Europe/Berlin") => "欧洲中部".into(),
+        (true, "Europe/Paris" | "Europe/Berlin") => "Central Europe".into(),
+        (_, "") => crate::i18n::tr("未设置", "Unset"),
+        (_, other) => other.to_string(),
     }
 }
 
-/// Common product timezones: (iana_id, chip label).
-pub fn curated_timezones() -> &'static [(&'static str, &'static str)] {
-    &[
-        ("Asia/Shanghai", "上海"),
-        ("Asia/Tokyo", "东京"),
-        ("UTC", "UTC"),
-        ("America/New_York", "纽约"),
-        ("Europe/London", "伦敦"),
+/// Common product timezones: (iana_id, chip label in active UI language).
+pub fn curated_timezones() -> Vec<(&'static str, String)> {
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
+    vec![
+        (
+            "Asia/Shanghai",
+            if en {
+                "Shanghai".into()
+            } else {
+                "上海".into()
+            },
+        ),
+        (
+            "Asia/Tokyo",
+            if en {
+                "Tokyo".into()
+            } else {
+                "东京".into()
+            },
+        ),
+        ("UTC", "UTC".into()),
+        (
+            "America/New_York",
+            if en {
+                "New York".into()
+            } else {
+                "纽约".into()
+            },
+        ),
+        (
+            "Europe/London",
+            if en {
+                "London".into()
+            } else {
+                "伦敦".into()
+            },
+        ),
     ]
 }
 
@@ -152,9 +194,10 @@ pub fn probe_datetime() -> Result<DateTimeState, HostError> {
                 ),
             });
         }
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "日期时间后端不可用（无 timedatectl/date）",
-        ));
+            "Date/time backend unavailable (no timedatectl/date)",
+        )));
     }
     let out = run_cmd("timedatectl", &["status"]).or_else(|_| run_cmd("timedatectl", &[]))?;
     let mut st = parse_timedatectl_status(&out);
@@ -164,14 +207,28 @@ pub fn probe_datetime() -> Result<DateTimeState, HostError> {
 
 /// Pure: NTP observed must equal want.
 pub fn verify_ntp(want: bool, observed: Option<bool>) -> Result<(), String> {
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
+    let on = if en { "on" } else { "开" };
+    let off = if en { "off" } else { "关" };
     match observed {
         Some(v) if v == want => Ok(()),
-        Some(v) => Err(format!(
-            "NTP 未变为 {}（当前 {}）",
-            if want { "开" } else { "关" },
-            if v { "开" } else { "关" }
+        Some(v) => Err(if en {
+            format!(
+                "NTP did not become {} (now {})",
+                if want { on } else { off },
+                if v { on } else { off }
+            )
+        } else {
+            format!(
+                "NTP 未变为 {}（当前 {}）",
+                if want { on } else { off },
+                if v { on } else { off }
+            )
+        }),
+        None => Err(crate::i18n::tr(
+            "无法读取 NTP 状态（拒绝宣称成功）",
+            "Cannot read NTP state (refusing success)",
         )),
-        None => Err("无法读取 NTP 状态（拒绝宣称成功）".into()),
     }
 }
 
@@ -180,9 +237,15 @@ pub fn verify_timezone(want: &str, observed: &str) -> Result<(), String> {
     if observed == want {
         Ok(())
     } else if observed.is_empty() {
-        Err("无法读取时区（拒绝宣称成功）".into())
+        Err(crate::i18n::tr(
+            "无法读取时区（拒绝宣称成功）",
+            "Cannot read timezone (refusing success)",
+        ))
     } else {
-        Err(format!("时区未变为 {want}（当前 {observed}）"))
+        Err(crate::i18n::tr(
+            &format!("时区未变为 {want}（当前 {observed}）"),
+            &format!("Timezone did not become {want} (now {observed})"),
+        ))
     }
 }
 
@@ -191,12 +254,18 @@ fn poll_datetime_until(
     attempts: u32,
     delay_ms: u64,
 ) -> Result<DateTimeState, HostError> {
-    let mut last_err = HostError::new("timedatectl 状态未收敛");
+    let mut last_err = HostError::new(crate::i18n::tr(
+        "timedatectl 状态未收敛",
+        "timedatectl state did not settle",
+    ));
     for _ in 0..attempts {
         match probe_datetime() {
             Ok(st) if ok(&st) => return Ok(st),
             Ok(_) => {
-                last_err = HostError::new("timedatectl 状态未匹配意图");
+                last_err = HostError::new(crate::i18n::tr(
+                    "timedatectl 状态未匹配意图",
+                    "timedatectl state did not match intent",
+                ));
             }
             Err(e) => last_err = e,
         }
@@ -207,7 +276,10 @@ fn poll_datetime_until(
 
 pub fn set_ntp(enabled: bool) -> Result<(), HostError> {
     if which("timedatectl").is_none() {
-        return Err(HostError::new("timedatectl 不可用，无法切换 NTP"));
+        return Err(HostError::new(crate::i18n::tr(
+            "timedatectl 不可用，无法切换 NTP",
+            "timedatectl unavailable — cannot toggle NTP",
+        )));
     }
     let arg = if enabled { "true" } else { "false" };
     let _ = run_cmd("timedatectl", &["set-ntp", arg])?;
@@ -218,10 +290,16 @@ pub fn set_ntp(enabled: bool) -> Result<(), HostError> {
 
 pub fn set_timezone(tz: &str) -> Result<(), HostError> {
     if which("timedatectl").is_none() {
-        return Err(HostError::new("timedatectl 不可用，无法设置时区"));
+        return Err(HostError::new(crate::i18n::tr(
+            "timedatectl 不可用，无法设置时区",
+            "timedatectl unavailable — cannot set timezone",
+        )));
     }
     if tz.is_empty() || tz.contains(' ') {
-        return Err(HostError::new("非法时区名"));
+        return Err(HostError::new(crate::i18n::tr(
+            "非法时区名",
+            "Invalid timezone name",
+        )));
     }
     let _ = run_cmd("timedatectl", &["set-timezone", tz])?;
     let st = poll_datetime_until(|s| verify_timezone(tz, &s.time_zone).is_ok(), 10, 150)?;
@@ -248,6 +326,11 @@ System clock synchronized: yes
         assert_eq!(st.time_zone, "Asia/Shanghai");
         assert_eq!(st.ntp, Some(true));
         assert!(st.local_time.contains("2026"));
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        assert!(timezone_display_name("Asia/Shanghai").contains("Shanghai"));
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
+        assert!(timezone_display_name("Asia/Shanghai").contains("上海")
+            || timezone_display_name("Asia/Shanghai").contains("中国"));
         assert!(st.summary.contains("中国") || st.summary.contains("上海"));
         assert!(st.summary.contains("自动对时 开"));
         assert_eq!(timezone_display_name("Asia/Shanghai"), "中国（上海）");

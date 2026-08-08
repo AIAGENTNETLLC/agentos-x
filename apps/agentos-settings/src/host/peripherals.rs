@@ -92,28 +92,54 @@ pub fn pointer_summary(natural: Option<bool>, speed: Option<f32>, tap: Option<bo
 pub fn verify_u32(want: u32, observed: Option<u32>, tol: u32) -> Result<(), String> {
     match observed {
         Some(v) if v.abs_diff(want) <= tol => Ok(()),
-        Some(v) => Err(format!("值未变为 {want}（当前 {v}）")),
-        None => Err("无法读回数值（拒绝宣称成功）".into()),
+        Some(v) => Err(crate::i18n::tr(
+            &format!("值未变为 {want}（当前 {v}）"),
+            &format!("Value did not become {want} (now {v})"),
+        )),
+        None => Err(crate::i18n::tr(
+            "无法读回数值（拒绝宣称成功）",
+            "Cannot read back value (refusing success)",
+        )),
     }
 }
 
 pub fn verify_bool(want: bool, observed: Option<bool>) -> Result<(), String> {
+    let en = crate::i18n::ui_lang() == crate::i18n::UiLang::En;
+    let on = if en { "on" } else { "开" };
+    let off = if en { "off" } else { "关" };
     match observed {
         Some(v) if v == want => Ok(()),
-        Some(v) => Err(format!(
-            "开关未变为 {}（当前 {}）",
-            if want { "开" } else { "关" },
-            if v { "开" } else { "关" }
+        Some(v) => Err(if en {
+            format!(
+                "Toggle did not become {} (now {})",
+                if want { on } else { off },
+                if v { on } else { off }
+            )
+        } else {
+            format!(
+                "开关未变为 {}（当前 {}）",
+                if want { on } else { off },
+                if v { on } else { off }
+            )
+        }),
+        None => Err(crate::i18n::tr(
+            "无法读回开关（拒绝宣称成功）",
+            "Cannot read back toggle (refusing success)",
         )),
-        None => Err("无法读回开关（拒绝宣称成功）".into()),
     }
 }
 
 pub fn verify_f32(want: f32, observed: Option<f32>, tol: f32) -> Result<(), String> {
     match observed {
         Some(v) if (v - want).abs() <= tol => Ok(()),
-        Some(v) => Err(format!("速度未变为 {want:.2}（当前 {v:.2}）")),
-        None => Err("无法读回速度（拒绝宣称成功）".into()),
+        Some(v) => Err(crate::i18n::tr(
+            &format!("速度未变为 {want:.2}（当前 {v:.2}）"),
+            &format!("Speed did not become {want:.2} (now {v:.2})"),
+        )),
+        None => Err(crate::i18n::tr(
+            "无法读回速度（拒绝宣称成功）",
+            "Cannot read back speed (refusing success)",
+        )),
     }
 }
 
@@ -123,15 +149,19 @@ fn gget(schema: &str, key: &str) -> Option<String> {
 
 pub fn probe_keyboard() -> Result<KeyboardState, HostError> {
     if which("gsettings").is_none() {
-        return Err(HostError::new("键盘后端不可用（无 gsettings）"));
+        return Err(HostError::new(crate::i18n::tr(
+            "键盘后端不可用（无 gsettings）",
+            "Keyboard backend unavailable (no gsettings)",
+        )));
     }
     let schema = "org.gnome.desktop.peripherals.keyboard";
     let interval = gget(schema, "repeat-interval").and_then(|s| parse_gsettings_u32(&s));
     let delay = gget(schema, "delay").and_then(|s| parse_gsettings_u32(&s));
     if interval.is_none() && delay.is_none() {
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "无法读取键盘重复参数（schema 可能未装）",
-        ));
+            "Cannot read keyboard repeat parameters (schema may be missing)",
+        )));
     }
     Ok(KeyboardState {
         backend: schema.into(),
@@ -143,7 +173,10 @@ pub fn probe_keyboard() -> Result<KeyboardState, HostError> {
 
 pub fn probe_pointer() -> Result<PointerState, HostError> {
     if which("gsettings").is_none() {
-        return Err(HostError::new("指针后端不可用（无 gsettings）"));
+        return Err(HostError::new(crate::i18n::tr(
+            "指针后端不可用（无 gsettings）",
+            "Pointer backend unavailable (no gsettings)",
+        )));
     }
     // Prefer touchpad when present (laptops); fall back to mouse.
     let tp = "org.gnome.desktop.peripherals.touchpad";

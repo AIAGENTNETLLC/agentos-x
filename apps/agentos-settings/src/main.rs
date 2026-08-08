@@ -840,10 +840,15 @@ impl eframe::App for SettingsApp {
                             } else {
                                 for h in hits.iter().take(8) {
                                     let page_title = t_page_title(lang, h.page.as_str());
+                                    let control = if lang == UiLang::En {
+                                        h.title_en.as_str()
+                                    } else {
+                                        h.title_zh.as_str()
+                                    };
                                     let label = if h.control_id.is_empty() {
                                         page_title.to_string()
                                     } else {
-                                        format!("{} · {}", page_title, h.title_zh)
+                                        format!("{} · {}", page_title, control)
                                     };
                                     if theme::nav_item(ui, ui_icons::Icon::Search, &label, false).clicked() {
                                         self.jump_to(h.page);

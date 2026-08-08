@@ -142,8 +142,14 @@ pub fn input_method_summary(sources: &[InputSource], current: Option<usize>) -> 
 pub fn verify_current_index(want: usize, observed: Option<usize>) -> Result<(), String> {
     match observed {
         Some(i) if i == want => Ok(()),
-        Some(i) => Err(format!("当前输入源索引未变为 {want}（当前 {i}）")),
-        None => Err("无法读取当前输入源索引（拒绝宣称成功）".into()),
+        Some(i) => Err(crate::i18n::tr(
+            &format!("当前输入源索引未变为 {want}（当前 {i}）"),
+            &format!("Current input source index did not become {want} (now {i})"),
+        )),
+        None => Err(crate::i18n::tr(
+            "无法读取当前输入源索引（拒绝宣称成功）",
+            "Cannot read current input source index (refusing success)",
+        )),
     }
 }
 
@@ -237,14 +243,21 @@ pub fn probe_input_method() -> Result<InputMethodState, HostError> {
     if backend == "fcitx" {
         let sources = probe_fcitx_sources();
         if sources.is_empty() {
-            return Err(HostError::new(
+            return Err(HostError::new(crate::i18n::tr(
                 "fcitx 出厂路径可用但未得到输入引擎列表（检查 fcitx5 / ensure-ime）",
-            ));
+                "fcitx factory path OK but no input engines listed (check fcitx5 / ensure-ime)",
+            )));
         }
         let current_index = fcitx_current_index(&sources);
-        let summary = format!(
-            "后端 fcitx · {}",
-            input_method_summary(&sources, current_index)
+        let summary = crate::i18n::tr(
+            &format!(
+                "后端 fcitx · {}",
+                input_method_summary(&sources, current_index)
+            ),
+            &format!(
+                "Backend fcitx · {}",
+                input_method_summary(&sources, current_index)
+            ),
         );
         return Ok(InputMethodState {
             backend: "fcitx".into(),
@@ -294,7 +307,10 @@ pub fn probe_input_method() -> Result<InputMethodState, HostError> {
             });
         }
         if sources.is_empty() {
-            return Err(HostError::new("ibus 可用但无引擎列表"));
+            return Err(HostError::new(crate::i18n::tr(
+                "ibus 可用但无引擎列表",
+                "ibus available but engine list is empty",
+            )));
         }
         let summary = input_method_summary(&sources, None);
         return Ok(InputMethodState {
@@ -305,9 +321,10 @@ pub fn probe_input_method() -> Result<InputMethodState, HostError> {
         });
     }
 
-    Err(HostError::new(
+    Err(HostError::new(crate::i18n::tr(
         "输入法后端不可用（无 fcitx/gsettings/ibus）— 非占位",
-    ))
+        "Input method backend unavailable (no fcitx/gsettings/ibus) — not a stub",
+    )))
 }
 
 /// Switch input source. Fcitx factory uses fcitx5-remote — never blind gsettings
@@ -315,9 +332,15 @@ pub fn probe_input_method() -> Result<InputMethodState, HostError> {
 pub fn set_current_input_source(index: usize) -> Result<(), HostError> {
     let st = probe_input_method()?;
     let Some(src) = st.sources.get(index) else {
-        return Err(HostError::new(format!(
-            "输入源索引 {index} 超出范围（共 {}）",
-            st.sources.len()
+        return Err(HostError::new(crate::i18n::tr(
+            &format!(
+                "输入源索引 {index} 超出范围（共 {}）",
+                st.sources.len()
+            ),
+            &format!(
+                "Input source index {index} out of range ({} total)",
+                st.sources.len()
+            ),
         )));
     };
 
@@ -327,13 +350,17 @@ pub fn set_current_input_source(index: usize) -> Result<(), HostError> {
 
     // ibus / gsettings path only when not on fcitx factory
     if which("gsettings").is_none() {
-        return Err(HostError::new("gsettings 不可用，无法切换输入源"));
+        return Err(HostError::new(crate::i18n::tr(
+            "gsettings 不可用，无法切换输入源",
+            "gsettings unavailable — cannot switch input source",
+        )));
     }
     // Refuse to set gsettings current when live fcitx is running (dual-IM risk)
     if pgrep_name("fcitx5") || pgrep_name("fcitx") {
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "当前 fcitx 运行中：请用 fcitx 引擎列表切换，禁止 gsettings 盲切（防黑屏）",
-        ));
+            "fcitx is running: switch via fcitx engine list; do not blind-set gsettings (prevents black screen)",
+        )));
     }
     let arg = index.to_string();
     let _ = run_cmd(
@@ -370,9 +397,10 @@ fn set_fcitx_engine(id: &str) -> Result<(), HostError> {
     // 铁律：切换路径禁止调用 agentos-ensure-ime（会 SIGTERM fcitx → 黑屏）。
     // 优先 agentos-ime-set（系统层封装：remote -s + dbus SetCurrentIM + 读回）。
     if !pgrep_name("fcitx5") && !pgrep_name("fcitx") {
-        return Err(HostError::new(
+        return Err(HostError::new(crate::i18n::tr(
             "fcitx5 未运行：请注销重登让 ensure-ime 在登录时拉起（禁止会话内 ensure-ime 热启）",
-        ));
+            "fcitx5 is not running: sign out so ensure-ime starts at login (no in-session ensure-ime restart)",
+        )));
     }
 
     if which("agentos-ime-set").is_some() {
@@ -381,10 +409,9 @@ fn set_fcitx_engine(id: &str) -> Result<(), HostError> {
         if code == 0 {
             return Ok(());
         }
-        return Err(HostError::new(format!(
-            "切换到 {id} 失败：{}{}",
-            err.trim(),
-            out.trim()
+        return Err(HostError::new(crate::i18n::tr(
+            &format!("切换到 {id} 失败：{}{}", err.trim(), out.trim()),
+            &format!("Failed to switch to {id}: {}{}", err.trim(), out.trim()),
         )));
     }
 
@@ -417,15 +444,19 @@ fn set_fcitx_engine(id: &str) -> Result<(), HostError> {
         }
     }
     if !switched {
-        return Err(HostError::new(format!(
-            "fcitx 切换到 {id} 失败（无 agentos-ime-set；未动 gsettings）"
+        return Err(HostError::new(crate::i18n::tr(
+            &format!("fcitx 切换到 {id} 失败（无 agentos-ime-set；未动 gsettings）"),
+            &format!(
+                "fcitx switch to {id} failed (no agentos-ime-set; gsettings untouched)"
+            ),
         )));
     }
     thread::sleep(Duration::from_millis(150));
     let cur = fcitx_current_name();
     if !cur.is_empty() && cur != id && !cur.contains(id) {
-        return Err(HostError::new(format!(
-            "fcitx 切换未生效：want={id} got={cur}"
+        return Err(HostError::new(crate::i18n::tr(
+            &format!("fcitx 切换未生效：want={id} got={cur}"),
+            &format!("fcitx switch did not apply: want={id} got={cur}"),
         )));
     }
     Ok(())

@@ -82,6 +82,7 @@ pub struct SearchEntry {
     /// Stable control id within page (empty = whole page).
     pub control_id: &'static str,
     pub title_zh: &'static str,
+    pub title_en: &'static str,
     pub keywords: &'static [&'static str],
 }
 
@@ -92,150 +93,175 @@ pub fn search_corpus() -> &'static [SearchEntry] {
             page: SettingsPageId::SystemUpdate,
             control_id: "",
             title_zh: "系统更新",
+            title_en: "System Update",
             keywords: &["更新", "升级", "OTA", "检查更新", "立即更新", "版本", "update", "upgrade"],
         },
         SearchEntry {
             page: SettingsPageId::SystemUpdate,
             control_id: "check",
             title_zh: "检查更新",
+            title_en: "Check for Updates",
             keywords: &["检查", "check", "有没有新版本"],
         },
         SearchEntry {
             page: SettingsPageId::Network,
             control_id: "",
             title_zh: "网络",
+            title_en: "Network",
             keywords: &["网络", "WiFi", "Wi-Fi", "无线", "以太网", "nmcli", "连接"],
         },
         SearchEntry {
             page: SettingsPageId::Network,
             control_id: "wifi",
             title_zh: "Wi‑Fi 开关",
+            title_en: "Wi‑Fi toggle",
             keywords: &["wifi", "无线局域网", "关掉网络"],
         },
         SearchEntry {
             page: SettingsPageId::Network,
             control_id: "connections",
             title_zh: "已保存连接",
+            title_en: "Saved connections",
             keywords: &["连接", "SSID", "断开", "扫描", "rescan"],
         },
         SearchEntry {
             page: SettingsPageId::Bluetooth,
             control_id: "",
             title_zh: "蓝牙",
+            title_en: "Bluetooth",
             keywords: &["蓝牙", "bluetooth", "耳机", "配对"],
         },
         SearchEntry {
             page: SettingsPageId::Display,
             control_id: "",
             title_zh: "显示",
+            title_en: "Display",
             keywords: &["显示", "分辨率", "显示器", "xrandr", "屏幕"],
         },
         SearchEntry {
             page: SettingsPageId::Display,
             control_id: "mode",
             title_zh: "分辨率",
+            title_en: "Resolution",
             keywords: &["模式", "mode", "1080", "切换分辨率"],
         },
         SearchEntry {
             page: SettingsPageId::Sound,
             control_id: "",
             title_zh: "声音",
+            title_en: "Sound",
             keywords: &["声音", "音量", "静音", "扬声器", "pactl"],
         },
         SearchEntry {
             page: SettingsPageId::Sound,
             control_id: "volume",
             title_zh: "音量",
+            title_en: "Volume",
             keywords: &["音量", "volume", "大声", "小声"],
         },
         SearchEntry {
             page: SettingsPageId::Power,
             control_id: "",
             title_zh: "电源",
+            title_en: "Power",
             keywords: &["电源", "电池", "休眠", "suspend", "电量"],
         },
         SearchEntry {
             page: SettingsPageId::Appearance,
             control_id: "",
             title_zh: "外观",
+            title_en: "Appearance",
             keywords: &["外观", "主题", "浅色", "深色", "配色", "dark", "light"],
         },
         SearchEntry {
             page: SettingsPageId::DateTime,
             control_id: "",
             title_zh: "日期与时间",
+            title_en: "Date & Time",
             keywords: &["时间", "日期", "时区", "NTP", "时钟"],
         },
         SearchEntry {
             page: SettingsPageId::DateTime,
             control_id: "timezone",
             title_zh: "时区",
+            title_en: "Time zone",
             keywords: &["时区", "timezone", "上海", "UTC"],
         },
         SearchEntry {
             page: SettingsPageId::Region,
             control_id: "",
             title_zh: "语言与区域",
+            title_en: "Language & Region",
             keywords: &["语言", "区域", "locale", "中文", "LANG", "格式"],
         },
         SearchEntry {
             page: SettingsPageId::Region,
             control_id: "locale",
             title_zh: "系统语言",
+            title_en: "System language",
             keywords: &["系统语言", "zh_CN", "en_US", "区域设置"],
         },
         SearchEntry {
             page: SettingsPageId::Region,
             control_id: "x11_layout",
             title_zh: "键盘布局",
+            title_en: "Keyboard layout",
             keywords: &["键盘布局", "keymap", "x11", "cn", "us"],
         },
         SearchEntry {
             page: SettingsPageId::InputMethod,
             control_id: "",
             title_zh: "输入法",
+            title_en: "Input Method",
             keywords: &["输入法", "IME", "ibus", "fcitx", "拼音", "输入源", "中文输入"],
         },
         SearchEntry {
             page: SettingsPageId::InputMethod,
             control_id: "sources",
             title_zh: "输入源列表",
+            title_en: "Input sources",
             keywords: &["输入源", "切换输入法", "libpinyin", "engine"],
         },
         SearchEntry {
             page: SettingsPageId::KeyboardMouse,
             control_id: "",
             title_zh: "键盘与鼠标",
+            title_en: "Keyboard & Mouse",
             keywords: &["键盘", "鼠标", "触控板", "指针", "重复", "自然滚动", "pointer"],
         },
         SearchEntry {
             page: SettingsPageId::KeyboardMouse,
             control_id: "repeat",
             title_zh: "按键重复",
+            title_en: "Key repeat",
             keywords: &["重复", "延迟", "打字", "keyboard repeat"],
         },
         SearchEntry {
             page: SettingsPageId::KeyboardMouse,
             control_id: "natural_scroll",
             title_zh: "自然滚动",
+            title_en: "Natural scrolling",
             keywords: &["自然滚动", "滚动方向", "scroll"],
         },
         SearchEntry {
             page: SettingsPageId::KeyboardMouse,
             control_id: "pointer_speed",
             title_zh: "指针速度",
+            title_en: "Pointer speed",
             keywords: &["指针速度", "鼠标速度", "灵敏度"],
         },
         SearchEntry {
             page: SettingsPageId::Users,
             control_id: "",
             title_zh: "用户",
+            title_en: "Users",
             keywords: &["用户", "账户", "密码", "passwd", "登录"],
         },
         SearchEntry {
             page: SettingsPageId::Overview,
             control_id: "",
             title_zh: "系统总览",
+            title_en: "Overview",
             keywords: &[
                 "关于", "系统总览", "主机名", "内核", "版本", "hostname", "about",
                 "overview", "硬件", "CPU", "内存", "磁盘", "显卡", "GPU", "设备名",
@@ -254,15 +280,16 @@ pub fn search_settings(query: &str) -> Vec<&'static SearchEntry> {
     let q = raw.to_ascii_lowercase();
     let mut scored: Vec<(i32, &SearchEntry)> = Vec::new();
     for e in search_corpus() {
-        let title = e.title_zh;
-        let title_l = title.to_ascii_lowercase();
         let mut score = 0i32;
-        if title == raw || title_l == q {
-            score = score.max(100);
-        } else if title.starts_with(raw) || title_l.starts_with(&q) {
-            score = score.max(85);
-        } else if title.contains(raw) || title_l.contains(&q) {
-            score = score.max(70);
+        for title in [e.title_zh, e.title_en] {
+            let title_l = title.to_ascii_lowercase();
+            if title == raw || title_l == q {
+                score = score.max(100);
+            } else if title.starts_with(raw) || title_l.starts_with(&q) {
+                score = score.max(85);
+            } else if title.contains(raw) || title_l.contains(&q) {
+                score = score.max(70);
+            }
         }
         if e.page.as_str() == q {
             score = score.max(95);
