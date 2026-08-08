@@ -1826,7 +1826,8 @@ Description=AgentOS X agentx daemon (Desktop)
 After=network-online.target
 Wants=network-online.target
 # 装盘 oneshot 若触发则等它结束（live autoinstall 路径）
-After=agentx-autoinstall.service
+After=agentx-autoinstall.service agentos-office-local-trust.service
+Wants=agentos-office-local-trust.service
 
 [Service]
 Type=simple
@@ -1850,6 +1851,8 @@ EnvironmentFile=-/etc/agentx/root.env
 EnvironmentFile=-/etc/agentx/ota.env
 EnvironmentFile=-/etc/agentx/eos.env
 EnvironmentFile=-/etc/agentx/market.env
+# root:root 0400 — PID1 loads; User=agentx cannot read file via SSH (Office local trust)
+EnvironmentFile=-/etc/agentx/office_local_trust.env
 # 网络就绪门（2026-08-06）：默认路由 + DNS 就绪再放行 daemon，消启动竞态；
 # best-effort（超时 60s 仍起，降级态），运行期周期身份自检兜底。
 ExecStartPre=/usr/local/bin/agentx wait-network-ready
@@ -1870,8 +1873,8 @@ if [ -x "$OFFICE_SUITE_API_BINARY" ] || [ -x "$WORK_DIR/rootfs/usr/local/bin/off
   sudo tee "$UNIT_DST/office-suite-api.service" >/dev/null <<'EOF'
 [Unit]
 Description=AgentOS X office suite API
-After=network.target agentos-office-vault-prepare.service
-Wants=agentos-office-vault-prepare.service
+After=network.target agentos-office-vault-prepare.service agentos-office-local-trust.service
+Wants=agentos-office-vault-prepare.service agentos-office-local-trust.service
 [Service]
 Type=simple
 User=agentx
@@ -1888,6 +1891,8 @@ Environment=AGENTX_PG_BIN_DIR=/opt/agentx/runtime/pg/bin
 RuntimeDirectory=agentx
 RuntimeDirectoryMode=0755
 Environment=RUST_LOG=info
+# root:root 0400 — PID1 loads; User=agentx cannot read file via SSH (Office local trust)
+EnvironmentFile=-/etc/agentx/office_local_trust.env
 ExecStart=/usr/local/bin/office-suite-api
 Restart=on-failure
 [Install]
@@ -2872,6 +2877,47 @@ if sudo test -f "$ROOTFS/etc/systemd/system/office-suite-api.service" \
   printf "  [OK]   office-suite-api.service unit present\n"
 else
   printf "  [MISS] office-suite-api.service unit missing\n"
+  CHECK_OK=0
+fi
+# Office local trust 链路（2026-08-08）：oneshot 生成 + Desktop unit EnvironmentFile 注入
+# 禁止只装 generate 却漏 unit 注入（SSH 同用户不可读 token 文件，只能靠 PID1 EnvironmentFile）
+_OFFICE_UNIT=""
+for _u in "$ROOTFS/etc/systemd/system/office-suite-api.service" \
+  "$ROOTFS/lib/systemd/system/office-suite-api.service" \
+  "$ROOTFS/usr/lib/systemd/system/office-suite-api.service"; do
+  if sudo test -f "$_u"; then _OFFICE_UNIT="$_u"; break; fi
+done
+_DAEMON_UNIT=""
+for _u in "$ROOTFS/etc/systemd/system/agentx-daemon.service" \
+  "$ROOTFS/lib/systemd/system/agentx-daemon.service" \
+  "$ROOTFS/usr/lib/systemd/system/agentx-daemon.service"; do
+  if sudo test -f "$_u"; then _DAEMON_UNIT="$_u"; break; fi
+done
+if sudo test -x "$ROOTFS/usr/local/bin/agentos-office-local-trust-generate" \
+  && sudo test -f "$ROOTFS/etc/systemd/system/agentos-office-local-trust.service"; then
+  printf "  [OK]   agentos-office-local-trust generate + unit\n"
+else
+  printf "  [MISS] agentos-office-local-trust generate/unit absent\n"
+  CHECK_OK=0
+fi
+if [ -n "$_OFFICE_UNIT" ] \
+  && sudo grep -q 'office_local_trust.env' "$_OFFICE_UNIT" 2>/dev/null; then
+  printf "  [OK]   office-suite-api EnvironmentFile office_local_trust.env\n"
+else
+  printf "  [MISS] office-suite-api.service missing EnvironmentFile=-/etc/agentx/office_local_trust.env\n"
+  CHECK_OK=0
+fi
+if [ -n "$_DAEMON_UNIT" ] \
+  && sudo grep -q 'office_local_trust.env' "$_DAEMON_UNIT" 2>/dev/null; then
+  printf "  [OK]   agentx-daemon EnvironmentFile office_local_trust.env\n"
+else
+  printf "  [MISS] agentx-daemon.service missing EnvironmentFile=-/etc/agentx/office_local_trust.env\n"
+  CHECK_OK=0
+fi
+# ISO 内禁止烤入明文 trust token（首启 oneshot 才生成）
+if sudo test -e "$ROOTFS/etc/agentx/office_local_trust.token" \
+  || sudo test -e "$ROOTFS/etc/agentx/office_local_trust.env"; then
+  printf "  [MISS] office_local_trust.* baked into ISO (forbidden — first-boot only)\n"
   CHECK_OK=0
 fi
 # Office 客户面入口（full pack · 2026-08-07）：status CLI + .desktop
