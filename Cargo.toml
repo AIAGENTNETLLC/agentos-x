@@ -5,6 +5,7 @@ members = [
   "apps/agentos-updated",
   "apps/agentos-boot-commit",
   "apps/agentos-settings",
+  "apps/agentos-live-view",
   "apps/office-suite-api",
   "crates/ffi-agentx-core",
   "crates/product-agentx",
