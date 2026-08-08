@@ -26,6 +26,7 @@ pub mod evidence;
 pub mod gating;
 pub mod gating_client;
 pub mod license;
+pub mod local_trust;
 pub mod pg;
 
 pub use capability::{
@@ -53,6 +54,11 @@ pub use license::{
     derive_office_data_key_machine_anchor, encode_license, load_or_generate_office_key,
     load_or_generate_office_key_at, verify_license, LicenseError, MonotonicTimeAnchor,
     OfficeLicenseClaims, OfficePublicKeySet, OFFICE_KEY_PATH, VerifiedLicense,
+};
+pub use local_trust::{
+    agentx_home as office_agentx_home, default_trust_token_path, ensure_local_trust_token_in_env,
+    load_or_generate_local_trust_token, load_or_generate_local_trust_token_at,
+    OFFICE_LOCAL_TRUST_FILENAME,
 };
 pub use pg::{OfficePgBackend, OfficePgError, OFFICE_SCHEMA};
 pub use embedded_pg::{

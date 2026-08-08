@@ -167,15 +167,24 @@ fn token_ok(presented: Option<&str>, expected: Option<&str>) -> bool {
     }
 }
 
+/// Prefer env; else load-or-generate per-machine token (not ISO-baked).
 pub fn load_trust_token_from_env() -> Option<String> {
-    std::env::var("OFFICE_LOCAL_TRUST_TOKEN")
+    if let Ok(t) = std::env::var("OFFICE_LOCAL_TRUST_TOKEN") {
+        let t = t.trim().to_string();
+        if !t.is_empty() {
+            return Some(t);
+        }
+    }
+    if let Ok(t) = std::env::var("OFFICE_MCP_TRUST_TOKEN") {
+        let t = t.trim().to_string();
+        if !t.is_empty() {
+            return Some(t);
+        }
+    }
+    // First boot / normal run: generate once under $AGENTX_HOME
+    office_suite_core::load_or_generate_local_trust_token()
         .ok()
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            std::env::var("OFFICE_MCP_TRUST_TOKEN")
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
 }
 
 /// Seat package active if session/org claims paid seats or env OFFICE_ORG_SEAT_PACKAGE=1.

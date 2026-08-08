@@ -96,8 +96,8 @@ impl OfficeSuiteMount {
         cmd.env("OFFICE_SUITE_API_BIND_ADDR", &bind_addr)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // Propagate local trust token so office-suite-api and agentx share path gate.
-        if let Ok(t) = std::env::var("OFFICE_LOCAL_TRUST_TOKEN") {
+        // Per-machine trust: ensure file exists, pass to child (never bake into ISO).
+        if let Ok(t) = office_suite_core::ensure_local_trust_token_in_env() {
             if !t.is_empty() {
                 cmd.env("OFFICE_LOCAL_TRUST_TOKEN", t);
             }

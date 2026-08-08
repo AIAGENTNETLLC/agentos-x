@@ -114,6 +114,18 @@ async fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
+    // 本机信任令牌：首启生成 $AGENTX_HOME/office_local_trust.token（不烤 ISO、不公网下发）
+    match office_suite_core::ensure_local_trust_token_in_env() {
+        Ok(t) => tracing::info!(
+            "[office-suite-api] local trust token ready (len={}, path=$AGENTX_HOME/{})",
+            t.len(),
+            office_suite_core::OFFICE_LOCAL_TRUST_FILENAME
+        ),
+        Err(e) => tracing::warn!(
+            "[office-suite-api] local trust token ensure failed: {e} — sidepath gate may deny all local callers until fixed"
+        ),
+    }
+
     // 能力总目录：纯逻辑汇总（不依赖 DB·启动即可建）。
     let registry = Arc::new(build_capability_registry().expect("build office capability registry"));
     tracing::info!(

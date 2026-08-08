@@ -7698,9 +7698,13 @@ impl SystemAgentXToolExecutor {
         };
 
         // PLAN 2026-08-08：本机主 agent 内部门面 — 信任头（禁 SSH 裸 REST 同权）
-        let trust = std::env::var("OFFICE_LOCAL_TRUST_TOKEN")
-            .or_else(|_| std::env::var("OFFICE_MCP_TRUST_TOKEN"))
-            .unwrap_or_default();
+        // 本机首启生成 $AGENTX_HOME/office_local_trust.token（不烤 ISO）
+        let trust = office_suite_core::ensure_local_trust_token_in_env()
+            .unwrap_or_else(|_| {
+                std::env::var("OFFICE_LOCAL_TRUST_TOKEN")
+                    .or_else(|_| std::env::var("OFFICE_MCP_TRUST_TOKEN"))
+                    .unwrap_or_default()
+            });
         let mut req = client
             .post(&url)
             .header("X-Office-Caller", "local_agent")
