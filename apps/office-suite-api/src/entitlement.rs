@@ -178,7 +178,8 @@ pub fn surface_modules(_gating_active: bool) -> serde_json::Value {
         "product": "AgentOS Office",
         "office_unlocked": true,
         "l0_free": true,
-        "org_seat_cap": crate::access_gate::ORG_SEAT_CAP,
+        // Keep literal (not crate::access_gate) so path-included e2e bins compile.
+        "org_seat_cap": 10,
         "full_unlock_env": full,
         "l0_modules": l0_list,
         "l1_modules": l1,

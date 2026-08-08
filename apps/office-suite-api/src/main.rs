@@ -1809,6 +1809,128 @@ mod tests {
         );
     }
 
+    /// L1 HR with office_l1 + seat package under cap → past gate (503 no_db without backend).
+    #[tokio::test]
+    async fn dispatch_l1_hr_allowed_under_seat_cap() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        install_main_unlocked_session();
+        let home = std::env::var("AGENTX_HOME").unwrap();
+        std::fs::write(
+            std::path::Path::new(&home).join("human_session.json"),
+            r#"{"role":"main","office_unlocked":true,"account_id":"acct-1","office_l1":["hr"],"org_seat_package_active":true,"org_seat_cap":10,"org_seat_occupancy":["acct-1"]}"#,
+        )
+        .unwrap();
+        std::env::remove_var("OFFICE_L1");
+        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
+        let resp = app
+            .oneshot(dispatch_req(
+                "/api/v1/office/dispatch/office.hr.department.manage",
+                r#"{"action":"list"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_ne!(resp.status(), StatusCode::PAYMENT_REQUIRED, "L1 under cap must not 402");
+        assert_ne!(resp.status(), StatusCode::FORBIDDEN, "trusted path must not sidepath-deny");
+        // backend None → 503
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// 11 distinct seat principals → seat_exceeded on L1 dispatch.
+    #[tokio::test]
+    async fn dispatch_l1_seat_exceeded_at_eleventh() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        install_main_unlocked_session();
+        let home = std::env::var("AGENTX_HOME").unwrap();
+        let occ: Vec<String> = (1..=10).map(|i| format!("\"p{i}\"")).collect();
+        let json = format!(
+            r#"{{"role":"main","office_unlocked":true,"account_id":"p11","office_l1":["hr"],"org_seat_package_active":true,"org_seat_cap":10,"org_seat_occupancy":[{}]}}"#,
+            occ.join(",")
+        );
+        std::fs::write(
+            std::path::Path::new(&home).join("human_session.json"),
+            json,
+        )
+        .unwrap();
+        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
+        let resp = app
+            .oneshot(dispatch_req(
+                "/api/v1/office/dispatch/office.hr.department.manage",
+                r#"{"action":"list"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYMENT_REQUIRED);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["reason"], "seat_exceeded", "got {v}");
+    }
+
+    /// MCP HR call authorized under seat cap → not l1_required/forbidden (no_db ok).
+    #[tokio::test]
+    async fn mcp_hr_call_allowed_under_seat_cap() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        install_main_unlocked_session();
+        let home = std::env::var("AGENTX_HOME").unwrap();
+        std::fs::write(
+            std::path::Path::new(&home).join("human_session.json"),
+            r#"{"role":"main","office_unlocked":true,"account_id":"mcp-a1","office_l1":["hr"],"org_seat_package_active":true,"org_seat_occupancy":["mcp-a1"]}"#,
+        )
+        .unwrap();
+        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/office/mcp/hr/call")
+                    .header("content-type", "application/json")
+                    .header("x-office-trust-token", TEST_TRUST)
+                    .body(Body::from(
+                        r#"{"tool":"office_hr_health","principal_id":"mcp-a1"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["ok"], true, "got {v}");
+        assert_eq!(v["service"], "office-hr-mcp");
+    }
+
+    /// MCP HR call 11th principal → seat_exceeded
+    #[tokio::test]
+    async fn mcp_hr_call_seat_exceeded() {
+        let _guard = SESSION_ENV_LOCK.lock().unwrap();
+        install_main_unlocked_session();
+        let home = std::env::var("AGENTX_HOME").unwrap();
+        let occ: Vec<String> = (1..=10).map(|i| format!("\"p{i}\"")).collect();
+        let json = format!(
+            r#"{{"role":"main","office_l1":["hr"],"org_seat_package_active":true,"org_seat_occupancy":[{}]}}"#,
+            occ.join(",")
+        );
+        std::fs::write(std::path::Path::new(&home).join("human_session.json"), json).unwrap();
+        let app = office_router(test_state(Arc::new(PlaceholderGatingClient::unactivated())));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/office/mcp/hr/call")
+                    .header("content-type", "application/json")
+                    .header("x-office-trust-token", TEST_TRUST)
+                    .body(Body::from(
+                        r#"{"tool":"office_hr_health","principal_id":"p11"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::PAYMENT_REQUIRED);
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["error"], "seat_exceeded", "got {v}");
+    }
+
     /// 访客/无会话 → session_denied（403）。
     #[tokio::test]
     async fn dispatch_denied_when_guest_session() {

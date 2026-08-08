@@ -80,11 +80,24 @@ pub struct HumanSession {
     /// 由 `refresh_office_unlock` 从 facts plan_id（pro/team）写入；**不**靠 sudo。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub office_l1: Vec<String>,
+    /// PLAN 2026-08-08：组织付费席位包是否生效（挂 L1；默认 10 席）。
+    #[serde(default)]
+    pub org_seat_package_active: bool,
+    /// 组织席位上限（付费包固定 10；可观测）。
+    #[serde(default = "default_org_seat_cap")]
+    pub org_seat_cap: u32,
+    /// 已占用席位的 principal 列表（人 + agent）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub org_seat_occupancy: Vec<String>,
     /// 会话来源：None = 显式 `agentx login`；`Some("im-desktop")` = 从 Talk(IM 桌面)
     /// 登录态派生（E-13 单脑修复）。派生会话随 Talk 登出回落 Guest、随 credentials 刷新重派生；
     /// 显式 login 会话永不被 IM 侧状态降级。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub derived_from: Option<String>,
+}
+
+fn default_org_seat_cap() -> u32 {
+    10
 }
 
 impl HumanSession {
@@ -101,6 +114,9 @@ impl HumanSession {
             updated_at: Utc::now(),
             office_unlocked: false,
             office_l1: Vec::new(),
+            org_seat_package_active: false,
+            org_seat_cap: default_org_seat_cap(),
+            org_seat_occupancy: Vec::new(),
             derived_from: None,
         }
     }
@@ -372,6 +388,9 @@ fn derive_session_from_im(
         updated_at: Utc::now(),
         office_unlocked: false,
         office_l1: Vec::new(),
+        org_seat_package_active: false,
+        org_seat_cap: default_org_seat_cap(),
+        org_seat_occupancy: Vec::new(),
         derived_from: Some(DERIVED_FROM_IM_DESKTOP.to_string()),
     };
     save_session(home, &session)?;
@@ -893,6 +912,9 @@ pub fn login_main_with_im(
         updated_at: Utc::now(),
         office_unlocked: false,
         office_l1: Vec::new(),
+        org_seat_package_active: false,
+        org_seat_cap: default_org_seat_cap(),
+        org_seat_occupancy: Vec::new(),
         derived_from: None,
     };
     save_session(home, &session)?;
@@ -951,18 +973,21 @@ pub fn refresh_office_unlock(home: &Path) -> Result<HumanSession, HumanSessionEr
             s.account_id = Some(aid);
         }
     }
-    // 一次 facts 同时解析 L0 + L1（FIXPLAN B3）
-    if let Some(facts) = query_tree_root_office_facts(&s) {
-        if office_entitled_from_json(&facts) {
+    // 一次 facts 同时解析 L0 + L1 + seats（FIXPLAN B3 / PLAN 2026-08-08）
+    let facts_opt = query_tree_root_office_facts(&s);
+    if let Some(ref facts) = facts_opt {
+        if office_entitled_from_json(facts) {
             let _ = write_office_unlocked_flag(home, true);
             s.office_unlocked = true;
         } else {
             s.office_unlocked = probe_office_unlocked_in_home(Some(home));
         }
-        s.office_l1 = office_l1_keys_from_facts_json(&facts);
+        s.office_l1 = office_l1_keys_from_facts_json(facts);
+        apply_org_seat_fields_from_facts_and_env(&mut s, Some(facts));
     } else {
         s.office_unlocked = probe_office_unlocked_in_home(Some(home));
-        // facts 不可达：保留既有 office_l1（不因网络抖动清空）；若无则保持空
+        // facts 不可达：保留既有 office_l1 / seats（不因网络抖动清空）
+        apply_org_seat_fields_from_facts_and_env(&mut s, None);
     }
     // 开发旁路 env OFFICE_L1（与 office-suite-api 一致）
     if s.office_l1.is_empty() {
@@ -979,9 +1004,83 @@ pub fn refresh_office_unlock(home: &Path) -> Result<HumanSession, HumanSessionEr
             }
         }
     }
+    // PLAN 2026-08-08：席位包 + 占用（L1 门读 human_session JSON）
+    apply_org_seat_fields_from_facts_and_env(&mut s, None);
+    // Ensure current main principal occupies a seat when package active
+    ensure_principal_in_seat_occupancy(&mut s);
     s.updated_at = Utc::now();
     save_session(home, &s)?;
     Ok(s)
+}
+
+/// Map facts/env → org seat package fields on session.
+pub fn apply_org_seat_fields_from_facts_and_env(
+    s: &mut HumanSession,
+    facts: Option<&serde_json::Value>,
+) {
+    s.org_seat_cap = default_org_seat_cap();
+    if let Ok(cap) = std::env::var("OFFICE_ORG_SEAT_CAP") {
+        if let Ok(n) = cap.parse::<u32>() {
+            if n > 0 {
+                s.org_seat_cap = n;
+            }
+        }
+    }
+    // Package active: env override, or any paid L1, or facts seat package flag
+    if std::env::var("OFFICE_ORG_SEAT_PACKAGE").ok().as_deref() == Some("1") {
+        s.org_seat_package_active = true;
+    }
+    if let Some(v) = facts {
+        if v.get("org_seat_package_active")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false)
+        {
+            s.org_seat_package_active = true;
+        }
+        if let Some(cap) = v.get("org_seat_cap").and_then(|x| x.as_u64()) {
+            if cap > 0 {
+                s.org_seat_cap = cap as u32;
+                s.org_seat_package_active = true;
+            }
+        }
+        if let Some(arr) = v.get("org_seat_occupancy").and_then(|x| x.as_array()) {
+            s.org_seat_occupancy = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect();
+        }
+    }
+    // Having L1 keys implies paid org package for this product (10-seat SKU)
+    if !s.office_l1.is_empty() {
+        s.org_seat_package_active = true;
+    }
+    if let Ok(list) = std::env::var("OFFICE_SEAT_OCCUPANCY") {
+        for p in list.split(',') {
+            let t = p.trim();
+            if !t.is_empty() && !s.org_seat_occupancy.iter().any(|e| e == t) {
+                s.org_seat_occupancy.push(t.to_string());
+            }
+        }
+    }
+}
+
+fn ensure_principal_in_seat_occupancy(s: &mut HumanSession) {
+    if !s.org_seat_package_active {
+        return;
+    }
+    let pid = s
+        .principal_id
+        .clone()
+        .or_else(|| s.account_id.clone())
+        .or_else(|| s.email.clone());
+    if let Some(p) = pid {
+        if !p.is_empty() && !s.org_seat_occupancy.iter().any(|e| e == &p) {
+            // Only auto-add if under cap
+            if (s.org_seat_occupancy.len() as u32) < s.org_seat_cap {
+                s.org_seat_occupancy.push(p);
+            }
+        }
+    }
 }
 
 /// 显式标记开权（付费回调落地文件或运维 `agentx office-unlock --set`）。
@@ -1450,6 +1549,37 @@ mod tests {
             }]
         }));
         assert!(starter.is_empty(), "历史 starter 永不给 L1");
+    }
+
+    #[test]
+    fn org_seat_fields_survive_session_save_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let mut s = HumanSession::guest();
+        s.role = SessionRole::Main;
+        s.principal_id = Some("human:seat".into());
+        s.office_l1 = vec!["hr".into()];
+        s.org_seat_package_active = true;
+        s.org_seat_cap = 10;
+        s.org_seat_occupancy = vec!["human:seat".into(), "agent:1".into()];
+        save_session(home, &s).unwrap();
+        let loaded = load_session(home).unwrap();
+        assert!(loaded.org_seat_package_active);
+        assert_eq!(loaded.org_seat_cap, 10);
+        assert_eq!(loaded.org_seat_occupancy.len(), 2);
+        assert!(loaded.org_seat_occupancy.contains(&"agent:1".to_string()));
+    }
+
+    #[test]
+    fn apply_org_seat_activates_package_when_l1_present() {
+        let mut s = HumanSession::guest();
+        s.role = SessionRole::Main;
+        s.principal_id = Some("p1".into());
+        s.office_l1 = vec!["hr".into()];
+        apply_org_seat_fields_from_facts_and_env(&mut s, None);
+        ensure_principal_in_seat_occupancy(&mut s);
+        assert!(s.org_seat_package_active);
+        assert!(s.org_seat_occupancy.contains(&"p1".to_string()));
     }
 
     #[test]

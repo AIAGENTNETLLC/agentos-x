@@ -424,11 +424,9 @@ async fn chain_l1_pack(backend: &OfficePgBackend, ctx: &InstanceContext) -> Resu
 
 fn entitlement_matrix_steps() -> Result<Value, String> {
     use OfficeCapabilityCategory as C;
-    // pure matrix
-    if entitlement::evaluate_entitlement(C::Finance, false, false, false, &[], false)
-        != Err("office_l0_required")
-    {
-        return Err("locked should deny L0".into());
+    // pure matrix — PLAN 2026-08-08: L0 free (no paid-L0 flag required)
+    if entitlement::evaluate_entitlement(C::Finance, false, false, false, &[], false).is_err() {
+        return Err("L0 free: finance must allow without paid l0_active".into());
     }
     if entitlement::evaluate_entitlement(C::Finance, false, false, true, &[], false).is_err() {
         return Err("L0-only should allow finance".into());
