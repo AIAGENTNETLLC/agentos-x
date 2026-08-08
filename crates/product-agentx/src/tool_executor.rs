@@ -5042,6 +5042,28 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    fn view_ask(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        let store = crate::live_view::LiveViewStore::open(self.storage_path.clone());
+        let prompt = optional_string_arg(args, &["prompt", "message", "content"])
+            .unwrap_or_else(|| "Please confirm".into());
+        match store.place_ask_bar(&prompt) {
+            Ok(snap) => AgentXConversationToolResult {
+                tool_name: "view.ask".into(),
+                status: "completed".into(),
+                output: json!({
+                    "ok": true,
+                    "scene_id": snap.scene_id,
+                    "rev": snap.rev,
+                    "prompt": prompt,
+                    "primary_type": crate::live_view::scene::primary_content_type(&snap.graph),
+                }),
+                evidence_refs: vec!["live_view".into()],
+                error: None,
+            },
+            Err(e) => failed_tool("view.ask", &e.to_string()),
+        }
+    }
+
     // ── Wave 7：状态层 / 计算层 / 多模态输入工具族 ──────────────────────────────
 
     fn state_checkpoint_save(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
@@ -6052,6 +6074,7 @@ impl SystemAgentXToolExecutor {
             "view.patch",
             "view.get",
             "view.clear",
+            "view.ask",
             // ── Wave 7：状态层 / 计算层 / 多模态输入工具族 ──────────────────────
             // state.checkpoint.* 状态回滚点
             "state.checkpoint.save",
@@ -8450,6 +8473,7 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "view.patch" => self.view_patch(args),
             "view.get" => self.view_get(args),
             "view.clear" => self.view_clear(args),
+            "view.ask" => self.view_ask(args),
             // ── Wave 7：状态层 / 计算层 / 多模态输入工具族 ──────────────────────
             "state.checkpoint.save" => self.state_checkpoint_save(args),
             "state.checkpoint.restore" => self.state_checkpoint_restore(args),
@@ -13847,6 +13871,7 @@ mod live_view_tool_tests {
             "view.patch",
             "view.get",
             "view.clear",
+            "view.ask",
         ] {
             assert!(
                 view_matches.contains(name),

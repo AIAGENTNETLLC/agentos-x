@@ -1,7 +1,7 @@
 //! Durable Live View store under `$storage/live_view/`.
 
 use super::scene::{
-    apply_patch, empty_idle_graph, validate_graph, ApplyError, PatchOp, SceneGraph,
+    apply_patch, empty_idle_graph, validate_graph, ApplyError, Node, PatchOp, SceneGraph,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -234,6 +234,95 @@ impl LiveViewStore {
     pub fn ensure_ready(&self) -> Result<ActiveSnapshot, LiveViewStoreError> {
         self.active()
     }
+
+    /// Record interaction (select_row / ask_*) to last_interaction.json (shipped path).
+    pub fn record_interaction(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, LiveViewStoreError> {
+        let path = self.root.join("last_interaction.json");
+        let received_at = Self::now();
+        let payload = serde_json::json!({
+            "received_at": received_at,
+            "body": body,
+        });
+        Self::write_json(&path, &payload)?;
+        Ok(payload)
+    }
+
+    pub fn last_interaction(&self) -> Result<Option<serde_json::Value>, LiveViewStoreError> {
+        let path = self.root.join("last_interaction.json");
+        if !path.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(Self::read_json(&path)?))
+    }
+
+    /// Convenience: after select_row, patch primary table → document detail (shipped loop helper).
+    pub fn apply_select_row_to_document(
+        &self,
+        row_id: &str,
+        detail_title: &str,
+        detail_body: &str,
+    ) -> Result<ActiveSnapshot, LiveViewStoreError> {
+        let snap = self.active()?;
+        let primary_id = snap
+            .graph
+            .root
+            .children
+            .first()
+            .map(|c| c.id.clone())
+            .unwrap_or_else(|| "main_table".into());
+        let ops = vec![
+            PatchOp {
+                op: "replace_node".into(),
+                id: Some(primary_id),
+                node: Some(crate::live_view::scene::Node {
+                    id: "main_doc".into(),
+                    node_type: "document".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({
+                        "title": detail_title,
+                        "content": format!("# {detail_title}\n\nrow: {row_id}\n\n{detail_body}")
+                    })),
+                    children: vec![],
+                }),
+                title: None,
+            },
+            PatchOp {
+                op: "set_title".into(),
+                id: None,
+                node: None,
+                title: Some(detail_title.into()),
+            },
+        ];
+        self.patch(None, &ops, Some(snap.rev))
+    }
+
+    /// Place ask_bar as last child of root region.
+    pub fn place_ask_bar(
+        &self,
+        prompt: &str,
+    ) -> Result<ActiveSnapshot, LiveViewStoreError> {
+        let mut snap = self.active()?;
+        let mut graph = snap.graph;
+        graph.root.children.push(Node {
+            id: "ask_main".into(),
+            node_type: "ask_bar".into(),
+            slot: None,
+            props: Some(serde_json::json!({
+                "prompt": prompt,
+                "confirm_label": "Confirm",
+                "cancel_label": "Cancel"
+            })),
+            children: vec![],
+        });
+        // Use apply_patch path via set_title no-op style: re-set whole graph with bumped rev
+        graph.rev = graph.rev.saturating_add(1);
+        validate_graph(&graph)?;
+        self.persist_graph(&graph)?;
+        self.active()
+    }
 }
 
 #[cfg(test)]
@@ -303,6 +392,84 @@ mod tests {
         let g = graph_with_markdown("scn_m", "说明", "# hello", None).unwrap();
         let s = store.set_scene(g).unwrap();
         assert_eq!(primary_content_type(&s.graph), Some("markdown"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_fixture_set_reload_and_select_row_to_document() {
+        use crate::live_view::scene::{collect_node_types, graph_full_fixture};
+        let dir = std::env::temp_dir().join(format!("live_view_full_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = LiveViewStore::open(&dir);
+        let g = graph_full_fixture("scn_full").unwrap();
+        let s1 = store.set_scene(g).unwrap();
+        assert_eq!(s1.rev, 1);
+        let types = collect_node_types(&s1.graph);
+        for need in ["document", "image", "video", "progress", "ask_bar"] {
+            assert!(types.iter().any(|t| t == need), "missing {need}");
+        }
+        // reopen
+        let store2 = LiveViewStore::open(&dir);
+        let s2 = store2.active().unwrap();
+        assert_eq!(s2.rev, 1);
+        assert!(collect_node_types(&s2.graph).iter().any(|t| t == "video"));
+
+        // interaction record
+        store2
+            .record_interaction(&serde_json::json!({
+                "kind": "select_row",
+                "target": "R1"
+            }))
+            .unwrap();
+        let li = store2.last_interaction().unwrap().expect("interaction");
+        assert_eq!(li["body"]["kind"], "select_row");
+
+        // table→document loop helper
+        let g_table = graph_with_table(
+            "scn_loop",
+            "list",
+            vec!["id".into()],
+            vec![vec!["R1".into()]],
+            None,
+        )
+        .unwrap();
+        store2.set_scene(g_table).unwrap();
+        let after = store2
+            .apply_select_row_to_document("R1", "Detail R1", "body text")
+            .unwrap();
+        assert_eq!(primary_content_type(&after.graph), Some("document"));
+        assert!(after.rev >= 2);
+
+        // progress multi-patch
+        let mut rev = after.rev;
+        for v in [10.0_f64, 50.0, 100.0] {
+            let s = store2
+                .patch(
+                    None,
+                    &[PatchOp {
+                        op: "replace_root_children".into(),
+                        id: None,
+                        node: Some(crate::live_view::scene::Node {
+                            id: "root".into(),
+                            node_type: "region".into(),
+                            slot: Some("main".into()),
+                            props: None,
+                            children: vec![crate::live_view::scene::Node {
+                                id: "p".into(),
+                                node_type: "progress".into(),
+                                slot: None,
+                                props: Some(serde_json::json!({"value": v, "label": "job"})),
+                                children: vec![],
+                            }],
+                        }),
+                        title: None,
+                    }],
+                    Some(rev),
+                )
+                .unwrap();
+            rev = s.rev;
+            assert_eq!(primary_content_type(&s.graph), Some("progress"));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -1611,32 +1611,49 @@ async fn live_view_events(State(state): State<AppState>) -> impl IntoResponse {
     }
 }
 
-/// POST /api/v1/ax/live-view/interaction — 人视口输入（Phase A 仅落盘；Phase B 进 Agent）。
+/// POST /api/v1/ax/live-view/interaction — 人视口输入（落盘 last_interaction；可选 select_row→document）。
 async fn live_view_interaction(
     State(state): State<AppState>,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let path = state.storage_path.join("live_view/last_interaction.json");
-    let _ = std::fs::create_dir_all(state.storage_path.join("live_view"));
-    let received_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let payload = serde_json::json!({
-        "received_at": received_at,
-        "body": body,
-    });
-    match std::fs::write(
-        &path,
-        serde_json::to_vec_pretty(&payload).unwrap_or_default(),
-    ) {
-        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
+    let store = product_agentx::live_view::LiveViewStore::open(state.storage_path.clone());
+    let recorded = match store.record_interaction(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    // Optional auto loop: select_row → document detail (FULL harness path).
+    let kind = body.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+    let mut graph_rev = None;
+    if kind == "select_row" {
+        let target = body
+            .get("target")
+            .and_then(|t| t.as_str())
+            .unwrap_or("row");
+        if let Ok(snap) = store.apply_select_row_to_document(
+            target,
+            &format!("Detail {target}"),
+            body.get("detail")
+                .and_then(|d| d.as_str())
+                .unwrap_or("Selected from Live View"),
+        ) {
+            graph_rev = Some(snap.rev);
+        }
     }
+    if kind == "ask_yes" || kind == "ask_no" {
+        // record only; Agent consumes last_interaction — still return ok
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "recorded": recorded,
+        "graph_rev": graph_rev,
+    }))
+    .into_response()
 }
 
 // ─── T-PROJ-2 投影层端点 ─────────────────────────────────────────────────────

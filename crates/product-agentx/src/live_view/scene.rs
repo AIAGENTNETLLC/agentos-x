@@ -6,9 +6,11 @@ use serde_json::Value;
 pub const GRAPH_SCHEMA: &str = "agentos.live_view.graph.v0";
 pub const PATCH_SCHEMA: &str = "agentos.live_view.patch.v0";
 pub const MAX_MARKDOWN_LEN: usize = 256 * 1024;
+pub const MAX_DOCUMENT_LEN: usize = 2 * 1024 * 1024;
 pub const MAX_TABLE_ROWS: usize = 500;
 pub const MAX_TABLE_COLS: usize = 64;
 
+/// Full primary node set (FULL delivery). Unknown wire types degrade (allowed).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeType {
@@ -17,6 +19,12 @@ pub enum NodeType {
     Table,
     Text,
     Empty,
+    Document,
+    Image,
+    Video,
+    Progress,
+    Diff,
+    AskBar,
 }
 
 impl NodeType {
@@ -27,6 +35,12 @@ impl NodeType {
             NodeType::Table => "table",
             NodeType::Text => "text",
             NodeType::Empty => "empty",
+            NodeType::Document => "document",
+            NodeType::Image => "image",
+            NodeType::Video => "video",
+            NodeType::Progress => "progress",
+            NodeType::Diff => "diff",
+            NodeType::AskBar => "ask_bar",
         }
     }
 
@@ -37,8 +51,30 @@ impl NodeType {
             "table" => Some(NodeType::Table),
             "text" => Some(NodeType::Text),
             "empty" => Some(NodeType::Empty),
+            "document" => Some(NodeType::Document),
+            "image" => Some(NodeType::Image),
+            "video" => Some(NodeType::Video),
+            "progress" => Some(NodeType::Progress),
+            "diff" => Some(NodeType::Diff),
+            "ask_bar" => Some(NodeType::AskBar),
             _ => None,
         }
+    }
+
+    pub fn all_primary() -> &'static [NodeType] {
+        &[
+            NodeType::Region,
+            NodeType::Markdown,
+            NodeType::Table,
+            NodeType::Text,
+            NodeType::Empty,
+            NodeType::Document,
+            NodeType::Image,
+            NodeType::Video,
+            NodeType::Progress,
+            NodeType::Diff,
+            NodeType::AskBar,
+        ]
     }
 }
 
@@ -138,13 +174,24 @@ pub fn validate_graph(g: &SceneGraph) -> Result<(), ApplyError> {
     validate_node(&g.root, true)
 }
 
+fn prop_str<'a>(n: &'a Node, key: &str) -> Option<&'a str> {
+    n.props
+        .as_ref()
+        .and_then(|p| p.get(key))
+        .and_then(|c| c.as_str())
+}
+
 fn validate_node(n: &Node, is_root: bool) -> Result<(), ApplyError> {
     if n.id.trim().is_empty() {
         return Err(ApplyError::InvalidGraph("node id empty".into()));
     }
-    let ty = NodeType::parse(&n.node_type).ok_or_else(|| {
-        ApplyError::InvalidGraph(format!("unknown node type {}", n.node_type))
-    })?;
+    // Unknown wire types: degrade (allow) so older/newer peers don't crash.
+    let Some(ty) = NodeType::parse(&n.node_type) else {
+        for c in &n.children {
+            validate_node(c, false)?;
+        }
+        return Ok(());
+    };
     if is_root && ty != NodeType::Region {
         return Err(ApplyError::InvalidGraph(
             "root must be type=region".into(),
@@ -157,12 +204,7 @@ fn validate_node(n: &Node, is_root: bool) -> Result<(), ApplyError> {
             }
         }
         NodeType::Markdown | NodeType::Text => {
-            let content = n
-                .props
-                .as_ref()
-                .and_then(|p| p.get("content"))
-                .and_then(|c| c.as_str())
-                .unwrap_or("");
+            let content = prop_str(n, "content").unwrap_or("");
             if content.len() > MAX_MARKDOWN_LEN {
                 return Err(ApplyError::InvalidGraph(format!(
                     "content too long: {} > {MAX_MARKDOWN_LEN}",
@@ -172,6 +214,85 @@ fn validate_node(n: &Node, is_root: bool) -> Result<(), ApplyError> {
             if !n.children.is_empty() {
                 return Err(ApplyError::InvalidGraph(
                     "leaf nodes cannot have children".into(),
+                ));
+            }
+        }
+        NodeType::Document => {
+            let content = prop_str(n, "content").unwrap_or("");
+            let path = prop_str(n, "path").unwrap_or("");
+            if content.is_empty() && path.is_empty() {
+                return Err(ApplyError::InvalidGraph(
+                    "document requires content or path".into(),
+                ));
+            }
+            if content.len() > MAX_DOCUMENT_LEN {
+                return Err(ApplyError::InvalidGraph(format!(
+                    "document content too long: {} > {MAX_DOCUMENT_LEN}",
+                    content.len()
+                )));
+            }
+            if !n.children.is_empty() {
+                return Err(ApplyError::InvalidGraph(
+                    "document cannot have children".into(),
+                ));
+            }
+        }
+        NodeType::Image | NodeType::Video => {
+            let path = prop_str(n, "path").or_else(|| prop_str(n, "uri")).unwrap_or("");
+            let data = prop_str(n, "data").unwrap_or("");
+            if path.is_empty() && data.is_empty() {
+                return Err(ApplyError::InvalidGraph(format!(
+                    "{} requires path, uri, or data",
+                    ty.as_str()
+                )));
+            }
+            if !n.children.is_empty() {
+                return Err(ApplyError::InvalidGraph(format!(
+                    "{} cannot have children",
+                    ty.as_str()
+                )));
+            }
+        }
+        NodeType::Progress => {
+            if let Some(v) = n
+                .props
+                .as_ref()
+                .and_then(|p| p.get("value"))
+                .and_then(|x| x.as_f64())
+            {
+                if !(0.0..=100.0).contains(&v) {
+                    return Err(ApplyError::InvalidGraph(
+                        "progress.value must be 0..=100".into(),
+                    ));
+                }
+            }
+            if !n.children.is_empty() {
+                return Err(ApplyError::InvalidGraph(
+                    "progress cannot have children".into(),
+                ));
+            }
+        }
+        NodeType::Diff => {
+            // left/right content optional but size-capped when present
+            for key in ["left", "right", "content"] {
+                let s = prop_str(n, key).unwrap_or("");
+                if s.len() > MAX_MARKDOWN_LEN {
+                    return Err(ApplyError::InvalidGraph(format!(
+                        "diff.{key} too long"
+                    )));
+                }
+            }
+            if !n.children.is_empty() {
+                return Err(ApplyError::InvalidGraph(
+                    "diff cannot have children".into(),
+                ));
+            }
+        }
+        NodeType::AskBar => {
+            let _ = prop_str(n, "prompt").or_else(|| prop_str(n, "content"));
+            if !n.children.is_empty() {
+                return Err(ApplyError::InvalidGraph(
+                    "ask_bar cannot have children".into(),
                 ));
             }
         }
@@ -214,6 +335,124 @@ fn validate_node(n: &Node, is_root: bool) -> Result<(), ApplyError> {
         }
     }
     Ok(())
+}
+
+/// Collect all node types present in the graph (for harness / GET summary).
+pub fn collect_node_types(g: &SceneGraph) -> Vec<String> {
+    let mut out = Vec::new();
+    fn walk(n: &Node, out: &mut Vec<String>) {
+        out.push(n.node_type.clone());
+        for c in &n.children {
+            walk(c, out);
+        }
+    }
+    walk(&g.root, &mut out);
+    out
+}
+
+/// FULL fixture: one region with every primary content type as children.
+pub fn graph_full_fixture(scene_id: &str) -> Result<SceneGraph, ApplyError> {
+    let g = SceneGraph {
+        schema: GRAPH_SCHEMA.into(),
+        scene_id: scene_id.into(),
+        rev: 1,
+        title: "Live View FULL fixture".into(),
+        task_id: Some("task_full".into()),
+        layout: "single".into(),
+        root: Node {
+            id: "root".into(),
+            node_type: "region".into(),
+            slot: Some("main".into()),
+            props: None,
+            children: vec![
+                Node {
+                    id: "n_table".into(),
+                    node_type: "table".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({
+                        "columns": ["id", "name"],
+                        "rows": [["R1", "alpha"], ["R2", "beta"]],
+                        "row_ids": ["R1", "R2"]
+                    })),
+                    children: vec![],
+                },
+                Node {
+                    id: "n_md".into(),
+                    node_type: "markdown".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({"content": "## Hello\nfixture markdown"})),
+                    children: vec![],
+                },
+                Node {
+                    id: "n_text".into(),
+                    node_type: "text".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({"content": "plain text line"})),
+                    children: vec![],
+                },
+                Node {
+                    id: "n_doc".into(),
+                    node_type: "document".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({
+                        "title": "Spec",
+                        "content": "Line 1 of document.\nLine 2 of document.\nMore body for scroll."
+                    })),
+                    children: vec![],
+                },
+                Node {
+                    id: "n_img".into(),
+                    node_type: "image".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({
+                        "path": "/usr/share/pixmaps/debian-logo.png",
+                        "alt": "fixture image path"
+                    })),
+                    children: vec![],
+                },
+                Node {
+                    id: "n_vid".into(),
+                    node_type: "video".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({
+                        "path": "/tmp/live-view-fixture.mp4",
+                        "label": "fixture video"
+                    })),
+                    children: vec![],
+                },
+                Node {
+                    id: "n_prog".into(),
+                    node_type: "progress".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({"value": 42.0, "label": "working"})),
+                    children: vec![],
+                },
+                Node {
+                    id: "n_diff".into(),
+                    node_type: "diff".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({
+                        "left": "old line",
+                        "right": "new line"
+                    })),
+                    children: vec![],
+                },
+                Node {
+                    id: "n_ask".into(),
+                    node_type: "ask_bar".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({
+                        "prompt": "Approve this change?",
+                        "confirm_label": "Approve",
+                        "cancel_label": "Reject"
+                    })),
+                    children: vec![],
+                },
+            ],
+        },
+    };
+    validate_graph(&g)?;
+    Ok(g)
 }
 
 /// Apply patch ops; bumps rev by 1 on success. Checks base_rev if provided.
@@ -433,25 +672,95 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_node_type() {
+    fn unknown_node_type_degrades_without_crash() {
         let mut g = empty_idle_graph("scn_y");
-        let err = apply_patch(
+        apply_patch(
             &mut g,
             &[PatchOp {
                 op: "replace_node".into(),
                 id: Some("idle".into()),
                 node: Some(Node {
-                    id: "bad".into(),
+                    id: "future".into(),
                     node_type: "webview".into(),
                     slot: None,
-                    props: None,
+                    props: Some(serde_json::json!({"note": "unknown ok"})),
                     children: vec![],
                 }),
                 title: None,
             }],
             Some(1),
         )
-        .unwrap_err();
-        assert!(matches!(err, ApplyError::InvalidGraph(_)));
+        .expect("unknown type must degrade, not hard-fail");
+        assert_eq!(g.rev, 2);
+        assert_eq!(primary_content_type(&g), Some("webview"));
+    }
+
+    #[test]
+    fn full_fixture_all_primary_types_validate() {
+        let g = graph_full_fixture("scn_full").unwrap();
+        let types = collect_node_types(&g);
+        for need in [
+            "region",
+            "table",
+            "markdown",
+            "text",
+            "document",
+            "image",
+            "video",
+            "progress",
+            "diff",
+            "ask_bar",
+        ] {
+            assert!(
+                types.iter().any(|t| t == need),
+                "missing type {need} in {types:?}"
+            );
+        }
+        // patch progress value
+        let mut g = g;
+        apply_patch(
+            &mut g,
+            &[PatchOp {
+                op: "replace_node".into(),
+                id: Some("n_prog".into()),
+                node: Some(Node {
+                    id: "n_prog".into(),
+                    node_type: "progress".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({"value": 88.0, "label": "almost"})),
+                    children: vec![],
+                }),
+                title: None,
+            }],
+            Some(1),
+        )
+        .unwrap();
+        assert_eq!(g.rev, 2);
+    }
+
+    #[test]
+    fn document_requires_content_or_path() {
+        let bad = SceneGraph {
+            schema: GRAPH_SCHEMA.into(),
+            scene_id: "scn_d".into(),
+            rev: 1,
+            title: "t".into(),
+            task_id: None,
+            layout: "single".into(),
+            root: Node {
+                id: "root".into(),
+                node_type: "region".into(),
+                slot: Some("main".into()),
+                props: None,
+                children: vec![Node {
+                    id: "d".into(),
+                    node_type: "document".into(),
+                    slot: None,
+                    props: Some(serde_json::json!({})),
+                    children: vec![],
+                }],
+            },
+        };
+        assert!(validate_graph(&bad).is_err());
     }
 }

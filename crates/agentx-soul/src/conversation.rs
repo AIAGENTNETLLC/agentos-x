@@ -517,12 +517,14 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             ("agpk.verify", "Verify AGPK package integrity. Args: {id|path}."),
             ("agpk.remove", "Remove an installed AGPK package. Args: {id}."),
             ("agpk.upgrade", "Upgrade an installed AGPK package."),
-            // Live View — human main screen (scene graph; not fixed business GUIs)
+            // Live View — human main screen (scene graph; not fixed business GUIs).
+            // FULL: document/image/video/progress/ask_bar — never push external player/reader apps.
             ("view.ensure", "Ensure Live View runtime is ready and try to raise the main viewport window. Returns active scene_id/rev."),
-            ("view.set_scene", "Replace the Live View scene graph (human main screen). Prefer {table:{columns,rows}} or {markdown} convenience args, or full graph. Do not dump large tables only into chat."),
-            ("view.patch", "Patch the active Live View scene (ops with base_rev). Use for continuous list→detail updates."),
+            ("view.set_scene", "Replace the Live View scene graph (human main screen). Prefer {table:{columns,rows}} or {markdown} convenience args, or full graph with document/image/video/progress/ask_bar. Do not dump large tables only into chat; never tell user to open a separate player/reader app."),
+            ("view.patch", "Patch the active Live View scene (ops with base_rev). Use for continuous list→detail, progress, and media updates."),
             ("view.get", "Get active Live View scene graph snapshot (scene_id/rev/graph)."),
             ("view.clear", "Reset Live View to idle empty scene."),
+            ("view.ask", "Put an ask_bar on the Live View for human confirm/cancel (not a separate dialog app)."),
             ("market.list_apps", "List apps from Share AGPK market discovery."),
             ("market.search_apps", "Search Share AGPK market. Args: {query}."),
             ("market.show_app", "Show market app detail."),
