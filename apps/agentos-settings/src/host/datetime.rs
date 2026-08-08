@@ -335,6 +335,14 @@ System clock synchronized: yes
         let st_en = parse_timedatectl_status(raw);
         assert!(st_en.summary.contains("Shanghai") || st_en.summary.contains("China"));
         assert!(st_en.summary.contains("Auto sync on"));
+        assert!(
+            st_en
+                .summary
+                .chars()
+                .all(|c| !('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "en datetime summary still has CJK: {}",
+            st_en.summary
+        );
     }
 
     #[test]

@@ -482,6 +482,34 @@ mod tests {
     }
 
     #[test]
+    fn input_method_summary_en_zh_no_cjk_on_en() {
+        let s = vec![
+            InputSource {
+                kind: "xkb".into(),
+                id: "us".into(),
+            },
+            InputSource {
+                kind: "ibus".into(),
+                id: "libpinyin".into(),
+            },
+        ];
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
+        let zh = input_method_summary(&s, Some(1));
+        assert!(zh.contains("当前") || zh.contains("输入源"), "zh={zh}");
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
+        let en = input_method_summary(&s, Some(1));
+        assert!(en.contains("Current"), "en={en}");
+        assert!(
+            en.chars().all(|c| !('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "en summary still has CJK: {en}"
+        );
+        let empty_en = input_method_summary(&[], None);
+        assert_eq!(empty_en, "No input sources");
+        crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
+        assert_eq!(input_method_summary(&[], None), "无输入源");
+    }
+
+    #[test]
     fn parse_current_and_verify() {
         assert_eq!(parse_current_index("uint32 0\n"), Some(0));
         assert_eq!(parse_current_index("2"), Some(2));

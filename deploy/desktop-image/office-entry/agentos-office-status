@@ -18,7 +18,9 @@ office_ui_lang() {
   fi
   tag="${tag%%.*}"
   tag="${tag%%@*}"
-  case "${tag,,}" in
+  # Portable lowercasing (bash 3.2 on macOS has no ${var,,})
+  tag=$(printf '%s' "$tag" | tr '[:upper:]' '[:lower:]')
+  case "$tag" in
     zh*|zh_*) echo zh ;;
     c|posix|"") echo en ;;
     *) echo en ;;

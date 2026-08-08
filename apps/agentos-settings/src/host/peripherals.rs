@@ -351,11 +351,22 @@ mod tests {
         assert!(verify_bool(false, Some(false)).is_ok());
         assert!(verify_f32(0.5, Some(0.52), 0.05).is_ok());
         assert!(verify_f32(0.5, Some(0.9), 0.05).is_err());
-        assert!(keyboard_summary(Some(30), Some(500)).contains("30"));
         crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
+        assert!(keyboard_summary(Some(30), Some(500)).contains("重复间隔"));
         assert!(pointer_summary(Some(true), Some(0.2), Some(false)).contains("自然滚动 开"));
         crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
-        assert!(pointer_summary(Some(true), Some(0.2), Some(false)).contains("Natural scrolling on"));
+        let k_en = keyboard_summary(Some(30), Some(500));
+        assert!(k_en.contains("Repeat") && k_en.contains("30"), "k_en={k_en}");
+        assert!(
+            k_en.chars().all(|c| !('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "keyboard_summary En has CJK: {k_en}"
+        );
+        let p_en = pointer_summary(Some(true), Some(0.2), Some(false));
+        assert!(p_en.contains("Natural scrolling on"), "p_en={p_en}");
+        assert!(
+            p_en.chars().all(|c| !('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "pointer_summary En has CJK: {p_en}"
+        );
         // Residual HostError paths must be English under En (skeptic).
         crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
         let missing = crate::i18n::tr("gsettings 不可用", "gsettings unavailable");

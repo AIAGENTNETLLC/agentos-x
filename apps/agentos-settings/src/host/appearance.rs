@@ -487,7 +487,14 @@ mod tests {
         crate::i18n::set_ui_lang(crate::i18n::UiLang::Zh);
         assert!(appearance_summary(Some(ColorScheme::PreferDark), "Adwaita").contains("深色"));
         crate::i18n::set_ui_lang(crate::i18n::UiLang::En);
-        assert!(appearance_summary(Some(ColorScheme::PreferDark), "Adwaita").contains("Dark"));
+        let en_sum = appearance_summary(Some(ColorScheme::PreferDark), "Adwaita");
+        assert!(en_sum.contains("Dark"), "en_sum={en_sum}");
+        assert!(
+            en_sum
+                .chars()
+                .all(|c| !('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "en appearance summary has CJK: {en_sum}"
+        );
     }
 
     #[test]
