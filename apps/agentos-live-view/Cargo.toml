@@ -16,3 +16,5 @@ egui = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "2", features = ["json"] }
+# PNG/JPEG decode for in-viewport image nodes (same stack as agentos-settings thumbs)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

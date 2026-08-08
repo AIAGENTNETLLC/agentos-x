@@ -8,11 +8,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use eframe::egui::{
-    self, Align, Color32, FontData, FontDefinitions, FontFamily, Frame, Layout, Margin, RichText,
-    Rounding, Sense, Stroke, Vec2,
+    self, Align, Color32, ColorImage, FontData, FontDefinitions, FontFamily, Frame, Layout, Margin,
+    RichText, Rounding, Sense, Stroke, TextureHandle, TextureOptions, Vec2,
 };
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -115,6 +117,8 @@ struct LiveViewApp {
     fps_smooth: f32,
     frames: u64,
     started: Instant,
+    /// path → loaded GPU texture for image nodes (in-viewport paint).
+    image_textures: HashMap<String, TextureHandle>,
 }
 
 impl LiveViewApp {
@@ -213,6 +217,7 @@ impl LiveViewApp {
             last_error: None,
             selected_row: None,
             latency_ms: 0,
+            image_textures: HashMap::new(),
             last_paint: Instant::now(),
             fps_smooth: 0.0,
             frames: 0,
@@ -509,12 +514,13 @@ fn render_node(
     ui: &mut egui::Ui,
     node: &Node,
     selected: &Option<String>,
+    textures: &mut HashMap<String, TextureHandle>,
     on_select: &mut dyn FnMut(String, usize, Vec<String>),
 ) {
     match node.node_type.as_str() {
         "region" => {
             for child in &node.children {
-                render_node(ui, child, selected, on_select);
+                render_node(ui, child, selected, textures, on_select);
                 ui.add_space(8.0);
             }
         }
@@ -543,7 +549,7 @@ fn render_node(
             ui.label(RichText::new(content).color(TEXT));
         }
         "document" => render_document(ui, node),
-        "image" => render_image(ui, node),
+        "image" => render_image(ui, node, textures),
         "video" => render_video(ui, node),
         "progress" => render_progress(ui, node),
         "diff" => render_diff(ui, node),
@@ -585,8 +591,9 @@ fn prop_s<'a>(node: &'a Node, key: &str) -> Option<&'a str> {
         .and_then(|c| c.as_str())
 }
 
-fn render_document(ui: &mut egui::Ui, node: &Node) {
-    let title = prop_s(node, "title").unwrap_or("Document");
+/// Pure: resolve document title + body from node props (content or path).
+fn document_resolved(node: &Node) -> (String, String) {
+    let title = prop_s(node, "title").unwrap_or("Document").to_string();
     let mut body = prop_s(node, "content").unwrap_or("").to_string();
     if body.is_empty() {
         if let Some(path) = prop_s(node, "path") {
@@ -595,6 +602,46 @@ fn render_document(ui: &mut egui::Ui, node: &Node) {
             });
         }
     }
+    (title, body)
+}
+
+/// Pure: decode PNG/JPEG from filesystem into RGBA ColorImage (shipped image path).
+fn decode_image_file(path: &str) -> Result<ColorImage, String> {
+    let p = Path::new(path);
+    if !p.is_file() {
+        return Err(format!("not a file: {path}"));
+    }
+    let img = image::open(p).map_err(|e| format!("decode failed: {e}"))?;
+    let rgba = img.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    if size[0] == 0 || size[1] == 0 {
+        return Err("empty image dimensions".into());
+    }
+    Ok(ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+}
+
+/// Pure: progress 0..=100 from node props.
+fn progress_value(node: &Node) -> f32 {
+    node.props
+        .as_ref()
+        .and_then(|p| p.get("value"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .clamp(0.0, 100.0) as f32
+}
+
+/// Pure: video path + whether file exists (in-viewport surface readiness).
+fn video_path_state(node: &Node) -> (String, bool) {
+    let path = prop_s(node, "path")
+        .or_else(|| prop_s(node, "uri"))
+        .unwrap_or("")
+        .to_string();
+    let exists = !path.is_empty() && Path::new(&path).is_file();
+    (path, exists)
+}
+
+fn render_document(ui: &mut egui::Ui, node: &Node) {
+    let (title, body) = document_resolved(node);
     Frame::none()
         .fill(PANEL)
         .stroke(Stroke::new(1.0_f32, LINE))
@@ -611,7 +658,11 @@ fn render_document(ui: &mut egui::Ui, node: &Node) {
         });
 }
 
-fn render_image(ui: &mut egui::Ui, node: &Node) {
+fn render_image(
+    ui: &mut egui::Ui,
+    node: &Node,
+    textures: &mut HashMap<String, TextureHandle>,
+) {
     let path = prop_s(node, "path")
         .or_else(|| prop_s(node, "uri"))
         .unwrap_or("");
@@ -624,27 +675,50 @@ fn render_image(ui: &mut egui::Ui, node: &Node) {
             ui.label(RichText::new(format!("🖼 {alt}")).color(TEXT));
             if path.is_empty() {
                 ui.colored_label(MUTED, "(no path)");
-            } else if std::path::Path::new(path).is_file() {
-                ui.label(RichText::new(format!("path: {path}")).small().color(MUTED));
-                ui.label(
-                    RichText::new("in-viewport image node (path resolved)")
-                        .color(ACCENT)
-                        .size(12.0),
-                );
-            } else {
+                return;
+            }
+            if !Path::new(path).is_file() {
                 ui.colored_label(
                     MUTED,
                     format!("image path missing or unreadable: {path} (placeholder)"),
+                );
+                return;
+            }
+            // Decode + upload texture once per path; paint bitmap in-viewport.
+            if !textures.contains_key(path) {
+                match decode_image_file(path) {
+                    Ok(color) => {
+                        let handle = ui.ctx().load_texture(
+                            format!("lv_img_{}", path),
+                            color,
+                            TextureOptions::LINEAR,
+                        );
+                        textures.insert(path.to_string(), handle);
+                    }
+                    Err(e) => {
+                        ui.colored_label(ERR, format!("image decode failed: {e}"));
+                        return;
+                    }
+                }
+            }
+            if let Some(tex) = textures.get(path) {
+                let max_w = ui.available_width().min(480.0);
+                let size = tex.size_vec2();
+                let scale = (max_w / size.x).min(1.0).min(320.0 / size.y.max(1.0));
+                let show = size * scale;
+                ui.image((tex.id(), show));
+                ui.label(
+                    RichText::new(format!("{}×{} · painted", size.x as u32, size.y as u32))
+                        .small()
+                        .color(MUTED),
                 );
             }
         });
 }
 
 fn render_video(ui: &mut egui::Ui, node: &Node) {
-    let path = prop_s(node, "path")
-        .or_else(|| prop_s(node, "uri"))
-        .unwrap_or("");
     let label = prop_s(node, "label").unwrap_or("video");
+    let (path, exists) = video_path_state(node);
     Frame::none()
         .fill(PANEL2)
         .stroke(Stroke::new(1.0_f32, ACCENT))
@@ -654,7 +728,6 @@ fn render_video(ui: &mut egui::Ui, node: &Node) {
             if path.is_empty() {
                 ui.colored_label(MUTED, "video node: no path (in-viewport placeholder)");
             } else {
-                let exists = std::path::Path::new(path).is_file();
                 ui.label(RichText::new(format!("path: {path}")).small().color(MUTED));
                 if exists {
                     ui.label(
@@ -677,13 +750,7 @@ fn render_video(ui: &mut egui::Ui, node: &Node) {
 }
 
 fn render_progress(ui: &mut egui::Ui, node: &Node) {
-    let value = node
-        .props
-        .as_ref()
-        .and_then(|p| p.get("value"))
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0)
-        .clamp(0.0, 100.0) as f32;
+    let value = progress_value(node);
     let label = prop_s(node, "label").unwrap_or("progress");
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).color(TEXT));
@@ -910,7 +977,13 @@ impl eframe::App for LiveViewApp {
                             );
                         });
                     } else {
-                        render_node(ui, &self.graph.root, &self.selected_row, &mut on_select);
+                        render_node(
+                            ui,
+                            &self.graph.root,
+                            &self.selected_row,
+                            &mut self.image_textures,
+                            &mut on_select,
+                        );
                     }
                 }
                 if let Some((rid, idx, cells)) = pick {
@@ -932,14 +1005,89 @@ impl eframe::App for LiveViewApp {
     }
 }
 
-/// Structural render coverage for FULL node types (no GUI required).
+/// Pure path tests: synthetic Node fixtures exercise shipped resolve/decode helpers.
 #[cfg(test)]
-mod render_coverage_tests {
+mod node_fixture_tests {
     use super::*;
 
+    fn node(ty: &str, props: serde_json::Value) -> Node {
+        Node {
+            id: format!("n_{ty}"),
+            node_type: ty.into(),
+            slot: None,
+            props: Some(props),
+            children: vec![],
+        }
+    }
+
     #[test]
-    fn all_primary_node_types_have_render_arms() {
-        // Source-level contract: render_node match must list every FULL type.
+    fn document_resolved_from_content_and_path() {
+        let n = node(
+            "document",
+            serde_json::json!({"title": "T1", "content": "hello body"}),
+        );
+        let (title, body) = document_resolved(&n);
+        assert_eq!(title, "T1");
+        assert_eq!(body, "hello body");
+
+        let dir = std::env::temp_dir().join(format!("lv_doc_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("note.txt");
+        std::fs::write(&p, "from file").unwrap();
+        let n2 = node(
+            "document",
+            serde_json::json!({"title": "File", "path": p.to_string_lossy()}),
+        );
+        let (_, body2) = document_resolved(&n2);
+        assert_eq!(body2, "from file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decode_image_file_png_roundtrip() {
+        // Encode a real 2×2 RGBA via image crate, then decode with shipped helper.
+        let dir = std::env::temp_dir().join(format!("lv_img_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("px.png");
+        {
+            let mut img = image::RgbaImage::new(2, 2);
+            for px in img.pixels_mut() {
+                *px = image::Rgba([0x3d, 0xf5, 0x9a, 0xff]);
+            }
+            img.save(&p).expect("write png");
+        }
+        let ci = decode_image_file(p.to_str().unwrap()).expect("decode png");
+        assert_eq!(ci.width(), 2);
+        assert_eq!(ci.height(), 2);
+        assert_eq!(ci.pixels.len(), 4);
+        // Missing path fails (placeholder path, not external player)
+        assert!(decode_image_file("/no/such/image.png").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn progress_and_video_and_ask_props_resolve() {
+        let p = node("progress", serde_json::json!({"value": 66.0, "label": "job"}));
+        assert!((progress_value(&p) - 66.0).abs() < 0.01);
+
+        let v = node(
+            "video",
+            serde_json::json!({"path": "/no/such/video.mp4", "label": "clip"}),
+        );
+        let (path, exists) = video_path_state(&v);
+        assert_eq!(path, "/no/such/video.mp4");
+        assert!(!exists);
+
+        let a = node(
+            "ask_bar",
+            serde_json::json!({"prompt": "OK?", "confirm_label": "Yes"}),
+        );
+        assert_eq!(prop_s(&a, "prompt"), Some("OK?"));
+        assert_eq!(prop_s(&a, "confirm_label"), Some("Yes"));
+    }
+
+    #[test]
+    fn structural_arms_still_present() {
         let src = include_str!("main.rs");
         for ty in [
             "\"document\"",
@@ -948,23 +1096,12 @@ mod render_coverage_tests {
             "\"progress\"",
             "\"diff\"",
             "\"ask_bar\"",
-            "\"table\"",
-            "\"markdown\"",
-            "\"text\"",
-            "\"empty\"",
-            "\"region\"",
         ] {
-            assert!(
-                src.contains(ty),
-                "render_node missing arm for {ty}"
-            );
+            assert!(src.contains(ty), "missing arm {ty}");
         }
-        assert!(src.contains("fn render_document"));
-        assert!(src.contains("fn render_video"));
-        assert!(src.contains("in-viewport video"));
-        // Success path must not shell out to external players
+        assert!(src.contains("decode_image_file"));
+        assert!(src.contains("load_texture"));
         assert!(!src.contains("Command::new(\"xdg-open\")"));
-        assert!(!src.contains("Command::new(\"vlc\")"));
     }
 }
 

@@ -2350,6 +2350,105 @@ mod tests {
         assert_eq!(body["rev"], 1);
     }
 
+    /// POST /interaction select_row → last_interaction + graph_rev document (shipped handler).
+    #[tokio::test]
+    async fn test_live_view_interaction_select_row_to_document() {
+        use product_agentx::live_view::scene::graph_with_table;
+
+        let (state, _temp) = test_state_with_temp_dir();
+        let store = product_agentx::live_view::LiveViewStore::open(state.storage_path.clone());
+        let graph = graph_with_table(
+            "scn_int",
+            "list",
+            vec!["id".into(), "name".into()],
+            vec![vec!["R1".into(), "alpha".into()]],
+            None,
+        )
+        .unwrap();
+        store.set_scene(graph).unwrap();
+        assert_eq!(
+            product_agentx::live_view::scene::primary_content_type(&store.active().unwrap().graph),
+            Some("table")
+        );
+
+        let app = agentx_router(state.clone());
+        let body = serde_json::json!({
+            "kind": "select_row",
+            "target": "R1",
+            "detail": "from API oneshot"
+        });
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ax/live-view/interaction")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(out["ok"], true);
+        assert!(
+            out["graph_rev"].as_u64().unwrap_or(0) >= 2,
+            "expected graph_rev after select_row: {out}"
+        );
+
+        let li = store
+            .last_interaction()
+            .unwrap()
+            .expect("last_interaction written");
+        assert_eq!(li["body"]["kind"], "select_row");
+        assert_eq!(li["body"]["target"], "R1");
+
+        let active = store.active().unwrap();
+        assert_eq!(
+            product_agentx::live_view::scene::primary_content_type(&active.graph),
+            Some("document")
+        );
+        assert!(active.rev >= 2);
+    }
+
+    /// POST ask_yes records interaction on shipped path.
+    #[tokio::test]
+    async fn test_live_view_interaction_ask_yes_recorded() {
+        let (state, _temp) = test_state_with_temp_dir();
+        let store = product_agentx::live_view::LiveViewStore::open(state.storage_path.clone());
+        store.place_ask_bar("Approve?").unwrap();
+
+        let app = agentx_router(state);
+        let body = serde_json::json!({
+            "kind": "ask_yes",
+            "target": "ask_main"
+        });
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/ax/live-view/interaction")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let out: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["recorded"]["body"]["kind"], "ask_yes");
+
+        let li = store.last_interaction().unwrap().expect("ask recorded");
+        assert_eq!(li["body"]["kind"], "ask_yes");
+    }
+
     /// live-view routes exist (not 404).
     #[tokio::test]
     async fn test_live_view_routes_not_404() {
