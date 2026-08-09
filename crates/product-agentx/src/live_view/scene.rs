@@ -598,6 +598,58 @@ pub fn graph_with_markdown(
     Ok(g)
 }
 
+/// Convenience: one or more document nodes from path/content (no hand-written graph.json).
+pub fn graph_with_documents(
+    scene_id: &str,
+    title: &str,
+    docs: Vec<(String, Option<String>, Option<String>)>, // (title, content, path)
+    task_id: Option<String>,
+) -> Result<SceneGraph, ApplyError> {
+    if docs.is_empty() {
+        return Err(ApplyError::InvalidGraph("documents list empty".into()));
+    }
+    let mut children = Vec::new();
+    for (i, (doc_title, content, path)) in docs.into_iter().enumerate() {
+        let mut props = serde_json::Map::new();
+        props.insert("title".into(), serde_json::json!(doc_title));
+        if let Some(c) = content.filter(|s| !s.is_empty()) {
+            props.insert("content".into(), serde_json::json!(c));
+        }
+        if let Some(p) = path.filter(|s| !s.is_empty()) {
+            props.insert("path".into(), serde_json::json!(p));
+        }
+        if !props.contains_key("content") && !props.contains_key("path") {
+            return Err(ApplyError::InvalidGraph(
+                "each document needs content or path".into(),
+            ));
+        }
+        children.push(Node {
+            id: format!("doc_{i}"),
+            node_type: "document".into(),
+            slot: None,
+            props: Some(serde_json::Value::Object(props)),
+            children: vec![],
+        });
+    }
+    let g = SceneGraph {
+        schema: GRAPH_SCHEMA.into(),
+        scene_id: scene_id.into(),
+        rev: 1,
+        title: title.into(),
+        task_id,
+        layout: "single".into(),
+        root: Node {
+            id: "root".into(),
+            node_type: "region".into(),
+            slot: Some("main".into()),
+            props: None,
+            children,
+        },
+    };
+    validate_graph(&g)?;
+    Ok(g)
+}
+
 /// Build scene with optional document + in-viewport video (FULL media path; no external player).
 ///
 /// Used by `view.set_scene` convenience so agents need not hand-write graph.json.

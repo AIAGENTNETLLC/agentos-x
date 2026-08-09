@@ -562,10 +562,9 @@ fn apply_theme(ctx: &egui::Context) {
     });
 }
 
-/// Strip simple `**bold**` / `` `code` `` for readable chrome (not full markdown).
+/// Strip simple `**bold**` / `*italic*` / `` `code` `` for readable chrome (not full markdown).
 fn strip_md_inline(s: &str) -> String {
     let mut out = s.to_string();
-    // remove ** pairs greedily
     while let Some(a) = out.find("**") {
         if let Some(b) = out[a + 2..].find("**") {
             let end = a + 2 + b;
@@ -575,13 +574,106 @@ fn strip_md_inline(s: &str) -> String {
             break;
         }
     }
+    // single-asterisk italic: *word* (avoid list markers handled separately)
+    let mut chars: Vec<char> = out.chars().collect();
+    let mut i = 0;
+    while i + 2 < chars.len() {
+        if chars[i] == '*' && chars[i + 1] != ' ' && chars[i + 1] != '*' {
+            if let Some(j) = (i + 2..chars.len()).find(|&k| chars[k] == '*' && chars[k - 1] != ' ')
+            {
+                chars.remove(j);
+                chars.remove(i);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out = chars.into_iter().collect();
     out = out.replace('`', "");
     out
 }
 
 fn render_markdown(ui: &mut egui::Ui, content: &str) {
-    for line in content.lines() {
-        let t = line.trim_end();
+    let lines: Vec<&str> = content.lines().collect();
+    let mut i = 0;
+    let mut in_fence = false;
+    let mut fence_buf: Vec<String> = Vec::new();
+    while i < lines.len() {
+        let t = lines[i].trim_end();
+        // fenced code ```
+        if t.starts_with("```") {
+            if in_fence {
+                Frame::none()
+                    .fill(PANEL2)
+                    .inner_margin(Margin::same(8.0))
+                    .show(ui, |ui| {
+                        for fl in &fence_buf {
+                            ui.label(
+                                RichText::new(fl.as_str())
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(MUTED),
+                            );
+                        }
+                    });
+                fence_buf.clear();
+                in_fence = false;
+            } else {
+                in_fence = true;
+            }
+            i += 1;
+            continue;
+        }
+        if in_fence {
+            fence_buf.push(t.to_string());
+            i += 1;
+            continue;
+        }
+        // GFM table block: header | --- | rows
+        if t.contains('|') && i + 1 < lines.len() && lines[i + 1].contains("---") {
+            let mut table_lines = vec![t.to_string()];
+            i += 1; // skip separator
+            i += 1;
+            while i < lines.len() && lines[i].contains('|') && !lines[i].trim().is_empty() {
+                table_lines.push(lines[i].trim_end().to_string());
+                i += 1;
+            }
+            let parse_row = |row: &str| -> Vec<String> {
+                row.split('|')
+                    .map(|c| strip_md_inline(c.trim()))
+                    .filter(|c| !c.is_empty() || true)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .filter(|c| !c.is_empty())
+                    .collect()
+            };
+            let header = parse_row(&table_lines[0]);
+            let body: Vec<Vec<String>> = table_lines[1..].iter().map(|r| parse_row(r)).collect();
+            let n = header.len().max(1);
+            Frame::none()
+                .fill(PANEL2)
+                .stroke(Stroke::new(1.0_f32, LINE))
+                .inner_margin(Margin::same(6.0))
+                .show(ui, |ui| {
+                    egui::Grid::new(format!("md_table_{i}"))
+                        .num_columns(n)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for h in &header {
+                                ui.label(RichText::new(h).strong().color(ACCENT).size(12.0));
+                            }
+                            ui.end_row();
+                            for row in &body {
+                                for c in 0..n {
+                                    let cell = row.get(c).map(|s| s.as_str()).unwrap_or("");
+                                    ui.label(RichText::new(cell).color(TEXT).size(12.0));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            continue;
+        }
         if let Some(rest) = t.strip_prefix("### ") {
             ui.add_space(4.0);
             ui.label(
@@ -620,6 +712,12 @@ fn render_markdown(ui: &mut egui::Ui, content: &str) {
             ui.add_space(4.0);
         } else {
             ui.label(RichText::new(strip_md_inline(t)).color(TEXT));
+        }
+        i += 1;
+    }
+    if in_fence && !fence_buf.is_empty() {
+        for fl in &fence_buf {
+            ui.label(RichText::new(fl.as_str()).monospace().size(12.0).color(MUTED));
         }
     }
 }

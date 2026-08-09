@@ -184,9 +184,8 @@ impl LiveViewStore {
     }
 
     pub fn set_scene(&self, mut graph: SceneGraph) -> Result<ActiveSnapshot, LiveViewStoreError> {
-        if graph.rev == 0 {
-            graph.rev = 1;
-        }
+        // Sanitize agent mistakes (unix-timestamp revs break UI readability).
+        graph.rev = super::scene::normalize_scene_rev(graph.rev);
         validate_graph(&graph)?;
         self.persist_graph(&graph)?;
         self.active()

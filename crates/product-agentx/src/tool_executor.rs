@@ -4878,6 +4878,85 @@ impl SystemAgentXToolExecutor {
                 v["title"] = json!("Live View");
             }
             store.set_scene_from_value(v)
+        } else if args.get("video").is_none()
+            && (args.get("document").is_some()
+                || args.get("documents").is_some()
+                || args.get("path").and_then(|p| p.as_str()).map(|s| {
+                    s.ends_with(".md")
+                        || s.ends_with(".txt")
+                        || s.ends_with(".markdown")
+                        || s.ends_with(".rst")
+                }) == Some(true))
+        {
+            // Convenience: open document(s) without hand-writing graph.json
+            // {document:{title,path|content}} | {documents:[{...}]} | {path:"/x.md", title?}
+            let title =
+                optional_string_arg(&args, &["title"]).unwrap_or_else(|| "Live View Document".into());
+            let scene_id = optional_string_arg(&args, &["scene_id"]).unwrap_or_else(|| {
+                format!(
+                    "scn_doc_{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                )
+            });
+            let task_id = optional_string_arg(&args, &["task_id"]);
+            let mut docs: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+            if let Some(arr) = args.get("documents").and_then(|d| d.as_array()) {
+                for (i, d) in arr.iter().enumerate() {
+                    let t = d
+                        .get("title")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("Document {}", i + 1));
+                    let c = d
+                        .get("content")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string());
+                    let p = d
+                        .get("path")
+                        .or_else(|| d.get("uri"))
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string());
+                    docs.push((t, c, p));
+                }
+            } else if let Some(d) = args.get("document") {
+                let t = d
+                    .get("title")
+                    .and_then(|x| x.as_str())
+                    .or_else(|| args.get("title").and_then(|x| x.as_str()))
+                    .unwrap_or("Document")
+                    .to_string();
+                let c = d
+                    .get("content")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string());
+                let p = d
+                    .get("path")
+                    .or_else(|| d.get("uri"))
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string());
+                docs.push((t, c, p));
+            } else if let Some(p) = args.get("path").and_then(|x| x.as_str()) {
+                let t = optional_string_arg(&args, &["title"]).unwrap_or_else(|| {
+                    std::path::Path::new(p)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Document")
+                        .to_string()
+                });
+                docs.push((t, None, Some(p.to_string())));
+            }
+            match crate::live_view::scene::graph_with_documents(
+                &scene_id,
+                &title,
+                docs,
+                task_id,
+            ) {
+                Ok(g) => store.set_scene(g),
+                Err(e) => return failed_tool("view.set_scene", &e.to_string()),
+            }
         } else if let Some(video) = args.get("video") {
             // Convenience: {video:{path,label}, title?, document?|markdown?} — no hand-written graph.json
             let path = video
@@ -14162,6 +14241,58 @@ mod live_view_tool_tests {
             assert!((v - value).abs() < 0.01);
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Document convenience: path-only / document{} without hand-written graph.json.
+    #[test]
+    fn view_set_scene_document_path_convenience() {
+        let dir = std::env::temp_dir().join(format!("view_doc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let md = dir.join("note.md");
+        std::fs::write(&md, "# Hello\n\n**bold** body\n").unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-doc", dir.clone());
+
+        let set = ex.view_set_scene(&json!({
+            "title": "Open MD",
+            "document": {
+                "title": "note.md",
+                "path": md.to_string_lossy()
+            }
+        }));
+        assert_eq!(set.status, "completed", "{:?}", set.error);
+        assert_eq!(set.output["rev"], 1);
+        let get = ex.view_get(&json!({}));
+        assert_eq!(
+            get.output["graph"]["root"]["children"][0]["type"],
+            "document"
+        );
+        assert_eq!(
+            get.output["graph"]["root"]["children"][0]["props"]["path"],
+            md.to_string_lossy().as_ref()
+        );
+
+        // multi docs
+        let set2 = ex.view_set_scene(&json!({
+            "documents": [
+                {"title": "A", "content": "# A"},
+                {"title": "B", "content": "plain txt"}
+            ]
+        }));
+        assert_eq!(set2.status, "completed", "{:?}", set2.error);
+        assert_eq!(
+            set2.output["ok"],
+            true
+        );
+        let get2 = ex.view_get(&json!({}));
+        assert_eq!(
+            get2.output["graph"]["root"]["children"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
