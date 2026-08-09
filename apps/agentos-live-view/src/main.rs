@@ -166,10 +166,13 @@ struct VideoSession {
 impl VideoSession {
     fn new(duration_secs: f64) -> Self {
         let now = Instant::now();
+        let duration_secs = duration_secs.max(0.0);
+        // Promo/screen-record clips often open on blank/chrome; start 1s in for a usable poster.
+        let position_secs = if duration_secs > 3.0 { 1.0 } else { 0.0 };
         Self {
             playing: false,
-            position_secs: 0.0,
-            duration_secs: duration_secs.max(0.0),
+            position_secs,
+            duration_secs,
             last_tick: now,
             last_frame_extract: now - Duration::from_secs(10),
             frame_at_secs: -1.0,
@@ -396,12 +399,40 @@ fn classify_pick_kind(rid: &str) -> &str {
     }
 }
 
+/// Resolve ffmpeg/ffprobe binaries (desktop launch often has empty PATH extras).
+fn find_media_tool(name: &str) -> String {
+    let candidates = [
+        format!("/opt/agentx/runtime/ffmpeg/bin/{name}"),
+        format!("/usr/local/bin/{name}"),
+        format!("/usr/bin/{name}"),
+        name.to_string(),
+    ];
+    for c in &candidates {
+        if c.contains('/') {
+            if Path::new(c).is_file() {
+                return c.clone();
+            }
+        } else if which_in_path(c) {
+            return c.clone();
+        }
+    }
+    name.to_string()
+}
+
+fn which_in_path(name: &str) -> bool {
+    let Ok(path) = std::env::var("PATH") else {
+        return false;
+    };
+    path.split(':').any(|dir| Path::new(dir).join(name).is_file())
+}
+
 /// Probe media duration with ffprobe (shipped video path). Returns seconds.
 fn probe_video_duration(path: &str) -> Result<f64, String> {
     if !Path::new(path).is_file() {
         return Err(format!("not a file: {path}"));
     }
-    let out = std::process::Command::new("ffprobe")
+    let bin = find_media_tool("ffprobe");
+    let out = std::process::Command::new(&bin)
         .args([
             "-v",
             "error",
@@ -412,7 +443,7 @@ fn probe_video_duration(path: &str) -> Result<f64, String> {
             path,
         ])
         .output()
-        .map_err(|e| format!("ffprobe spawn: {e}"))?;
+        .map_err(|e| format!("ffprobe spawn ({bin}): {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "ffprobe failed: {}",
@@ -433,7 +464,8 @@ fn extract_video_frame(path: &str, position_secs: f64, out_png: &Path) -> Result
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let ss = format!("{position_secs:.3}");
-    let out = std::process::Command::new("ffmpeg")
+    let bin = find_media_tool("ffmpeg");
+    let out = std::process::Command::new(&bin)
         .args([
             "-hide_banner",
             "-loglevel",
@@ -450,7 +482,7 @@ fn extract_video_frame(path: &str, position_secs: f64, out_png: &Path) -> Result
             out_png.to_str().unwrap_or("/tmp/lv-frame.png"),
         ])
         .output()
-        .map_err(|e| format!("ffmpeg spawn: {e}"))?;
+        .map_err(|e| format!("ffmpeg spawn ({bin}): {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "ffmpeg frame: {}",
@@ -530,32 +562,64 @@ fn apply_theme(ctx: &egui::Context) {
     });
 }
 
+/// Strip simple `**bold**` / `` `code` `` for readable chrome (not full markdown).
+fn strip_md_inline(s: &str) -> String {
+    let mut out = s.to_string();
+    // remove ** pairs greedily
+    while let Some(a) = out.find("**") {
+        if let Some(b) = out[a + 2..].find("**") {
+            let end = a + 2 + b;
+            out.replace_range(end..end + 2, "");
+            out.replace_range(a..a + 2, "");
+        } else {
+            break;
+        }
+    }
+    out = out.replace('`', "");
+    out
+}
+
 fn render_markdown(ui: &mut egui::Ui, content: &str) {
     for line in content.lines() {
         let t = line.trim_end();
         if let Some(rest) = t.strip_prefix("### ") {
             ui.add_space(4.0);
-            ui.label(RichText::new(rest).size(15.0).strong().color(TEXT));
+            ui.label(
+                RichText::new(strip_md_inline(rest))
+                    .size(15.0)
+                    .strong()
+                    .color(TEXT),
+            );
         } else if let Some(rest) = t.strip_prefix("## ") {
             ui.add_space(6.0);
-            ui.label(RichText::new(rest).size(17.0).strong().color(ACCENT));
+            ui.label(
+                RichText::new(strip_md_inline(rest))
+                    .size(17.0)
+                    .strong()
+                    .color(ACCENT),
+            );
         } else if let Some(rest) = t.strip_prefix("# ") {
             ui.add_space(8.0);
-            ui.label(RichText::new(rest).size(20.0).strong().color(ACCENT));
+            ui.label(
+                RichText::new(strip_md_inline(rest))
+                    .size(20.0)
+                    .strong()
+                    .color(ACCENT),
+            );
         } else if let Some(rest) = t.strip_prefix("> ") {
             ui.horizontal(|ui| {
                 ui.colored_label(ACCENT, "│");
-                ui.label(RichText::new(rest).color(MUTED));
+                ui.label(RichText::new(strip_md_inline(rest)).color(MUTED));
             });
         } else if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
             ui.horizontal(|ui| {
                 ui.colored_label(ACCENT, "•");
-                ui.label(RichText::new(rest).color(TEXT));
+                ui.label(RichText::new(strip_md_inline(rest)).color(TEXT));
             });
         } else if t.is_empty() {
             ui.add_space(4.0);
         } else {
-            ui.label(RichText::new(t).color(TEXT));
+            ui.label(RichText::new(strip_md_inline(t)).color(TEXT));
         }
     }
 }
@@ -871,9 +935,14 @@ fn render_document(ui: &mut egui::Ui, node: &Node) {
             ui.label(RichText::new(title).strong().color(ACCENT).size(15.0));
             ui.add_space(6.0);
             egui::ScrollArea::vertical()
-                .max_height(280.0)
+                .max_height(220.0)
                 .show(ui, |ui| {
-                    ui.label(RichText::new(body).color(TEXT).size(13.0));
+                    // Agent often puts markdown in document.content — render it, not raw **stars**.
+                    if body.contains('#') || body.contains("**") || body.contains("\n- ") {
+                        render_markdown(ui, &body);
+                    } else {
+                        ui.label(RichText::new(body).color(TEXT).size(13.0));
+                    }
                 });
         });
 }
@@ -1614,6 +1683,37 @@ mod node_fixture_tests {
 }
 
 fn main() -> eframe::Result<()> {
+    // Single-instance: avoid stacking multiple Live View windows.
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::io::AsRawFd;
+        let lock_path = std::env::temp_dir().join("agentos-live-view.single.lock");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&lock_path)
+        {
+            extern "C" {
+                fn flock(fd: i32, operation: i32) -> i32;
+            }
+            const LOCK_EX: i32 = 2;
+            const LOCK_NB: i32 = 4;
+            let rc = unsafe { flock(f.as_raw_fd(), LOCK_EX | LOCK_NB) };
+            if rc != 0 {
+                eprintln!(
+                    "agentos-live-view: already running ({})",
+                    lock_path.display()
+                );
+                std::process::exit(0);
+            }
+            let _ = writeln!(f, "{}", std::process::id());
+            // Hold lock for process lifetime.
+            std::mem::forget(f);
+        }
+    }
+
     let api_base = default_api_base();
     let title = "AgentOS Live View";
     let options = eframe::NativeOptions {

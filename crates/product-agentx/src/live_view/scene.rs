@@ -598,6 +598,70 @@ pub fn graph_with_markdown(
     Ok(g)
 }
 
+/// Build scene with optional document + in-viewport video (FULL media path; no external player).
+///
+/// Used by `view.set_scene` convenience so agents need not hand-write graph.json.
+pub fn graph_with_video(
+    scene_id: &str,
+    title: &str,
+    video_path: &str,
+    video_label: Option<&str>,
+    doc_title: Option<&str>,
+    doc_content: Option<&str>,
+    task_id: Option<String>,
+) -> Result<SceneGraph, ApplyError> {
+    let mut children = Vec::new();
+    if let Some(body) = doc_content.filter(|s| !s.is_empty()) {
+        children.push(Node {
+            id: "main_doc".into(),
+            node_type: "document".into(),
+            slot: None,
+            props: Some(serde_json::json!({
+                "title": doc_title.unwrap_or("Document"),
+                "content": body,
+            })),
+            children: vec![],
+        });
+    }
+    children.push(Node {
+        id: "main_video".into(),
+        node_type: "video".into(),
+        slot: None,
+        props: Some(serde_json::json!({
+            "path": video_path,
+            "label": video_label.unwrap_or("video"),
+        })),
+        children: vec![],
+    });
+    let g = SceneGraph {
+        schema: GRAPH_SCHEMA.into(),
+        scene_id: scene_id.into(),
+        rev: 1,
+        title: title.into(),
+        task_id,
+        layout: "single".into(),
+        root: Node {
+            id: "root".into(),
+            node_type: "region".into(),
+            slot: Some("main".into()),
+            props: None,
+            children,
+        },
+    };
+    validate_graph(&g)?;
+    Ok(g)
+}
+
+/// Sanitize graph rev for UI/agent mistakes (e.g. unix timestamp used as rev).
+pub fn normalize_scene_rev(rev: u64) -> u64 {
+    // Human-scale revs only; timestamps (≈1.7e9) get reset so Inspector is readable.
+    if rev == 0 || rev > 1_000_000 {
+        1
+    } else {
+        rev
+    }
+}
+
 /// First content node type under root (for assertions / harness).
 pub fn primary_content_type(g: &SceneGraph) -> Option<&str> {
     g.root.children.first().map(|c| c.node_type.as_str())

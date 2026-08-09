@@ -520,7 +520,7 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             // Live View — human main screen (scene graph; not fixed business GUIs).
             // FULL: document/image/video/progress/ask_bar — never push external player/reader apps.
             ("view.ensure", "Ensure Live View runtime is ready and try to raise the main viewport window. Returns active scene_id/rev."),
-            ("view.set_scene", "Replace the Live View scene graph (human main screen). Prefer {table:{columns,rows}} or {markdown} convenience args, or full graph with document/image/video/progress/ask_bar. Do not dump large tables only into chat; never tell user to open a separate player/reader app."),
+            ("view.set_scene", "Replace the Live View scene graph (human main screen). Convenience: {table:{columns,rows}} | {markdown} | {video:{path,label}, title?, document?:{title,content}} | full {schema,root,...} or wrapped {graph:{...}}. Video is in-viewport (ffmpeg frames), NOT external player / NOT hand-write graph.json. Never tell user to open a separate player/reader app."),
             ("view.patch", "Patch the active Live View scene (ops with base_rev). Use for continuous list→detail, progress, and media updates."),
             ("view.get", "Get active Live View scene graph snapshot (scene_id/rev/graph)."),
             ("view.clear", "Reset Live View to idle empty scene."),

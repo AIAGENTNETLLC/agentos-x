@@ -4849,7 +4849,15 @@ impl SystemAgentXToolExecutor {
 
     fn view_set_scene(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         let store = crate::live_view::LiveViewStore::open(self.storage_path.clone());
-        // Accept full graph object or {title, task_id, root} or convenience table/markdown
+        // Unwrap common LLM wrappers: {graph:{...}} or {scene:{...}}
+        let args = if let Some(g) = args.get("graph").filter(|g| g.is_object()) {
+            g.clone()
+        } else if let Some(g) = args.get("scene").filter(|g| g.is_object()) {
+            g.clone()
+        } else {
+            args.clone()
+        };
+        // Accept full graph object or {title, task_id, root} or convenience table/markdown/video
         let result = if args.get("schema").is_some() || args.get("root").is_some() {
             let mut v = args.clone();
             if v.get("schema").is_none() {
@@ -4864,16 +4872,67 @@ impl SystemAgentXToolExecutor {
                         .unwrap_or(0)
                 ));
             }
-            if v.get("rev").is_none() {
-                v["rev"] = json!(1);
-            }
+            let rev = v.get("rev").and_then(|r| r.as_u64()).unwrap_or(1);
+            v["rev"] = json!(crate::live_view::scene::normalize_scene_rev(rev));
             if v.get("title").is_none() {
                 v["title"] = json!("Live View");
             }
             store.set_scene_from_value(v)
+        } else if let Some(video) = args.get("video") {
+            // Convenience: {video:{path,label}, title?, document?|markdown?} — no hand-written graph.json
+            let path = video
+                .get("path")
+                .or_else(|| video.get("uri"))
+                .and_then(|p| p.as_str())
+                .or_else(|| args.get("path").and_then(|p| p.as_str()))
+                .unwrap_or("")
+                .to_string();
+            if path.is_empty() {
+                return failed_tool("view.set_scene", "video.path required");
+            }
+            let label = video
+                .get("label")
+                .and_then(|l| l.as_str())
+                .or_else(|| video.get("title").and_then(|t| t.as_str()));
+            let title =
+                optional_string_arg(&args, &["title"]).unwrap_or_else(|| "Live View Video".into());
+            let scene_id = optional_string_arg(&args, &["scene_id"]).unwrap_or_else(|| {
+                format!(
+                    "scn_vid_{}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                )
+            });
+            let task_id = optional_string_arg(&args, &["task_id"]);
+            let doc_title = args
+                .get("document")
+                .and_then(|d| d.get("title"))
+                .and_then(|t| t.as_str())
+                .or_else(|| args.get("doc_title").and_then(|t| t.as_str()));
+            let md_fallback = optional_string_arg(&args, &["markdown", "content"]);
+            let doc_content = args
+                .get("document")
+                .and_then(|d| d.get("content"))
+                .and_then(|c| c.as_str())
+                .map(|s| s.to_string())
+                .or(md_fallback);
+            match crate::live_view::scene::graph_with_video(
+                &scene_id,
+                &title,
+                &path,
+                label,
+                doc_title,
+                doc_content.as_deref(),
+                task_id,
+            ) {
+                Ok(g) => store.set_scene(g),
+                Err(e) => return failed_tool("view.set_scene", &e.to_string()),
+            }
         } else if let Some(table) = args.get("table") {
-            let title = optional_string_arg(args, &["title"]).unwrap_or_else(|| "Live View".into());
-            let scene_id = optional_string_arg(args, &["scene_id"]).unwrap_or_else(|| {
+            let title = optional_string_arg(&args, &["title"]).unwrap_or_else(|| "Live View".into());
+            let scene_id = optional_string_arg(&args, &["scene_id"]).unwrap_or_else(|| {
                 format!(
                     "scn_{}",
                     std::time::SystemTime::now()
@@ -4882,7 +4941,7 @@ impl SystemAgentXToolExecutor {
                         .unwrap_or(0)
                 )
             });
-            let task_id = optional_string_arg(args, &["task_id"]);
+            let task_id = optional_string_arg(&args, &["task_id"]);
             let columns: Vec<String> = table
                 .get("columns")
                 .and_then(|c| c.as_array())
@@ -4921,9 +4980,9 @@ impl SystemAgentXToolExecutor {
                 Ok(g) => store.set_scene(g),
                 Err(e) => return failed_tool("view.set_scene", &e.to_string()),
             }
-        } else if let Some(content) = optional_string_arg(args, &["markdown", "content"]) {
-            let title = optional_string_arg(args, &["title"]).unwrap_or_else(|| "Live View".into());
-            let scene_id = optional_string_arg(args, &["scene_id"]).unwrap_or_else(|| {
+        } else if let Some(content) = optional_string_arg(&args, &["markdown", "content"]) {
+            let title = optional_string_arg(&args, &["title"]).unwrap_or_else(|| "Live View".into());
+            let scene_id = optional_string_arg(&args, &["scene_id"]).unwrap_or_else(|| {
                 format!(
                     "scn_{}",
                     std::time::SystemTime::now()
@@ -4932,7 +4991,7 @@ impl SystemAgentXToolExecutor {
                         .unwrap_or(0)
                 )
             });
-            let task_id = optional_string_arg(args, &["task_id"]);
+            let task_id = optional_string_arg(&args, &["task_id"]);
             match crate::live_view::scene::graph_with_markdown(
                 &scene_id, &title, &content, task_id,
             ) {
@@ -4942,7 +5001,7 @@ impl SystemAgentXToolExecutor {
         } else {
             return failed_tool(
                 "view.set_scene",
-                "require graph object, or {table:{columns,rows}}, or {markdown/content}",
+                "require graph/root, or {video:{path,label}}, or {table:{columns,rows}}, or {markdown/content}",
             );
         };
         match result {
@@ -14102,6 +14161,66 @@ mod live_view_tool_tests {
                 .unwrap();
             assert!((v - value).abs() < 0.01);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// view.set_scene {video:{path}} must work without hand-written graph.json (IM Talk bug).
+    #[test]
+    fn view_set_scene_video_convenience_no_handwritten_graph() {
+        let dir = std::env::temp_dir().join(format!("view_vid_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // minimal fake media file (path existence not required by schema validate)
+        let mp4 = dir.join("clip.mp4");
+        std::fs::write(&mp4, b"not-a-real-mp4-but-path-ok").unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-vid", dir.clone());
+
+        let set = ex.view_set_scene(&json!({
+            "title": "Play promo",
+            "task_id": "play",
+            "video": {
+                "path": mp4.to_string_lossy(),
+                "label": "promo"
+            },
+            "document": {
+                "title": "Video Playback",
+                "content": "# Live View · Video\n\n**File:** clip.mp4"
+            }
+        }));
+        assert_eq!(set.status, "completed", "{:?}", set.error);
+        assert_eq!(set.output["rev"], 1);
+        let get = ex.view_get(&json!({}));
+        let types: Vec<&str> = get.output["graph"]["root"]["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["type"].as_str())
+            .collect();
+        assert!(types.contains(&"video"), "{types:?}");
+        assert!(types.contains(&"document"), "{types:?}");
+
+        // nested {graph:{...}} wrapper + huge rev sanitized
+        let set2 = ex.view_set_scene(&json!({
+            "graph": {
+                "schema": "agentos.live_view.graph.v0",
+                "scene_id": "wrapped",
+                "rev": 1786257800_u64,
+                "title": "wrapped",
+                "root": {
+                    "id": "root",
+                    "type": "region",
+                    "slot": "main",
+                    "children": [{
+                        "id": "v1",
+                        "type": "video",
+                        "props": { "path": mp4.to_string_lossy(), "label": "x" }
+                    }]
+                }
+            }
+        }));
+        assert_eq!(set2.status, "completed", "{:?}", set2.error);
+        assert_eq!(set2.output["rev"], 1, "timestamp rev must normalize to 1");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
