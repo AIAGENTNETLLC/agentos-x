@@ -619,6 +619,13 @@ fn render_table(
     }
 
     let n_cols = columns.len() + 1; // # + data
+    // Cap height so sibling nodes (progress/diff/ask/video) stay visible below the table.
+    // Unbounded ScrollArea.auto_shrink([false,false]) previously ate the whole CentralPanel.
+    let row_h = 28.0_f32;
+    let header_h = 32.0_f32;
+    let max_table_h = (header_h + row_h * (rows.len() as f32 + 0.5) + 16.0)
+        .clamp(80.0, 280.0)
+        .min(ui.available_height() * 0.45);
     Frame::none()
         .fill(PANEL)
         .stroke(Stroke::new(1.0_f32, LINE))
@@ -626,7 +633,8 @@ fn render_table(
         .inner_margin(Margin::same(0.0))
         .show(ui, |ui| {
             egui::ScrollArea::both()
-                .auto_shrink([false, false])
+                .max_height(max_table_h)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     egui::Grid::new(format!("native_table_{}", node.id))
                         .num_columns(n_cols)
