@@ -1093,9 +1093,13 @@ fn render_video(
 
             if !sess.frame_cache_key.is_empty() {
                 if let Some(tex) = textures.get(&sess.frame_cache_key) {
-                    let max_w = ui.available_width().min(640.0);
+                    // Cap so sibling progress/ask below still paint (same class of bug as table).
+                    let max_w = ui.available_width().min(560.0);
+                    let max_h = 220.0_f32;
                     let size = tex.size_vec2();
-                    let scale = (max_w / size.x.max(1.0)).min(1.0).min(360.0 / size.y.max(1.0));
+                    let scale = (max_w / size.x.max(1.0))
+                        .min(max_h / size.y.max(1.0))
+                        .min(1.0);
                     ui.image((tex.id(), size * scale));
                 }
             }
