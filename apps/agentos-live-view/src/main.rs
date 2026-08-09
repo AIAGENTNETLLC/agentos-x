@@ -21,6 +21,54 @@ use std::time::{Duration, Instant};
 
 const ENGINE_ID: &str = "eframe/egui/glow · OpenGL · NO WebView · NO HTML";
 
+/// Product UI language for Live View chrome (menus/status). Scene content stays agent data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UiLang {
+    Zh,
+    En,
+}
+
+fn ui_lang_from_env() -> UiLang {
+    ui_lang_from_locale_tags(&[
+        &std::env::var("LANGUAGE").unwrap_or_default(),
+        &std::env::var("LANG").unwrap_or_default(),
+        &std::env::var("LC_ALL").unwrap_or_default(),
+        &std::env::var("LC_MESSAGES").unwrap_or_default(),
+    ])
+}
+
+/// Pure: resolve chrome language from locale tags (first matching segment).
+fn ui_lang_from_locale_tags(tags: &[&str]) -> UiLang {
+    for raw in tags {
+        let t = raw.trim().trim_matches('\'').to_ascii_lowercase();
+        if t.is_empty() {
+            continue;
+        }
+        let first = t.split(':').next().unwrap_or(&t);
+        let base = first
+            .split(|c| c == '.' || c == '@')
+            .next()
+            .unwrap_or(first);
+        if base == "c" || base == "posix" {
+            return UiLang::En;
+        }
+        if base.starts_with("zh") {
+            return UiLang::Zh;
+        }
+        if base.starts_with("en") {
+            return UiLang::En;
+        }
+    }
+    UiLang::En
+}
+
+fn tr(lang: UiLang, zh: &str, en: &str) -> String {
+    match lang {
+        UiLang::Zh => zh.to_string(),
+        UiLang::En => en.to_string(),
+    }
+}
+
 // Desktop-native palette (not the old web mock)
 const BG: Color32 = Color32::from_rgb(0x1E, 0x1F, 0x22);
 const PANEL: Color32 = Color32::from_rgb(0x2B, 0x2D, 0x31);
@@ -101,6 +149,50 @@ enum PollMsg {
     Error { msg: String, latency_ms: u64 },
 }
 
+/// In-viewport video session (path-keyed). Play advances position; frames via ffmpeg.
+#[derive(Debug, Clone)]
+struct VideoSession {
+    playing: bool,
+    position_secs: f64,
+    duration_secs: f64,
+    last_tick: Instant,
+    /// Wall-clock when last frame was extracted (throttle).
+    last_frame_extract: Instant,
+    /// Position used for the cached frame.
+    frame_at_secs: f64,
+    frame_cache_key: String,
+}
+
+impl VideoSession {
+    fn new(duration_secs: f64) -> Self {
+        let now = Instant::now();
+        Self {
+            playing: false,
+            position_secs: 0.0,
+            duration_secs: duration_secs.max(0.0),
+            last_tick: now,
+            last_frame_extract: now - Duration::from_secs(10),
+            frame_at_secs: -1.0,
+            frame_cache_key: String::new(),
+        }
+    }
+
+    /// Advance clock when playing. Returns new position.
+    fn tick(&mut self) -> f64 {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f64();
+        self.last_tick = now;
+        if self.playing && self.duration_secs > 0.0 {
+            self.position_secs =
+                (self.position_secs + dt).clamp(0.0, self.duration_secs.max(0.001));
+            if self.position_secs >= self.duration_secs {
+                self.playing = false;
+            }
+        }
+        self.position_secs
+    }
+}
+
 struct LiveViewApp {
     api_base: String,
     rx: Receiver<PollMsg>,
@@ -117,8 +209,11 @@ struct LiveViewApp {
     fps_smooth: f32,
     frames: u64,
     started: Instant,
+    lang: UiLang,
     /// path → loaded GPU texture for image nodes (in-viewport paint).
     image_textures: HashMap<String, TextureHandle>,
+    /// path → video playback session (in-viewport, not external player).
+    video_sessions: HashMap<String, VideoSession>,
 }
 
 impl LiveViewApp {
@@ -218,6 +313,8 @@ impl LiveViewApp {
             selected_row: None,
             latency_ms: 0,
             image_textures: HashMap::new(),
+            video_sessions: HashMap::new(),
+            lang: ui_lang_from_env(),
             last_paint: Instant::now(),
             fps_smooth: 0.0,
             frames: 0,
@@ -253,23 +350,132 @@ impl LiveViewApp {
     }
 
     fn post_interaction(&self, kind: &str, target: &str, extra: Value) {
-        let mut body = serde_json::json!({
-            "kind": kind,
-            "target": target,
-            "scene_id": self.scene_id,
-            "rev": self.rev,
-            "actor": "human:viewport",
-            "engine": ENGINE_ID,
-        });
-        if let Some(obj) = body.as_object_mut() {
-            if let Some(map) = extra.as_object() {
-                for (k, v) in map {
-                    obj.insert(k.clone(), v.clone());
-                }
-            }
-        }
+        let body = build_interaction_body(
+            kind,
+            target,
+            &self.scene_id,
+            self.rev,
+            extra,
+        );
         let _ = self.tx_interact.send(body);
     }
+}
+
+/// Pure: build POST /live-view/interaction JSON (shipped viewport → API path).
+fn build_interaction_body(
+    kind: &str,
+    target: &str,
+    scene_id: &str,
+    rev: u64,
+    extra: Value,
+) -> Value {
+    let mut body = serde_json::json!({
+        "kind": kind,
+        "target": target,
+        "scene_id": scene_id,
+        "rev": rev,
+        "actor": "human:viewport",
+        "engine": ENGINE_ID,
+    });
+    if let Some(obj) = body.as_object_mut() {
+        if let Some(map) = extra.as_object() {
+            for (k, v) in map {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    body
+}
+
+/// Pure: classify viewport pick id into interaction kind.
+fn classify_pick_kind(rid: &str) -> &str {
+    if rid == "ask_yes" || rid == "ask_no" {
+        rid
+    } else {
+        "select_row"
+    }
+}
+
+/// Probe media duration with ffprobe (shipped video path). Returns seconds.
+fn probe_video_duration(path: &str) -> Result<f64, String> {
+    if !Path::new(path).is_file() {
+        return Err(format!("not a file: {path}"));
+    }
+    let out = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            path,
+        ])
+        .output()
+        .map_err(|e| format!("ffprobe spawn: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "ffprobe failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    s.parse::<f64>()
+        .map_err(|e| format!("ffprobe duration parse '{s}': {e}"))
+}
+
+/// Extract one video frame at `position_secs` into `out_png` via ffmpeg (in-viewport decode).
+fn extract_video_frame(path: &str, position_secs: f64, out_png: &Path) -> Result<(), String> {
+    if !Path::new(path).is_file() {
+        return Err(format!("not a file: {path}"));
+    }
+    if let Some(parent) = out_png.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let ss = format!("{position_secs:.3}");
+    let out = std::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            &ss,
+            "-i",
+            path,
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=640:-1",
+            "-y",
+            out_png.to_str().unwrap_or("/tmp/lv-frame.png"),
+        ])
+        .output()
+        .map_err(|e| format!("ffmpeg spawn: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "ffmpeg frame: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    if !out_png.is_file() {
+        return Err("ffmpeg produced no frame file".into());
+    }
+    Ok(())
+}
+
+fn video_frame_cache_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("agentos-live-view-frames")
+}
+
+fn video_frame_png_path(path: &str, position_secs: f64) -> std::path::PathBuf {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    path.hash(&mut h);
+    // quantize to 200ms buckets for cache reuse
+    let bucket = (position_secs * 5.0).floor() as i64;
+    bucket.hash(&mut h);
+    video_frame_cache_dir().join(format!("{:x}.png", h.finish()))
 }
 
 fn install_cjk_fonts(ctx: &egui::Context) {
@@ -515,12 +721,14 @@ fn render_node(
     node: &Node,
     selected: &Option<String>,
     textures: &mut HashMap<String, TextureHandle>,
+    video_sessions: &mut HashMap<String, VideoSession>,
+    lang: UiLang,
     on_select: &mut dyn FnMut(String, usize, Vec<String>),
 ) {
     match node.node_type.as_str() {
         "region" => {
             for child in &node.children {
-                render_node(ui, child, selected, textures, on_select);
+                render_node(ui, child, selected, textures, video_sessions, lang, on_select);
                 ui.add_space(8.0);
             }
         }
@@ -550,7 +758,7 @@ fn render_node(
         }
         "document" => render_document(ui, node),
         "image" => render_image(ui, node, textures),
-        "video" => render_video(ui, node),
+        "video" => render_video(ui, node, video_sessions, textures, lang),
         "progress" => render_progress(ui, node),
         "diff" => render_diff(ui, node),
         "ask_bar" => render_ask_bar(ui, node, on_select),
@@ -565,9 +773,13 @@ fn render_node(
                 ui.add_space(80.0);
                 ui.label(RichText::new(content).color(MUTED).size(14.0));
                 ui.label(
-                    RichText::new("Native viewport · agent drives content via view.*")
-                        .color(MUTED)
-                        .size(12.0),
+                    RichText::new(tr(
+                        lang,
+                        "原生视口 · Agent 经 view.* 驱动内容",
+                        "Native viewport · agent drives content via view.*",
+                    ))
+                    .color(MUTED)
+                    .size(12.0),
                 );
             });
         }
@@ -716,7 +928,13 @@ fn render_image(
         });
 }
 
-fn render_video(ui: &mut egui::Ui, node: &Node) {
+fn render_video(
+    ui: &mut egui::Ui,
+    node: &Node,
+    sessions: &mut HashMap<String, VideoSession>,
+    textures: &mut HashMap<String, TextureHandle>,
+    lang: UiLang,
+) {
     let label = prop_s(node, "label").unwrap_or("video");
     let (path, exists) = video_path_state(node);
     Frame::none()
@@ -724,28 +942,127 @@ fn render_video(ui: &mut egui::Ui, node: &Node) {
         .stroke(Stroke::new(1.0_f32, ACCENT))
         .inner_margin(Margin::same(12.0))
         .show(ui, |ui| {
-            ui.label(RichText::new(format!("▶ {label}")).strong().color(TEXT));
+            ui.label(
+                RichText::new(format!("▶ {label}"))
+                    .strong()
+                    .color(TEXT),
+            );
             if path.is_empty() {
-                ui.colored_label(MUTED, "video node: no path (in-viewport placeholder)");
-            } else {
-                ui.label(RichText::new(format!("path: {path}")).small().color(MUTED));
-                if exists {
-                    ui.label(
-                        RichText::new("in-viewport video surface ready (not external player)")
-                            .color(ACCENT)
-                            .size(12.0),
-                    );
-                } else {
-                    ui.colored_label(
-                        MUTED,
-                        "file not present — in-viewport failure placeholder (not xdg-open)",
-                    );
+                ui.colored_label(
+                    MUTED,
+                    tr(
+                        lang,
+                        "video 节点无 path（视口内占位，非外部播放器）",
+                        "video node: no path (in-viewport placeholder, not external player)",
+                    ),
+                );
+                return;
+            }
+            ui.label(RichText::new(format!("path: {path}")).small().color(MUTED));
+            if !exists {
+                ui.colored_label(
+                    MUTED,
+                    tr(
+                        lang,
+                        "文件不存在 — 视口内失败占位（禁止 xdg-open）",
+                        "file missing — in-viewport failure placeholder (not xdg-open)",
+                    ),
+                );
+                return;
+            }
+
+            // Ensure session + duration
+            if !sessions.contains_key(&path) {
+                let dur = probe_video_duration(&path).unwrap_or(0.0);
+                sessions.insert(path.clone(), VideoSession::new(dur));
+            }
+            let sess = sessions.get_mut(&path).expect("session just inserted");
+            let pos = sess.tick();
+            let dur = sess.duration_secs.max(0.001);
+
+            // Extract frame when missing or position moved / just started play
+            let need_frame = sess.frame_cache_key.is_empty()
+                || (pos - sess.frame_at_secs).abs() >= 0.2
+                || sess.last_frame_extract.elapsed() >= Duration::from_millis(250);
+            if need_frame {
+                let out = video_frame_png_path(&path, pos);
+                match extract_video_frame(&path, pos, &out) {
+                    Ok(()) => {
+                        let key = out.to_string_lossy().to_string();
+                        // drop old texture entry for this path prefix
+                        if let Ok(color) = decode_image_file(&key) {
+                            let handle = ui.ctx().load_texture(
+                                format!("lv_vid_{}_{}", path, (pos * 10.0) as i64),
+                                color,
+                                TextureOptions::LINEAR,
+                            );
+                            textures.insert(key.clone(), handle);
+                            sess.frame_cache_key = key;
+                            sess.frame_at_secs = pos;
+                            sess.last_frame_extract = Instant::now();
+                        }
+                    }
+                    Err(e) => {
+                        ui.colored_label(
+                            ERR,
+                            format!(
+                                "{}: {e}",
+                                tr(lang, "帧解码失败", "frame decode failed")
+                            ),
+                        );
+                    }
                 }
             }
+
+            if !sess.frame_cache_key.is_empty() {
+                if let Some(tex) = textures.get(&sess.frame_cache_key) {
+                    let max_w = ui.available_width().min(640.0);
+                    let size = tex.size_vec2();
+                    let scale = (max_w / size.x.max(1.0)).min(1.0).min(360.0 / size.y.max(1.0));
+                    ui.image((tex.id(), size * scale));
+                }
+            }
+
+            let mut playing = sess.playing;
             ui.horizontal(|ui| {
-                let _ = ui.button("Play");
-                let _ = ui.button("Pause");
+                let play_l = tr(lang, "播放", "Play");
+                let pause_l = tr(lang, "暂停", "Pause");
+                if ui
+                    .button(RichText::new(if playing {
+                        pause_l
+                    } else {
+                        play_l
+                    }))
+                    .clicked()
+                {
+                    playing = !playing;
+                }
+                ui.label(
+                    RichText::new(format!("{pos:.1}s / {dur:.1}s"))
+                        .monospace()
+                        .size(12.0)
+                        .color(MUTED),
+                );
             });
+            sess.playing = playing;
+            let mut slider = pos as f32;
+            let max = dur as f32;
+            if ui
+                .add(egui::Slider::new(&mut slider, 0.0..=max).show_value(false))
+                .changed()
+            {
+                sess.position_secs = slider as f64;
+                sess.frame_at_secs = -1.0; // force re-extract
+            }
+            ui.label(
+                RichText::new(tr(
+                    lang,
+                    "视口内 ffmpeg 帧解码 · 非外部播放器",
+                    "in-viewport ffmpeg frame decode · not external player",
+                ))
+                .small()
+                .color(ACCENT),
+            );
         });
 }
 
@@ -758,15 +1075,72 @@ fn render_progress(ui: &mut egui::Ui, node: &Node) {
     });
 }
 
+/// Pure: line-oriented diff pairs for dual-pane render (left/right or unified lines).
+fn diff_line_pairs(left: &str, right: &str) -> Vec<(String, String, &'static str)> {
+    let l: Vec<&str> = left.lines().collect();
+    let r: Vec<&str> = right.lines().collect();
+    let n = l.len().max(r.len());
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = l.get(i).copied().unwrap_or("");
+        let b = r.get(i).copied().unwrap_or("");
+        let tag = if a == b {
+            "same"
+        } else if a.is_empty() {
+            "add"
+        } else if b.is_empty() {
+            "del"
+        } else {
+            "chg"
+        };
+        out.push((a.to_string(), b.to_string(), tag));
+    }
+    out
+}
+
 fn render_diff(ui: &mut egui::Ui, node: &Node) {
-    let left = prop_s(node, "left").unwrap_or("");
-    let right = prop_s(node, "right").unwrap_or("");
-    ui.columns(2, |cols| {
-        cols[0].label(RichText::new("before").small().color(MUTED));
-        cols[0].label(RichText::new(left).color(TEXT));
-        cols[1].label(RichText::new("after").small().color(MUTED));
-        cols[1].label(RichText::new(right).color(ACCENT));
-    });
+    let left = prop_s(node, "left")
+        .or_else(|| prop_s(node, "before"))
+        .unwrap_or("");
+    let right = prop_s(node, "right")
+        .or_else(|| prop_s(node, "after"))
+        .unwrap_or("");
+    let title = prop_s(node, "title").unwrap_or("diff");
+    Frame::none()
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, LINE))
+        .inner_margin(Margin::same(10.0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(title).strong().color(ACCENT));
+            ui.add_space(4.0);
+            let pairs = diff_line_pairs(left, right);
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    egui::Grid::new(format!("diff_{}", node.id))
+                        .num_columns(3)
+                        .striped(true)
+                        .min_col_width(40.0)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("#").small().color(MUTED));
+                            ui.label(RichText::new("before").small().color(MUTED));
+                            ui.label(RichText::new("after").small().color(MUTED));
+                            ui.end_row();
+                            for (i, (a, b, tag)) in pairs.iter().enumerate() {
+                                let (ca, cb) = match *tag {
+                                    "same" => (MUTED, MUTED),
+                                    "add" => (MUTED, ACCENT),
+                                    "del" => (ERR, MUTED),
+                                    _ => (TEXT, ACCENT),
+                                };
+                                ui.label(RichText::new(format!("{}", i + 1)).small().color(MUTED));
+                                ui.label(RichText::new(a).color(ca).monospace().size(12.0));
+                                ui.label(RichText::new(b).color(cb).monospace().size(12.0));
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
 }
 
 fn render_ask_bar(
@@ -825,24 +1199,42 @@ impl eframe::App for LiveViewApp {
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(8.0);
-                    ui.menu_button(RichText::new("Live View").strong().color(TEXT), |ui| {
-                        ui.label(RichText::new(ENGINE_ID).small().color(MUTED));
-                        ui.separator();
-                        if ui.button("Reload scene now").clicked() {
-                            // next poll cycle will refresh; force repaint
-                            ctx.request_repaint();
-                            ui.close_menu();
-                        }
-                        if ui.button("Quit").clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    });
+                    ui.menu_button(
+                        RichText::new(tr(self.lang, "实时视口", "Live View"))
+                            .strong()
+                            .color(TEXT),
+                        |ui| {
+                            ui.label(RichText::new(ENGINE_ID).small().color(MUTED));
+                            ui.separator();
+                            if ui
+                                .button(tr(self.lang, "立即刷新场景", "Reload scene now"))
+                                .clicked()
+                            {
+                                ctx.request_repaint();
+                                ui.close_menu();
+                            }
+                            if ui.button(tr(self.lang, "退出", "Quit")).clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        },
+                    );
                     ui.label(RichText::new("·").color(MUTED));
-                    ui.label(RichText::new("Viewport").color(MUTED).size(12.0));
+                    ui.label(
+                        RichText::new(tr(self.lang, "主视口", "Viewport"))
+                            .color(MUTED)
+                            .size(12.0),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(8.0);
                         let led = if self.connected { ACCENT } else { ERR };
-                        ui.colored_label(led, if self.connected { "● LIVE" } else { "● OFF" });
+                        ui.colored_label(
+                            led,
+                            if self.connected {
+                                tr(self.lang, "● 在线", "● LIVE")
+                            } else {
+                                tr(self.lang, "● 离线", "● OFF")
+                            },
+                        );
                     });
                 });
             });
@@ -869,7 +1261,7 @@ impl eframe::App for LiveViewApp {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
-                            .button(RichText::new("Clear selection").size(12.0))
+                            .button(RichText::new(tr(self.lang, "清除选中", "Clear selection")).size(12.0))
                             .clicked()
                         {
                             self.selected_row = None;
@@ -920,14 +1312,18 @@ impl eframe::App for LiveViewApp {
             .resizable(true)
             .frame(Frame::none().fill(PANEL).inner_margin(Margin::same(12.0)))
             .show(ctx, |ui| {
-                ui.label(RichText::new("Inspector").strong().color(ACCENT));
+                ui.label(
+                    RichText::new(tr(self.lang, "检查器", "Inspector"))
+                        .strong()
+                        .color(ACCENT),
+                );
                 ui.add_space(6.0);
-                ui.label(RichText::new("Engine").small().color(MUTED));
+                ui.label(RichText::new(tr(self.lang, "引擎", "Engine")).small().color(MUTED));
                 ui.label(RichText::new("native egui widgets").color(TEXT).size(12.0));
                 ui.label(RichText::new("GPU: OpenGL (glow/mesa)").color(TEXT).size(12.0));
                 ui.label(RichText::new("HTML/WebView: none").color(TEXT).size(12.0));
                 ui.separator();
-                ui.label(RichText::new("Scene").small().color(MUTED));
+                ui.label(RichText::new(tr(self.lang, "场景", "Scene")).small().color(MUTED));
                 ui.monospace(format!("id: {}", self.scene_id));
                 ui.monospace(format!("rev: {}", self.rev));
                 ui.monospace(format!("schema: {}", self.graph.schema));
@@ -936,7 +1332,11 @@ impl eframe::App for LiveViewApp {
                     ui.monospace(format!("primary: {}", p.node_type));
                 }
                 ui.separator();
-                ui.label(RichText::new("Selection").small().color(MUTED));
+                ui.label(
+                    RichText::new(tr(self.lang, "选中", "Selection"))
+                        .small()
+                        .color(MUTED),
+                );
                 ui.label(
                     RichText::new(
                         self.selected_row
@@ -963,9 +1363,13 @@ impl eframe::App for LiveViewApp {
                         ui.vertical_centered(|ui| {
                             ui.add_space(100.0);
                             ui.label(
-                                RichText::new("No active scene graph")
-                                    .size(16.0)
-                                    .color(MUTED),
+                                RichText::new(tr(
+                                    self.lang,
+                                    "无活动场景图",
+                                    "No active scene graph",
+                                ))
+                                .size(16.0)
+                                .color(MUTED),
                             );
                             ui.label(
                                 RichText::new(format!(
@@ -982,17 +1386,15 @@ impl eframe::App for LiveViewApp {
                             &self.graph.root,
                             &self.selected_row,
                             &mut self.image_textures,
+                            &mut self.video_sessions,
+                            self.lang,
                             &mut on_select,
                         );
                     }
                 }
                 if let Some((rid, idx, cells)) = pick {
                     self.selected_row = Some(rid.clone());
-                    let kind = if rid == "ask_yes" || rid == "ask_no" {
-                        rid.as_str()
-                    } else {
-                        "select_row"
-                    };
+                    let kind = classify_pick_kind(&rid);
                     self.post_interaction(
                         kind,
                         &rid,
@@ -1087,6 +1489,99 @@ mod node_fixture_tests {
     }
 
     #[test]
+    fn interaction_body_and_pick_kind_shipped_path() {
+        let body = build_interaction_body(
+            "select_row",
+            "r2",
+            "scn_demo",
+            3,
+            serde_json::json!({"row_index": 1, "cells": ["r2", "Beta"]}),
+        );
+        assert_eq!(body["kind"], "select_row");
+        assert_eq!(body["target"], "r2");
+        assert_eq!(body["scene_id"], "scn_demo");
+        assert_eq!(body["rev"], 3);
+        assert_eq!(body["actor"], "human:viewport");
+        assert_eq!(body["row_index"], 1);
+        assert_eq!(classify_pick_kind("ask_yes"), "ask_yes");
+        assert_eq!(classify_pick_kind("ask_no"), "ask_no");
+        assert_eq!(classify_pick_kind("row_7"), "select_row");
+    }
+
+    #[test]
+    fn ui_lang_from_locale_tags_zh_en() {
+        assert_eq!(ui_lang_from_locale_tags(&["zh_CN.UTF-8"]), UiLang::Zh);
+        assert_eq!(ui_lang_from_locale_tags(&["en_US.UTF-8"]), UiLang::En);
+        assert_eq!(ui_lang_from_locale_tags(&["C"]), UiLang::En);
+        assert_eq!(
+            ui_lang_from_locale_tags(&["", "zh:en"]),
+            UiLang::Zh
+        );
+        assert_eq!(tr(UiLang::En, "退出", "Quit"), "Quit");
+        assert_eq!(tr(UiLang::Zh, "退出", "Quit"), "退出");
+    }
+
+    #[test]
+    fn diff_line_pairs_marks_change_add_del() {
+        let pairs = diff_line_pairs("a\nb\nc", "a\nB\nc\nd");
+        assert_eq!(pairs.len(), 4);
+        assert_eq!(pairs[0].2, "same");
+        assert_eq!(pairs[1].2, "chg");
+        assert_eq!(pairs[1].0, "b");
+        assert_eq!(pairs[1].1, "B");
+        assert_eq!(pairs[3].2, "add");
+        assert_eq!(pairs[3].1, "d");
+    }
+
+    #[test]
+    fn video_session_tick_advances_when_playing() {
+        let mut s = VideoSession::new(2.0);
+        s.playing = true;
+        s.last_tick = Instant::now() - Duration::from_millis(200);
+        let p = s.tick();
+        assert!(p > 0.05, "position should advance, got {p}");
+        assert!(p <= 2.0);
+    }
+
+    #[test]
+    fn video_ffmpeg_frame_roundtrip_when_available() {
+        // Real path: generate 1s clip with ffmpeg, probe duration, extract frame, decode PNG.
+        let dir = std::env::temp_dir().join(format!("lv_vid_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mp4 = dir.join("clip.mp4");
+        let gen = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x3DF59A:s=64x48:d=1",
+                "-y",
+                mp4.to_str().unwrap(),
+            ])
+            .output();
+        match gen {
+            Ok(o) if o.status.success() && mp4.is_file() => {
+                let dur = probe_video_duration(mp4.to_str().unwrap()).expect("duration");
+                assert!(dur > 0.5 && dur < 3.0, "duration={dur}");
+                let frame = dir.join("f0.png");
+                extract_video_frame(mp4.to_str().unwrap(), 0.1, &frame).expect("frame");
+                let ci = decode_image_file(frame.to_str().unwrap()).expect("decode frame");
+                assert!(ci.width() > 0 && ci.height() > 0);
+                // Missing media fails honestly
+                assert!(probe_video_duration("/no/such/clip.mp4").is_err());
+            }
+            _ => {
+                // Environment without ffmpeg: still prove missing-file path fails (not silent pass theater).
+                assert!(probe_video_duration("/no/such/clip.mp4").is_err());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn structural_arms_still_present() {
         let src = include_str!("main.rs");
         for ty in [
@@ -1101,7 +1596,12 @@ mod node_fixture_tests {
         }
         assert!(src.contains("decode_image_file"));
         assert!(src.contains("load_texture"));
+        assert!(src.contains("extract_video_frame"));
+        assert!(src.contains("build_interaction_body"));
+        assert!(src.contains("diff_line_pairs"));
         assert!(!src.contains("Command::new(\"xdg-open\")"));
+        // accesskit intentionally off (Cargo features) — no external player success path
+        assert!(!src.contains("Command::new(\"ffplay\")"));
     }
 }
 

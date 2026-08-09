@@ -5064,6 +5064,36 @@ impl SystemAgentXToolExecutor {
         }
     }
 
+    /// Read last human viewport interaction (select_row / ask_*) for agent loop.
+    fn view_last_interaction(&self, _args: &serde_json::Value) -> AgentXConversationToolResult {
+        let store = crate::live_view::LiveViewStore::open(self.storage_path.clone());
+        match store.last_interaction() {
+            Ok(Some(v)) => AgentXConversationToolResult {
+                tool_name: "view.last_interaction".into(),
+                status: "completed".into(),
+                output: json!({
+                    "ok": true,
+                    "has_interaction": true,
+                    "interaction": v,
+                }),
+                evidence_refs: vec!["live_view".into()],
+                error: None,
+            },
+            Ok(None) => AgentXConversationToolResult {
+                tool_name: "view.last_interaction".into(),
+                status: "completed".into(),
+                output: json!({
+                    "ok": true,
+                    "has_interaction": false,
+                    "interaction": null,
+                }),
+                evidence_refs: vec!["live_view".into()],
+                error: None,
+            },
+            Err(e) => failed_tool("view.last_interaction", &e.to_string()),
+        }
+    }
+
     // ── Wave 7：状态层 / 计算层 / 多模态输入工具族 ──────────────────────────────
 
     fn state_checkpoint_save(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
@@ -6075,6 +6105,7 @@ impl SystemAgentXToolExecutor {
             "view.get",
             "view.clear",
             "view.ask",
+            "view.last_interaction",
             // ── Wave 7：状态层 / 计算层 / 多模态输入工具族 ──────────────────────
             // state.checkpoint.* 状态回滚点
             "state.checkpoint.save",
@@ -8474,6 +8505,7 @@ impl AgentXConversationToolExecutor for SystemAgentXToolExecutor {
             "view.get" => self.view_get(args),
             "view.clear" => self.view_clear(args),
             "view.ask" => self.view_ask(args),
+            "view.last_interaction" => self.view_last_interaction(args),
             // ── Wave 7：状态层 / 计算层 / 多模态输入工具族 ──────────────────────
             "state.checkpoint.save" => self.state_checkpoint_save(args),
             "state.checkpoint.restore" => self.state_checkpoint_restore(args),
@@ -13872,6 +13904,7 @@ mod live_view_tool_tests {
             "view.get",
             "view.clear",
             "view.ask",
+            "view.last_interaction",
         ] {
             assert!(
                 view_matches.contains(name),
@@ -13937,5 +13970,165 @@ mod live_view_tool_tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// H9 agent loop (shipped tools + store interaction helper, no viewport process):
+    /// view.set_scene(table) → human select_row recorded → apply_select_row_to_document
+    /// → view.last_interaction → view.patch refresh.
+    #[test]
+    fn agent_loop_set_scene_select_document_patch_via_tools() {
+        let dir = std::env::temp_dir().join(format!("view_agent_loop_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-loop", dir.clone());
+        let store = crate::live_view::LiveViewStore::open(dir.clone());
+
+        let set = ex.view_set_scene(&json!({
+            "title": "Office L0 · approvals",
+            "task_id": "office_l0_demo",
+            "table": {
+                "columns": ["id", "subject", "amount"],
+                "rows": [
+                    ["AP-01", "travel", "3200"],
+                    ["AP-02", "hardware", "890"]
+                ]
+            }
+        }));
+        assert_eq!(set.status, "completed", "{:?}", set.error);
+        assert_eq!(set.output["primary_type"], "table");
+
+        // Human viewport would POST interaction; agent path uses store (same last_interaction file).
+        let recorded = store
+            .record_interaction(&json!({
+                "kind": "select_row",
+                "target": "AP-01",
+                "detail": "travel 3200"
+            }))
+            .expect("record");
+        assert_eq!(recorded["body"]["kind"], "select_row");
+
+        let li = ex.view_last_interaction(&json!({}));
+        assert_eq!(li.status, "completed", "{:?}", li.error);
+        assert_eq!(li.output["has_interaction"], true);
+        assert_eq!(li.output["interaction"]["body"]["target"], "AP-01");
+
+        let after = store
+            .apply_select_row_to_document("AP-01", "Detail AP-01", "travel 3200")
+            .expect("select→document");
+        assert_eq!(
+            crate::live_view::scene::primary_content_type(&after.graph).as_deref(),
+            Some("document")
+        );
+        assert!(after.rev >= 2);
+
+        let get = ex.view_get(&json!({}));
+        assert_eq!(get.status, "completed");
+        assert_eq!(
+            get.output["graph"]["root"]["children"][0]["type"],
+            "document"
+        );
+
+        // Agent refreshes after world change
+        let base = get.output["rev"].as_u64().unwrap();
+        let patch = ex.view_patch(&json!({
+            "base_rev": base,
+            "ops": [{
+                "op": "replace_node",
+                "id": "main_doc",
+                "node": {
+                    "id": "main_doc",
+                    "type": "document",
+                    "props": {
+                        "title": "Detail AP-01 · approved",
+                        "content": "# AP-01 approved\n\nAgent applied world change."
+                    }
+                }
+            }]
+        }));
+        assert_eq!(patch.status, "completed", "{:?}", patch.error);
+        assert!(patch.output["rev"].as_u64().unwrap() > base);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// H10: successive progress patches bump rev and value (headless, no viewport).
+    #[test]
+    fn progress_stream_multiple_patches_via_tools() {
+        let dir = std::env::temp_dir().join(format!("view_progress_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-prog", dir.clone());
+
+        let set = ex.view_set_scene(&json!({
+            "schema": "agentos.live_view.graph.v0",
+            "scene_id": "prog_job",
+            "rev": 1,
+            "title": "long job",
+            "layout": "single",
+            "root": {
+                "id": "root",
+                "type": "region",
+                "slot": "main",
+                "children": [{
+                    "id": "job_prog",
+                    "type": "progress",
+                    "props": { "value": 10.0, "label": "export" }
+                }]
+            }
+        }));
+        assert_eq!(set.status, "completed", "{:?}", set.error);
+
+        let mut rev = set.output["rev"].as_u64().unwrap();
+        for value in [35.0_f64, 70.0, 100.0] {
+            let patch = ex.view_patch(&json!({
+                "base_rev": rev,
+                "ops": [{
+                    "op": "replace_node",
+                    "id": "job_prog",
+                    "node": {
+                        "id": "job_prog",
+                        "type": "progress",
+                        "props": { "value": value, "label": "export" }
+                    }
+                }]
+            }));
+            assert_eq!(patch.status, "completed", "value={value} {:?}", patch.error);
+            let next = patch.output["rev"].as_u64().unwrap();
+            assert!(next > rev, "rev must increase");
+            rev = next;
+            let get = ex.view_get(&json!({}));
+            let v = get.output["graph"]["root"]["children"][0]["props"]["value"]
+                .as_f64()
+                .unwrap();
+            assert!((v - value).abs() < 0.01);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// H13 headless: after clear, automation tools still work without viewport process.
+    #[test]
+    fn headless_view_tools_after_clear() {
+        let dir = std::env::temp_dir().join(format!("view_headless_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ex = SystemAgentXToolExecutor::new("agin-hl", dir);
+
+        let set = ex.view_set_scene(&json!({
+            "title": "tmp",
+            "markdown": "will clear"
+        }));
+        assert_eq!(set.status, "completed");
+        let clear = ex.view_clear(&json!({}));
+        assert_eq!(clear.status, "completed", "{:?}", clear.error);
+        let get = ex.view_get(&json!({}));
+        assert_eq!(get.status, "completed");
+        // idle empty scene remains readable
+        assert!(get.output["graph"]["scene_id"].as_str().is_some());
+        let ensure = ex.view_ensure(&json!({}));
+        assert_eq!(ensure.status, "completed", "{:?}", ensure.error);
+        let none = ex.view_last_interaction(&json!({}));
+        assert_eq!(none.status, "completed");
+        assert_eq!(none.output["has_interaction"], false);
     }
 }

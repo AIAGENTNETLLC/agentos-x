@@ -241,6 +241,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "image",
  "serde",
  "serde_json",
  "ureq 2.12.1",

@@ -525,6 +525,7 @@ Return JSON only with fields: reply_text, risk_level, approval_required, tool_ca
             ("view.get", "Get active Live View scene graph snapshot (scene_id/rev/graph)."),
             ("view.clear", "Reset Live View to idle empty scene."),
             ("view.ask", "Put an ask_bar on the Live View for human confirm/cancel (not a separate dialog app)."),
+            ("view.last_interaction", "Read last human Live View interaction (select_row / ask_yes / ask_no). Use after user clicks viewport; then view.patch / set_scene to refresh. Never tell user to open an external player or reader app."),
             ("market.list_apps", "List apps from Share AGPK market discovery."),
             ("market.search_apps", "Search Share AGPK market. Args: {query}."),
             ("market.show_app", "Show market app detail."),
