@@ -2,11 +2,13 @@
 //! Unix socket optional; tests use in-process path.
 
 use super::abi::{
-    Goal, GoalSource, KernelHealth, TaskTerminal, ToolResult,
+    Goal, GoalSource, KernelHealth, TaskTerminal, ToolResult, UiEvent, UiPrimitiveCall,
+    UiPrimitiveResult,
 };
 use super::compose::{compose_goal_plan, ComposePlan};
 use super::goal_store::GoalStore;
-use super::policy::{policy_check, may_execute, PolicyDecision, SubjectKind};
+use super::policy::{may_execute, policy_check, PolicyDecision, SubjectKind};
+use super::ui_host::InProcessUiHost;
 use serde_json::Value;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
@@ -14,6 +16,7 @@ use std::time::Instant;
 pub struct KernelService {
     started: Instant,
     goals: Mutex<GoalStore>,
+    ui: InProcessUiHost,
     version: String,
 }
 
@@ -22,12 +25,27 @@ impl KernelService {
         Self {
             started: Instant::now(),
             goals: Mutex::new(GoalStore::new()),
+            ui: InProcessUiHost::new(),
             version: version.into(),
         }
     }
 
     fn goals(&self) -> MutexGuard<'_, GoalStore> {
         self.goals.lock().expect("goal store lock")
+    }
+
+    /// FR-UIP-003/004 — kernel invokes UI primitive via host.
+    pub fn ui_invoke(&self, call: &UiPrimitiveCall) -> UiPrimitiveResult {
+        self.ui.invoke(call)
+    }
+
+    /// FR-UIP-005 — drain human UI events for kernel decision loop.
+    pub fn ui_poll_events(&self, limit: usize) -> Vec<UiEvent> {
+        self.ui.poll_events(limit)
+    }
+
+    pub fn ui_host(&self) -> &InProcessUiHost {
+        &self.ui
     }
 
     /// FR-KNL-001 / FR-OBS-001
@@ -114,6 +132,32 @@ impl KernelService {
         }
         Ok(self.tool_im_send(args))
     }
+
+    /// FR-UIP-005 e2e in-process: open surface → button → poll event (no App install).
+    pub fn ui_button_event_slice(&self, scene_id: &str, action_id: &str) -> Result<UiEvent, String> {
+        let open = self.ui_invoke(&UiPrimitiveCall {
+            primitive_id: "surface.open".into(),
+            args: serde_json::json!({"title": "kernel-driven"}),
+            scene_id: scene_id.into(),
+            rev: 1,
+        });
+        if !matches!(open.status, super::abi::OpStatus::Ok) {
+            return Err(open.summary);
+        }
+        let btn = self.ui_invoke(&UiPrimitiveCall {
+            primitive_id: "button.action".into(),
+            args: serde_json::json!({"action_id": action_id}),
+            scene_id: scene_id.into(),
+            rev: 2,
+        });
+        if !matches!(btn.status, super::abi::OpStatus::Ok) {
+            return Err(btn.summary);
+        }
+        let mut events = self.ui_poll_events(1);
+        events
+            .pop()
+            .ok_or_else(|| "no ui.event after button.action".into())
+    }
 }
 
 #[cfg(test)]
@@ -128,6 +172,17 @@ mod tests {
         assert!(h.ok);
         assert_eq!(h.service, "agentos-kernel");
         assert_eq!(h.active_goals, 0);
+    }
+
+    #[test]
+    fn fr_uip_005_kernel_button_event_slice() {
+        let k = KernelService::new("t");
+        let ev = k
+            .ui_button_event_slice("sc-kernel", "go")
+            .expect("button event");
+        assert_eq!(ev.kind, "button.press");
+        assert_eq!(ev.payload["action_id"], "go");
+        assert_eq!(ev.scene_id, "sc-kernel");
     }
 
     #[test]

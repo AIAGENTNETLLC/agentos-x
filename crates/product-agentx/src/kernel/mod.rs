@@ -15,7 +15,7 @@ pub mod surface;
 pub mod ui_host;
 
 pub use abi::{
-    Goal, GoalSource, KernelHealth, OpStatus, TaskTerminal, ToolResult, UiPrimitiveCall,
+    Goal, GoalSource, KernelHealth, OpStatus, TaskTerminal, ToolResult, UiEvent, UiPrimitiveCall,
     UiPrimitiveResult,
 };
 pub use compose::{compose_goal_plan, ComposePlan};

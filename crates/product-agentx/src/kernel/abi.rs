@@ -278,6 +278,19 @@ pub struct UiPrimitiveResult {
     pub next_actions: Vec<String>,
 }
 
+/// FR-UIP-005: human action on a primitive surface → kernel continues decision.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UiEvent {
+    pub event_id: String,
+    pub scene_id: String,
+    /// e.g. button.press | confirm.yes | confirm.no | input.submit
+    pub kind: String,
+    pub primitive_id: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+    pub rev: u64,
+}
+
 /// FR-DRV-002 — no LLM when no active goal and no fired triggers.
 pub fn should_call_llm_for_self_drive(active_goals: usize, fired_triggers: usize) -> bool {
     active_goals > 0 || fired_triggers > 0

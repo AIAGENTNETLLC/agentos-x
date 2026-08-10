@@ -79,6 +79,40 @@ pub fn handle_rpc(svc: &KernelService, req: &Value) -> Value {
                 Err(e) => Err(("compose_failed", e)),
             }
         }
+        // FR-UIP-003/004: kernel → UI host primitive invoke
+        "kernel.ui.invoke" => {
+            use super::abi::UiPrimitiveCall;
+            let primitive_id = params
+                .get("primitive_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let scene_id = params
+                .get("scene_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if primitive_id.is_empty() || scene_id.is_empty() {
+                Err(("invalid_params", "primitive_id and scene_id required".into()))
+            } else {
+                let call = UiPrimitiveCall {
+                    primitive_id,
+                    args: params.get("args").cloned().unwrap_or(json!({})),
+                    scene_id,
+                    rev: params.get("rev").and_then(|v| v.as_u64()).unwrap_or(0),
+                };
+                Ok(serde_json::to_value(svc.ui_invoke(&call)).unwrap_or(json!({})))
+            }
+        }
+        // FR-UIP-005: drain ui.event queue
+        "kernel.ui.events.poll" => {
+            let limit = params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            let events = svc.ui_poll_events(limit);
+            Ok(json!({ "events": events }))
+        }
         "" => Err(("invalid_request", "method required".into())),
         other => Err(("method_not_found", format!("unknown method {other}"))),
     };
@@ -260,6 +294,51 @@ mod tests {
             }),
         );
         assert_eq!(resp["result"]["decision"], "deny");
+    }
+
+    /// FR-UIP-005 via JSON-RPC: open + button → events.poll
+    #[test]
+    fn fr_uip_005_rpc_ui_invoke_and_poll_events() {
+        let svc = KernelService::new("rpc-ui");
+        let open = handle_rpc(
+            &svc,
+            &json!({
+                "jsonrpc":"2.0","id":10,"method":"kernel.ui.invoke",
+                "params":{
+                    "primitive_id":"surface.open",
+                    "scene_id":"rpc-s",
+                    "rev":1,
+                    "args":{"title":"t"}
+                }
+            }),
+        );
+        assert_eq!(open["result"]["status"], "ok");
+
+        let btn = handle_rpc(
+            &svc,
+            &json!({
+                "jsonrpc":"2.0","id":11,"method":"kernel.ui.invoke",
+                "params":{
+                    "primitive_id":"button.action",
+                    "scene_id":"rpc-s",
+                    "rev":2,
+                    "args":{"action_id":"continue"}
+                }
+            }),
+        );
+        assert_eq!(btn["result"]["status"], "ok");
+
+        let poll = handle_rpc(
+            &svc,
+            &json!({
+                "jsonrpc":"2.0","id":12,"method":"kernel.ui.events.poll",
+                "params":{"limit":0}
+            }),
+        );
+        let events = poll["result"]["events"].as_array().expect("events array");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["kind"], "button.press");
+        assert_eq!(events[0]["payload"]["action_id"], "continue");
     }
 
     #[test]
