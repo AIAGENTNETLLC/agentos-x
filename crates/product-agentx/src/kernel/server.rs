@@ -48,7 +48,7 @@ impl KernelService {
         &self.ui
     }
 
-    /// FR-KNL-001 / FR-OBS-001
+    /// FR-KNL-001 / FR-OBS-001 / FR-KNL-003
     pub fn health(&self) -> KernelHealth {
         let active = self.goals().active_count();
         KernelHealth {
@@ -57,6 +57,7 @@ impl KernelService {
             version: self.version.clone(),
             uptime_ms: self.started.elapsed().as_millis() as u64,
             active_goals: active,
+            process_role: "system_kernel".into(),
         }
     }
 
@@ -188,6 +189,8 @@ mod tests {
         let h = k.health();
         assert!(h.ok);
         assert_eq!(h.service, "agentos-kernel");
+        assert_eq!(h.process_role, "system_kernel");
+        assert!(!h.service.to_lowercase().contains("app"));
         assert_eq!(h.active_goals, 0);
     }
 

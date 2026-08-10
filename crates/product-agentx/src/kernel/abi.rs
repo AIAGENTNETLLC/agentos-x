@@ -254,10 +254,18 @@ impl ToolResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KernelHealth {
     pub ok: bool,
+    /// Always `agentos-kernel` — FR-KNL-003 not "Agent App".
     pub service: String,
     pub version: String,
     pub uptime_ms: u64,
     pub active_goals: usize,
+    /// FR-KNL-001 process role tag for Surface/settings.
+    #[serde(default = "kernel_role_default")]
+    pub process_role: String,
+}
+
+fn kernel_role_default() -> String {
+    "system_kernel".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
