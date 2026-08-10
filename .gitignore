@@ -13,3 +13,4 @@ secrets/
 
 # preflight stamp (build artifact, not source)
 .agentos-preflight.pass
+darwin/**/.build/
