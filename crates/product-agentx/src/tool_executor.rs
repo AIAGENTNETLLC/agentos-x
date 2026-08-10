@@ -312,10 +312,26 @@ impl SystemAgentXToolExecutor {
 
     async fn shell_exec(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
         // FR-POL-002 / FR-TOL-004: shell.exec is high-risk — need approval_id unless policy allows.
-        let ctx = args
+        // Runtime Approve/operator path must stamp policy_context via with_execution_approval.
+        let mut ctx = args
             .get("policy_context")
             .cloned()
             .unwrap_or_else(|| serde_json::json!({}));
+        // Also accept top-level approval_id (injected by plan_high_action Execute path).
+        if ctx
+            .get("approval_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+        {
+            if let Some(aid) = args.get("approval_id").and_then(|v| v.as_str()) {
+                if !aid.trim().is_empty() {
+                    if let Some(o) = ctx.as_object_mut() {
+                        o.insert("approval_id".into(), serde_json::json!(aid));
+                    }
+                }
+            }
+        }
         let decision = crate::kernel::policy_check(
             crate::kernel::SubjectKind::Agent,
             "shell.exec",
@@ -11505,6 +11521,46 @@ mod new_tool_tests {
             .as_deref()
             .unwrap_or("")
             .contains("need_human"));
+    }
+
+    /// Skeptic: HighActionPlan::Execute / operator path must inject approval so
+    /// Skeptic: HighActionPlan::Execute / operator path must inject approval so
+    /// execute_tool_pub("shell.exec", raw_args) is NOT policy_denied.
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn shell_exec_after_execution_approval_stamp_completes() {
+        let raw = json!({"command": "echo approved-shell-ok", "timeout_secs": 5});
+        let denied = executor().execute_tool_pub("shell.exec", &raw).await;
+        assert_eq!(denied.status, "failed");
+        assert_eq!(
+            denied.output.get("code").and_then(|v| v.as_str()),
+            Some("policy_denied")
+        );
+
+        let stamped = crate::kernel::with_execution_approval(&raw, "human_approve");
+        assert_eq!(
+            stamped["policy_context"]["approval_id"].as_str(),
+            Some("human_approve")
+        );
+        let result = executor().execute_tool_pub("shell.exec", &stamped).await;
+        assert_eq!(
+            result.status, "completed",
+            "approved path must not policy_denied: err={:?} out={:?}",
+            result.error, result.output
+        );
+        let out = result.output["stdout"].as_str().unwrap_or("");
+        assert!(
+            out.contains("approved-shell-ok"),
+            "expected command stdout, got {out:?}"
+        );
+
+        let plan = crate::runtime::plan_high_action(
+            true,
+            &crate::runtime::ApprovalDecision::None,
+            "shell.exec",
+            &raw,
+        );
+        assert!(matches!(plan, crate::runtime::HighActionPlan::Execute));
     }
 
     /// H25 超时控制单测：shell.exec 配 timeout_secs=1 执行 `sleep 5`，

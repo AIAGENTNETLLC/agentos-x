@@ -2784,7 +2784,15 @@ impl RuntimeShell {
                     continue;
                 }
                 let call_name = call.name.clone();
-                let call_args = call.arguments.clone();
+                // FR-POL-002: operator/high-risk direct exec must stamp approval for PolicyGate.
+                let call_args = if matches!(risk, ActionRisk::High) {
+                    crate::kernel::with_execution_approval(
+                        &call.arguments,
+                        format!("operator_allows:{}", call.name),
+                    )
+                } else {
+                    call.arguments.clone()
+                };
                 let call_id = call.id.clone();
                 let result = executor.execute_tool_pub(&call_name, &call_args).await;
                 let result_json = serde_json::to_string(&result.output)
@@ -3054,8 +3062,19 @@ impl RuntimeShell {
                         );
                         match plan {
                             HighActionPlan::Execute => {
+                                // FR-POL-002: human Approve / operator_allows → inject approval_id
+                                // so shell.exec PolicyGate allows real execution (not policy_denied).
+                                let approved_args = crate::kernel::with_execution_approval(
+                                    &call.arguments,
+                                    match &decision {
+                                        ApprovalDecision::Approve { .. } => {
+                                            "human_approve".to_string()
+                                        }
+                                        _ => format!("operator_allows:{}", call.name),
+                                    },
+                                );
                                 let result = executor
-                                    .execute_tool_pub(&call.name, &call.arguments)
+                                    .execute_tool_pub(&call.name, &approved_args)
                                     .await;
                                 let result_json = serde_json::to_string(&result.output)
                                     .unwrap_or_else(|_| "{}".to_string());

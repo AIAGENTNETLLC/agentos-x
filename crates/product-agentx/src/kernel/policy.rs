@@ -94,7 +94,11 @@ pub fn policy_check(
             .get("approval_id")
             .and_then(|v| v.as_str())
             .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || context
+                .get("operator_allows")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
         if !approved {
             return PolicyDecision::NeedHuman {
                 reason: format!("capability {cap} requires human approval"),
@@ -120,6 +124,51 @@ pub fn policy_check(
 /// Whether a tool/capability may execute under this decision.
 pub fn may_execute(decision: &PolicyDecision) -> bool {
     decision.is_allow()
+}
+
+/// FR-POL-002 / FR-TOL-004: when runtime has authorized high-risk execution
+/// (`HighActionPlan::Execute` or operator direct), stamp `policy_context.approval_id`
+/// so shell.exec / gated tools do not hard-fail with policy_denied.
+///
+/// Also accepts cloning any existing policy_context and only fills approval_id if empty.
+pub fn with_execution_approval(args: &Value, approval_id: impl Into<String>) -> Value {
+    let approval_id = approval_id.into();
+    let mut out = args.clone();
+    let obj = match out.as_object_mut() {
+        Some(o) => o,
+        None => return out,
+    };
+    let mut ctx = obj
+        .get("policy_context")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(c) = ctx.as_object_mut() {
+        let has = c
+            .get("approval_id")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !has {
+            c.insert("approval_id".into(), Value::String(approval_id));
+        }
+    }
+    obj.insert("policy_context".into(), ctx);
+    // Top-level convenience for tools that peek approval_id without nesting.
+    if obj
+        .get("approval_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true)
+    {
+        if let Some(aid) = obj
+            .get("policy_context")
+            .and_then(|c| c.get("approval_id"))
+            .cloned()
+        {
+            obj.insert("approval_id".into(), aid);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -177,5 +226,17 @@ mod tests {
             &json!({"sidepath": "ssh_direct"}),
         );
         assert!(matches!(d, PolicyDecision::Deny { .. }));
+    }
+
+    #[test]
+    fn with_execution_approval_stamps_policy_context() {
+        let raw = json!({"command": "echo hi"});
+        let stamped = with_execution_approval(&raw, "apr-execute");
+        assert_eq!(
+            stamped["policy_context"]["approval_id"].as_str(),
+            Some("apr-execute")
+        );
+        let d = policy_check(SubjectKind::Agent, "shell.exec", &stamped["policy_context"]);
+        assert_eq!(d, PolicyDecision::Allow);
     }
 }
