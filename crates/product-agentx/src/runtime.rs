@@ -2720,11 +2720,14 @@ impl RuntimeShell {
             let comp = match client.complete_chat(&messages, &tool_catalog).await {
                 Ok(c) => c,
                 Err(e) => {
-                    return serde_json::json!({
+                    let mut early = serde_json::json!({
                         "status": "llm_error",
                         "error": Self::redact_sensitive_text(&e.to_string()),
                         "tool_turns": tool_turns,
                     });
+                    // FR-GOL-002: mid-loop LLM failure must stamp task_terminal too.
+                    crate::kernel::TaskTerminal::attach_to_receipt(&mut early);
+                    return early;
                 }
             };
 

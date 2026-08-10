@@ -338,6 +338,25 @@ mod tests {
     }
 
     #[test]
+    fn fr_gol_002_llm_error_is_failed_with_attach() {
+        let mut r = json!({
+            "status": "llm_error",
+            "error": "timeout talking to provider",
+            "tool_turns": 1
+        });
+        TaskTerminal::attach_to_receipt(&mut r);
+        let t = TaskTerminal::from_agentic_receipt(&r);
+        assert_eq!(t.kind_str(), "failed");
+        assert!(r.get("task_terminal").is_some());
+        match t {
+            TaskTerminal::Failed { code, message } => {
+                assert!(code.contains("llm_error") || code.contains("error") || code == "unmapped_status" || message.contains("timeout") || message.contains("llm_error"));
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn fr_gol_002_attach_to_receipt_stamps_field() {
         let mut r = json!({
             "status": "partial_pending_l5",
