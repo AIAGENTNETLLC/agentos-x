@@ -1,12 +1,14 @@
 //! AgentOS Desktop α · system **kernel** control surface (not an App).
 //!
-//! FR: FR-KNL-*, FR-GOL-*, FR-TOL-*, FR-UIP-*, FR-CMP-*, FR-LS-*, FR-LH-*, FR-OBS-001
-//! DEVPLAN: WP-K0/K1/K2, WP-U0/U2, WP-L1/L2
+//! FR: FR-KNL-*, FR-GOL-*, FR-TOL-*, FR-UIP-*, FR-CMP-*, FR-LS-*, FR-LH-*, FR-OBS-001, FR-POL-*
+//! DEVPLAN: WP-K0/K1/K2/K3, WP-U0/U2, WP-L1/L2
 
 pub mod abi;
 pub mod compose;
 pub mod goal_store;
 pub mod license;
+pub mod listen;
+pub mod policy;
 pub mod primitives;
 pub mod server;
 
@@ -17,5 +19,7 @@ pub use abi::{
 pub use compose::{compose_goal_plan, ComposePlan};
 pub use goal_store::GoalStore;
 pub use license::{validate_lh_transition, validate_ls_package, LhDeviceStatus, LsValidation};
+pub use listen::{handle_rpc, listen_uds};
+pub use policy::{may_execute, policy_check, PolicyDecision, SubjectKind};
 pub use primitives::{primitive_ids, require_primitive, PRIMITIVE_REGISTRY};
 pub use server::KernelService;

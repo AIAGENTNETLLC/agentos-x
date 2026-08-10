@@ -1,0 +1,181 @@
+//! PolicyGate — FR-POL-001/002/003, FR-TOL-004
+//! Allow | Deny | NeedHuman for kernel capability checks.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubjectKind {
+    Human,
+    Agent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum PolicyDecision {
+    Allow,
+    Deny { reason: String },
+    NeedHuman { reason: String },
+}
+
+impl PolicyDecision {
+    pub fn is_allow(&self) -> bool {
+        matches!(self, Self::Allow)
+    }
+}
+
+/// FR-POL-001/002/003 default gate used by kernel (not a full commercial billing system).
+///
+/// Rules (deterministic, fixture-friendly):
+/// - Agent must never use human JWT (context.human_jwt present + subject Agent → Deny)
+/// - Low commercial tier agent calling office.fapiao.* → Deny (commercial hole)
+/// - shell.exec / destructive capabilities without approval_id → NeedHuman
+/// - otherwise Allow
+pub fn policy_check(
+    subject: SubjectKind,
+    capability_id: &str,
+    context: &Value,
+) -> PolicyDecision {
+    let cap = capability_id.trim();
+    if cap.is_empty() {
+        return PolicyDecision::Deny {
+            reason: "empty capability_id".into(),
+        };
+    }
+
+    // FR-POL-001 / FR-IDN-003: agent must not present human JWT as auth.
+    if subject == SubjectKind::Agent {
+        let has_human_jwt = context
+            .get("human_jwt")
+            .or_else(|| context.get("human_token"))
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if has_human_jwt {
+            return PolicyDecision::Deny {
+                reason: "agent must not authenticate with human JWT".into(),
+            };
+        }
+    }
+
+    // FR-POL-003: commercial tier gate sample (fapiao = paid surface).
+    let tier = context
+        .get("commercial_tier")
+        .or_else(|| context.get("tier"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    let seats = context
+        .get("org_seats")
+        .or_else(|| context.get("seats"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if (cap.starts_with("office.fapiao") || cap.starts_with("office.finance"))
+        && (tier == "free" || tier == "l0" || seats == 0)
+    {
+        return PolicyDecision::Deny {
+            reason: format!(
+                "commercial gate: capability {cap} denied for tier={tier} seats={seats}"
+            ),
+        };
+    }
+
+    // FR-POL-002: high-risk needs human unless approved.
+    let high_risk = cap.starts_with("shell.exec")
+        || cap.contains("destructive")
+        || cap.ends_with(".delete_all")
+        || context
+            .get("risk")
+            .and_then(|v| v.as_str())
+            .map(|r| r == "high" || r == "critical")
+            .unwrap_or(false);
+    if high_risk {
+        let approved = context
+            .get("approval_id")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !approved {
+            return PolicyDecision::NeedHuman {
+                reason: format!("capability {cap} requires human approval"),
+            };
+        }
+    }
+
+    // FR-POL-004 sample: explicit sidepath block
+    if context
+        .get("sidepath")
+        .and_then(|v| v.as_str())
+        .map(|s| s == "ssh_direct" || s == "unauthorized_loopback")
+        .unwrap_or(false)
+    {
+        return PolicyDecision::Deny {
+            reason: "sidepath access denied".into(),
+        };
+    }
+
+    PolicyDecision::Allow
+}
+
+/// Whether a tool/capability may execute under this decision.
+pub fn may_execute(decision: &PolicyDecision) -> bool {
+    decision.is_allow()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn fr_pol_001_agent_human_jwt_denied() {
+        let d = policy_check(
+            SubjectKind::Agent,
+            "im.send",
+            &json!({"human_jwt": "eyJhbGciOi..."}),
+        );
+        assert!(matches!(d, PolicyDecision::Deny { .. }));
+    }
+
+    #[test]
+    fn fr_pol_003_fapiao_free_tier_denied() {
+        let d = policy_check(
+            SubjectKind::Agent,
+            "office.fapiao.invoice.receive",
+            &json!({"commercial_tier": "free", "org_seats": 1}),
+        );
+        assert!(matches!(d, PolicyDecision::Deny { .. }));
+    }
+
+    #[test]
+    fn fr_pol_003_fapiao_paid_allowed() {
+        let d = policy_check(
+            SubjectKind::Agent,
+            "office.fapiao.invoice.receive",
+            &json!({"commercial_tier": "l1", "org_seats": 10}),
+        );
+        assert_eq!(d, PolicyDecision::Allow);
+    }
+
+    #[test]
+    fn fr_pol_002_shell_needs_human() {
+        let d = policy_check(SubjectKind::Agent, "shell.exec", &json!({}));
+        assert!(matches!(d, PolicyDecision::NeedHuman { .. }));
+        let d2 = policy_check(
+            SubjectKind::Agent,
+            "shell.exec",
+            &json!({"approval_id": "apr-1"}),
+        );
+        assert_eq!(d2, PolicyDecision::Allow);
+    }
+
+    #[test]
+    fn fr_pol_004_sidepath_denied() {
+        let d = policy_check(
+            SubjectKind::Human,
+            "office.dispatch",
+            &json!({"sidepath": "ssh_direct"}),
+        );
+        assert!(matches!(d, PolicyDecision::Deny { .. }));
+    }
+}

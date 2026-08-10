@@ -6,6 +6,8 @@ use super::abi::{
 };
 use super::compose::{compose_goal_plan, ComposePlan};
 use super::goal_store::GoalStore;
+use super::policy::{policy_check, may_execute, PolicyDecision, SubjectKind};
+use serde_json::Value;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -89,6 +91,29 @@ impl KernelService {
     pub fn tool_im_send(&self, args: &serde_json::Value) -> ToolResult {
         ToolResult::from_im_send_args(args)
     }
+
+    /// FR-POL-001/002/003 + FR-TOL-004 — capability gate before tool side effects.
+    pub fn policy_check(
+        &self,
+        subject: SubjectKind,
+        capability_id: &str,
+        context: &Value,
+    ) -> PolicyDecision {
+        policy_check(subject, capability_id, context)
+    }
+
+    /// Execute im.send only if policy allows (FR-TOL-004).
+    pub fn tool_im_send_gated(
+        &self,
+        args: &Value,
+        context: &Value,
+    ) -> Result<ToolResult, PolicyDecision> {
+        let decision = self.policy_check(SubjectKind::Agent, "im.send", context);
+        if !may_execute(&decision) {
+            return Err(decision);
+        }
+        Ok(self.tool_im_send(args))
+    }
 }
 
 #[cfg(test)]
@@ -137,5 +162,33 @@ mod tests {
         let k = KernelService::new("t");
         let r = k.tool_im_send(&json!({"text": "hi"}));
         assert!(matches!(r.status, crate::kernel::OpStatus::Error));
+    }
+
+    #[test]
+    fn fr_pol_tol_im_send_gated_sidepath_denied() {
+        let k = KernelService::new("t");
+        let err = k
+            .tool_im_send_gated(
+                &json!({"conversation_id": "c1", "text": "x"}),
+                &json!({"sidepath": "ssh_direct"}),
+            )
+            .unwrap_err();
+        assert!(matches!(err, crate::kernel::PolicyDecision::Deny { .. }));
+    }
+
+    #[test]
+    fn fr_pol_tol_im_send_gated_allow_then_validate_args() {
+        let k = KernelService::new("t");
+        let r = k
+            .tool_im_send_gated(
+                &json!({"text": "hi"}),
+                &json!({"commercial_tier": "l1", "org_seats": 5}),
+            )
+            .unwrap();
+        assert!(matches!(r.status, crate::kernel::OpStatus::Error));
+        assert_eq!(
+            r.artifacts.get("code").and_then(|v| v.as_str()),
+            Some("missing_conversation_id")
+        );
     }
 }

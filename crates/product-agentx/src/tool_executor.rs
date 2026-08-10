@@ -7633,6 +7633,38 @@ impl SystemAgentXToolExecutor {
     /// IM_BASE：`AGENTX_IM_BASE_URL` → `AGENTX_IM_API_BASE` / `IM_API_BASE_URL` →
     /// `human_session::DEFAULT_IM_API_BASE`（`https://api.agentnet.ink`）。**禁止**默认 www 营销站。
     async fn im_send(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        // FR-TOL-004: policy gate before side effects (default agent context).
+        let ctx = args
+            .get("policy_context")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let decision = crate::kernel::policy_check(
+            crate::kernel::SubjectKind::Agent,
+            "im.send",
+            &ctx,
+        );
+        if !crate::kernel::may_execute(&decision) {
+            let reason = match &decision {
+                crate::kernel::PolicyDecision::Deny { reason } => reason.clone(),
+                crate::kernel::PolicyDecision::NeedHuman { reason } => {
+                    format!("need_human: {reason}")
+                }
+                crate::kernel::PolicyDecision::Allow => String::new(),
+            };
+            return AgentXConversationToolResult {
+                tool_name: "im.send".to_string(),
+                status: "failed".to_string(),
+                output: serde_json::json!({
+                    "ok": false,
+                    "error": reason,
+                    "tool": "im.send",
+                    "code": "policy_denied",
+                    "policy": decision,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: Some(reason),
+            };
+        }
         // FR-TOL-003: validate via shipped ToolResult adapter (fixed code + next_actions).
         let pre = crate::kernel::ToolResult::from_im_send_args(args);
         if matches!(pre.status, crate::kernel::OpStatus::Error) {

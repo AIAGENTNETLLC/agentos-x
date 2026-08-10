@@ -1,0 +1,311 @@
+//! Kernel listen surface (UDS JSON-RPC) — FR-KNL-004 machine-facing entry.
+//! Line-delimited JSON-RPC 2.0 over Unix domain socket.
+
+use super::abi::GoalSource;
+use super::policy::SubjectKind;
+use super::server::KernelService;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+
+/// One JSON-RPC request against the shipped KernelService.
+pub fn handle_rpc(svc: &KernelService, req: &Value) -> Value {
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let method = req
+        .get("method")
+        .and_then(|m| m.as_str())
+        .unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    let result = match method {
+        "kernel.health" => Ok(serde_json::to_value(svc.health()).unwrap_or(json!({}))),
+        "kernel.goal.submit" => {
+            let text = params
+                .get("text")
+                .and_then(|t| t.as_str())
+                .unwrap_or("")
+                .to_string();
+            if text.trim().is_empty() {
+                Err(("invalid_params", "text required".to_string()))
+            } else {
+                let now = params
+                    .get("now_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let g = svc.submit_goal(text, GoalSource::Api, now);
+                Ok(serde_json::to_value(g).unwrap_or(json!({})))
+            }
+        }
+        "kernel.goal.status" => {
+            let gid = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match svc.goal_status(gid) {
+                Some(g) => Ok(serde_json::to_value(g).unwrap_or(json!({}))),
+                None => Err(("not_found", format!("goal {gid}"))),
+            }
+        }
+        "kernel.policy.check" => {
+            let subject = match params
+                .get("subject")
+                .and_then(|v| v.as_str())
+                .unwrap_or("agent")
+            {
+                "human" => SubjectKind::Human,
+                _ => SubjectKind::Agent,
+            };
+            let cap = params
+                .get("capability_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let ctx = params.get("context").cloned().unwrap_or(json!({}));
+            let d = svc.policy_check(subject, cap, &ctx);
+            Ok(serde_json::to_value(d).unwrap_or(json!({})))
+        }
+        "kernel.compose.progress" => {
+            let text = params
+                .get("text")
+                .and_then(|t| t.as_str())
+                .unwrap_or("show progress of current task");
+            let now = params
+                .get("now_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            match svc.run_compose_progress_slice(text, now) {
+                Ok((goal, plan)) => Ok(json!({
+                    "goal": goal,
+                    "plan": plan,
+                })),
+                Err(e) => Err(("compose_failed", e)),
+            }
+        }
+        "" => Err(("invalid_request", "method required".into())),
+        other => Err(("method_not_found", format!("unknown method {other}"))),
+    };
+
+    match result {
+        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+        Err((code, message)) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": message }
+        }),
+    }
+}
+
+/// Serve one accepted stream (read lines, write responses) until EOF.
+pub fn serve_connection<R, W>(svc: &KernelService, reader: R, mut writer: W) -> std::io::Result<()>
+where
+    R: BufRead,
+    W: Write,
+{
+    for line in reader.lines() {
+        let line = line?;
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(e) => {
+                let err = json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": "parse_error", "message": e.to_string() }
+                });
+                writeln!(writer, "{err}")?;
+                continue;
+            }
+        };
+        let resp = handle_rpc(svc, &req);
+        writeln!(writer, "{resp}")?;
+        writer.flush()?;
+    }
+    Ok(())
+}
+
+/// Background UDS server handle (Unix only).
+pub struct KernelListenGuard {
+    path: PathBuf,
+    join: Option<JoinHandle<()>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl KernelListenGuard {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for KernelListenGuard {
+    fn drop(&mut self) {
+        self.stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Connect once to unblock accept if needed
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::net::UnixStream::connect(&self.path);
+        }
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Start kernel JSON-RPC on a Unix socket path. FR-KNL-004.
+#[cfg(unix)]
+pub fn listen_uds(
+    svc: Arc<KernelService>,
+    path: impl Into<PathBuf>,
+) -> std::io::Result<KernelListenGuard> {
+    use std::os::unix::net::UnixListener;
+    let path = path.into();
+    let _ = std::fs::remove_file(&path);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let listener = UnixListener::bind(&path)?;
+    listener.set_nonblocking(true)?;
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_c = Arc::clone(&stop);
+    let path_c = path.clone();
+    let join = thread::spawn(move || {
+        while !stop_c.load(std::sync::atomic::Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if stop_c.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                    let svc = Arc::clone(&svc);
+                    let _ = stream.set_nonblocking(false);
+                    match stream.try_clone() {
+                        Ok(clone) => {
+                            let reader = BufReader::new(clone);
+                            let mut writer = stream;
+                            let _ = serve_connection(&svc, reader, &mut writer);
+                        }
+                        Err(_) => continue,
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = std::fs::remove_file(&path_c);
+    });
+    Ok(KernelListenGuard {
+        path,
+        join: Some(join),
+        stop,
+    })
+}
+
+#[cfg(not(unix))]
+pub fn listen_uds(
+    _svc: Arc<KernelService>,
+    _path: impl Into<PathBuf>,
+) -> std::io::Result<KernelListenGuard> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "UDS kernel listen is Unix-only",
+    ))
+}
+
+/// Client helper for tests: one RPC round-trip over UDS.
+#[cfg(unix)]
+pub fn rpc_once(path: &Path, req: &Value) -> std::io::Result<Value> {
+    use std::os::unix::net::UnixStream;
+    let mut stream = UnixStream::connect(path)?;
+    writeln!(stream, "{req}")?;
+    stream.flush()?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    serde_json::from_str(line.trim())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    fn fr_knl_004_rpc_health_in_process() {
+        let svc = KernelService::new("rpc-test");
+        let resp = handle_rpc(
+            &svc,
+            &json!({"jsonrpc":"2.0","id":1,"method":"kernel.health","params":{}}),
+        );
+        assert_eq!(resp["result"]["ok"], true);
+        assert_eq!(resp["result"]["service"], "agentos-kernel");
+    }
+
+    #[test]
+    fn fr_pol_rpc_policy_check() {
+        let svc = KernelService::new("rpc-test");
+        let resp = handle_rpc(
+            &svc,
+            &json!({
+                "jsonrpc":"2.0","id":2,"method":"kernel.policy.check",
+                "params":{
+                    "subject":"agent",
+                    "capability_id":"office.fapiao.invoice.receive",
+                    "context":{"commercial_tier":"free","org_seats":1}
+                }
+            }),
+        );
+        assert_eq!(resp["result"]["decision"], "deny");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn fr_knl_004_uds_health_goal_compose() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("kernel.sock");
+        let svc = Arc::new(KernelService::new("uds-test"));
+        let guard = listen_uds(Arc::clone(&svc), &sock).expect("listen");
+        // wait until socket exists
+        for _ in 0..50 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let health = rpc_once(
+            &sock,
+            &json!({"jsonrpc":"2.0","id":1,"method":"kernel.health","params":{}}),
+        )
+        .expect("health rpc");
+        assert_eq!(health["result"]["ok"], true);
+
+        let sub = rpc_once(
+            &sock,
+            &json!({
+                "jsonrpc":"2.0","id":2,"method":"kernel.goal.submit",
+                "params":{"text":"uds goal","now_ms":9}
+            }),
+        )
+        .expect("submit");
+        let gid = sub["result"]["id"].as_str().unwrap().to_string();
+        assert!(gid.starts_with("goal-"));
+
+        let compose = rpc_once(
+            &sock,
+            &json!({
+                "jsonrpc":"2.0","id":3,"method":"kernel.compose.progress",
+                "params":{"text":"show progress of current task","now_ms":10}
+            }),
+        )
+        .expect("compose");
+        assert_eq!(
+            compose["result"]["goal"]["terminal"]["kind"],
+            "success"
+        );
+        drop(guard);
+    }
+}
