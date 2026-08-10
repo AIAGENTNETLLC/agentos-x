@@ -81,14 +81,38 @@ pub fn policy_check(
     }
 
     // FR-POL-002: high-risk needs human unless approved.
-    let high_risk = cap.starts_with("shell.exec")
-        || cap.contains("destructive")
-        || cap.ends_with(".delete_all")
-        || context
-            .get("risk")
-            .and_then(|v| v.as_str())
-            .map(|r| r == "high" || r == "critical")
-            .unwrap_or(false);
+    // Align with agentx_soul::assess_action_risk: ordinary `shell.exec` (echo/ls) is **Low**
+    // and must Allow without approval; only destructive shell / explicit high risk needs approval.
+    // Callers should pass `action_risk` ("low"|"high") and/or `tool_args` for soul assessment.
+    let action_risk = context
+        .get("action_risk")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_ascii_lowercase());
+    let soul_high = context.get("tool_args").map(|tool_args| {
+        matches!(
+            agentx_soul::security::assess_action_risk(cap, tool_args),
+            agentx_soul::security::ActionRisk::High
+        )
+    });
+    let high_risk = match action_risk.as_deref() {
+        Some("low") => false,
+        Some("high") | Some("critical") => true,
+        _ => soul_high.unwrap_or_else(|| {
+            // No risk hint: only force human for non-shell high names; shell without
+            // tool_args stays conservative High (need args to classify).
+            if cap.starts_with("shell.exec") || cap == "shell.powershell" || cap == "repl" {
+                true
+            } else {
+                cap.contains("destructive")
+                    || cap.ends_with(".delete_all")
+                    || context
+                        .get("risk")
+                        .and_then(|v| v.as_str())
+                        .map(|r| r == "high" || r == "critical")
+                        .unwrap_or(false)
+            }
+        }),
+    };
     if high_risk {
         let approved = context
             .get("approval_id")
@@ -207,13 +231,47 @@ mod tests {
     }
 
     #[test]
-    fn fr_pol_002_shell_needs_human() {
-        let d = policy_check(SubjectKind::Agent, "shell.exec", &json!({}));
+    fn fr_pol_002_shell_low_risk_allows_without_approval() {
+        // Ordinary shell (echo) is Low via soul assess — must Allow without approval_id.
+        let d = policy_check(
+            SubjectKind::Agent,
+            "shell.exec",
+            &json!({
+                "action_risk": "low",
+                "tool_args": {"command": "echo hi"}
+            }),
+        );
+        assert_eq!(d, PolicyDecision::Allow);
+        // shell_exec only passes tool_args + action_risk from assess — no approval.
+        let d_soul_only = policy_check(
+            SubjectKind::Agent,
+            "shell.exec",
+            &json!({"tool_args": {"command": "echo hi"}}),
+        );
+        assert_eq!(d_soul_only, PolicyDecision::Allow);
+    }
+
+    #[test]
+    fn fr_pol_002_shell_high_risk_needs_human() {
+        let d = policy_check(
+            SubjectKind::Agent,
+            "shell.exec",
+            &json!({
+                "action_risk": "high",
+                "tool_args": {"command": "rm -rf /"}
+            }),
+        );
         assert!(matches!(d, PolicyDecision::NeedHuman { .. }));
+        let d_soul = policy_check(
+            SubjectKind::Agent,
+            "shell.exec",
+            &json!({"tool_args": {"command": "rm -rf /tmp/x"}}),
+        );
+        assert!(matches!(d_soul, PolicyDecision::NeedHuman { .. }));
         let d2 = policy_check(
             SubjectKind::Agent,
             "shell.exec",
-            &json!({"approval_id": "apr-1"}),
+            &json!({"action_risk": "high", "approval_id": "apr-1"}),
         );
         assert_eq!(d2, PolicyDecision::Allow);
     }

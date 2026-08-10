@@ -311,22 +311,32 @@ impl SystemAgentXToolExecutor {
     }
 
     async fn shell_exec(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
-        // FR-POL-002 / FR-TOL-004: shell.exec is high-risk — need approval_id unless policy allows.
-        // Runtime Approve/operator path must stamp policy_context via with_execution_approval.
+        // FR-POL-002 / FR-TOL-004: gate with soul assess_action_risk (Low echo/ls Allow;
+        // High destructive NeedHuman unless approval_id stamped by runtime Execute path).
+        use agentx_soul::security::{assess_action_risk, ActionRisk};
+        let risk = assess_action_risk("shell.exec", args);
         let mut ctx = args
             .get("policy_context")
             .cloned()
             .unwrap_or_else(|| serde_json::json!({}));
-        // Also accept top-level approval_id (injected by plan_high_action Execute path).
-        if ctx
-            .get("approval_id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().is_empty())
-            .unwrap_or(true)
-        {
-            if let Some(aid) = args.get("approval_id").and_then(|v| v.as_str()) {
-                if !aid.trim().is_empty() {
-                    if let Some(o) = ctx.as_object_mut() {
+        if let Some(o) = ctx.as_object_mut() {
+            o.insert(
+                "action_risk".into(),
+                serde_json::json!(match risk {
+                    ActionRisk::Low => "low",
+                    ActionRisk::High => "high",
+                }),
+            );
+            // tool_args for policy soul re-check / audit
+            o.insert("tool_args".into(), args.clone());
+            if o
+                .get("approval_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+            {
+                if let Some(aid) = args.get("approval_id").and_then(|v| v.as_str()) {
+                    if !aid.trim().is_empty() {
                         o.insert("approval_id".into(), serde_json::json!(aid));
                     }
                 }
@@ -11505,53 +11515,101 @@ mod new_tool_tests {
         }
     }
 
-    /// FR-POL-002: shell.exec without approval is policy-denied (NeedHuman).
+    /// FR-POL-002 / FR-TOL-004: ordinary shell (echo) is soul ActionRisk::Low →
+    /// PolicyGate Allow without approval_id. Mirrors runtime `ActionRisk::Low`
+    /// arm: `execute_tool_pub(name, &call.arguments)` with raw LLM args.
+    #[cfg(not(target_os = "windows"))]
     #[tokio::test]
-    async fn shell_exec_without_approval_is_policy_denied() {
-        let result = executor()
-            .shell_exec(&json!({"command": "echo no", "timeout_secs": 2}))
-            .await;
-        assert_eq!(result.status, "failed");
+    async fn shell_exec_low_risk_echo_completes_without_approval() {
+        use agentx_soul::security::{assess_action_risk, ActionRisk};
+        let raw = json!({"command": "echo low-agentic-ok", "timeout_secs": 5});
         assert_eq!(
+            assess_action_risk("shell.exec", &raw),
+            ActionRisk::Low,
+            "echo must be Low so agentic Low-branch does not stamp approval"
+        );
+        // Same call shape as runtime.rs ActionRisk::Low → execute_tool_pub(raw).
+        let result = executor().execute_tool_pub("shell.exec", &raw).await;
+        assert_eq!(
+            result.status, "completed",
+            "Low shell must Allow without approval: err={:?} out={:?}",
+            result.error, result.output
+        );
+        assert_ne!(
             result.output.get("code").and_then(|v| v.as_str()),
             Some("policy_denied")
         );
-        assert!(result
-            .error
-            .as_deref()
-            .unwrap_or("")
-            .contains("need_human"));
+        let out = result.output["stdout"].as_str().unwrap_or("");
+        assert!(
+            out.contains("low-agentic-ok"),
+            "expected echo stdout, got {out:?}"
+        );
     }
 
-    /// Skeptic: HighActionPlan::Execute / operator path must inject approval so
-    /// Skeptic: HighActionPlan::Execute / operator path must inject approval so
-    /// execute_tool_pub("shell.exec", raw_args) is NOT policy_denied.
+    /// FR-POL-002: destructive shell is High → NeedHuman / policy_denied without approval.
     #[cfg(not(target_os = "windows"))]
     #[tokio::test]
-    async fn shell_exec_after_execution_approval_stamp_completes() {
-        let raw = json!({"command": "echo approved-shell-ok", "timeout_secs": 5});
+    async fn shell_exec_high_risk_without_approval_is_policy_denied() {
+        use agentx_soul::security::{assess_action_risk, ActionRisk};
+        let raw = json!({
+            "command": "rm -rf /tmp/agentos-policy-high-probe-do-not-create",
+            "timeout_secs": 2
+        });
+        assert_eq!(
+            assess_action_risk("shell.exec", &raw),
+            ActionRisk::High,
+            "rm -rf must be High"
+        );
+        // Same as agentic Low-branch shape (raw args) but risk is High → gate denies.
         let denied = executor().execute_tool_pub("shell.exec", &raw).await;
         assert_eq!(denied.status, "failed");
         assert_eq!(
             denied.output.get("code").and_then(|v| v.as_str()),
             Some("policy_denied")
         );
+        assert!(denied
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("need_human"));
+    }
 
+    /// HighActionPlan::Execute / operator path stamps approval so High shell is not policy_denied.
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn shell_exec_after_execution_approval_stamp_completes() {
+        use agentx_soul::security::{assess_action_risk, ActionRisk};
+        let raw = json!({
+            "command": "rm -rf /tmp/agentos-policy-high-approved-probe",
+            "timeout_secs": 5
+        });
+        assert_eq!(assess_action_risk("shell.exec", &raw), ActionRisk::High);
+
+        let denied = executor().execute_tool_pub("shell.exec", &raw).await;
+        assert_eq!(
+            denied.output.get("code").and_then(|v| v.as_str()),
+            Some("policy_denied"),
+            "High without stamp must deny"
+        );
+
+        // Same as runtime High → Execute arm: with_execution_approval then execute_tool_pub.
         let stamped = crate::kernel::with_execution_approval(&raw, "human_approve");
         assert_eq!(
             stamped["policy_context"]["approval_id"].as_str(),
             Some("human_approve")
         );
         let result = executor().execute_tool_pub("shell.exec", &stamped).await;
-        assert_eq!(
-            result.status, "completed",
-            "approved path must not policy_denied: err={:?} out={:?}",
+        assert_ne!(
+            result.output.get("code").and_then(|v| v.as_str()),
+            Some("policy_denied"),
+            "approved High must not policy_denied: err={:?} out={:?}",
             result.error, result.output
         );
-        let out = result.output["stdout"].as_str().unwrap_or("");
         assert!(
-            out.contains("approved-shell-ok"),
-            "expected command stdout, got {out:?}"
+            result.status == "completed" || result.status == "failed",
+            "must reach real shell, got status={} err={:?}",
+            result.status,
+            result.error
         );
 
         let plan = crate::runtime::plan_high_action(
@@ -11596,10 +11654,7 @@ mod new_tool_tests {
             json!({"args": ["echo", "shell-ok-3"], "timeout_secs": 5}),
             json!({"command": {"cmd": "echo shell-ok-4"}, "timeout_secs": 5}),
         ] {
-            // FR-POL-002: shell.exec requires approval unless policy_context supplies it.
-            args.as_object_mut()
-                .unwrap()
-                .insert("policy_context".into(), json!({"approval_id": "test-approval"}));
+            // FR-POL-002: ordinary echo is Low — no approval_id required.
             let result = exec.shell_exec(&args).await;
             assert_eq!(
                 result.status, "completed",
