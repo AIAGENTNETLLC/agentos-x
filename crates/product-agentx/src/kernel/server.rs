@@ -106,18 +106,26 @@ impl KernelService {
         g.get(goal_id).cloned().ok_or_else(|| "missing".into())
     }
 
-    /// FR-CMP-001/003: compose + mark success + dismiss modeled in plan
+    /// FR-CMP-001/003: compose plan → execute on UI host → Success → dismiss in plan.
     pub fn run_compose_progress_slice(
         &self,
         goal_text: &str,
         now_ms: u64,
     ) -> Result<(Goal, ComposePlan), String> {
         let goal = self.submit_goal(goal_text, GoalSource::Api, now_ms);
+        if !self.goal_may_schedule_tools(&goal.id) {
+            return Err("goal not schedulable".into());
+        }
         let plan = compose_goal_plan(&goal.id, goal_text)?;
+        // Drive real host path (headless in CI) — not plan-only paper.
+        let n = self.ui.run_plan(&plan.steps)?;
+        let events = self.ui.poll_events(0);
         let receipt = serde_json::json!({
             "status": "completed",
-            "summary": "progress slice composed and dismissed",
+            "summary": format!("progress slice composed applied={n} events={}", events.len()),
             "compose_steps": plan.steps.len(),
+            "applied_steps": n,
+            "ui_events": events,
         });
         let goal = self.complete_goal_with_receipt(&goal.id, &receipt)?;
         Ok((goal, plan))
