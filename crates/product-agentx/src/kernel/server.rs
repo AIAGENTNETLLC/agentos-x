@@ -70,6 +70,23 @@ impl KernelService {
         self.goals().get(id).cloned()
     }
 
+    /// FR-SRF-001 workbench list
+    pub fn goal_list(&self) -> Vec<Goal> {
+        self.goals().list_for_workbench()
+    }
+
+    /// FR-GOL-004 stop in-flight goal
+    pub fn stop_goal(&self, id: &str, reason: impl Into<String>) -> Result<Goal, String> {
+        let mut g = self.goals();
+        g.stop(id, reason)?;
+        g.get(id).cloned().ok_or_else(|| "missing".into())
+    }
+
+    /// FR-GOL-004: tool loops must call before side effects.
+    pub fn goal_may_schedule_tools(&self, id: &str) -> bool {
+        self.goals().may_schedule_tools(id)
+    }
+
     /// Record mandatory terminal — FR-GOL-002
     pub fn complete_goal_with_receipt(
         &self,
@@ -183,6 +200,18 @@ mod tests {
         assert_eq!(ev.kind, "button.press");
         assert_eq!(ev.payload["action_id"], "go");
         assert_eq!(ev.scene_id, "sc-kernel");
+    }
+
+    #[test]
+    fn fr_gol_004_stop_goal_blocks_schedule() {
+        let k = KernelService::new("t");
+        let g = k.submit_goal("run forever", GoalSource::SurfaceCommand, 1);
+        assert!(k.goal_may_schedule_tools(&g.id));
+        let st = k.stop_goal(&g.id, "operator stop").unwrap();
+        assert_eq!(st.terminal.as_ref().unwrap().kind_str(), "stopped");
+        assert!(!k.goal_may_schedule_tools(&g.id));
+        let list = k.goal_list();
+        assert!(list.iter().any(|x| x.id == g.id));
     }
 
     #[test]

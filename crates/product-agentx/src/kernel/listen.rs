@@ -45,6 +45,32 @@ pub fn handle_rpc(svc: &KernelService, req: &Value) -> Value {
                 None => Err(("not_found", format!("goal {gid}"))),
             }
         }
+        // FR-GOL-004
+        "kernel.goal.stop" => {
+            let gid = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if gid.is_empty() {
+                Err(("invalid_params", "id required".into()))
+            } else {
+                let reason = params
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("stopped by operator");
+                match svc.stop_goal(gid, reason) {
+                    Ok(g) => Ok(serde_json::to_value(g).unwrap_or(json!({}))),
+                    Err(e) => Err(("stop_failed", e)),
+                }
+            }
+        }
+        // FR-SRF-001 workbench
+        "kernel.goal.list" => Ok(json!({ "goals": svc.goal_list() })),
+        // FR-SRF-001..004 surface catalog only (no tool exec)
+        "kernel.surface.nav" => {
+            use super::surface::{settings_capability_catalog, surface_b_nav};
+            Ok(json!({
+                "nav": surface_b_nav(),
+                "settings_capabilities": settings_capability_catalog(),
+            }))
+        }
         "kernel.policy.check" => {
             let subject = match params
                 .get("subject")
@@ -294,6 +320,38 @@ mod tests {
             }),
         );
         assert_eq!(resp["result"]["decision"], "deny");
+    }
+
+    #[test]
+    fn fr_gol_004_rpc_stop_and_list() {
+        let svc = KernelService::new("rpc-stop");
+        let sub = handle_rpc(
+            &svc,
+            &json!({
+                "jsonrpc":"2.0","id":1,"method":"kernel.goal.submit",
+                "params":{"text":"stop me","now_ms":1}
+            }),
+        );
+        let gid = sub["result"]["id"].as_str().unwrap().to_string();
+        let stop = handle_rpc(
+            &svc,
+            &json!({
+                "jsonrpc":"2.0","id":2,"method":"kernel.goal.stop",
+                "params":{"id": gid, "reason":"test stop"}
+            }),
+        );
+        assert_eq!(stop["result"]["terminal"]["kind"], "stopped");
+        let list = handle_rpc(
+            &svc,
+            &json!({"jsonrpc":"2.0","id":3,"method":"kernel.goal.list","params":{}}),
+        );
+        let goals = list["result"]["goals"].as_array().unwrap();
+        assert!(goals.iter().any(|g| g["id"] == gid));
+        let nav = handle_rpc(
+            &svc,
+            &json!({"jsonrpc":"2.0","id":4,"method":"kernel.surface.nav","params":{}}),
+        );
+        assert!(nav["result"]["nav"].as_array().unwrap().len() >= 3);
     }
 
     /// FR-UIP-005 via JSON-RPC: open + button → events.poll

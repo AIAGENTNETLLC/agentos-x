@@ -27,7 +27,9 @@ pub fn surface_b_nav() -> Vec<SurfaceNavItem> {
             title: "Workbench".into(),
             kernel_methods: vec![
                 "kernel.health".into(),
+                "kernel.goal.list".into(),
                 "kernel.goal.status".into(),
+                "kernel.goal.stop".into(),
             ],
         },
         SurfaceNavItem {
@@ -36,12 +38,18 @@ pub fn surface_b_nav() -> Vec<SurfaceNavItem> {
             kernel_methods: vec![
                 "kernel.goal.submit".into(),
                 "kernel.compose.progress".into(),
+                "kernel.ui.invoke".into(),
+                "kernel.ui.events.poll".into(),
             ],
         },
         SurfaceNavItem {
             page: SurfacePage::Settings,
             title: "Settings".into(),
-            kernel_methods: vec!["kernel.health".into(), "kernel.policy.check".into()],
+            kernel_methods: vec![
+                "kernel.health".into(),
+                "kernel.policy.check".into(),
+                "kernel.surface.nav".into(),
+            ],
         },
     ]
 }
