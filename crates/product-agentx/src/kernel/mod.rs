@@ -11,6 +11,8 @@ pub mod listen;
 pub mod policy;
 pub mod primitives;
 pub mod server;
+pub mod surface;
+pub mod ui_host;
 
 pub use abi::{
     Goal, GoalSource, KernelHealth, OpStatus, TaskTerminal, ToolResult, UiPrimitiveCall,
@@ -23,3 +25,5 @@ pub use listen::{handle_rpc, listen_uds};
 pub use policy::{may_execute, policy_check, PolicyDecision, SubjectKind};
 pub use primitives::{primitive_ids, require_primitive, PRIMITIVE_REGISTRY};
 pub use server::KernelService;
+pub use surface::{settings_capability_catalog, surface_b_nav, SurfacePage};
+pub use ui_host::InProcessUiHost;

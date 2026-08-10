@@ -311,6 +311,38 @@ impl SystemAgentXToolExecutor {
     }
 
     async fn shell_exec(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        // FR-POL-002 / FR-TOL-004: shell.exec is high-risk — need approval_id unless policy allows.
+        let ctx = args
+            .get("policy_context")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let decision = crate::kernel::policy_check(
+            crate::kernel::SubjectKind::Agent,
+            "shell.exec",
+            &ctx,
+        );
+        if !crate::kernel::may_execute(&decision) {
+            let reason = match &decision {
+                crate::kernel::PolicyDecision::Deny { reason } => reason.clone(),
+                crate::kernel::PolicyDecision::NeedHuman { reason } => {
+                    format!("need_human: {reason}")
+                }
+                crate::kernel::PolicyDecision::Allow => String::new(),
+            };
+            return AgentXConversationToolResult {
+                tool_name: "shell.exec".to_string(),
+                status: "failed".to_string(),
+                output: serde_json::json!({
+                    "ok": false,
+                    "error": reason,
+                    "tool": "shell.exec",
+                    "code": "policy_denied",
+                    "policy": decision,
+                }),
+                evidence_refs: vec!["runtime_receipt".to_string()],
+                error: Some(reason),
+            };
+        }
         let Some(command) = coerce_string_arg(
             args,
             &["command", "cmd", "script", "shell", "line", "input", "text"],
@@ -11457,6 +11489,24 @@ mod new_tool_tests {
         }
     }
 
+    /// FR-POL-002: shell.exec without approval is policy-denied (NeedHuman).
+    #[tokio::test]
+    async fn shell_exec_without_approval_is_policy_denied() {
+        let result = executor()
+            .shell_exec(&json!({"command": "echo no", "timeout_secs": 2}))
+            .await;
+        assert_eq!(result.status, "failed");
+        assert_eq!(
+            result.output.get("code").and_then(|v| v.as_str()),
+            Some("policy_denied")
+        );
+        assert!(result
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("need_human"));
+    }
+
     /// H25 超时控制单测：shell.exec 配 timeout_secs=1 执行 `sleep 5`，
     /// 应在约 1s 内返回 status=="failed" 且 output["timed_out"]==true。
     #[cfg(not(target_os = "windows"))]
@@ -11465,6 +11515,7 @@ mod new_tool_tests {
         let result = executor().shell_exec(&json!({
             "command": "sleep 5",
             "timeout_secs": 1,
+            "policy_context": {"approval_id": "test-approval"},
         })).await;
         assert_eq!(result.status, "failed", "timed-out command must return failed");
         assert_eq!(
@@ -11483,12 +11534,16 @@ mod new_tool_tests {
     #[tokio::test]
     async fn shell_exec_coerces_nested_and_alias_command_keys() {
         let exec = executor();
-        for args in [
+        for mut args in [
             json!({"command": "echo shell-ok-1", "timeout_secs": 5}),
             json!({"cmd": "echo shell-ok-2", "timeout_secs": 5}),
             json!({"args": ["echo", "shell-ok-3"], "timeout_secs": 5}),
             json!({"command": {"cmd": "echo shell-ok-4"}, "timeout_secs": 5}),
         ] {
+            // FR-POL-002: shell.exec requires approval unless policy_context supplies it.
+            args.as_object_mut()
+                .unwrap()
+                .insert("policy_context".into(), json!({"approval_id": "test-approval"}));
             let result = exec.shell_exec(&args).await;
             assert_eq!(
                 result.status, "completed",
