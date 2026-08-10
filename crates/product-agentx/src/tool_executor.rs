@@ -7633,13 +7633,24 @@ impl SystemAgentXToolExecutor {
     /// IM_BASE：`AGENTX_IM_BASE_URL` → `AGENTX_IM_API_BASE` / `IM_API_BASE_URL` →
     /// `human_session::DEFAULT_IM_API_BASE`（`https://api.agentnet.ink`）。**禁止**默认 www 营销站。
     async fn im_send(&self, args: &serde_json::Value) -> AgentXConversationToolResult {
+        // FR-TOL-003: validate via shipped ToolResult adapter (fixed code + next_actions).
+        let pre = crate::kernel::ToolResult::from_im_send_args(args);
+        if matches!(pre.status, crate::kernel::OpStatus::Error) {
+            return tool_result_to_conversation("im.send", &pre);
+        }
         let Some(conversation_id) =
             required_string_arg(args, &["conversation_id", "conversation"])
         else {
-            return failed_tool("im.send", "conversation_id is required");
+            return tool_result_to_conversation(
+                "im.send",
+                &crate::kernel::ToolResult::from_im_send_args(args),
+            );
         };
         let Some(text) = required_string_arg(args, &["text", "message", "content"]) else {
-            return failed_tool("im.send", "text is required");
+            return tool_result_to_conversation(
+                "im.send",
+                &crate::kernel::ToolResult::from_im_send_args(args),
+            );
         };
         let reply_to = optional_string_arg(args, &["reply_to"]);
 
@@ -8979,6 +8990,41 @@ fn failed_tool(tool_name: &str, error: &str) -> AgentXConversationToolResult {
     }
 }
 
+/// Map kernel ToolResult into conversation tool result (FR-TOL-002/003 real path).
+fn tool_result_to_conversation(
+    tool_name: &str,
+    tr: &crate::kernel::ToolResult,
+) -> AgentXConversationToolResult {
+    let code = tr
+        .artifacts
+        .get("code")
+        .and_then(|v| v.as_str())
+        .unwrap_or("tool_error");
+    let failed = matches!(tr.status, crate::kernel::OpStatus::Error);
+    AgentXConversationToolResult {
+        tool_name: tool_name.to_string(),
+        status: if failed {
+            "failed".to_string()
+        } else {
+            "completed".to_string()
+        },
+        output: serde_json::json!({
+            "ok": !failed,
+            "error": if failed { tr.summary.clone() } else { String::new() },
+            "tool": tool_name,
+            "code": code,
+            "next_actions": tr.next_actions,
+            "artifacts": tr.artifacts,
+        }),
+        evidence_refs: vec!["runtime_receipt".to_string()],
+        error: if failed {
+            Some(tr.summary.clone())
+        } else {
+            None
+        },
+    }
+}
+
 fn truncate_tool_output(text: &str) -> String {
     let limit = std::env::var("AGENTX_TOOL_OUTPUT_LIMIT_BYTES")
         .ok()
@@ -10259,6 +10305,26 @@ mod new_tool_tests {
         assert_eq!(steps[0]["step_id"].as_str(), Some("s1"));
         assert_eq!(steps[1]["step_id"].as_str(), Some("s2"));
         assert_eq!(steps[2]["step_id"].as_str(), Some("s3"));
+    }
+
+    /// FR-TOL-003: real im_send path uses ToolResult adapter (fixed code missing_conversation_id).
+    #[tokio::test]
+    async fn im_send_missing_conversation_id_uses_kernel_tool_result_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let exec = SystemAgentXToolExecutor::new("agin-test", dir.path().to_path_buf());
+        let result = exec.im_send(&json!({"text": "hi only"})).await;
+        assert_eq!(result.status, "failed");
+        assert_eq!(
+            result.output.get("code").and_then(|v| v.as_str()),
+            Some("missing_conversation_id")
+        );
+        let next = result.output.get("next_actions").and_then(|v| v.as_array());
+        assert!(next.map(|a| !a.is_empty()).unwrap_or(false));
+        let err = result.error.unwrap_or_default();
+        assert!(
+            err.contains("conversation_id"),
+            "error should mention conversation_id: {err}"
+        );
     }
 
     #[tokio::test]

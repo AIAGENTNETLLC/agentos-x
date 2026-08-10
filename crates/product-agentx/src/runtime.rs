@@ -2578,16 +2578,10 @@ impl RuntimeShell {
         // 单 agent 自驱 = 薄壳：用 agent 自身人设、无职能、无能力范围限定，
         // 完整复用参数化公共体 `run_agentic_loop_with`。行为与重构前一致（回归保）。
         let persona = crate::persona::load_agent_persona(&self.storage_path);
-        let mut receipt = self
+        let receipt = self
             .run_agentic_loop_with(goal, agin, &persona, None, &[], now_ms)
             .await;
-        // FR-GOL-002: every agentic exit must carry TaskTerminal (kernel ABI).
-        let terminal = crate::kernel::TaskTerminal::from_agentic_receipt(&receipt);
-        if let Ok(v) = serde_json::to_value(&terminal) {
-            if let Some(obj) = receipt.as_object_mut() {
-                obj.insert("task_terminal".into(), v);
-            }
-        }
+        // task_terminal already stamped inside run_agentic_loop_with (FR-GOL-002).
         // 🔴 D-11 学习闭环接通（agentic_loop 路径）：从 receipt 提取 `_learning_trace`
         // 后记一次学习结果。best-effort·失败不崩·不影响 receipt 返回。
         if let Some(trace) = Self::extract_learning_trace(&receipt) {
@@ -2638,10 +2632,13 @@ impl RuntimeShell {
         let client = match self.resilient_for(Scenario::Reasoning) {
             Ok(c) => c,
             Err(e) => {
-                return serde_json::json!({
+                let mut early = serde_json::json!({
                     "status": "llm_not_configured",
                     "error": e,
                 });
+                // FR-GOL-002: every agentic exit (incl. early) stamps task_terminal.
+                crate::kernel::TaskTerminal::attach_to_receipt(&mut early);
+                return early;
             }
         };
 
@@ -2861,7 +2858,7 @@ impl RuntimeShell {
             now_ms,
         );
 
-        serde_json::json!({
+        let mut receipt = serde_json::json!({
             "status": if pending_decisions.is_empty() { "completed" } else { "partial_pending_l5" },
             "tool_turns": tool_turns,
             "tool_call_count": health_guard.tool_call_count(),
@@ -2873,7 +2870,10 @@ impl RuntimeShell {
             "final_text": final_text,
             "health_trip_reason": health_trip_reason,
             "_learning_trace": serde_json::to_value(&learning_trace).unwrap_or(serde_json::Value::Null),
-        })
+        });
+        // FR-GOL-002: all callers (self_drive + functional_tick) get task_terminal here.
+        crate::kernel::TaskTerminal::attach_to_receipt(&mut receipt);
+        receipt
     }
 
     /// P0-4 对话真回复入口（GUI 对话主入口 / firstboot 完成后的全屏对话用）。

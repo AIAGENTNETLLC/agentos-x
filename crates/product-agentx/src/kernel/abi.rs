@@ -26,42 +26,83 @@ impl TaskTerminal {
     }
 
     /// Map agentic-loop / self-drive receipt JSON onto a mandatory terminal.
-    /// FR-GOL-002 · FR-TOL-003 — never returns without a terminal.
+    /// FR-GOL-002 — never returns without a terminal.
+    ///
+    /// Real `run_agentic_loop_with` emits `status: "partial_pending_l5"` when
+    /// `pending_decisions` is non-empty (L5 / human gate) — that is **NeedHuman**, not Success.
     pub fn from_agentic_receipt(receipt: &serde_json::Value) -> Self {
         if let Some(t) = receipt.get("task_terminal") {
             if let Ok(parsed) = serde_json::from_value::<TaskTerminal>(t.clone()) {
                 return parsed;
             }
         }
+
+        let pending_n = receipt
+            .get("pending_decisions_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let has_pending = pending_n > 0
+            || receipt
+                .get("pending_decisions")
+                .and_then(|v| v.as_array())
+                .map(|a| !a.is_empty())
+                .unwrap_or(false);
+
         let status = receipt
             .get("status")
             .and_then(|v| v.as_str())
             .unwrap_or("");
+
+        // L5 / human path first (production receipt shape from runtime.rs).
+        if status == "partial_pending_l5"
+            || status == "need_human"
+            || status == "awaiting_approval"
+            || status == "l5_review"
+            || has_pending
+        {
+            let approval_id = receipt
+                .get("approval_id")
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    receipt
+                        .get("pending_decisions")
+                        .and_then(|v| v.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|d| {
+                            d.get("id")
+                                .or_else(|| d.get("decision_id"))
+                                .or_else(|| d.get("approval_id"))
+                                .and_then(|x| x.as_str())
+                        })
+                })
+                .unwrap_or("pending_l5")
+                .to_string();
+            let reason = receipt
+                .get("reason")
+                .or_else(|| receipt.get("final_text"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("pending L5 / human approval")
+                .to_string();
+            return Self::NeedHuman {
+                approval_id,
+                reason,
+            };
+        }
+
         match status {
             "completed" | "success" | "ok" | "done" => Self::Success {
                 summary: receipt
                     .get("summary")
+                    .or_else(|| receipt.get("final_text"))
                     .or_else(|| receipt.get("reply"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("completed")
                     .to_string(),
             },
-            "need_human" | "awaiting_approval" | "l5_review" => Self::NeedHuman {
-                approval_id: receipt
-                    .get("approval_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("pending")
-                    .to_string(),
-                reason: receipt
-                    .get("reason")
-                    .or_else(|| receipt.get("error"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("human approval required")
-                    .to_string(),
-            },
             "stopped" | "cancelled" | "canceled" => Self::Stopped {
                 reason: receipt
                     .get("reason")
+                    .or_else(|| receipt.get("health_trip_reason"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("stopped")
                     .to_string(),
@@ -74,37 +115,42 @@ impl TaskTerminal {
                     .unwrap_or("llm not configured")
                     .to_string(),
             },
-            "" if receipt.get("error").is_some() => Self::Failed {
-                code: "error".into(),
-                message: receipt
-                    .get("error")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("error")
-                    .to_string(),
-            },
-            other if !other.is_empty() => {
-                if other.contains("fail") || other.contains("error") {
+            "" => {
+                if let Some(err) = receipt.get("error").and_then(|v| v.as_str()) {
                     Self::Failed {
-                        code: other.into(),
-                        message: receipt
-                            .get("error")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(other)
-                            .to_string(),
+                        code: "error".into(),
+                        message: err.to_string(),
                     }
                 } else {
-                    Self::Success {
-                        summary: other.to_string(),
+                    // Empty/unknown status is not success (skeptic: no silent Success).
+                    Self::Failed {
+                        code: "unknown_status".into(),
+                        message: "agentic receipt missing status".into(),
                     }
                 }
             }
-            _ => Self::Success {
-                summary: receipt
-                    .get("summary")
+            other if other.contains("fail") || other.contains("error") => Self::Failed {
+                code: other.into(),
+                message: receipt
+                    .get("error")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("agentic loop finished")
+                    .unwrap_or(other)
                     .to_string(),
             },
+            other => Self::Failed {
+                code: "unmapped_status".into(),
+                message: format!("unmapped agentic status: {other}"),
+            },
+        }
+    }
+
+    /// Stamp `task_terminal` onto a receipt object (mutates in place).
+    pub fn attach_to_receipt(receipt: &mut serde_json::Value) {
+        let terminal = Self::from_agentic_receipt(receipt);
+        if let Ok(v) = serde_json::to_value(&terminal) {
+            if let Some(obj) = receipt.as_object_mut() {
+                obj.insert("task_terminal".into(), v);
+            }
         }
     }
 }
@@ -168,10 +214,12 @@ impl ToolResult {
     }
 
     /// FR-TOL-003 — historical bad path: im.send missing conversation_id.
+    /// Aligns with tool_executor keys: conversation_id | conversation.
     pub fn from_im_send_args(args: &serde_json::Value) -> Self {
         let conv = args
             .get("conversation_id")
             .or_else(|| args.get("conversationId"))
+            .or_else(|| args.get("conversation"))
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
@@ -256,6 +304,50 @@ mod tests {
         let r = json!({"status": "llm_not_configured", "error": "no key"});
         let t = TaskTerminal::from_agentic_receipt(&r);
         assert_eq!(t.kind_str(), "failed");
+    }
+
+    /// Real run_agentic_loop_with shape when pending_decisions non-empty.
+    #[test]
+    fn fr_gol_002_partial_pending_l5_is_need_human_not_success() {
+        let r = json!({
+            "status": "partial_pending_l5",
+            "pending_decisions_count": 1,
+            "pending_decisions": [{"id": "dec-42", "risk": "high"}],
+            "final_text": "waiting approval",
+            "tool_turns": 2
+        });
+        let t = TaskTerminal::from_agentic_receipt(&r);
+        assert_eq!(t.kind_str(), "need_human");
+        match t {
+            TaskTerminal::NeedHuman {
+                approval_id,
+                reason,
+            } => {
+                assert_eq!(approval_id, "dec-42");
+                assert!(reason.contains("waiting") || reason.contains("approval"));
+            }
+            other => panic!("expected NeedHuman, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fr_gol_002_empty_status_not_success() {
+        let r = json!({"summary": "oops"});
+        let t = TaskTerminal::from_agentic_receipt(&r);
+        assert_eq!(t.kind_str(), "failed");
+    }
+
+    #[test]
+    fn fr_gol_002_attach_to_receipt_stamps_field() {
+        let mut r = json!({
+            "status": "partial_pending_l5",
+            "pending_decisions": [{"decision_id": "x9"}],
+            "pending_decisions_count": 1
+        });
+        TaskTerminal::attach_to_receipt(&mut r);
+        assert!(r.get("task_terminal").is_some());
+        let t = TaskTerminal::from_agentic_receipt(&r);
+        assert_eq!(t.kind_str(), "need_human");
     }
 
     #[test]
