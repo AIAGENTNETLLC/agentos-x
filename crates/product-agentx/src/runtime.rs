@@ -2578,10 +2578,22 @@ impl RuntimeShell {
         // 单 agent 自驱 = 薄壳：用 agent 自身人设、无职能、无能力范围限定，
         // 完整复用参数化公共体 `run_agentic_loop_with`。行为与重构前一致（回归保）。
         let persona = crate::persona::load_agent_persona(&self.storage_path);
-        let receipt = self
+        let mut receipt = self
             .run_agentic_loop_with(goal, agin, &persona, None, &[], now_ms)
             .await;
         // task_terminal already stamped inside run_agentic_loop_with (FR-GOL-002).
+        // FR-GOL-005: self-drive work must bind a Goal + terminal (not logs-only).
+        {
+            use crate::kernel::goal_store::GoalStore;
+            let path = std::path::Path::new(&self.storage_path).join("kernel_goals.json");
+            let mut store = GoalStore::load_json(&path);
+            let g = store.record_self_drive(goal, now_ms, &receipt);
+            let _ = store.save_json(&path);
+            if let Some(obj) = receipt.as_object_mut() {
+                obj.insert("goal_id".into(), serde_json::json!(g.id));
+                obj.insert("goal_source".into(), serde_json::json!("self_drive"));
+            }
+        }
         // 🔴 D-11 学习闭环接通（agentic_loop 路径）：从 receipt 提取 `_learning_trace`
         // 后记一次学习结果。best-effort·失败不崩·不影响 receipt 返回。
         if let Some(trace) = Self::extract_learning_trace(&receipt) {

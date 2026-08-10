@@ -1,10 +1,13 @@
-//! Goal store — FR-GOL-001/003/004
+//! Goal store — FR-GOL-001/003/004/005
 
 use super::abi::{Goal, GoalSource, TaskTerminal};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::Path;
 use uuid::Uuid;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GoalStore {
     goals: HashMap<String, Goal>,
     created_ms_clock: u64,
@@ -121,6 +124,35 @@ impl GoalStore {
         active.extend(done);
         active
     }
+
+    /// FR-GOL-005: persist goals under agent storage (self-drive / daemon).
+    pub fn load_json(path: &Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save_json(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let s = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(path, s).map_err(|e| e.to_string())
+    }
+
+    /// Submit self-drive work as a Goal and stamp terminal from agentic receipt.
+    pub fn record_self_drive(
+        &mut self,
+        text: impl Into<String>,
+        now_ms: u64,
+        receipt: &serde_json::Value,
+    ) -> Goal {
+        let g = self.submit(text, GoalSource::SelfDrive, now_ms);
+        let terminal = TaskTerminal::from_agentic_receipt(receipt);
+        let _ = self.set_terminal(&g.id, terminal);
+        self.get(&g.id).cloned().unwrap_or(g)
+    }
 }
 
 #[cfg(test)]
@@ -158,5 +190,19 @@ mod tests {
         assert_eq!(s.active_count(), 0);
         // double stop fails
         assert!(s.stop(&g.id, "again").is_err());
+    }
+
+    #[test]
+    fn fr_gol_005_self_drive_record_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kernel_goals.json");
+        let mut s = GoalStore::new();
+        let receipt = serde_json::json!({"status": "completed", "summary": "sd ok"});
+        let g = s.record_self_drive("self work", 9, &receipt);
+        assert_eq!(g.source, GoalSource::SelfDrive);
+        assert_eq!(g.terminal.as_ref().unwrap().kind_str(), "success");
+        s.save_json(&path).unwrap();
+        let loaded = GoalStore::load_json(&path);
+        assert_eq!(loaded.get(&g.id).unwrap().text, "self work");
     }
 }
