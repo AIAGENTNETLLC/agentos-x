@@ -98,9 +98,13 @@ pub fn handle_rpc(svc: &KernelService, req: &Value) -> Value {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
             match svc.run_compose_progress_slice(text, now) {
-                Ok((goal, plan)) => Ok(json!({
-                    "goal": goal,
-                    "plan": plan,
+                Ok(run) => Ok(json!({
+                    "goal": run.goal,
+                    "plan": run.plan,
+                    "applied_steps": run.applied_steps,
+                    "open_scenes_after": run.open_scenes_after,
+                    "host_log": run.host_log,
+                    "ui_events": run.events,
                 })),
                 Err(e) => Err(("compose_failed", e)),
             }
@@ -443,6 +447,11 @@ mod tests {
             compose["result"]["goal"]["terminal"]["kind"],
             "success"
         );
+        let applied = compose["result"]["applied_steps"].as_u64().unwrap_or(0);
+        assert!(applied >= 3, "compose must apply host steps, got {applied}");
+        assert_eq!(compose["result"]["open_scenes_after"], 0);
+        let log = compose["result"]["host_log"].as_array().expect("host_log");
+        assert!(log.iter().any(|e| e["primitive_id"] == "progress.set"));
         drop(guard);
     }
 }

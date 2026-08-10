@@ -8,10 +8,21 @@ use super::abi::{
 use super::compose::{compose_goal_plan, ComposePlan};
 use super::goal_store::GoalStore;
 use super::policy::{may_execute, policy_check, PolicyDecision, SubjectKind};
-use super::ui_host::InProcessUiHost;
+use super::ui_host::{HostInvokeRecord, InProcessUiHost};
 use serde_json::Value;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
+
+/// FR-CMP-003 shipped result: plan + host apply proof.
+#[derive(Debug, Clone)]
+pub struct ComposeRunResult {
+    pub goal: Goal,
+    pub plan: ComposePlan,
+    pub applied_steps: usize,
+    pub host_log: Vec<HostInvokeRecord>,
+    pub open_scenes_after: usize,
+    pub events: Vec<UiEvent>,
+}
 
 pub struct KernelService {
     started: Instant,
@@ -106,29 +117,50 @@ impl KernelService {
         g.get(goal_id).cloned().ok_or_else(|| "missing".into())
     }
 
-    /// FR-CMP-001/003: compose plan → execute on UI host → Success → dismiss in plan.
+    /// Result of compose + real host apply (FR-CMP-001/003).
     pub fn run_compose_progress_slice(
         &self,
         goal_text: &str,
         now_ms: u64,
-    ) -> Result<(Goal, ComposePlan), String> {
+    ) -> Result<ComposeRunResult, String> {
         let goal = self.submit_goal(goal_text, GoalSource::Api, now_ms);
         if !self.goal_may_schedule_tools(&goal.id) {
             return Err("goal not schedulable".into());
         }
         let plan = compose_goal_plan(&goal.id, goal_text)?;
         // Drive real host path (headless in CI) — not plan-only paper.
-        let n = self.ui.run_plan(&plan.steps)?;
+        let applied_steps = self.ui.run_plan(&plan.steps)?;
         let events = self.ui.poll_events(0);
+        let host_log = self.ui.invoke_log();
+        let open_scenes_after = self.ui.open_scene_count();
         let receipt = serde_json::json!({
             "status": "completed",
-            "summary": format!("progress slice composed applied={n} events={}", events.len()),
+            "summary": format!(
+                "progress slice composed applied={applied_steps} events={} open_after={open_scenes_after}",
+                events.len()
+            ),
             "compose_steps": plan.steps.len(),
-            "applied_steps": n,
+            "applied_steps": applied_steps,
             "ui_events": events,
         });
         let goal = self.complete_goal_with_receipt(&goal.id, &receipt)?;
-        Ok((goal, plan))
+        Ok(ComposeRunResult {
+            goal,
+            plan,
+            applied_steps,
+            host_log,
+            open_scenes_after,
+            events,
+        })
+    }
+
+    /// FR-GOL-004: stop then refuse further tool scheduling for that id.
+    pub fn stop_and_assert_blocked(&self, id: &str, reason: &str) -> Result<Goal, String> {
+        let g = self.stop_goal(id, reason)?;
+        if self.goal_may_schedule_tools(id) {
+            return Err("may_schedule_tools still true after stop".into());
+        }
+        Ok(g)
     }
 
     /// FR-TOL-003 probe for im.send args
@@ -241,15 +273,40 @@ mod tests {
     #[test]
     fn fr_cmp_003_e2e_in_process_kernel() {
         let k = KernelService::new("t");
-        let (goal, plan) = k
+        let run = k
             .run_compose_progress_slice("show progress of current task", 42)
             .unwrap();
-        assert_eq!(goal.terminal.as_ref().unwrap().kind_str(), "success");
-        assert!(plan.steps.iter().any(|s| s.primitive_id == "progress.set"));
+        assert_eq!(run.goal.terminal.as_ref().unwrap().kind_str(), "success");
+        assert!(run
+            .plan
+            .steps
+            .iter()
+            .any(|s| s.primitive_id == "progress.set"));
         assert_eq!(
-            plan.steps.last().map(|s| s.primitive_id.as_str()),
+            run.plan.steps.last().map(|s| s.primitive_id.as_str()),
             Some("surface.dismiss")
         );
+        // Not paper: host must have applied every step and dismissed.
+        assert_eq!(run.applied_steps, run.plan.steps.len());
+        assert!(run.applied_steps >= 3);
+        assert!(run
+            .host_log
+            .iter()
+            .any(|r| r.primitive_id == "progress.set" && r.ok));
+        assert!(run
+            .host_log
+            .iter()
+            .any(|r| r.primitive_id == "surface.dismiss" && r.ok));
+        assert_eq!(run.open_scenes_after, 0);
+    }
+
+    #[test]
+    fn fr_gol_004_stop_and_assert_blocked() {
+        let k = KernelService::new("t");
+        let g = k.submit_goal("block me", GoalSource::SurfaceCommand, 1);
+        let st = k.stop_and_assert_blocked(&g.id, "test").unwrap();
+        assert_eq!(st.terminal.as_ref().unwrap().kind_str(), "stopped");
+        assert!(!k.goal_may_schedule_tools(&g.id));
     }
 
     #[test]
