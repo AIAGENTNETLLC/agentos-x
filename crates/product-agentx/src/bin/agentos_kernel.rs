@@ -19,10 +19,20 @@ fn default_socket_path() -> PathBuf {
 fn main() {
     let version = env!("CARGO_PKG_VERSION");
     let sock = default_socket_path();
-    let svc = Arc::new(KernelService::new(format!("agentos-kernel/{version}")));
+    let goals_path = std::env::var("AGENTOS_KERNEL_GOALS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            sock.parent()
+                .unwrap_or_else(|| std::path::Path::new("/tmp"))
+                .join("agentos-kernel-goals.json")
+        });
+    let svc = Arc::new(
+        KernelService::new(format!("agentos-kernel/{version}")).with_goals_path(&goals_path),
+    );
     eprintln!(
-        "agentos-kernel start version={version} sock={} (FR-KNL-001)",
-        sock.display()
+        "agentos-kernel start version={version} sock={} goals={} (FR-KNL-001)",
+        sock.display(),
+        goals_path.display()
     );
     let guard = match listen_uds(Arc::clone(&svc), &sock) {
         Ok(g) => g,

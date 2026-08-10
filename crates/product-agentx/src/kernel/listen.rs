@@ -88,6 +88,14 @@ pub fn handle_rpc(svc: &KernelService, req: &Value) -> Value {
             let d = svc.policy_check(subject, cap, &ctx);
             Ok(serde_json::to_value(d).unwrap_or(json!({})))
         }
+        // FR-POL-005
+        "kernel.policy.audit" => {
+            let limit = params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(50) as usize;
+            Ok(json!({ "entries": svc.policy_audit(limit) }))
+        }
         "kernel.compose.progress" => {
             let text = params
                 .get("text")

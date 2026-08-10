@@ -1,0 +1,17 @@
+{
+  "version": "0.1.0",
+  "primitives": [
+    {"id": "surface.open", "priority": "p0", "cocoa": "NSWindow"},
+    {"id": "surface.set_root", "priority": "p0", "cocoa": "SwiftUI root"},
+    {"id": "surface.dismiss", "priority": "p0", "cocoa": "NSWindow.close"},
+    {"id": "text.block", "priority": "p0", "cocoa": "NSTextField"},
+    {"id": "input.field", "priority": "p0", "cocoa": "NSTextField editable"},
+    {"id": "button.action", "priority": "p0", "cocoa": "NSButton"},
+    {"id": "progress.set", "priority": "p0", "cocoa": "NSProgressIndicator"},
+    {"id": "confirm.ask", "priority": "p0", "cocoa": "NSAlert"},
+    {"id": "list.bind", "priority": "p1", "cocoa": "NSTableView/List"},
+    {"id": "table.bind", "priority": "p1", "cocoa": "NSTableView"},
+    {"id": "markdown.render", "priority": "p1", "cocoa": "NSTextView"},
+    {"id": "form.submit", "priority": "p1", "cocoa": "form"}
+  ]
+}

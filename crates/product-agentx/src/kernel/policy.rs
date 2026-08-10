@@ -1,8 +1,10 @@
-//! PolicyGate — FR-POL-001/002/003, FR-TOL-004
+//! PolicyGate — FR-POL-001/002/003/005, FR-TOL-004
 //! Allow | Deny | NeedHuman for kernel capability checks.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,6 +150,82 @@ pub fn policy_check(
 /// Whether a tool/capability may execute under this decision.
 pub fn may_execute(decision: &PolicyDecision) -> bool {
     decision.is_allow()
+}
+
+/// FR-POL-005 audit record (who / when / capability / result).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyAuditEntry {
+    pub ts_ms: u64,
+    pub subject: String,
+    pub capability_id: String,
+    pub decision: String,
+    pub reason: Option<String>,
+}
+
+static AUDIT_LOG: Mutex<Vec<PolicyAuditEntry>> = Mutex::new(Vec::new());
+const AUDIT_CAP: usize = 256;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Record a policy decision (FR-POL-005). Call after `policy_check`.
+pub fn policy_audit_record(
+    subject: SubjectKind,
+    capability_id: &str,
+    decision: &PolicyDecision,
+) {
+    let (kind, reason) = match decision {
+        PolicyDecision::Allow => ("allow".into(), None),
+        PolicyDecision::Deny { reason } => ("deny".into(), Some(reason.clone())),
+        PolicyDecision::NeedHuman { reason } => ("need_human".into(), Some(reason.clone())),
+    };
+    let entry = PolicyAuditEntry {
+        ts_ms: now_ms(),
+        subject: format!("{subject:?}").to_ascii_lowercase(),
+        capability_id: capability_id.into(),
+        decision: kind,
+        reason,
+    };
+    if let Ok(mut log) = AUDIT_LOG.lock() {
+        log.push(entry);
+        if log.len() > AUDIT_CAP {
+            let drop_n = log.len() - AUDIT_CAP;
+            log.drain(0..drop_n);
+        }
+    }
+}
+
+/// Snapshot recent audit entries (newest last).
+pub fn policy_audit_tail(limit: usize) -> Vec<PolicyAuditEntry> {
+    let log = AUDIT_LOG.lock().ok();
+    match log {
+        Some(l) if limit == 0 || limit >= l.len() => l.clone(),
+        Some(l) => l[l.len().saturating_sub(limit)..].to_vec(),
+        None => vec![],
+    }
+}
+
+/// Test helper: clear audit ring.
+#[cfg(test)]
+pub fn policy_audit_clear_for_test() {
+    if let Ok(mut log) = AUDIT_LOG.lock() {
+        log.clear();
+    }
+}
+
+/// policy_check + audit (preferred entry for KernelService).
+pub fn policy_check_audited(
+    subject: SubjectKind,
+    capability_id: &str,
+    context: &Value,
+) -> PolicyDecision {
+    let d = policy_check(subject, capability_id, context);
+    policy_audit_record(subject, capability_id, &d);
+    d
 }
 
 /// FR-POL-002 / FR-TOL-004: when runtime has authorized high-risk execution
@@ -296,5 +374,19 @@ mod tests {
         );
         let d = policy_check(SubjectKind::Agent, "shell.exec", &stamped["policy_context"]);
         assert_eq!(d, PolicyDecision::Allow);
+    }
+
+    #[test]
+    fn fr_pol_005_audit_records_decisions() {
+        policy_audit_clear_for_test();
+        let _ = policy_check_audited(
+            SubjectKind::Agent,
+            "office.fapiao.x",
+            &json!({"commercial_tier": "free", "org_seats": 0}),
+        );
+        let tail = policy_audit_tail(5);
+        assert!(!tail.is_empty());
+        assert_eq!(tail.last().unwrap().decision, "deny");
+        assert!(tail.last().unwrap().capability_id.contains("fapiao"));
     }
 }

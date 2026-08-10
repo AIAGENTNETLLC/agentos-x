@@ -41,20 +41,42 @@ pub fn compose_goal_plan(goal_id: &str, goal_text: &str) -> Result<ComposePlan, 
         push(
             &mut steps,
             "text.block",
-            serde_json::json!({ "content": goal_text }),
+            serde_json::json!({ "content": goal_text, "text": goal_text }),
             &mut rev,
         )?;
         push(
             &mut steps,
             "confirm.ask",
-            serde_json::json!({ "id": "c1", "message": goal_text }),
+            serde_json::json!({ "id": "c1", "message": goal_text, "answer": "yes" }),
+            &mut rev,
+        )?;
+    } else if lower.contains("list") || lower.contains("列表") || lower.contains("清单") {
+        push(
+            &mut steps,
+            "text.block",
+            serde_json::json!({ "content": goal_text, "text": goal_text }),
+            &mut rev,
+        )?;
+        push(
+            &mut steps,
+            "list.bind",
+            serde_json::json!({
+                "id": "l1",
+                "rows": ["item-1", "item-2", "item-3"]
+            }),
+            &mut rev,
+        )?;
+        push(
+            &mut steps,
+            "button.action",
+            serde_json::json!({ "id": "pick", "label": "Select", "action_id": "pick" }),
             &mut rev,
         )?;
     } else if lower.contains("progress") || lower.contains("进度") {
         push(
             &mut steps,
             "text.block",
-            serde_json::json!({ "content": goal_text }),
+            serde_json::json!({ "content": goal_text, "text": goal_text }),
             &mut rev,
         )?;
         push(
@@ -73,13 +95,13 @@ pub fn compose_goal_plan(goal_id: &str, goal_text: &str) -> Result<ComposePlan, 
         push(
             &mut steps,
             "text.block",
-            serde_json::json!({ "content": goal_text }),
+            serde_json::json!({ "content": goal_text, "text": goal_text }),
             &mut rev,
         )?;
         push(
             &mut steps,
             "button.action",
-            serde_json::json!({ "id": "done", "label": "Done" }),
+            serde_json::json!({ "id": "done", "label": "Done", "action_id": "done" }),
             &mut rev,
         )?;
     }
@@ -137,6 +159,12 @@ mod tests {
         assert_eq!(prog.len(), 2);
         assert_eq!(prog[0].args["value"], 0);
         assert_eq!(prog[1].args["value"], 100);
+    }
+
+    #[test]
+    fn fr_cmp_list_template() {
+        let plan = compose_goal_plan("g-list", "show list of tasks").unwrap();
+        assert!(plan.steps.iter().any(|s| s.primitive_id == "list.bind"));
     }
 
     #[test]

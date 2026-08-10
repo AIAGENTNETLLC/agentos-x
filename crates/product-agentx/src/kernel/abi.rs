@@ -262,6 +262,9 @@ pub struct KernelHealth {
     /// FR-KNL-001 process role tag for Surface/settings.
     #[serde(default = "kernel_role_default")]
     pub process_role: String,
+    /// FR-UIP-006 registry version from ui_primitives.json
+    #[serde(default)]
+    pub ui_primitives_version: String,
 }
 
 fn kernel_role_default() -> String {

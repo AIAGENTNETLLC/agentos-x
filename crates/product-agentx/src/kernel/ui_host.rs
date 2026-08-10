@@ -68,7 +68,7 @@ impl InProcessUiHost {
                 status: OpStatus::Error,
                 summary: e,
                 artifacts: serde_json::json!({ "code": "unknown_primitive" }),
-                next_actions: vec!["Use an ID from PRIMITIVE_REGISTRY".into()],
+                next_actions: vec!["Use an ID from ui_primitives.json registry".into()],
             };
         }
 

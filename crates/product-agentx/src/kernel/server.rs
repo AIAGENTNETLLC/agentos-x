@@ -7,9 +7,13 @@ use super::abi::{
 };
 use super::compose::{compose_goal_plan, ComposePlan};
 use super::goal_store::GoalStore;
-use super::policy::{may_execute, policy_check, PolicyDecision, SubjectKind};
+use super::policy::{
+    may_execute, policy_audit_tail, policy_check_audited, PolicyAuditEntry, PolicyDecision,
+    SubjectKind,
+};
 use super::ui_host::{HostInvokeRecord, InProcessUiHost};
 use serde_json::Value;
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -29,6 +33,8 @@ pub struct KernelService {
     goals: Mutex<GoalStore>,
     ui: InProcessUiHost,
     version: String,
+    /// Optional FR-GOL-005 disk path for workbench persistence.
+    goals_path: Option<PathBuf>,
 }
 
 impl KernelService {
@@ -38,11 +44,27 @@ impl KernelService {
             goals: Mutex::new(GoalStore::new()),
             ui: InProcessUiHost::new(),
             version: version.into(),
+            goals_path: None,
         }
+    }
+
+    /// Load/save goals from path (agent storage or runtime dir).
+    pub fn with_goals_path(mut self, path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let store = GoalStore::load_json(&path);
+        self.goals = Mutex::new(store);
+        self.goals_path = Some(path);
+        self
     }
 
     fn goals(&self) -> MutexGuard<'_, GoalStore> {
         self.goals.lock().expect("goal store lock")
+    }
+
+    fn persist_goals(&self) {
+        if let Some(path) = &self.goals_path {
+            let _ = self.goals().save_json(path);
+        }
     }
 
     /// FR-UIP-003/004 — kernel invokes UI primitive via host.
@@ -69,12 +91,15 @@ impl KernelService {
             uptime_ms: self.started.elapsed().as_millis() as u64,
             active_goals: active,
             process_role: "system_kernel".into(),
+            ui_primitives_version: super::primitives::registry_version().into(),
         }
     }
 
     /// FR-GOL-001
     pub fn submit_goal(&self, text: impl Into<String>, source: GoalSource, now_ms: u64) -> Goal {
-        self.goals().submit(text, source, now_ms)
+        let g = self.goals().submit(text, source, now_ms);
+        self.persist_goals();
+        g
     }
 
     /// FR-GOL-003
@@ -89,9 +114,13 @@ impl KernelService {
 
     /// FR-GOL-004 stop in-flight goal
     pub fn stop_goal(&self, id: &str, reason: impl Into<String>) -> Result<Goal, String> {
-        let mut g = self.goals();
-        g.stop(id, reason)?;
-        g.get(id).cloned().ok_or_else(|| "missing".into())
+        let out = {
+            let mut g = self.goals();
+            g.stop(id, reason)?;
+            g.get(id).cloned().ok_or_else(|| "missing".into())
+        };
+        self.persist_goals();
+        out
     }
 
     /// FR-GOL-004: tool loops must call before side effects.
@@ -106,15 +135,23 @@ impl KernelService {
         receipt: &serde_json::Value,
     ) -> Result<Goal, String> {
         let terminal = TaskTerminal::from_agentic_receipt(receipt);
-        let mut g = self.goals();
-        g.set_terminal(goal_id, terminal)?;
-        g.get(goal_id).cloned().ok_or_else(|| "missing".into())
+        let out = {
+            let mut g = self.goals();
+            g.set_terminal(goal_id, terminal)?;
+            g.get(goal_id).cloned().ok_or_else(|| "missing".into())
+        };
+        self.persist_goals();
+        out
     }
 
     pub fn set_terminal(&self, goal_id: &str, terminal: TaskTerminal) -> Result<Goal, String> {
-        let mut g = self.goals();
-        g.set_terminal(goal_id, terminal)?;
-        g.get(goal_id).cloned().ok_or_else(|| "missing".into())
+        let out = {
+            let mut g = self.goals();
+            g.set_terminal(goal_id, terminal)?;
+            g.get(goal_id).cloned().ok_or_else(|| "missing".into())
+        };
+        self.persist_goals();
+        out
     }
 
     /// Result of compose + real host apply (FR-CMP-001/003).
@@ -175,7 +212,12 @@ impl KernelService {
         capability_id: &str,
         context: &Value,
     ) -> PolicyDecision {
-        policy_check(subject, capability_id, context)
+        policy_check_audited(subject, capability_id, context)
+    }
+
+    /// FR-POL-005
+    pub fn policy_audit(&self, limit: usize) -> Vec<PolicyAuditEntry> {
+        policy_audit_tail(limit)
     }
 
     /// Execute im.send only if policy allows (FR-TOL-004).

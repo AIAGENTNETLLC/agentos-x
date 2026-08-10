@@ -23,9 +23,10 @@ pub use goal_store::GoalStore;
 pub use license::{validate_lh_transition, validate_ls_package, LhDeviceStatus, LsValidation};
 pub use listen::{handle_rpc, listen_uds};
 pub use policy::{
-    may_execute, policy_check, with_execution_approval, PolicyDecision, SubjectKind,
+    may_execute, policy_audit_record, policy_audit_tail, policy_check, policy_check_audited,
+    with_execution_approval, PolicyAuditEntry, PolicyDecision, SubjectKind,
 };
-pub use primitives::{primitive_ids, require_primitive, PRIMITIVE_REGISTRY};
+pub use primitives::{primitive_ids, registry_version, require_primitive, P0_PRIMITIVES};
 pub use server::KernelService;
 pub use surface::{settings_capability_catalog, surface_b_nav, SurfacePage};
 pub use ui_host::InProcessUiHost;
