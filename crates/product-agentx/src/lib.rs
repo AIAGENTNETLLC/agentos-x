@@ -124,6 +124,8 @@ pub mod ota_product;
 pub mod ota_notify;
 pub mod ota_verify;
 pub mod runtime;
+/// Desktop α system kernel control surface (FR-KNL/GOL/UIP/CMP/LS/LH) — not an App.
+pub mod kernel;
 pub mod self_drive;
 pub mod self_monitor;
 pub mod setup;

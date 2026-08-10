@@ -2222,6 +2222,10 @@ impl RuntimeShell {
             serde_json::json!(open_task_count),
         );
         let fired = engine.tick(&ctx);
+        // FR-DRV-002: no LLM when no active goal/work and no fired triggers.
+        if !crate::kernel::abi::should_call_llm_for_self_drive(open_task_count, fired.len()) {
+            return None;
+        }
         if fired.is_empty() {
             return None;
         }
@@ -2574,9 +2578,16 @@ impl RuntimeShell {
         // 单 agent 自驱 = 薄壳：用 agent 自身人设、无职能、无能力范围限定，
         // 完整复用参数化公共体 `run_agentic_loop_with`。行为与重构前一致（回归保）。
         let persona = crate::persona::load_agent_persona(&self.storage_path);
-        let receipt = self
+        let mut receipt = self
             .run_agentic_loop_with(goal, agin, &persona, None, &[], now_ms)
             .await;
+        // FR-GOL-002: every agentic exit must carry TaskTerminal (kernel ABI).
+        let terminal = crate::kernel::TaskTerminal::from_agentic_receipt(&receipt);
+        if let Ok(v) = serde_json::to_value(&terminal) {
+            if let Some(obj) = receipt.as_object_mut() {
+                obj.insert("task_terminal".into(), v);
+            }
+        }
         // 🔴 D-11 学习闭环接通（agentic_loop 路径）：从 receipt 提取 `_learning_trace`
         // 后记一次学习结果。best-effort·失败不崩·不影响 receipt 返回。
         if let Some(trace) = Self::extract_learning_trace(&receipt) {
