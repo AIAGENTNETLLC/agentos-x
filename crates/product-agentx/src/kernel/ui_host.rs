@@ -168,8 +168,30 @@ impl InProcessUiHost {
                     None,
                 )
             }
+            "form.submit" => {
+                if !scenes.contains(&call.scene_id) {
+                    return UiPrimitiveResult {
+                        status: OpStatus::Error,
+                        summary: format!("scene {} not open", call.scene_id),
+                        artifacts: serde_json::json!({ "code": "scene_not_open" }),
+                        next_actions: vec!["Call surface.open first".into()],
+                    };
+                }
+                (
+                    true,
+                    "applied form.submit".into(),
+                    Some(UiEvent {
+                        event_id: String::new(),
+                        scene_id: call.scene_id.clone(),
+                        kind: "form.submit".into(),
+                        primitive_id: call.primitive_id.clone(),
+                        payload: call.args.clone(),
+                        rev: call.rev,
+                    }),
+                )
+            }
             "surface.set_root" | "text.block" | "input.field" | "progress.set" | "list.bind"
-            | "table.bind" | "form.submit" => {
+            | "table.bind" => {
                 if !scenes.contains(&call.scene_id) {
                     return UiPrimitiveResult {
                         status: OpStatus::Error,
