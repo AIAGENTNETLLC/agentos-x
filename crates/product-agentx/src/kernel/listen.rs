@@ -383,6 +383,19 @@ mod tests {
     }
 
     #[test]
+    fn fr_knl_004_methods_list() {
+        let svc = KernelService::new("rpc-test");
+        let resp = handle_rpc(
+            &svc,
+            &json!({"jsonrpc":"2.0","id":9,"method":"kernel.methods.list","params":{}}),
+        );
+        let methods = resp["result"]["methods"].as_array().unwrap();
+        assert!(methods.iter().any(|m| m == "kernel.goal.stop"));
+        assert!(methods.iter().any(|m| m == "kernel.ui.plans.poll"));
+        assert!(methods.iter().any(|m| m == "kernel.license.ls_validate"));
+    }
+
+    #[test]
     fn fr_pol_rpc_policy_check() {
         let svc = KernelService::new("rpc-test");
         let resp = handle_rpc(
