@@ -57,6 +57,16 @@ pub fn compose_goal_plan(goal_id: &str, goal_text: &str) -> Result<ComposePlan, 
             serde_json::json!({ "content": goal_text, "text": goal_text }),
             &mut rev,
         )?;
+    } else if lower.contains("table") || lower.contains("表格") {
+        push(
+            &mut steps,
+            "table.bind",
+            serde_json::json!({
+                "columns": ["col_a", "col_b"],
+                "rows": [["1", "2"], ["3", "4"]]
+            }),
+            &mut rev,
+        )?;
     } else if lower.contains("list") || lower.contains("列表") || lower.contains("清单") {
         push(
             &mut steps,
