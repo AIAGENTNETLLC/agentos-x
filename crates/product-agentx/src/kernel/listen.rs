@@ -71,6 +71,13 @@ pub fn handle_rpc(svc: &KernelService, req: &Value) -> Value {
                 "settings_capabilities": settings_capability_catalog(),
             }))
         }
+        "kernel.surface.settings" => {
+            use super::surface::{settings_catalog_entries, settings_catalog_version};
+            Ok(json!({
+                "version": settings_catalog_version(),
+                "capabilities": settings_catalog_entries(),
+            }))
+        }
         "kernel.policy.check" => {
             let subject = match params
                 .get("subject")
@@ -150,6 +157,39 @@ pub fn handle_rpc(svc: &KernelService, req: &Value) -> Value {
                 .unwrap_or(0) as usize;
             let events = svc.ui_poll_events(limit);
             Ok(json!({ "events": events }))
+        }
+        // FR-UIP: ui-host daemon drains composed plans for AppKit render
+        "kernel.ui.plans.poll" => {
+            let limit = params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            let plans = svc.ui_plans_poll(limit);
+            Ok(json!({
+                "plans": plans,
+                "pending": svc.ui_plans_pending(),
+            }))
+        }
+        "kernel.goal.may_schedule" => {
+            let gid = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            Ok(json!({
+                "id": gid,
+                "may_schedule": svc.goal_may_schedule_tools(gid),
+            }))
+        }
+        // FR-LS-002 mechanism only (no production issue)
+        "kernel.license.ls_validate" => {
+            use super::license::validate_ls_package;
+            let pkg = params.get("package").cloned().unwrap_or(params.clone());
+            Ok(serde_json::to_value(validate_ls_package(&pkg)).unwrap_or(json!({})))
+        }
+        "kernel.license.lh_lookup" => {
+            use super::license::validate_lh_device_record;
+            let dev = params.get("device").cloned().unwrap_or(params.clone());
+            match validate_lh_device_record(&dev) {
+                Ok(()) => Ok(json!({ "ok": true, "device": dev })),
+                Err(e) => Err(("lh_invalid", e)),
+            }
         }
         "" => Err(("invalid_request", "method required".into())),
         other => Err(("method_not_found", format!("unknown method {other}"))),
@@ -249,16 +289,19 @@ pub fn listen_uds(
                     if stop_c.load(std::sync::atomic::Ordering::SeqCst) {
                         break;
                     }
+                    // One connection per thread — Surface + ui-host concurrent clients.
                     let svc = Arc::clone(&svc);
                     let _ = stream.set_nonblocking(false);
-                    match stream.try_clone() {
-                        Ok(clone) => {
-                            let reader = BufReader::new(clone);
-                            let mut writer = stream;
-                            let _ = serve_connection(&svc, reader, &mut writer);
+                    thread::spawn(move || {
+                        match stream.try_clone() {
+                            Ok(clone) => {
+                                let reader = BufReader::new(clone);
+                                let mut writer = stream;
+                                let _ = serve_connection(&svc, reader, &mut writer);
+                            }
+                            Err(_) => {}
                         }
-                        Err(_) => continue,
-                    }
+                    });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(std::time::Duration::from_millis(20));

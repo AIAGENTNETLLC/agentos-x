@@ -3,10 +3,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
 pub enum LsValidation {
     Pass,
-    Fail { code: &'static str, message: String },
+    Fail { code: String, message: String },
 }
 
 /// FR-LS-001/002 — validate package object (mechanism; does not issue licenses).
@@ -14,14 +15,14 @@ pub fn validate_ls_package(pkg: &Value) -> LsValidation {
     let package_id = pkg.get("package_id").and_then(|v| v.as_str()).unwrap_or("");
     if package_id.is_empty() {
         return LsValidation::Fail {
-            code: "missing_package_id",
+            code: "missing_package_id".into(),
             message: "package_id required".into(),
         };
     }
     let version = pkg.get("version").and_then(|v| v.as_str()).unwrap_or("");
     if version.is_empty() {
         return LsValidation::Fail {
-            code: "missing_version",
+            code: "missing_version".into(),
             message: "version required".into(),
         };
     }
@@ -32,13 +33,13 @@ pub fn validate_ls_package(pkg: &Value) -> LsValidation {
         .trim();
     if sig.is_empty() {
         return LsValidation::Fail {
-            code: "missing_signature",
+            code: "missing_signature".into(),
             message: "signature required".into(),
         };
     }
     if sig == "bad" || sig == "invalid" {
         return LsValidation::Fail {
-            code: "bad_signature",
+            code: "bad_signature".into(),
             message: "signature verification failed".into(),
         };
     }
@@ -48,7 +49,7 @@ pub fn validate_ls_package(pkg: &Value) -> LsValidation {
             let name = p.as_str().unwrap_or("");
             if name == "require_root_without_gate" {
                 return LsValidation::Fail {
-                    code: "over_permission",
+                    code: "over_permission".into(),
                     message: "permission require_root_without_gate denied".into(),
                 };
             }

@@ -1,0 +1,13 @@
+{
+  "version": "0.1.0",
+  "note": "FR-SRF-007 capability catalog only — not Linux agentos-settings UI",
+  "capabilities": [
+    {"id": "system.update", "title": "System Update", "kernel_hint": "ota.product"},
+    {"id": "network.status", "title": "Network", "kernel_hint": "host.vitals"},
+    {"id": "ime.control", "title": "Input Method", "kernel_hint": "ime.status"},
+    {"id": "device.serial_lookup", "title": "Device Serial", "kernel_hint": "license.lh_lookup"},
+    {"id": "kernel.health", "title": "Kernel Health", "kernel_hint": "kernel.health"},
+    {"id": "license.ls_validate", "title": "Package License Check", "kernel_hint": "license.ls_validate"},
+    {"id": "policy.audit", "title": "Policy Audit", "kernel_hint": "kernel.policy.audit"}
+  ]
+}

@@ -48,23 +48,56 @@ pub fn surface_b_nav() -> Vec<SurfaceNavItem> {
             kernel_methods: vec![
                 "kernel.health".into(),
                 "kernel.policy.check".into(),
+                "kernel.policy.audit".into(),
                 "kernel.surface.nav".into(),
+                "kernel.surface.settings".into(),
             ],
         },
     ]
 }
 
 /// Settings capability catalog (migrated from Linux settings *capabilities*, not UI).
-/// FR-SRF-007: not copying agentos-settings UI.
-pub fn settings_capability_catalog() -> Vec<&'static str> {
-    vec![
-        "system.update",
-        "network.status",
-        "ime.control",
-        "device.serial_lookup",
-        "kernel.health",
-        "license.ls_validate",
-    ]
+/// FR-SRF-007: not copying agentos-settings UI. True source: settings_catalog.json.
+pub fn settings_capability_catalog() -> Vec<String> {
+    settings_catalog_entries()
+        .into_iter()
+        .map(|e| e.id)
+        .collect()
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct SettingsCapability {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub kernel_hint: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct SettingsFile {
+    version: String,
+    capabilities: Vec<SettingsCapability>,
+}
+
+const SETTINGS_JSON: &str = include_str!("settings_catalog.json");
+
+static SETTINGS_CACHE: std::sync::OnceLock<Vec<SettingsCapability>> = std::sync::OnceLock::new();
+
+pub fn settings_catalog_entries() -> Vec<SettingsCapability> {
+    SETTINGS_CACHE
+        .get_or_init(|| {
+            let f: SettingsFile =
+                serde_json::from_str(SETTINGS_JSON).expect("settings_catalog.json");
+            let _ = f.version;
+            f.capabilities
+        })
+        .clone()
+}
+
+pub fn settings_catalog_version() -> String {
+    serde_json::from_str::<SettingsFile>(SETTINGS_JSON)
+        .map(|f| f.version)
+        .unwrap_or_else(|_| "0".into())
 }
 
 /// FR-SRF-004: Surface must not list tool execution methods as local handlers.
@@ -110,7 +143,10 @@ mod tests {
     #[test]
     fn fr_srf_007_settings_catalog_not_linux_ui_copy() {
         let c = settings_capability_catalog();
-        assert!(c.contains(&"kernel.health"));
+        assert!(c.iter().any(|x| x == "kernel.health"));
         assert!(!c.iter().any(|x| x.contains("gnome") || x.contains("cosmic")));
+        let entries = settings_catalog_entries();
+        assert!(entries.iter().any(|e| e.id == "system.update"));
+        assert!(!settings_catalog_version().is_empty());
     }
 }

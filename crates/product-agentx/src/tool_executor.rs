@@ -342,6 +342,24 @@ impl SystemAgentXToolExecutor {
                 }
             }
         }
+        // FR-GOL-004: stopped goals must not schedule shell side-effects.
+        if let Some(gid) = crate::kernel::goal_id_from_args(args) {
+            if !crate::kernel::may_schedule_goal_id(gid) {
+                return AgentXConversationToolResult {
+                    tool_name: "shell.exec".to_string(),
+                    status: "failed".to_string(),
+                    output: serde_json::json!({
+                        "ok": false,
+                        "error": format!("goal {gid} stopped; tools blocked"),
+                        "tool": "shell.exec",
+                        "code": "goal_stopped",
+                        "goal_id": gid,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: Some(format!("goal_stopped:{gid}")),
+                };
+            }
+        }
         let decision = crate::kernel::policy_check(
             crate::kernel::SubjectKind::Agent,
             "shell.exec",
@@ -11513,6 +11531,33 @@ mod new_tool_tests {
                 schema.name
             );
         }
+    }
+
+    /// FR-GOL-004: stopped goal_id blocks shell even when Low risk.
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn shell_exec_stopped_goal_id_blocked() {
+        use crate::kernel::goal_store::GoalStore;
+        use crate::kernel::abi::GoalSource;
+        use crate::kernel::schedule_gate::set_goals_path;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("g.json");
+        let mut s = GoalStore::new();
+        let g = s.submit("blocked", GoalSource::Api, 1);
+        s.stop(&g.id, "op").unwrap();
+        s.save_json(&path).unwrap();
+        set_goals_path(&path);
+        let result = executor()
+            .execute_tool_pub(
+                "shell.exec",
+                &json!({"command": "echo should-not-run", "timeout_secs": 2, "goal_id": g.id}),
+            )
+            .await;
+        assert_eq!(result.status, "failed");
+        assert_eq!(
+            result.output.get("code").and_then(|v| v.as_str()),
+            Some("goal_stopped")
+        );
     }
 
     /// FR-POL-002 / FR-TOL-004: ordinary shell (echo) is soul ActionRisk::Low →

@@ -35,6 +35,12 @@ pub struct KernelService {
     version: String,
     /// Optional FR-GOL-005 disk path for workbench persistence.
     goals_path: Option<PathBuf>,
+    /// FR-KNL-002 crash marker path + last reason absorbed at start.
+    crash_path: Option<PathBuf>,
+    last_crash_reason: Mutex<String>,
+    recovered_from_crash: bool,
+    /// Plans waiting for Cocoa ui-host daemon to render (FR-UIP / CMP).
+    pending_ui_plans: Mutex<Vec<ComposePlan>>,
 }
 
 impl KernelService {
@@ -45,6 +51,10 @@ impl KernelService {
             ui: InProcessUiHost::new(),
             version: version.into(),
             goals_path: None,
+            crash_path: None,
+            last_crash_reason: Mutex::new(String::new()),
+            recovered_from_crash: false,
+            pending_ui_plans: Mutex::new(Vec::new()),
         }
     }
 
@@ -53,8 +63,34 @@ impl KernelService {
         let path = path.into();
         let store = GoalStore::load_json(&path);
         self.goals = Mutex::new(store);
+        super::schedule_gate::set_goals_path(&path);
         self.goals_path = Some(path);
         self
+    }
+
+    /// FR-KNL-002: absorb prior crash marker and install path for future panics.
+    pub fn with_crash_path(mut self, path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        if path.exists() {
+            if let Ok(s) = std::fs::read_to_string(&path) {
+                let reason = s.trim().to_string();
+                if !reason.is_empty() {
+                    *self.last_crash_reason.lock().expect("crash lock") = reason;
+                    self.recovered_from_crash = true;
+                }
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+        self.crash_path = Some(path);
+        self
+    }
+
+    /// Write crash marker (call from panic hook).
+    pub fn write_crash_marker(path: &std::path::Path, reason: &str) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, reason);
     }
 
     fn goals(&self) -> MutexGuard<'_, GoalStore> {
@@ -81,9 +117,14 @@ impl KernelService {
         &self.ui
     }
 
-    /// FR-KNL-001 / FR-OBS-001 / FR-KNL-003
+    /// FR-KNL-001 / FR-OBS-001 / FR-KNL-003 / FR-KNL-002
     pub fn health(&self) -> KernelHealth {
         let active = self.goals().active_count();
+        let last_crash = self
+            .last_crash_reason
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
         KernelHealth {
             ok: true,
             service: "agentos-kernel".into(),
@@ -92,6 +133,8 @@ impl KernelService {
             active_goals: active,
             process_role: "system_kernel".into(),
             ui_primitives_version: super::primitives::registry_version().into(),
+            last_crash_reason: last_crash,
+            recovered_from_crash: self.recovered_from_crash,
         }
     }
 
@@ -170,6 +213,11 @@ impl KernelService {
         let events = self.ui.poll_events(0);
         let host_log = self.ui.invoke_log();
         let open_scenes_after = self.ui.open_scene_count();
+        // Queue for Cocoa ui-host daemon (visual path); headless already applied.
+        self.pending_ui_plans
+            .lock()
+            .expect("plans")
+            .push(plan.clone());
         let receipt = serde_json::json!({
             "status": "completed",
             "summary": format!(
@@ -189,6 +237,19 @@ impl KernelService {
             open_scenes_after,
             events,
         })
+    }
+
+    /// FR-UIP: ui-host daemon drains plans to render on AppKit.
+    pub fn ui_plans_poll(&self, limit: usize) -> Vec<ComposePlan> {
+        let mut q = self.pending_ui_plans.lock().expect("plans");
+        if limit == 0 || limit >= q.len() {
+            return std::mem::take(&mut *q);
+        }
+        q.drain(0..limit).collect()
+    }
+
+    pub fn ui_plans_pending(&self) -> usize {
+        self.pending_ui_plans.lock().expect("plans").len()
     }
 
     /// FR-GOL-004: stop then refuse further tool scheduling for that id.
@@ -274,6 +335,33 @@ mod tests {
         assert_eq!(h.process_role, "system_kernel");
         assert!(!h.service.to_lowercase().contains("app"));
         assert_eq!(h.active_goals, 0);
+        assert!(!h.ui_primitives_version.is_empty());
+    }
+
+    #[test]
+    fn fr_knl_002_crash_marker_recovered_in_health() {
+        let dir = tempfile::tempdir().unwrap();
+        let crash = dir.path().join("k.crash");
+        KernelService::write_crash_marker(&crash, "simulated panic boom");
+        let k = KernelService::new("t").with_crash_path(&crash);
+        let h = k.health();
+        assert!(h.recovered_from_crash);
+        assert!(h.last_crash_reason.contains("boom"));
+        assert!(!crash.exists(), "marker consumed on boot");
+    }
+
+    #[test]
+    fn fr_uip_ui_plans_queue_after_compose() {
+        let k = KernelService::new("t");
+        assert_eq!(k.ui_plans_pending(), 0);
+        let _ = k
+            .run_compose_progress_slice("show progress of current task", 1)
+            .unwrap();
+        assert_eq!(k.ui_plans_pending(), 1);
+        let plans = k.ui_plans_poll(0);
+        assert_eq!(plans.len(), 1);
+        assert!(plans[0].steps.iter().any(|s| s.primitive_id == "progress.set"));
+        assert_eq!(k.ui_plans_pending(), 0);
     }
 
     #[test]

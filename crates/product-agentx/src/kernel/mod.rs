@@ -10,6 +10,7 @@ pub mod license;
 pub mod listen;
 pub mod policy;
 pub mod primitives;
+pub mod schedule_gate;
 pub mod server;
 pub mod surface;
 pub mod ui_host;
@@ -28,5 +29,8 @@ pub use policy::{
 };
 pub use primitives::{primitive_ids, registry_version, require_primitive, P0_PRIMITIVES};
 pub use server::KernelService;
-pub use surface::{settings_capability_catalog, surface_b_nav, SurfacePage};
+pub use schedule_gate::{goal_id_from_args, may_schedule_goal_id, set_goals_path};
+pub use surface::{
+    settings_capability_catalog, settings_catalog_entries, surface_b_nav, SurfacePage,
+};
 pub use ui_host::InProcessUiHost;

@@ -265,6 +265,12 @@ pub struct KernelHealth {
     /// FR-UIP-006 registry version from ui_primitives.json
     #[serde(default)]
     pub ui_primitives_version: String,
+    /// FR-KNL-002 last crash reason if recovered (empty if clean).
+    #[serde(default)]
+    pub last_crash_reason: String,
+    /// FR-KNL-002: true if we loaded a prior crash marker this boot.
+    #[serde(default)]
+    pub recovered_from_crash: bool,
 }
 
 fn kernel_role_default() -> String {
