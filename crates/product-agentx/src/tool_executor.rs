@@ -151,6 +151,24 @@ impl SystemAgentXToolExecutor {
         tool_name: &str,
         args: &serde_json::Value,
     ) -> AgentXConversationToolResult {
+        // FR-GOL-004: any tool with goal_id respects stop (not only shell).
+        if let Some(gid) = crate::kernel::goal_id_from_args(args) {
+            if !crate::kernel::may_schedule_goal_id(gid) {
+                return AgentXConversationToolResult {
+                    tool_name: tool_name.to_string(),
+                    status: "failed".to_string(),
+                    output: serde_json::json!({
+                        "ok": false,
+                        "error": format!("goal {gid} stopped; tools blocked"),
+                        "tool": tool_name,
+                        "code": "goal_stopped",
+                        "goal_id": gid,
+                    }),
+                    evidence_refs: vec!["runtime_receipt".to_string()],
+                    error: Some(format!("goal_stopped:{gid}")),
+                };
+            }
+        }
         self.execute_tool(tool_name, args).await
     }
 
