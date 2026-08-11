@@ -21,6 +21,28 @@ pub fn handle_rpc(svc: &KernelService, req: &Value) -> Value {
 
     let result = match method {
         "kernel.health" => Ok(serde_json::to_value(svc.health()).unwrap_or(json!({}))),
+        // Machine-readable method table for Surface / agents (FR-KNL-004).
+        "kernel.methods.list" => Ok(json!({
+            "methods": [
+                "kernel.health",
+                "kernel.methods.list",
+                "kernel.goal.submit",
+                "kernel.goal.status",
+                "kernel.goal.stop",
+                "kernel.goal.list",
+                "kernel.goal.may_schedule",
+                "kernel.surface.nav",
+                "kernel.surface.settings",
+                "kernel.policy.check",
+                "kernel.policy.audit",
+                "kernel.compose.progress",
+                "kernel.ui.invoke",
+                "kernel.ui.events.poll",
+                "kernel.ui.plans.poll",
+                "kernel.license.ls_validate",
+                "kernel.license.lh_lookup",
+            ]
+        })),
         "kernel.goal.submit" => {
             let text = params
                 .get("text")

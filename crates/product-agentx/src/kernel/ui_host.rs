@@ -147,8 +147,29 @@ impl InProcessUiHost {
                     }),
                 )
             }
+            "markdown.render" => {
+                if !scenes.contains(&call.scene_id) {
+                    return UiPrimitiveResult {
+                        status: OpStatus::Error,
+                        summary: format!("scene {} not open", call.scene_id),
+                        artifacts: serde_json::json!({ "code": "scene_not_open" }),
+                        next_actions: vec!["Call surface.open first".into()],
+                    };
+                }
+                let content = call
+                    .args
+                    .get("content")
+                    .or_else(|| call.args.get("text"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                (
+                    true,
+                    format!("applied markdown.render chars={}", content.len()),
+                    None,
+                )
+            }
             "surface.set_root" | "text.block" | "input.field" | "progress.set" | "list.bind"
-            | "table.bind" | "markdown.render" | "form.submit" => {
+            | "table.bind" | "form.submit" => {
                 if !scenes.contains(&call.scene_id) {
                     return UiPrimitiveResult {
                         status: OpStatus::Error,

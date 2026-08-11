@@ -890,6 +890,9 @@ impl RuntimeShell {
         );
         let process_control =
             std::sync::Arc::new(agentx_mechanism::process::LinuxProcessControl::new());
+        // FR-GOL-004/005: tools share kernel_goals.json with schedule gate.
+        let goals_path = storage_path.join("kernel_goals.json");
+        crate::kernel::set_goals_path(&goals_path);
         Self {
             storage_path,
             process_guard: None,
@@ -1643,6 +1646,7 @@ impl RuntimeShell {
                     Some(&function),
                     &capability_ids,
                     now_ms,
+                    None,
                 )
                 .await;
 
@@ -2578,19 +2582,38 @@ impl RuntimeShell {
         // 单 agent 自驱 = 薄壳：用 agent 自身人设、无职能、无能力范围限定，
         // 完整复用参数化公共体 `run_agentic_loop_with`。行为与重构前一致（回归保）。
         let persona = crate::persona::load_agent_persona(&self.storage_path);
+        // FR-GOL-005: create Goal *before* tools so goal_id stamps block on stop.
+        let path = std::path::Path::new(&self.storage_path).join("kernel_goals.json");
+        crate::kernel::set_goals_path(&path);
+        let goal_id = {
+            use crate::kernel::goal_store::GoalStore;
+            use crate::kernel::GoalSource;
+            let mut store = GoalStore::load_json(&path);
+            let g = store.submit(goal, GoalSource::SelfDrive, now_ms);
+            let _ = store.save_json(&path);
+            g.id
+        };
         let mut receipt = self
-            .run_agentic_loop_with(goal, agin, &persona, None, &[], now_ms)
+            .run_agentic_loop_with(
+                goal,
+                agin,
+                &persona,
+                None,
+                &[],
+                now_ms,
+                Some(goal_id.as_str()),
+            )
             .await;
         // task_terminal already stamped inside run_agentic_loop_with (FR-GOL-002).
-        // FR-GOL-005: self-drive work must bind a Goal + terminal (not logs-only).
         {
             use crate::kernel::goal_store::GoalStore;
-            let path = std::path::Path::new(&self.storage_path).join("kernel_goals.json");
+            use crate::kernel::TaskTerminal;
             let mut store = GoalStore::load_json(&path);
-            let g = store.record_self_drive(goal, now_ms, &receipt);
+            let terminal = TaskTerminal::from_agentic_receipt(&receipt);
+            let _ = store.set_terminal(&goal_id, terminal);
             let _ = store.save_json(&path);
             if let Some(obj) = receipt.as_object_mut() {
-                obj.insert("goal_id".into(), serde_json::json!(g.id));
+                obj.insert("goal_id".into(), serde_json::json!(goal_id));
                 obj.insert("goal_source".into(), serde_json::json!("self_drive"));
             }
         }
@@ -2600,6 +2623,24 @@ impl RuntimeShell {
             self.record_learning_outcome(&trace, "agentic_loop");
         }
         receipt
+    }
+
+    /// FR-GOL-004: stamp goal_id onto tool args for schedule gate.
+    fn with_goal_id_on_args(args: &serde_json::Value, goal_id: Option<&str>) -> serde_json::Value {
+        let Some(gid) = goal_id.filter(|s| !s.is_empty()) else {
+            return args.clone();
+        };
+        let mut out = args.clone();
+        if let Some(o) = out.as_object_mut() {
+            if o.get("goal_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.is_empty())
+                .unwrap_or(true)
+            {
+                o.insert("goal_id".into(), serde_json::json!(gid));
+            }
+        }
+        out
     }
 
     /// D-11：从 receipt JSON 提取 `_learning_trace` 字段并反序列化为 [`ExecutionTrace`]。
@@ -2633,6 +2674,7 @@ impl RuntimeShell {
         function: Option<&crate::agent_function::AgentFunction>,
         capability_ids: &[String],
         now_ms: u64,
+        goal_id: Option<&str>,
     ) -> serde_json::Value {
         // 🔴 2026-08-05 用户拍板：自驱路径不设硬轮次上限。
         // 旧 `MAX_AGENTIC_TURNS=6` 卡死大量正常长任务（与 agent-first / 自驱理念相违）。
@@ -2797,13 +2839,14 @@ impl RuntimeShell {
                 }
                 let call_name = call.name.clone();
                 // FR-POL-002: operator/high-risk direct exec must stamp approval for PolicyGate.
+                let stamped = Self::with_goal_id_on_args(&call.arguments, goal_id);
                 let call_args = if matches!(risk, ActionRisk::High) {
                     crate::kernel::with_execution_approval(
-                        &call.arguments,
+                        &stamped,
                         format!("operator_allows:{}", call.name),
                     )
                 } else {
-                    call.arguments.clone()
+                    stamped
                 };
                 let call_id = call.id.clone();
                 let result = executor.execute_tool_pub(&call_name, &call_args).await;

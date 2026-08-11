@@ -50,6 +50,13 @@ pub fn compose_goal_plan(goal_id: &str, goal_text: &str) -> Result<ComposePlan, 
             serde_json::json!({ "id": "c1", "message": goal_text, "answer": "yes" }),
             &mut rev,
         )?;
+    } else if lower.contains("markdown") || lower.contains("md ") || lower.contains("文档") {
+        push(
+            &mut steps,
+            "markdown.render",
+            serde_json::json!({ "content": goal_text, "text": goal_text }),
+            &mut rev,
+        )?;
     } else if lower.contains("list") || lower.contains("列表") || lower.contains("清单") {
         push(
             &mut steps,
