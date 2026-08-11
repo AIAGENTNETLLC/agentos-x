@@ -303,6 +303,34 @@ mod tests {
         assert!(log.iter().any(|r| r.primitive_id == "progress.set"));
     }
 
+    #[test]
+    fn fr_uip_005_form_submit_emits_event() {
+        let host = InProcessUiHost::new();
+        assert!(matches!(
+            host.invoke(&UiPrimitiveCall {
+                primitive_id: "surface.open".into(),
+                args: serde_json::json!({}),
+                scene_id: "sf".into(),
+                rev: 1,
+            })
+            .status,
+            OpStatus::Ok
+        ));
+        assert!(matches!(
+            host.invoke(&UiPrimitiveCall {
+                primitive_id: "form.submit".into(),
+                args: serde_json::json!({"fields": {"a": "1"}}),
+                scene_id: "sf".into(),
+                rev: 2,
+            })
+            .status,
+            OpStatus::Ok
+        ));
+        let ev = host.poll_events(0);
+        assert_eq!(ev.len(), 1);
+        assert_eq!(ev[0].kind, "form.submit");
+    }
+
     /// FR-UIP-005: button/confirm produce ui.event for kernel drain.
     #[test]
     fn fr_uip_005_button_and_confirm_emit_events() {
