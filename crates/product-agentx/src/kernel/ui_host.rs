@@ -1,5 +1,5 @@
 //! UI host invoke path (Rust side of Cocoa deep-bind) — FR-UIP-003/004/005
-//! Real Cocoa lives in darwin/agentos-ui-runtime; this module is the kernel-facing
+//! Real Cocoa lives outside this repo (`darwin-agentos/agentos-ui-runtime`); this module is the kernel-facing
 //! host adapter that validates primitives and records invoke results for tests/CI.
 
 use super::abi::{OpStatus, UiEvent, UiPrimitiveCall, UiPrimitiveResult};
