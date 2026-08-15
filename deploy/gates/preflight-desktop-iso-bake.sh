@@ -462,22 +462,23 @@ else
     bad "cannot find agentos-x git root above Sources ($_SOURCES → $_AX_GIT)"
   else
     _SRC_REMOTE="${AGENTOS_SOURCES_REMOTE:-${AGENTOS_AX_REMOTE:-}}"
-    # prefer forgejo / forge / origin that points to agentos-x
+    # prefer a remote whose URL names this repository
     if [ -z "$_SRC_REMOTE" ]; then
-      for _r in forgejo forge origin; do
+      for _r in origin github forgejo forge; do
         _u=$(git -C "$_AX_GIT" remote get-url "$_r" 2>/dev/null || true)
-        if printf '%s' "$_u" | grep -Eq '(192\.168\.1\.50|127\.0\.0\.1):3000/agentnet/agentos-x'; then
+        if printf '%s' "$_u" | grep -Eq 'agentos-x(\.git)?/?$'; then
           _SRC_REMOTE="$_r"; break
         fi
       done
+      [ -n "$_SRC_REMOTE" ] || _SRC_REMOTE="origin"
     fi
     _SRC_BRANCH="${AGENTOS_SOURCES_BRANCH:-main}"
     _SRC_REMOTE_URL=$(git -C "$_AX_GIT" remote get-url "$_SRC_REMOTE" 2>/dev/null || echo "")
     _SRC_REMOTE_URL_SAFE=$(printf '%s' "$_SRC_REMOTE_URL" | sed -E 's#(://[^:/@]+:)[^@]+@#\1***@#g')
     if [ -z "$_SRC_REMOTE_URL" ]; then
-      bad "agentos-x missing Forgejo remote for tip check (need forgejo/forge/origin → agentnet/agentos-x)"
-    elif ! printf '%s' "$_SRC_REMOTE_URL" | grep -Eq '(192\.168\.1\.50|127\.0\.0\.1):3000/agentnet/agentos-x'; then
-      bad "agentos-x remote '$_SRC_REMOTE' is not Forgejo agentos-x: $_SRC_REMOTE_URL_SAFE"
+      bad "agentos-x missing git remote for tip check (set AGENTOS_AX_REMOTE or add origin → agentos-x)"
+    elif ! printf '%s' "$_SRC_REMOTE_URL" | grep -Eq 'agentos-x(\.git)?/?$'; then
+      bad "agentos-x remote '$_SRC_REMOTE' does not look like this repo: $_SRC_REMOTE_URL_SAFE"
     else
       ok "Sources tip via agentos-x remote=$_SRC_REMOTE ($_SRC_REMOTE_URL_SAFE)"
       _local_sha=$(git -C "$_AX_GIT" rev-parse HEAD 2>/dev/null || echo "")

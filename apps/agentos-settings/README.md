@@ -14,7 +14,7 @@ cargo test -p agentos-settings            # 单测（97+，全绿才算完）
 cargo build --release -p agentos-settings # 出二进制
 ```
 
-改完 UI 必须过宇机真机截图验收（双 chrome 模式 × 1280×800 / 1920×1080），截图前确认显示号（`:0`/`:1` 会变）。
+改完 UI 必须过desktop host真机截图验收（双 chrome 模式 × 1280×800 / 1920×1080），截图前确认显示号（`:0`/`:1` 会变）。
 
 ## 架构地图（src/）
 
@@ -50,20 +50,13 @@ poll worker（可阻塞）→ mpsc → update() drain → apply_poll（PartialEq
 
 ## 新页面 9 步（设计文档 §9 完整版）
 
-1. `Page` enum 六处补齐 → 2. i18n 双键 → 3. `pages/xxx.rs` 按骨架拼件 → 4. `pages/mod.rs` 注册 + 根分发 → 5. `PanelCache` 槽 + `PollTarget` 变体 + `apply_poll` 分支 + host `probe_*` → 6. 滑块守卫/枚举 combo/二态 switch → 7. 相关设置 chips → 8. P3/P4/P5 三查 → 9. test + build + 宇机截图
+1. `Page` enum 六处补齐 → 2. i18n 双键 → 3. `pages/xxx.rs` 按骨架拼件 → 4. `pages/mod.rs` 注册 + 根分发 → 5. `PanelCache` 槽 + `PollTarget` 变体 + `apply_poll` 分支 + host `probe_*` → 6. 滑块守卫/枚举 combo/二态 switch → 7. 相关设置 chips → 8. P3/P4/P5 三查 → 9. test + build + desktop screenshot
 
-## 宇机热装纪律
+## Replacing a running binary
 
-```bash
-# 源码同步（宇 /srv/agentnet-data/dev/repos/agentos-x 是 rsync 树，非 git 仓）
-rsync -az --delete --exclude target --exclude .git apps/agentos-settings/ example-server-01-root:/srv/agentnet-data/dev/repos/agentos-x/apps/agentos-settings/
-# 宇上构建（工具链在数据盘 caches）
-ssh example-server-01-root 'export PATH=/srv/agentnet-data/dev/caches/rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin:$PATH CARGO_HOME=/srv/agentnet-data/dev/caches/cargo-home; cd /srv/agentnet-data/dev/repos/agentos-x && cargo build --release -p agentos-settings'
-# 换装：先杀占用进程（否则「文本文件忙」），旧件留 .bak
-ssh example-server-01-root 'pkill -u agentx -xf /usr/local/lib/agentos-x/agentos-settings; cp -a /usr/local/lib/agentos-x/agentos-settings /usr/local/lib/agentos-x/agentos-settings.bak-$(date +%Y%m%d%H%M%S); cp target/release/agentos-settings /usr/local/lib/agentos-x/agentos-settings'
-```
+Build with `cargo build --release -p agentos-settings`, stop the running process, then replace `/usr/local/lib/agentos-x/agentos-settings`. Keep a `.bak` copy of the previous file.
 
-**严禁** `gnome-shell --replace` 类 shell 级实验（2026-08-04 教训：搞挂 X 会话逼用户手动重启）。热装只换用户态二进制。
+Do not run `gnome-shell --replace` as a development shortcut; that can take down the graphical session. Only replace the user-space settings binary.
 
 ## 测试约定
 

@@ -16,14 +16,14 @@
 
 ## 原材料
 
-| 步 | 命令（宇） |
+| 步 | 命令(build host) |
 |----|------------|
 | bootstrap | `vendor/agentos-mutter/scripts/bootstrap-from-upstream.sh`（及 gnome-shell） |
 | pack | `vendor/agentos-shell-stack/scripts/pack-agentos-shell-stack.sh` |
-| 制品 | `/srv/agentnet-data/dev/debs/agentos-shell-stack/*+agentos.N.deb` |
+| 制品 | `$AGENTOS_DATA/debs/agentos-shell-stack/*+agentos.N.deb` |
 
 ## 禁止
 
 - 产品路径 `apt install mutter gnome-shell`
 - stamp-only OTA 冒充 shell 已替换
-- 宇现机长期留测装不回退
+- live build host长期留测装不回退

@@ -41,11 +41,11 @@
 3. pending 继续：`pending` / `pending_user` / `authorization_pending` / `slow_down`  
 4. 成功：`authorized` / `ok` / `logged_in` / `ok:true`  
 
-**双契约 poll body**（宇 live 与 monorepo 并存）：
+**双契约 poll body**（live 与 monorepo 并存）：
 
 | 后端 | login 字段 | poll body |
 |------|------------|-----------|
-| 宇 live agentx-api | `status=pending_user`，**无** session_id | `{"profile_id"}`（可带 device_code） |
+| live agentx-api | `status=pending_user`，**无** session_id | `{"profile_id"}`（可带 device_code） |
 | monorepo `llm_local` | 带 `session_id` | `{"profile_id","session_id"}` |
 
 **建档**：POST profiles 必须带 `id`（UI 从 preset 自动生成）；后端亦允许仅 `preset_id`（id 缺省=preset_id）。  

@@ -27,11 +27,11 @@ DEB_DIR="${AGENTOS_SHELL_STACK_DEB_DIR:-/srv/agentnet-data/dev/debs/agentos-shel
 MUT=$(ls "$DEB_DIR"/agentos-mutter_*+agentos.*.deb 2>/dev/null | sort -V | tail -1 || true)
 GS=$(ls "$DEB_DIR"/agentos-gnome-shell_*+agentos.*.deb 2>/dev/null | sort -V | tail -1 || true)
 
-# Remote Yu path when local has no debs
+# Optional remote build host when local has no debs
 if [ -z "${MUT:-}" ] || [ -z "${GS:-}" ]; then
-  if command -v ssh >/dev/null 2>&1; then
-    echo "smoke-w3: local debs missing — running install smoke on Yu via ssh"
-    ssh -o ConnectTimeout=20 -o BatchMode=yes example-server-01-root 'bash -s' <<'REMOTE'
+  if [ -n "${AGENTOS_SMOKE_SSH_HOST:-}" ] && command -v ssh >/dev/null 2>&1; then
+    echo "smoke-w3: local debs missing — running install smoke via ssh ${AGENTOS_SMOKE_SSH_HOST}"
+    ssh -o ConnectTimeout=20 -o BatchMode=yes "${AGENTOS_SMOKE_SSH_HOST}" 'bash -s' <<'REMOTE'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 OUT=/srv/agentnet-data/dev/debs/agentos-shell-stack
@@ -96,7 +96,7 @@ exit 0
 REMOTE
     exit $?
   fi
-  echo "ERR: no agentos shell debs in $DEB_DIR and no ssh to Yu for install smoke" >&2
+  echo "ERR: no agentos shell debs in $DEB_DIR (set AGENTOS_SHELL_STACK_DEB_DIR or AGENTOS_SMOKE_SSH_HOST)" >&2
   exit 1
 fi
 

@@ -2,16 +2,14 @@
 
 | 字段 | 值 |
 |------|-----|
-| 状态 | **源码重建 2026-07-19**（原宇 `~/ws/agentos-settings-src` 整树丢失后本地重写） |
+| 状态 | source rebuilt 2026-07-19 after a local-only fork was lost |
 | 上游 | GNOME / Ubuntu `gnome-control-center` **46.0.1** |
 | 产物前缀 | `/opt/agentos-control-center` · 入口 `agentos-control-center` / `agentos-settings` |
-| 铁律 | **只在本 git 仓改源码**；宇只编译/验证；**禁止宇上热更当开发** |
+| Rule | edit source in this git tree; a live `/opt` hot patch is not a delivery |
 
-## 为什么在这里
+## Why this directory exists
 
-2026-07-18 fork 只活在宇 `/home/agentx/ws/agentos-settings-src/…`，**未进 git**。  
-热更/搬家后整树消失。会话与 `_recovery/` 只剩 gresource UI + 二进制。  
-本目录 = **可 commit 的 AgentOS 改造面**；完整上游用脚本拉取，不把整包强塞进 monorepo 历史（可选 LFS/子模块）。
+An earlier fork lived only on a build host and was never committed. After that tree disappeared, only gresource UI plus a binary remained. This directory is the committable AgentOS overlay; fetch full upstream with the scripts instead of vendoring the entire GNOME tarball.
 
 ## 目录
 
@@ -26,10 +24,10 @@ vendor/agentos-control-center/
 └── _recovery/                ← 考古碎片（ui/desktop），不是构建真源
 ```
 
-## 一键 L1 产物（宇 · DESTDIR · 禁止装现机）
+## 一键 L1 产物（build host · DESTDIR · 禁止装现机）
 
 ```bash
-# 宇上（数据盘 work）：
+# on the Linux build host:
 bash vendor/agentos-control-center/scripts/build-l1-payload.sh
 # → control-center-L1-payload.tar.gz + B7 sha256
 # CONTROL_CENTER_PAYLOAD=… VERSION=… bash deploy/ota/build_runtime_ui_ota.sh
@@ -38,7 +36,7 @@ bash vendor/agentos-control-center/scripts/build-l1-payload.sh
 ## 本地开发流程（强制）
 
 ```bash
-# 1. 拉上游（本机或宇的干净 worktree，结果要回写/可复现）
+# 1. fetch upstream into a clean worktree
 ./scripts/fetch-upstream-46.0.1.sh
 
 # 2. 叠 AgentOS overlay
@@ -49,7 +47,7 @@ bash vendor/agentos-control-center/scripts/build-l1-payload.sh
 # 4. commit 本 vendor 目录的一切 AgentOS 文件；上游 tarball 可不入库，但 build 步骤必须可复现
 
 # 5. 打 OTA：CONTROL_CENTER_PAYLOAD=… deploy/ota/build_runtime_ui_ota.sh
-# 禁止：在宇 /opt 上 strings 补丁完事
+# do not treat a strings patch under /opt as source
 ```
 
 ## 契约对齐
@@ -66,4 +64,4 @@ bash vendor/agentos-control-center/scripts/build-l1-payload.sh
 | system `cc-system-panel.ui` 恢复 | `cc-system-panel.c` OTA handler 绑定 |
 | 脚本 + 文档 + recovery | meson 全树 + 安装 prefix 配方 |
 
-编译验证在 **宇上从本仓 rsync/git 拉源码后** 做；验证完回退；发版走公开 OTA。
+Compile and verify from a checkout of this repository. Ship settings-chrome changes through a signed update, not a live `/opt` edit.

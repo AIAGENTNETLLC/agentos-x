@@ -1796,7 +1796,7 @@ pub struct BackupPolicy {
 
 pub fn backup_policy() -> BackupPolicy {
     BackupPolicy {
-        anchor_host: "example-server-01",
+        anchor_host: "example-host",
         source_host: CANONICAL_MAIL_HOST,
         minimum_restore_drill: "quarterly_restore_drill_required",
         secret_rule: "secrets_stay_in_vault_or_project_secrets_not_repo",
@@ -2500,7 +2500,7 @@ mod tests {
         let backup = MailBackupRunReceipt {
             backup_id: "backup_001".to_string(),
             source_host: CANONICAL_MAIL_HOST.to_string(),
-            anchor_host: "example-server-01".to_string(),
+            anchor_host: "example-host".to_string(),
             encrypted: true,
             storage_ref: "yu://mail/2026-06-07/backup_001".to_string(),
             bytes_written: 1024,

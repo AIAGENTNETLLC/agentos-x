@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AgentOS X Desktop · 单槽位 + 恢复分区 装盘器（v2.1 · 在 live ISO 环境内执行）
 #
-# 设计文档：docs/DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md（§7、§13）
+# Single-slot installer with recovery partition.
 #
 # 质量铁律：
 #   1) 必须把 ISO 侧 / 烤盘 seed 的内核 + initrd 写入目标 /boot

@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 // 常量 & 类型
 // ──────────────────────────────────────────────────────────────────────────────
 
-const DEFAULT_OIDC_BASE_URL: &str = "http://192.0.2.1:18130";
+const DEFAULT_OIDC_BASE_URL: &str = "https://api.agentnet.ink";
 const CLIENT_ID: &str = "agentos-x-desktop";
 const REDIRECT_PATH: &str = "/callback";
 const CALLBACK_TIMEOUT_SECS: u64 = 120;

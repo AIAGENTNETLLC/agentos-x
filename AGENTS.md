@@ -1,41 +1,36 @@
-> 🔴 **AgentOS X 三条铁律**：见 monorepo `delivery/SOP_AgentOS_X_OTA与ISO同源同步_2026-07-18.md`（双轨同步·公开OTA发版·独立定制系统更新非apt）。
+# AgentOS X
 
-# CLAUDE.md — AgentOS X 独立仓 工作守则
+This repository is the AgentOS X operating system tree: runtime, desktop/server image build, in-tree `AgentOS-Sources/`, and vendored libraries.
 
-本仓 = **AgentOS X 独立自包含产品仓**（从 AgentNet monorepo 抽离·vendor 共享依赖）。
-AgentOS X 的全部开发从此在本仓进行，不再回 monorepo。
+## Public docs
 
-## 🔴 文档外暴露政策（最高优先级）
+- `README.md` — overview and build
+- `docs/AgentOS_X_user_guide_en.md` / `docs/AgentOS_X_使用指南.md`
+- `docs/AgentOS_X_install_and_troubleshooting_en.md` / `docs/AgentOS_X_安装与故障排除.md`
+- `docs/AGPK_user_guide.md`
+- `docs/design/AHCP.md` — Agent-Human Capability Parity protocol
 
-本仓有公开远端（GitHub）。**只准公开：使用说明 + 故障排查指南**（`docs/` 下中英文档）。
-内部设计稿、架构决策、契约对账、施工方案、工作记忆、delivery gate 报告——**一律不进本仓、不外暴露**。
-新增文档前先判断：是给最终用户看的使用/排查文档吗？不是就不放进来。
+Do not add internal planning notes, release handoffs, host inventories, or private lab addresses to this tree.
 
-## 执行边界
+## Build
 
-- 本机只做临时短链编译检查（`cargo check`）；不把本机产物当交付事实源。
-- 所有 release 编译 / 烤 ISO / 上传发布 / 长链验证在**宇上（example-server-01, 192.0.2.10）**进行。
-- 报告结果写清执行位置：`本机临时短链检查` 或 `宇上执行`。
-- 本机编译垃圾（target/）随手清，大体量编译上宇。
+```bash
+cargo build --release --bin agentx
+```
 
-## 交付判定
+ISO bake is Linux-only. Run preflight, then the desktop or server image script. Override data-disk paths with `WORK_DIR`, `ISO_OUT`, and `AGENTOS_SOURCES`.
 
-不算完成：局部测试过 / mock / dry-run / 代码写完没跑。
-算完成：`cargo build --release` 真过 + `build-iso.sh` 自检全通过 + 真机/VM 验证证据。blocked ≠ PASS。
+```bash
+bash deploy/gates/preflight-desktop-iso-bake.sh
+bash deploy/desktop-image/build-desktop-iso.sh /path/to/agentos-x-desktop.iso
+```
 
-## Vendor 纪律
+## Checks
 
-`vendor/` 是 vendored 共享库（kernel-* / agent-* / contracts）。改 vendor 代码要标清楚是本仓本地修改；
-上游 monorepo 对应库若有更新，按需手动同步（本仓已与 monorepo 解耦，不自动联动）。
+- `cargo test` for the crate you changed
+- `bash deploy/gates/preflight-desktop-iso-bake.sh` before a long ISO build
+- Do not treat unit tests or a green compile as a finished image
 
-## 提交纪律
+## Commits
 
-commit 只 stage 自己改动的文件；宇上 build 前先确认在 main。推送到两个远端：
-- GitHub `AIAGENTNETLLC/agentos-x`（公开·release/分发）
-- Forge（内部镜像）
-分支 main-only。
-
-## 国内构建避坑
-
-宇在国内：playwright 拉 chromium 走 npmmirror 国内镜像（见 build-iso.sh·已钉 1.50.1 + cn.bing）。
-web.search 默认 cn.bing.com（www.bing.com 国内 302 空结果）。
+Use a complete subject and body. Empty messages and one-word `fix` / `wip` subjects are not accepted.

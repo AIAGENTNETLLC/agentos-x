@@ -5,7 +5,7 @@
 ## 现状
 
 新方案 = **单槽位 + btrfs 快照 + 独立 recovery 分区**（替代 A/B 槽位 + RAUC）。
-设计文档：[`docs/DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md`](../docs/DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md)
+Legacy RAUC / A-B path. Current installer is single-slot + recovery (`install-to-disk.sh`).
 
 ## 仍有效的文件
 

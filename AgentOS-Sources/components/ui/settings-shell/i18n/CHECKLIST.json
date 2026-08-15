@@ -176,12 +176,12 @@
   ],
   "apply": "install.sh copies i18n/zh_CN/*.desktop into control-center share/applications with higher priority path",
   "evidence_host_2026_07_18": {
-    "host": "example-server-01",
+    "host": "build-host",
     "sidebar_overlays_installed": 28,
     "name_zh_cn_all_panels": true,
     "gettext_mo_zh_CN_under_control_center": "missing_or_empty",
     "residual": "panel_interior_strings_en",
-    "doc": "i18n/RESIDUAL_EN_EVIDENCE_2026-07-18.md"
+    "doc": "removed-from-public-tree"
   },
   "interior_gettext": {
     "status": "mo_installed_0.3.2",

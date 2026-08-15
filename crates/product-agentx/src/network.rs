@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn standard_fabric_models_mac_server_and_cloud_assets() {
         let fabric = standard_agentnet_fabric(vec![
-            online_peer("mac-kentlee", AssetKind::MacOperator, "operator"),
+            online_peer("mac-operator", AssetKind::MacOperator, "operator"),
             online_peer(
                 "example-server-01",
                 AssetKind::AgentnetServer01,

@@ -1,21 +1,10 @@
-# 品牌与系统材料（Sources 侧指针）
+# Brand and system materials
 
-| 字段 | 值 |
-|------|-----|
-| 品牌真源 | monorepo **`brand/`**（不在本仓） |
-| 系统材料包 | monorepo **`brand/AGENTOS_SYSTEM_MATERIALS.md`** |
-| 无底 Logo | monorepo `brand/derived/transparent/` |
-| 烤盘 greeter | `AgentOS X/agentos-x/.../desktop-base/src/brand/` + `apply-login-brand.sh` |
+Product copy uses **AgentOS / AgentNet**. Do not label UI with third-party product names as if they were ours.
 
-## 纪律
+Login and greeter marks should be transparent (`mark-clear-*`). Do not paste a charcoal square behind the mark.
 
-1. UI 文案用 **AgentOS / AgentNet** 口径，不写他牌产品名作对标。  
-2. 需要 logo 时依赖 **无底** `mark-clear-*`，禁止炭黑方底贴登录/叠层。  
-3. 改 UI 组件在本仓 `components/ui/*`；改 GDM/烤盘品牌在 **agentos-x**，不在本仓假改。
+- UI components: `components/ui/*` in this tree
+- Greeter / ISO brand assets: `deploy/desktop-image/desktop-base/src/brand/` plus `apply-login-brand.sh`
 
-再生 logo：
-
-```bash
-cd /Users/kentlee/project
-python3 brand/scripts/export_transparent_marks.py
-```
+If you have the separate brand pack, export transparent marks from that pack and copy them into the greeter brand directory. Do not hard-code a developer laptop path.

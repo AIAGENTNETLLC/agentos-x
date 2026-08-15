@@ -34,7 +34,7 @@
 |----|------|
 | 决策 | **长期不跟** Ubuntu `mutter`/`gnome-shell` deb；产品包 **`agentos-mutter` / `agentos-gnome-shell`** |
 | 仓 | `vendor/agentos-mutter` · `vendor/agentos-gnome-shell`（骨架+debian 模板） |
-| 首包 deb 编出 | **待宇 bootstrap** |
+| 首包 deb 编出 | **pending bootstrap on the build host** |
 | package-set | 过渡仍列 noble `mutter`/`gnome-shell` 并标 **BOOTSTRAP_ONLY** |
 | gdm greeter gresource 重打包 | 未做（dconf+CSS 源已有） |
 

@@ -3,7 +3,7 @@
 # DEPRECATED (v2.2 · 2026-07-26)
 # RAUC 槽位管理方案已废弃，改单槽位 + btrfs 快照 + recovery 分区。
 # 本文件保留仅为考古/回滚参考，新发版/MR 不得在新代码路径中引用。
-# 详见 docs/DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md
+# Legacy RAUC helper. Current path is single-slot + recovery.
 # ═════════════════════════════════════════════════════════════════════════
 # AgentOS X — 固件更新策略（shell 池脚本）
 #

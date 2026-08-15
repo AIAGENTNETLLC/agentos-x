@@ -3,7 +3,7 @@
 # DEPRECATED (v2.2 · 2026-07-26)
 # A/B 槽位 GRUB 切换方案已废弃，改单槽位 + btrfs 快照 + recovery 分区。
 # 当前真源 = grub-single.cfg.tmpl；本文件保留仅为考古/回滚参考。
-# 详见 docs/DESIGN-reinstall-upgrade-v2-single-slot-snapshot.md
+# Legacy RAUC helper. Current path is single-slot + recovery.
 # ═════════════════════════════════════════════════════════════════════════
 # AgentOS X — GRUB A/B slot 切换配置（shell 池脚本）
 #

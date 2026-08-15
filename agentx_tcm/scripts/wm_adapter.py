@@ -1,6 +1,6 @@
 """wm_adapter.py — working-memory markdown → TCM TrainingEpisode JSONL
 
-解析 /Users/kentlee/project/working-memory/*.md，
+解析 WORKING_MEMORY_DIR（或 --wm-dir）下的 markdown，
 按段落切分为 episode，每个 episode 对应一个顶级 ## 或 ### 段落。
 输出 MemoryStore 兼容格式（可由 store_adapter.load_episodes_from_jsonl 直接加载）。
 
@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-DEFAULT_WM_DIR = "/Users/kentlee/project/working-memory"
+DEFAULT_WM_DIR = os.environ.get("WORKING_MEMORY_DIR", "working-memory")
 DEFAULT_OUTPUT = "/tmp/tcm_wm_episodes.jsonl"
 
 # commit sha 正则：7-40 hex（排除常见误中：颜色 hex #1B7A8C 等）

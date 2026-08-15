@@ -22,7 +22,7 @@ built_utc=<ISO8601>
 
 - **优先**：不 stage preinstall，烤盘时 `export IM_DESKTOP_APP_BINARY=` monorepo tip `target/release/agentnet-im-app`。
 
-## 构建（宇 · 数据盘）
+## 构建（build host · 数据盘）
 
 ```bash
 source /etc/profile.d/agentnet-dev.sh
@@ -31,7 +31,7 @@ export CARGO_TARGET_DIR=/srv/agentnet-data/dev/caches/cargo-target/im-linux-desk
 cargo test -p im-desktop-core
 cargo build -p im-desktop-app --release
 APP=$CARGO_TARGET_DIR/release/agentnet-im-app
-bash /srv/agentnet-data/src/agentos-x/deploy/gates/assert-im-desktop-binary.sh "$APP"
+bash $AGENTOS_SRC/agentos-x/deploy/gates/assert-im-desktop-binary.sh "$APP"
 # 可选 stage（须写 SOURCE）:
 # install -m 0755 "$APP" …/desktop-preinstall/usr/bin/agentnet-im-app
 # printf 'sha256=%s\nmonorepo_git_sha=%s\nbuilt_utc=%s\n' \

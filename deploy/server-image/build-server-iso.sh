@@ -22,7 +22,7 @@
 # glibc 兼容：ISO userland = Ubuntu noble (glibc 2.39)，与宇 build host 同版本，
 # headless binary 可直接 host glibc 编（--no-default-features 无 GUI 系统库依赖）。
 #
-# 仅在 Linux（宇 example-server-01·Ubuntu 24.04）执行；本机 macOS 不支持。
+# Linux-only (Ubuntu 24.04 build host). macOS cannot run this script.
 # 前置：apt install debootstrap squashfs-tools grub-pc-bin grub-efi-amd64-bin xorriso ubuntu-keyring
 #       apt install postgresql-16 postgresql-16-pgvector   # assemble_embedded_pg.sh 取源
 # 用法：bash build-server-iso.sh [输出ISO路径]  （默认 /tmp/agentx-server.iso）

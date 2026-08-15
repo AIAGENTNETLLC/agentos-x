@@ -1,6 +1,6 @@
 """gitlog_adapter.py — monorepo git log → TCM TrainingEpisode JSONL
 
-拉取 /Users/kentlee/project 真实 git commit 历史 → episode。
+拉取仓库 git commit 历史 → episode（默认当前目录，可用 AGENTOS_MONOREPO 覆盖）。
 
 映射规则（每 commit → 1 episode）:
   commit title（subject）         → seq=0  REQUIREMENT event (actor=commit author email)
@@ -21,6 +21,7 @@ event_type ∈ CodeEventType: REQUIREMENT / OBSERVATION / DIFF / REVIEW / COMMAN
 from __future__ import annotations
 
 import argparse
+import os
 import hashlib
 import json
 import re
@@ -29,7 +30,7 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-DEFAULT_REPO = "/Users/kentlee/project"
+DEFAULT_REPO = os.environ.get("AGENTOS_MONOREPO", ".")
 DEFAULT_OUTPUT = "/tmp/tcm_gitlog_episodes.jsonl"
 DEFAULT_MAX_COUNT = 600
 

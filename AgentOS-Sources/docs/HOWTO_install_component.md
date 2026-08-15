@@ -1,20 +1,14 @@
 # How to install an AgentOS Sources component
 
-1. Open https://宇 Forgejo `agentnet/AgentOS-Sources`/releases
-2. Download `*.tar.gz` and matching `*.sha256`
-3. `sha256sum -c *.sha256`
-4. `tar -xzf … && cd … && sudo ./install.sh` (or `./install.sh` for user-level configs)
-
-System ISO / OTA are **not** published here (R2 / CDN only).
-
-## Install all UI meta components
+Sources ship in this repository under `AgentOS-Sources/`. There is no separate Sources git remote.
 
 ```bash
-cd ~/github-company/AgentOS-Sources
+cd AgentOS-Sources
 sudo bash scripts/install-all-ui.sh
-# user session
+# then in a user session
 agentos-apply-system-ui
 ```
 
-Release tarballs: GitHub `Forgejo agentnet/AgentOS-Sources` tag `ui-meta-0.5.0`.
-System update remains **signed OTA only** (`agentos-ota-check` / settings panel).
+To install one component, run that component's `install.sh` after verifying the tree you built from.
+
+System ISO and signed updates are published on the downloads CDN, not as this directory's GitHub Releases.

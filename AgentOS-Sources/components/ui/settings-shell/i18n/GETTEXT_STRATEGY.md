@@ -15,7 +15,7 @@
 3. **可选** 抽取 EN residual：在现机 `LANGUAGE=zh_CN.UTF-8` 打开各面板，截图/字符串清单进 `i18n/CHECKLIST.json` residual 区。
 4. **禁止** 为了中文再包一层反人类 Web 壳。
 
-## residual 收集命令（宇桌面）
+## Residual string collection (desktop host)
 
 ```bash
 # 侧栏
@@ -27,7 +27,7 @@ ls /opt/agentos-control-center/share/locale/zh_CN/LC_MESSAGES/ | head
 ## 完成定义（M12）
 
 - [x] 28 panel desktop zh_CN Name
-- [x] 宇现机侧栏 overlay 证据（2026-07-18 · RESIDUAL_EN_EVIDENCE）
+- [x] live build host侧栏 overlay 证据（2026-07-18 · RESIDUAL_EN_EVIDENCE）
 - [x] install **禁止** 外部包管理器 装 g-c-c 覆盖 AgentOS fork（0.3.1）
 - [x] control-center 面板内部 gettext zh_CN `.mo` 注入 LOCALEDIR（0.3.2 · upstream langpack vendored）
 - [ ] AgentOS 定制 OTA 面板 binary 内嵌字符串全中文（随公开 OTA）

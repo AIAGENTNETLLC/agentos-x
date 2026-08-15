@@ -20,7 +20,7 @@
 ## 铁律
 
 - 用户系统升级 = **签名 OTA**，不是 Ubuntu Software Updater。  
-- 宇现机禁止未批准 `apt upgrade`。  
+- live build host禁止未批准 `apt upgrade`。  
 - 验证试装后必须回退基线。  
 - sync 必须在有 `apt-get` 的 Debian/Ubuntu 构建机上跑（macOS 仅审阅 diff）。
 

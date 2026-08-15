@@ -1428,7 +1428,7 @@ async fn get_capacity(State(state): State<AppState>) -> impl IntoResponse {
 
     // ② 树根 base URL
     let root_base = std::env::var("ROOT_IDENTITY_BASE_URL")
-        .unwrap_or_else(|_| "http://192.0.2.1:18130".to_string());
+        .unwrap_or_else(|_| "https://api.agentnet.ink".to_string());
     let root_base = root_base.trim_end_matches('/').to_string();
 
     let client = match reqwest::Client::builder()

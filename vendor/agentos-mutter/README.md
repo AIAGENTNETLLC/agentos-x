@@ -7,14 +7,14 @@
 | 决策 | monorepo `delivery/DECISION_AgentOS_X_自建mutter与gnome-shell包_2026-07-20.md` |
 | 包名 | `agentos-mutter` |
 | 上游原材料 | GNOME mutter（noble 对齐 major） |
-| 编译 | **仅宇数据盘** `scripts/build-deb.sh` |
+| 编译 | **Linux build-host data disk only** `scripts/build-deb.sh` |
 
 ## 状态
 
 | 阶段 | 状态 |
 |------|------|
 | 仓骨架 / debian 模板 / bootstrap 脚本 | **本提交** |
-| 上游源码 tree / 首包 deb | **待宇 bootstrap** |
+| 上游源码 tree / 首包 deb | **pending bootstrap on the build host** |
 | 产品 bake 只 pin 本包 | **待首包** |
 
 ## 布局

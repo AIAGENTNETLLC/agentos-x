@@ -620,7 +620,7 @@ def main() -> None:
         help="codex 归档会话目录（默认 ~/.codex/archived_sessions）"
     )
     parser.add_argument(
-        "--repo-root", default="/Users/kentlee/project",
+        "--repo-root", default=".",
         help="git 仓库根目录（用于 git log 数据源）"
     )
     parser.add_argument(

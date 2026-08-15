@@ -36,12 +36,12 @@ Provides: mutter (= 46.2-1ubuntu0.24.04.16+agentos.3), libmutter-14-0 (= 46.2-1u
 ## 流程（强制）
 
 1. **本机 monorepo / agentos-x 源码**改 `pack-agentos-shell-stack.sh` / `debian/control`  
-2. 推仓 / rsync 到宇  
-3. **宇上** `bash pack-agentos-shell-stack.sh`（或仅 repack 已有 destdir）打 `+agentos.3`  
-4. 宇现机/guest：`install-agentos-shell-stack.sh` 测  
+2. 推仓 / rsync 到build host  
+3. **on the build host** `bash pack-agentos-shell-stack.sh`（或仅 repack 已有 destdir）打 `+agentos.3`  
+4. live build host/guest：`install-agentos-shell-stack.sh` 测  
 5. **回退**基线  
 
-禁止：只在宇上手改 control 不回写源码仓。
+禁止：只在on the build host手改 control 不回写源码仓。
 
 ## 实现位置
 

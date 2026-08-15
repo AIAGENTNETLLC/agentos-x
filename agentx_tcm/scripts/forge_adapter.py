@@ -26,10 +26,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import time
 from typing import Any, Dict, List, Optional
 
-FORGE_BASE = "http://192.0.2.10:18120"
+FORGE_BASE = os.environ.get("FORGE_API_BASE_URL", "http://127.0.0.1:18120")
 DEFAULT_OUTPUT = "/tmp/tcm_forge_episodes.jsonl"
 REQUEST_TIMEOUT = 15
 

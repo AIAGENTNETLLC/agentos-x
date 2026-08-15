@@ -2,7 +2,7 @@
 # package-pg-runtime.sh — 把目标平台的 PostgreSQL + pgvector 扩展打进
 # agentx release tar 的 runtime/pg/ 目录。
 #
-# 使用方法（在宇 example-server-01 或同平台 Linux 构建机上运行）：
+# 使用方法（在同平台 Linux 构建机上运行）：
 #
 #   bash scripts/package-pg-runtime.sh [OUTPUT_DIR]
 #

@@ -18,7 +18,7 @@
 **禁止**：编 gnome-shell 时指望「系统上临时还装着 Ubuntu libmutter」当长期方案。  
 **正确**：pack 脚本在 mutter deb 打出后 **立刻 dpkg -i 我方 mutter**，再 meson shell。
 
-## 编包顺序（宇）
+## 编包顺序(build host)
 
 ```text
 1) apt-get source mutter / gnome-shell   # 源码 tarball 原材料（可缓存，非产品身份）
@@ -39,8 +39,8 @@
 ## 缓存源码（避免每次现下）
 
 ```text
-/srv/agentnet-data/dev/debs/agentos-shell-stack/work/mutter-*/
-/srv/agentnet-data/dev/debs/agentos-shell-stack/work/gnome-shell-*/
+$AGENTOS_DATA/debs/agentos-shell-stack/work/mutter-*/
+$AGENTOS_DATA/debs/agentos-shell-stack/work/gnome-shell-*/
 ```
 
 可 rsync 保留 work 树；**不要**把 Ubuntu 二进制当产品交付。
